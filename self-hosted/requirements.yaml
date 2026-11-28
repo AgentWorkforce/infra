@@ -4744,6 +4744,7 @@ compatibility:
 
 # Env the charts render that is neither a requirement nor an option.
 internal_env:
+  - { name: SESSION_BRIEF_QUEUE_URL, chart: sessions-pipeline, why: "Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this." }
   - { name: SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN, chart: sessions-pipeline, why: "Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential." }
   - { name: SEARCH_BOOTSTRAP_RUNTIME_ROLE_WAIT_SECONDS, chart: sessions-pipeline, why: "Bounded provider post-migration wait derived from searchIndexer.bootstrap.roleWaitSeconds; never a credential." }
   - { name: SEARCH_BOOTSTRAP_RUNTIME_ROLE_POLL_SECONDS, chart: sessions-pipeline, why: "Bounded provider post-migration poll interval derived from searchIndexer.bootstrap.rolePollSeconds; never a credential." }

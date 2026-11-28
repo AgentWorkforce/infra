@@ -110,6 +110,8 @@ class NativeBrief(unittest.TestCase):
             self.render(bad,refuses='nativeBrief.push.'+field)
         unmanaged=self.selected();unmanaged['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_MAX_DELAY_SECONDS','value':'1'}]
         self.render(unmanaged,refuses='SESSION_BRIEF_MAX_DELAY_SECONDS')
+        hosted=self.selected();hosted['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_QUEUE_URL','value':'https://sqs.example/q'}]
+        self.render(hosted,refuses='SESSION_BRIEF_QUEUE_URL')
 
     def test_default_has_no_brief_resources_or_model_secret(self):
         docs=self.render({});s=json.dumps(docs)

@@ -5927,6 +5927,7 @@ Rendered by the charts but not a requirement or an option: fixed by the chart or
 
 | env | chart | why |
 | --- | --- | --- |
+| `SESSION_BRIEF_QUEUE_URL` | sessions-pipeline | Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this. |
 | `SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN` | sessions-pipeline | Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential. |
 | `SEARCH_BOOTSTRAP_RUNTIME_ROLE_WAIT_SECONDS` | sessions-pipeline | Bounded provider post-migration wait derived from searchIndexer.bootstrap.roleWaitSeconds; never a credential. |
 | `SEARCH_BOOTSTRAP_RUNTIME_ROLE_POLL_SECONDS` | sessions-pipeline | Bounded provider post-migration poll interval derived from searchIndexer.bootstrap.rolePollSeconds; never a credential. |
