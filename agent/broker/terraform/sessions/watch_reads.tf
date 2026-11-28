@@ -28,11 +28,31 @@ resource "aws_iam_role_policy" "watch_reads" {
         Condition = local.latency_agent
       },
       {
-        Sid       = "StartIndexerLogQuery"
+        Sid       = "QueryIndexerLogs"
         Effect    = "Allow"
-        Action    = "logs:StartQuery"
+        Action    = ["logs:StartQuery", "logs:GetQueryResults"]
         Resource  = [local.log_group_arn, "${local.log_group_arn}:*"]
         Condition = local.latency_agent
+      },
+      {
+        Sid      = "ReadIndexerMapping"
+        Effect   = "Allow"
+        Action   = "lambda:GetEventSourceMapping"
+        Resource = "arn:aws:lambda:${var.region}:${var.sessions_account_id}:event-source-mapping:*"
+        Condition = { StringEquals = {
+          "aws:PrincipalTag/agent" = "sessions-latency-owner"
+          "lambda:FunctionArn"     = local.function_arn
+        } }
+      },
+      {
+        Sid      = "RegionalMetricAndMappingReadout"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics", "lambda:ListEventSourceMappings"]
+        Resource = "*"
+        Condition = { StringEquals = {
+          "aws:PrincipalTag/agent" = "sessions-latency-owner"
+          "aws:RequestedRegion"    = var.region
+        } }
       }
     ]
   })
