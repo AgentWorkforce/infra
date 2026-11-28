@@ -30,6 +30,9 @@ test("harness: from session_kind, then the cli, then the agent name, as Desktop 
   assert.equal(harnessOf("x", { session_kind: "claude-cloud" }), "claude");
   assert.equal(harnessOf("x", { session_kind: "grok-open" }), "grok");
   assert.equal(harnessOf("x", { session_kind: "cursor-cli" }), "cursor");
+  // Inherited object keys are not session kinds.
+  assert.equal(harnessOf("x", { session_kind: "constructor" }), null);
+  assert.equal(harnessOf("x", { session_kind: "toString", cli: "codex" }), "codex");
   assert.equal(harnessOf("x", { session_kind: "capy" }), "capy");
   assert.equal(harnessOf("x", { session_kind: "codex" }), "codex");
   assert.equal(harnessOf("x", { cli: "/usr/local/bin/claude-code --resume" }), "claude");
@@ -110,7 +113,8 @@ test("look: without a public URL the badge is off; logos can come from logoBaseU
   assert.equal(none.iconEmoji, ":robot_face:");
   assert.equal(none.username, "db-agent · Sam"); // the owner still shows in the name and the context line
   const cdn = await looks({ logoBaseUrl: "https://cdn.example.com/logos/" }).l.look("db-agent");
-  assert.equal(cdn.iconUrl, "https://cdn.example.com/logos/claude.png");
+  // Versioned like the router-hosted logos, so Slack fetches changed art again.
+  assert.match(cdn.iconUrl!, /^https:\/\/cdn\.example\.com\/logos\/claude\.png\?v=[0-9a-f]{10}$/);
 });
 
 test("look: owner fallbacks, unknown harnesses and humans", async () => {

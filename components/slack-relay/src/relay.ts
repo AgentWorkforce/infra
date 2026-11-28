@@ -11,6 +11,15 @@ export function recoveryProof(secret: string, name: string): string {
   return createHmac("sha256", secret).update(`agent-relay-slack:${name}`).digest("hex");
 }
 
+/**
+ * A secret for one kind of identity, derived from the main one. Mirror people
+ * use their own, so a person whose handle matches the router's (or a thread
+ * agent's) name can't recover that identity: the proofs never match.
+ */
+export function scopedSecret(secret: string, scope: string): string {
+  return createHmac("sha256", secret).update(`agent-relay-slack-scope:${scope}`).digest("hex");
+}
+
 export function sha256Hex(v: string): string {
   return createHash("sha256").update(v).digest("hex");
 }

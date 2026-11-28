@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { AgentHost, claudeTurn } from "./host.ts";
 import { Ledger } from "./ledger.ts";
 import { ClaudeOrchestrator, DeterministicOrchestrator, ThreadPolicy, type KnownAgent, type Orchestrator } from "./orchestrator.ts";
-import { connectAgent, ensureChannel } from "./relay.ts";
+import { connectAgent, ensureChannel, scopedSecret } from "./relay.ts";
 import { Router } from "./router.ts";
 import { checkWithRetry, inboxStreamId, kbStreamId, RelaygateClient, slackStreamId } from "./gate.ts";
 import { oauthServersFromEnv, TokenSource } from "./mcp.ts";
@@ -370,7 +370,8 @@ function channelMirror(o: {
     channelOk: o.mirrorChannelOk,
     egress: gate ? (ref, text) => checkWithRetry(gate, o.routerToken, { op: "w", resource: { kind: "stream", id: slackStreamId(ref) }, content: text }) : undefined,
     connectPerson: async (name, persona) => {
-      const { agent } = await connectAgent({ baseUrl: relayBase, workspaceKey, name, persona, proofSecret, log, type: "human" });
+      // People's proofs come from their own secret: a person can never recover the router's or a thread agent's identity.
+      const { agent } = await connectAgent({ baseUrl: relayBase, workspaceKey, name, persona, proofSecret: scopedSecret(proofSecret, "mirror-person"), log, type: "human" });
       return agent;
     },
     log,

@@ -25,9 +25,10 @@ export const PICK_ACTION = "mirror.pick";
 const MAX_CHANNELS = 80;
 
 export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; prefix: string; writesAllowed: boolean; notice?: string }): Record<string, unknown> {
-  const shown = opts.channels.slice(0, MAX_CHANNELS);
-  const mirrored = shown.filter((c) => c.mirror);
-  const open = shown.filter((c) => !c.mirror);
+  // Mirrors come first, so every one keeps its controls (including mirrors of relay channels that are gone).
+  const mirrored = opts.channels.filter((c) => c.mirror).slice(0, MAX_CHANNELS);
+  const open = opts.channels.filter((c) => !c.mirror).slice(0, MAX_CHANNELS - mirrored.length);
+  const hidden = opts.channels.length - mirrored.length - open.length;
   const blocks: Array<Record<string, unknown>> = [
     { type: "header", text: { type: "plain_text", text: "Channel mirrors" } },
     {
@@ -57,8 +58,8 @@ export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; pr
     for (const c of open) blocks.push(openRow(c, opts));
     if (opts.canManage) blocks.push(...existingPicker(open));
   }
-  if (opts.channels.length > MAX_CHANNELS) {
-    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `…and ${opts.channels.length - MAX_CHANNELS} more channels not shown.` }] });
+  if (hidden > 0) {
+    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `…and ${hidden} more channels not shown.` }] });
   }
   if (!opts.canManage) {
     blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Only mirror admins can add or change mirrors." }] });
@@ -72,7 +73,7 @@ function topicOf(c: HomeChannel): string {
   return c.topic ? c.topic.replace(/\s+/g, " ").slice(0, 120) : "";
 }
 
-function mirroredRow(c: HomeChannel, opts: { canManage: boolean }): Record<string, unknown> {
+function mirroredRow(c: HomeChannel, opts: { canManage: boolean; writesAllowed: boolean }): Record<string, unknown> {
   const m = c.mirror!;
   const status = c.missing
     ? ":warning: The Agent Relay channel is gone"
@@ -86,7 +87,10 @@ function mirroredRow(c: HomeChannel, opts: { canManage: boolean }): Record<strin
       type: "overflow",
       action_id: "mirror.manage",
       options: [
-        { text: { type: "plain_text", text: m.mode === "rw" ? "Make read-only" : "Allow replies" }, value: `mode:${m.slackChannel}` },
+        // A read-only install never offers "Allow replies": replies would be refused anyway.
+        ...(m.mode === "rw" || opts.writesAllowed
+          ? [{ text: { type: "plain_text", text: m.mode === "rw" ? "Make read-only" : "Allow replies" }, value: `mode:${m.slackChannel}` }]
+          : []),
         { text: { type: "plain_text", text: "Stop mirroring" }, value: `remove:${m.slackChannel}` },
       ],
     };

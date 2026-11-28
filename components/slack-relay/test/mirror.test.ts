@@ -114,7 +114,7 @@ function fakePeople(taken: string[] = []) {
   return { sent, connected, connectPerson };
 }
 
-function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: string[]; admins?: string[]; allowWrites?: boolean } = {}) {
+function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: string[]; admins?: string[]; allowWrites?: boolean; channelOk?: (c: string) => Promise<boolean> } = {}) {
   const store = new MirrorStore(new DatabaseSync(":memory:"));
   const slack = fakeSlack(opts.users ?? { U1: person("Sam"), U2: person("Ann"), UG: person("Gus", { is_restricted: true }) });
   const r = fakeRelay();
@@ -129,6 +129,7 @@ function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: 
     admins: new Set(opts.admins ?? []),
     allowWrites: opts.allowWrites ?? true,
     hiddenChannels: new Set(["slack"]),
+    channelOk: opts.channelOk,
   });
   return { store, slack, mirror, people, ...r };
 }
@@ -389,4 +390,93 @@ test("with writes off every new mirror is read-only", async () => {
   const s = setup({ allowWrites: false });
   await s.mirror.onAction(action("mirror.create", { value: "diag" }));
   assert.equal(s.store.bySlack("T1", "CNEW")?.mode, "ro");
+});
+
+// --- review fixes ----------------------------------------------------------
+
+test("stopping a mirror forgets its threads: a reply to an old thread goes to the new relay channel", async () => {
+  const s = await mirrored();
+  await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "old thread") as never);
+  const oldTs = String(s.slack.posts()[0]!.ts ?? "1.000");
+  await s.mirror.onAction(action("mirror.remove", { value: "CMIR" }));
+  assert.equal(s.store.relayIdFor("T1", "CMIR", oldTs), null);
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "ops", mode: "rw", createdBy: "U1" });
+  await s.mirror.fromSlack("T1", slackMsg("U1", "60.1", "hello", { thread_ts: oldTs }));
+  assert.deepEqual(s.people.sent.map((x) => [x.kind, x.to]), [["send", "ops"]]);
+});
+
+test("a relay post still waiting when a mirror stops is never posted", async () => {
+  const s = await mirrored();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const call = s.slack.call.bind(s.slack);
+  let first = true;
+  s.slack.call = async (method, body) => {
+    if (method === "chat.postMessage" && first) {
+      first = false;
+      await gate;
+    }
+    return call(method, body);
+  };
+  const a = s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "one") as never);
+  const stop = s.mirror.onAction(action("mirror.remove", { value: "CMIR" }));
+  await new Promise((r) => setTimeout(r, 10)); // the stop is now queued behind "one"
+  const b = s.mirror.fromRelay(relayEvent("message.created", "m2", "db-agent", "two") as never);
+  release();
+  await Promise.all([a, b, stop]);
+  const texts = s.slack.posts().map((p) => p.text);
+  assert.ok(texts.includes("one"));
+  assert.ok(!texts.includes("two"));
+});
+
+test("a Slack message still waiting when a mirror turns read-only is not sent", async () => {
+  const s = await mirrored();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const call = s.slack.call.bind(s.slack);
+  let first = true;
+  s.slack.call = async (method, body) => {
+    if (method === "users.info" && body.user === "U1" && first) {
+      first = false;
+      await gate;
+    }
+    return call(method, body);
+  };
+  const a = s.mirror.fromSlack("T1", slackMsg("U1", "70.1", "first"));
+  const ro = s.mirror.onAction(action("mirror.mode", { value: "CMIR" }, "U2"));
+  await new Promise((r) => setTimeout(r, 10)); // the change is now queued behind "first"
+  const b = s.mirror.fromSlack("T1", slackMsg("U1", "70.2", "second"));
+  release();
+  await Promise.all([a, b, ro]);
+  assert.deepEqual(s.people.sent.map((x) => x.text), ["first"]);
+});
+
+test("relay messages are withheld from a mirror whose channel is no longer allowed (shared outside)", async () => {
+  let ok = true;
+  const s = setup({ channelOk: async () => ok });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  ok = false;
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never), 0);
+  assert.equal(s.slack.posts().length, 0);
+});
+
+test("a Slack person never gets the router's relay name", async () => {
+  const s = setup({ users: { U1: person("Slack Router") } });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  await s.mirror.fromSlack("T1", slackMsg("U1", "80.1", "hi"));
+  assert.notEqual(s.people.connected[0]?.name, "slack-router");
+  assert.equal(s.people.sent[0]?.as, s.people.connected[0]?.name);
+});
+
+test("a read-only install can't open a mirror for replies", async () => {
+  const s = setup({ allowWrites: false });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "ro", createdBy: "U1" });
+  await s.mirror.onAction(action("mirror.mode", { value: "CMIR" }));
+  assert.equal(s.store.bySlack("T1", "CMIR")?.mode, "ro");
+  await s.mirror.publishHome("T1", "U1");
+  const view = JSON.stringify(s.slack.calls.filter((c) => c.method === "views.publish").at(-1)!.body);
+  assert.ok(!view.includes("Allow replies"));
+  assert.ok(view.includes("Stop mirroring"));
 });

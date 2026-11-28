@@ -43,7 +43,7 @@ const SESSION_KINDS = new Set(["droid", "pi", "omp", "codex", "grok", "opencode"
 export function harnessOf(name: string, metadata: Record<string, unknown> | undefined): string | null {
   const m = metadata ?? {};
   const kind = typeof m.session_kind === "string" ? m.session_kind : "";
-  if (KIND_SOURCE[kind]) return KIND_SOURCE[kind]!;
+  if (Object.hasOwn(KIND_SOURCE, kind)) return KIND_SOURCE[kind]!;
   if (SESSION_KINDS.has(kind)) return kind;
   const cli = typeof m.cli === "string" ? m.cli.trim().toLowerCase() : "";
   if (cli) {
@@ -190,7 +190,7 @@ export class AgentLooks {
     const file = harness ? HARNESS_LOGOS[harness] : undefined;
     const logoUrl = file
       ? this.#o.logoBaseUrl
-        ? `${this.#o.logoBaseUrl}/${file}`
+        ? `${this.#o.logoBaseUrl}/${file}?v=${this.#version(file)}`
         : this.#o.publicUrl
           ? `${this.#o.publicUrl}/mirror/logos/${file}?v=${this.#version(file)}`
           : undefined

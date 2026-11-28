@@ -98,6 +98,8 @@ export class Mirror {
   readonly #offers = new Map<string, string>();
   /** Slack channel names the App Home is creating right now: the bot joining them is not an invitation. */
   readonly #creating = new Set<string>();
+  /** channelOk answers by Slack channel, for a few minutes. */
+  readonly #allowed = new Map<string, { ok: boolean; at: number }>();
 
   constructor(opts: MirrorOptions) {
     this.#o = {
@@ -134,7 +136,11 @@ export class Mirror {
     const mirrors = this.#o.store.allByRelay(relayChannel).filter((m) => m.status === "active");
     let posted = 0;
     for (const m of mirrors) {
-      const ok = await this.#serial(m.slackChannel, () => this.#postRelayMessage(m, { ...msg, agentName: msg.agentName!, text: msg.text! }, ev.parentId));
+      const ok = await this.#serial(m.slackChannel, () => {
+        // Re-read inside the queue: the mirror may have stopped or moved while this waited.
+        const now = this.#current(m.team, m.slackChannel, m.relayChannel);
+        return now ? this.#postRelayMessage(now, { ...msg, agentName: msg.agentName!, text: msg.text! }, ev.parentId) : Promise.resolve(false);
+      });
       if (ok) posted++;
     }
     return posted;
@@ -157,8 +163,11 @@ export class Mirror {
     const text = str(event.text);
     if (!user || !ts || !text || user === this.#o.botUserId) return true;
     await this.#serial(channel, async () => {
+      // Re-read inside the queue: the mirror may have been stopped or made read-only while this waited.
+      const now = this.#current(team, channel, mirror.relayChannel);
+      if (!now) return;
       if (this.#o.store.relayIdFor(team, channel, ts)) return; // Slack retry
-      if (!this.#o.allowWrites || mirror.mode === "ro") {
+      if (!this.#o.allowWrites || now.mode === "ro") {
         return this.#notice(team, channel, user, "This channel mirrors an Agent Relay channel read-only: your message was not sent to the agents.");
       }
       const who = await this.#user(user);
@@ -166,7 +175,7 @@ export class Mirror {
       if (who.isGuest) return this.#notice(team, channel, user, "Guests can read this mirror but can't send messages to the agents.");
       const person = await this.#person(team, who);
       if (!person) return this.#notice(team, channel, user, "Couldn't connect you to Agent Relay; your message was not sent.");
-      await this.#join(person.name, person.client, mirror.relayChannel);
+      await this.#join(person.name, person.client, now.relayChannel);
       const relayText = await this.#toRelay(team, text);
       const threadTs = str(event.thread_ts);
       const parentRelayId = threadTs && threadTs !== ts ? this.#o.store.relayIdFor(team, channel, threadTs) : null;
@@ -174,9 +183,9 @@ export class Mirror {
         data: { source: MIRROR_SOURCE, slack: { team, channel, ts, user } },
         idempotencyKey: `slack-mirror:${team}:${channel}:${ts}`,
       };
-      const sent = parentRelayId ? await person.client.reply(parentRelayId, relayText, opts) : await person.client.send(mirror.relayChannel, relayText, opts);
+      const sent = parentRelayId ? await person.client.reply(parentRelayId, relayText, opts) : await person.client.send(now.relayChannel, relayText, opts);
       this.#o.store.link(team, channel, ts, sent.id, "slack");
-      this.#o.log(`mirror slack ${channel}:${ts} -> relay #${mirror.relayChannel} ${sent.id} as @${person.name}`);
+      this.#o.log(`mirror slack ${channel}:${ts} -> relay #${now.relayChannel} ${sent.id} as @${person.name}`);
     });
     return true;
   }
@@ -298,15 +307,18 @@ export class Mirror {
         return notice;
       }
       case "mirror.remove":
-        return this.#remove(team, value);
-      case "mirror.mode": {
-        const m = this.#o.store.bySlack(team, value);
-        if (!m) return "That mirror is gone.";
-        const mode: MirrorMode = m.mode === "rw" ? "ro" : "rw";
-        this.#o.store.setMode(team, value, mode);
-        await this.#post({ team, channel: value }, { text: mode === "ro" ? `<@${user}> made this mirror read-only.` : `<@${user}> opened this mirror for replies to the agents.` });
-        return `<#${value}> is now ${mode === "ro" ? "read-only" : "read-write"}.`;
-      }
+        // In the channel's queue: nothing already waiting there is posted or sent once it's stopped.
+        return this.#serial(value, () => this.#remove(team, value));
+      case "mirror.mode":
+        return this.#serial(value, async () => {
+          const m = this.#o.store.bySlack(team, value);
+          if (!m) return "That mirror is gone.";
+          const mode: MirrorMode = m.mode === "rw" ? "ro" : "rw";
+          if (mode === "rw" && !this.#o.allowWrites) return "This install is read-only: mirrors can't take replies.";
+          this.#o.store.setMode(team, value, mode);
+          await this.#post({ team, channel: value }, { text: mode === "ro" ? `<@${user}> made this mirror read-only.` : `<@${user}> opened this mirror for replies to the agents.` });
+          return `<#${value}> is now ${mode === "ro" ? "read-only" : "read-write"}.`;
+        });
       default:
         return "Unknown action.";
     }
@@ -472,6 +484,11 @@ export class Mirror {
 
   /** Every Slack post goes through here: relaygate is asked first when configured. Returns the message ts. */
   async #post(ref: { team: string; channel: string; threadTs?: string }, body: Record<string, unknown> & { text: string }): Promise<string | null> {
+    // Checked on every post, not only at setup: a mirror's channel can be shared outside the workspace later.
+    if (!(await this.#channelAllowed(ref.channel))) {
+      this.#o.log(`mirror post to ${ref.channel} withheld (shared outside the workspace, or not allowed)`);
+      return null;
+    }
     if (this.#o.egress) await this.#o.egress({ team: ref.team, channel: ref.channel, thread_ts: ref.threadTs ?? "" }, body.text);
     const r = await this.#o.slack.call("chat.postMessage", {
       channel: ref.channel,
@@ -480,6 +497,22 @@ export class Mirror {
       ...body,
     });
     return typeof r.ts === "string" ? r.ts : null;
+  }
+
+  /** channelOk, remembered briefly so a busy mirror doesn't ask Slack on every post. */
+  async #channelAllowed(channel: string): Promise<boolean> {
+    if (!this.#o.channelOk) return true;
+    const hit = this.#allowed.get(channel);
+    if (hit && Date.now() - hit.at < (hit.ok ? 5 : 1) * 60_000) return hit.ok;
+    const ok = await this.#o.channelOk(channel).catch(() => false);
+    this.#allowed.set(channel, { ok, at: Date.now() });
+    return ok;
+  }
+
+  /** The mirror of a Slack channel if it is still active and still mirrors this relay channel. */
+  #current(team: string, slackChannel: string, relayChannel: string): MirrorRow | null {
+    const m = this.#o.store.bySlack(team, slackChannel);
+    return m && m.status === "active" && m.relayChannel === relayChannel ? m : null;
   }
 
   /** Tells one person something in the channel, at most once an hour per message. */
@@ -535,7 +568,7 @@ export class Mirror {
       return client ? { name: saved.relayName, client } : null;
     }
     for (const name of handleCandidates(relayHandleFor(who.name, who.id), who.id)) {
-      if (this.#o.store.relayNameTaken(name)) continue;
+      if (name === this.#o.selfName || this.#o.store.relayNameTaken(name)) continue;
       try {
         const client = await this.#connect(name, who);
         this.#o.store.savePerson({ team, slackUser: who.id, relayName: name, displayName: who.name });

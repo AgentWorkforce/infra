@@ -85,6 +85,8 @@ export class MirrorStore {
     const row = this.bySlack(team, slackChannel);
     if (!row) return null;
     this.#db.prepare("DELETE FROM mirrors WHERE team = ? AND slack_channel = ?").run(team, slackChannel);
+    // Its message links go too: a reply to an old thread must not reach the relay channel this used to mirror.
+    this.#db.prepare("DELETE FROM mirror_messages WHERE team = ? AND slack_channel = ?").run(team, slackChannel);
     return row;
   }
 

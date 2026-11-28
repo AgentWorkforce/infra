@@ -736,8 +736,16 @@ name, and can join in.
 1. Render the manifest with the mirror's scopes, events, Home tab and
    interactivity, and update the app from it (**App Manifest** in the app's
    settings, then reinstall):
+   In Socket Mode (`slack.mode: socket`):
    ```sh
    components/slack-relay/manifest/render-manifest.py --name "Acme Agents" --mirror > manifest.json
+   ```
+   In HTTP mode (`slack.mode: http`), keep the app on HTTP: pass the mode and
+   the events URL, or the rendered manifest switches the app to Socket Mode
+   and events stop reaching the router:
+   ```sh
+   components/slack-relay/manifest/render-manifest.py --name "Acme Agents" --mirror \
+     --mode http --url https://<host>/slack/events > manifest.json
    ```
    It adds the bot scopes `chat:write.customize` (agents post under their own
    names), `channels:manage` and `channels:join` (create `#relay-<name>` and
