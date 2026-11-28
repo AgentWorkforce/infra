@@ -3,8 +3,9 @@
 
     terraform show -json tfplan | bridge_gate.py /dev/stdin
 
-Allowed: github_actions_environment_variable.delivery_inbox_bridge as a no-op (an import included) or an in-place
-update of `value` only (its timestamps may be unknown until apply). Everything else refuses: any other resource or
+Allowed: github_actions_environment_variable.delivery_inbox_bridge as a no-op, or (once in state) an in-place update of
+`value` only (its timestamps may be unknown until apply). Its adoption must be a pure no-op import: an import combined
+with an update is refused, and so is an import of anything else, even a no-op one. Everything else refuses: any other resource or
 data source, create, delete, replace, a change to repository, environment or variable_name, an incomplete or errored
 plan. Output names addresses and attribute names only, never values. Exit 0 on pass, 1 on refusal.
 """
@@ -27,6 +28,13 @@ def check(plan):
     for rc in plan.get("resource_changes", []):
         address, change = rc.get("address"), rc.get("change", {})
         actions = change.get("actions", [])
+        importing = change.get("importing") is not None
+        if importing and address != ADDRESS:
+            problems.append(f"{address}: import is not approved (only the bridge variable is adopted)")
+            continue
+        if importing and actions != ["no-op"]:
+            problems.append(f"{address}: adoption must be a no-op import ({'+'.join(actions)} with an import)")
+            continue
         if address != ADDRESS:
             if actions != ["no-op"]:
                 problems.append(f"{address}: {'+'.join(actions)} is not approved")

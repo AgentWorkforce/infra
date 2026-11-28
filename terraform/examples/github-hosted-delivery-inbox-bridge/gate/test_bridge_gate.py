@@ -17,6 +17,14 @@ class BridgeGate(unittest.TestCase):
     def test_import_noop_passes(self):
         self.assertEqual(check(plan(rc(["no-op"], importing={"id": "x"}))), [])
 
+    def test_unrelated_noop_import_refused(self):
+        r = check(plan(rc(["no-op"], importing={"id": "x"}), rc(["no-op"], address="github_actions_variable.other", importing={"id": "y"})))
+        self.assertTrue(any("github_actions_variable.other" in p and "import" in p for p in r))
+
+    def test_bridge_import_with_update_refused(self):
+        r = check(plan(rc(["update"], after=dict(BASE, value="b"), importing={"id": "x"})))
+        self.assertTrue(any("no-op import" in p for p in r))
+
     def test_value_update_passes(self):
         self.assertEqual(check(plan(rc(["update"], after=dict(BASE, value="b"), after_unknown={"updated_at": True}))), [])
 

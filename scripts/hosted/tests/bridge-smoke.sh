@@ -20,7 +20,7 @@ cat > "$T/bin/aws" <<'A'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-  "ssm get-parameter") jq -n --arg v '{"mode":"on"}' '{Parameter: {Version: 7, Value: $v}}' ;;
+  "ssm get-parameter") jq -n --rawfile v "$STUB_TFVARS" '{Parameter: {Version: 7, Value: $v}}' ;;
   "s3api put-object")
     key=; body=; while [ $# -gt 0 ]; do case "$1" in --key) key=$2; shift;; --body) body=$2; shift;; esac; shift; done
     f="$STUB_S3/$(echo "$key" | tr / _)"; [ -e "$f" ] && { echo "PreconditionFailed" >&2; exit 254; }; cp "$body" "$f" ;;
@@ -31,10 +31,14 @@ A
 cat > "$T/bin/terraform" <<'B'
 #!/usr/bin/env bash
 set -euo pipefail
-for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; done
+last=; for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; -var-file=*) last=${a#-var-file=};; esac; done
 case " $* " in
   *" init "*) exit 0 ;;
-  *" plan "*) [ -n "${TF_VAR_live_baseline_value:-}" ] || { echo "no baseline input" >&2; exit 1; }; [ "$GITHUB_TOKEN" = "$EXPECT_TF_TOKEN" ] || exit 3 ;;
+  *" plan "*) [ "$GITHUB_TOKEN" = "$EXPECT_TF_TOKEN" ] || exit 3
+    [ -z "${TF_VAR_live_baseline_value:-}" ] || { echo "baseline must not come from the environment" >&2; exit 1; }
+    # The last -var-file wins in Terraform: record what it would see as live_baseline_value, byte for byte.
+    jq -e 'has("live_baseline_value")' "$last" >/dev/null || { echo "baseline is not the last -var-file" >&2; exit 1; }
+    jq -j .live_baseline_value "$last" > "$STUB_S3/seen-baseline" ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
   *" apply "*) [ "$GITHUB_TOKEN" = "$EXPECT_TF_TOKEN" ] || exit 3; echo applied >> "$STUB_S3/applied" ;;
@@ -44,7 +48,7 @@ chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" STUB_S3=$T/s3 STUB_LOG=$T/gh.log
 export AWS_REGION=us-east-1 STATE_BUCKET=bucket STATE_KMS_KEY_ARN=key TFVARS_PARAMETER=/p
 export GITHUB_REPOSITORY=AgentWorkforce/infra GITHUB_SHA=abc123 GH_TOKEN=gh-actions-token
-export STUB_ENV=$T/env.json STUB_BRANCHES=$T/branches.json STUB_RUN=$T/run.json STUB_VAR=$T/var.json STUB_PLAN_JSON=$T/plan.json
+export STUB_TFVARS=$T/tfvars.json STUB_ENV=$T/env.json STUB_BRANCHES=$T/branches.json STUB_RUN=$T/run.json STUB_VAR=$T/var.json STUB_PLAN_JSON=$T/plan.json
 ok() { echo "  ok: $1"; n=$((n+1)); }
 fail() { echo "FAIL: $1"; exit 1; }
 n=0
@@ -64,6 +68,7 @@ run_json() { jq -n --argjson id "$1" --argjson att "$2" --arg c "$3" '{id: $id, 
 
 # --- plan side
 export CI_ENVIRONMENT=hosted-bridge-plan BRIDGE_TOKEN=plan-app-token EXPECT_TF_TOKEN=plan-app-token
+echo '{"mode":"on"}' > "$STUB_TFVARS"
 env_json false khaliqgant; var "$LIVE"; mkplan false
 out=$("$SCRIPT" plan "$T/w1" 100-1 2>&1) || fail "happy plan: $out"
 grep -q "Gate | PASS" "$T/w1/summary.md" || fail "happy plan not PASS"
@@ -72,6 +77,7 @@ grep -q "environments/production/variables/DELIVERY_INBOX_BRIDGE token=plan-app-
 ! grep -rq SECRETORG1 "$T/w1/summary.md" <<<"$out" || fail "org id printed"
 grep -q "::add-mask::SECRETORG1" <<<"$out" || fail "org id not masked"
 jq -e --arg h "$(printf '%s' "$LIVE" | sha256sum | cut -d' ' -f1)" '.baseline_sha256 == $h and .tfvars_version == "7" and .commit == "abc123"' "$T/s3/plans_hosted_delivery-inbox-bridge_100-1_manifest.json" >/dev/null || fail "manifest fields"
+cmp -s "$T/s3/seen-baseline" <(printf '%s' "$LIVE") || fail "terraform did not see the fetched baseline"
 ok "happy plan: baseline fetched with the plan token, masked, digests in the manifest"
 PLAN_SHA=$(sha256sum "$T/w1/tfplan" | cut -d' ' -f1)
 
@@ -81,6 +87,27 @@ if "$SCRIPT" plan "$T/w2" 101-1 >/dev/null 2>&1; then fail "plan ran with a wron
 ! grep -q variables/DELIVERY_INBOX_BRIDGE "$STUB_LOG" || fail "baseline fetched before the environment check"
 ok "wrong environment protection refused before any token or baseline fetch"
 env_json false khaliqgant
+
+echo '{"mode":"on","live_baseline_value":"{\"version\":1,\"mode\":\"off\"}"}' > "$STUB_TFVARS"
+out=$("$SCRIPT" plan "$T/w4" 103-1 2>&1) && fail "tfvars carrying live_baseline_value accepted"
+grep -q "must not set live_baseline_value" <<<"$out" || fail "tfvars refusal reason: $out"
+[ ! -e "$T/s3/plans_hosted_delivery-inbox-bridge_103-1_manifest.json" ] || fail "manifest written despite the refusal"
+ok "private tfvars carrying live_baseline_value refused (fail closed)"
+echo '{"mode":"on"}' > "$STUB_TFVARS"
+
+NL=$(printf '%s\n\n' "$LIVE"; printf x); NL=${NL%x}   # the baseline with two trailing newlines, kept exactly
+var "$NL"
+"$SCRIPT" plan "$T/w5" 104-1 >/dev/null 2>&1 || fail "trailing-newline baseline plan failed"
+cmp -s "$T/s3/seen-baseline" <(printf '%s' "$NL") || fail "trailing newlines were lost on the way to terraform"
+jq -e --arg h "$(printf '%s' "$NL" | sha256sum | cut -d' ' -f1)" '.baseline_sha256 == $h' "$T/s3/plans_hosted_delivery-inbox-bridge_104-1_manifest.json" >/dev/null || fail "trailing-newline digest differs"
+ok "a baseline with trailing newlines reaches terraform byte-exact, and the manifest digest is of those bytes"
+var "$LIVE"
+
+mkplan false; jq '.resource_changes += [{address: "github_actions_variable.other", change: {actions: ["no-op"], importing: {id: "y"}, before: {}, after: {}, after_unknown: {}}}]' "$STUB_PLAN_JSON" > "$T/p.json" && mv "$T/p.json" "$STUB_PLAN_JSON"
+if "$SCRIPT" plan "$T/w6" 105-1 >/dev/null 2>&1; then fail "unrelated no-op import passed"; fi
+mkplan false; jq '.resource_changes[0].change.actions = ["update"] | .resource_changes[0].change.after.value = "OTHER"' "$STUB_PLAN_JSON" > "$T/p.json" && mv "$T/p.json" "$STUB_PLAN_JSON"
+if "$SCRIPT" plan "$T/w7" 106-1 >/dev/null 2>&1; then fail "bridge import combined with an update passed"; fi
+ok "an unrelated no-op import and a bridge import+update are refused"
 
 mkplan true
 if "$SCRIPT" plan "$T/w3" 102-1 >/dev/null 2>&1; then fail "extra resource change passed"; fi

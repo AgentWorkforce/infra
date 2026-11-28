@@ -22,8 +22,10 @@
 #   GITHUB_REPOSITORY, GITHUB_SHA                                    set by Actions
 #
 # Baseline contract (terraform/examples/github-hosted-delivery-inbox-bridge/README.md, "CI contract"): the plan fetches
-# ONLY the one variable through the single-variable REST endpoint, passes it as TF_VAR_live_baseline_value (masked)
-# and records its sha256 in the manifest; the apply re-fetches it and refuses on a digest mismatch.
+# ONLY the one variable through the single-variable REST endpoint and records its sha256 in the manifest; the apply
+# re-fetches it and refuses on a digest mismatch. The exact fetched bytes reach Terraform as the LAST -var-file
+# ({"live_baseline_value": ...}, built with jq --rawfile, never through $(...), which would strip trailing newlines),
+# so nothing can override them; the private tfvars may not carry live_baseline_value at all.
 set -euo pipefail
 umask 077
 die() { echo "bridge-ci: $*" >&2; exit 1; }
@@ -72,6 +74,8 @@ fetch_tfvars() {  # out
   TFVARS_VERSION=$(jq -er .Parameter.Version <<<"$resp")
   jq -j .Parameter.Value <<<"$resp" > "$1"; unset resp
   jq -e 'type == "object"' "$1" >/dev/null 2>&1 || die "the tfvars parameter is not a JSON object"
+  # The baseline comes only from the live fetch: a private value would override it while the manifest hashed the real one.
+  jq -e 'has("live_baseline_value") | not' "$1" >/dev/null || die "the tfvars parameter must not set live_baseline_value"
   jq -r '.. | strings | select(length >= 4)' "$1" | while IFS= read -r s; do echo "::add-mask::$s"; done
 }
 
@@ -107,14 +111,17 @@ case "${1:-}" in
     need_aws
     fetch_tfvars "$VARS"
     fetch_baseline "$BASE"
-    TF_VAR_live_baseline_value=$(cat "$BASE"); export TF_VAR_live_baseline_value
-    init
-    tf plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
-      || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
+    BASEVARS=$WORK/baseline.tfvars.json
+    jq -n --rawfile v "$BASE" '{live_baseline_value: $v}' > "$BASEVARS"   # the exact fetched bytes
     unset TF_VAR_live_baseline_value
+    init
+    # BASEVARS last: the later -var-file wins, so the fetched baseline is what Terraform sees.
+    tf plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -var-file="$BASEVARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
+      || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
     tf show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")
+    [ "$(jq -j .live_baseline_value "$BASEVARS" | sha256sum | cut -d' ' -f1)" = "$(sha256 "$BASE")" ] || die "the baseline input does not match the fetched bytes"
     jq -n --arg run "$RUN" --arg sha "$plan_sha" --arg base "$(sha256 "$BASE")" --arg ver "$TFVARS_VERSION" \
       --arg vars "$(sha256 "$VARS")" --arg commit "${GITHUB_SHA:-}" --arg wf "$WORKFLOW" \
       --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
@@ -122,7 +129,7 @@ case "${1:-}" in
         tfvars_sha256: $vars, commit: $commit, workflow: $wf, gate_pass: $pass}' > "$WORK/manifest.json"
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
-    rm -f "$BASE" "$VARS"
+    rm -f "$BASE" "$BASEVARS" "$VARS"
     {
       echo "## DELIVERY_INBOX_BRIDGE plan"; echo
       echo "| | |"; echo "|---|---|"

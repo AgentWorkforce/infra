@@ -58,8 +58,8 @@ The `summary` output adds `addition_count` and `removal_count`. Messages never n
   single-variable REST endpoint,
   `GET /repos/AgentWorkforce/relayhistory-cloud/environments/production/variables/DELIVERY_INBOX_BRIDGE`. It does not
   use the list endpoint, and the provider's `github_actions_environment_variables` data source, which reads every
-  environment variable into state, is not used. The job passes the value as `TF_VAR_live_baseline_value`, masked,
-  and writes its sha256 into the write-once plan manifest.
+  environment variable into state, is not used. The job passes the exact bytes as the last `-var-file`, masked,
+  and writes their sha256 into the write-once plan manifest. Private tfvars may not set `live_baseline_value`.
 - **Apply job:** re-fetches the variable the same way and refuses unless its sha256 equals the manifest's. The
   live list cannot change between the reviewed plan and the apply.
 - **Who can set the input:** nobody else. There is no default and no test or override input, and the root is
@@ -99,14 +99,19 @@ the hosted roots:
 - **Environment check:** a step before any token or AWS credential. Both environments must have a custom branch
   policy with `main` as the only branch. The apply environment's only required reviewer must be `khaliqgant`.
 - **Plan** (`hosted-bridge-plan`, App `bridge-plan` with Environments read):
-  - fetches only `DELIVERY_INBOX_BRIDGE`, passes it as `TF_VAR_live_baseline_value`, and masks it and every org id;
+  - fetches only `DELIVERY_INBOX_BRIDGE`, and masks it and every org id;
+  - passes the exact fetched bytes as the **last** `-var-file` (`{"live_baseline_value": ...}`, built with
+    `jq --rawfile`), so nothing can override them and trailing newlines survive. Private tfvars that set
+    `live_baseline_value` are refused;
   - plans against state key `hosted/delivery-inbox-bridge.tfstate`, with the private tfvars from an SSM
     SecureString;
   - runs `gate/bridge_gate.py`;
   - writes the plan, its text and a manifest once. The manifest holds the plan sha256, the baseline sha256, the
     commit, the workflow and the tfvars version.
-- **Gate:** the only change allowed is `github_actions_environment_variable.delivery_inbox_bridge`, either as a
-  no-op (an import included) or as an in-place update of `value`. Anything else refuses the plan.
+- **Gate:** the only change allowed is `github_actions_environment_variable.delivery_inbox_bridge`. Its adoption
+  must be a pure no-op import; once it is in state, an in-place update of `value` is also allowed. Anything else
+  refuses the plan, including an import of any other resource, even a no-op one, and an import combined with an
+  update.
 - **Apply** (`hosted-bridge`, App `bridge-apply` with Environments write). It verifies, in order:
   - the manifest;
   - that the selected run attempt is a successful dispatch of this workflow on main at this commit;
