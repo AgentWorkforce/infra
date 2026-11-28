@@ -104,3 +104,16 @@ run "tfvars_value_is_write_only" {
     error_message = "Both tfvars SecureStrings are created with a write-only placeholder, so no refresh stores their values in state."
   }
 }
+
+run "full_scope_writes_function_environment_but_never_code" {
+  command = apply
+  variables { apply_scope = "full" }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s if s.Sid == "WriteFunctionEnvironment"]).Action == "lambda:UpdateFunctionConfiguration" && contains([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Deny"], "NeverDeployFunctionCode")
+    error_message = "Full scope may update the function configuration (environment) but is denied code updates and publishing."
+  }
+  assert {
+    condition     = !contains([for s in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : s.Sid], "WriteFunctionEnvironment")
+    error_message = "The plan role never gets the configuration write."
+  }
+}

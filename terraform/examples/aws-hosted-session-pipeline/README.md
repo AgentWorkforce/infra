@@ -58,6 +58,30 @@ Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bull
 dispatch and holds through the apply. After a verified successful apply, the adopted resources are removed from Alchemy
 state (no destroy) and the deploy guard is verified; only then is the freeze lifted.
 
+## Function environment (off by default)
+
+`function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
+else (#owner-decisions 252490231752855552), so a flag such as `SEARCH_INDEX_SKIP_CURRENT_ENABLED` ships through CI.
+
+- **Off by default.** `manage_function_environment = false` leaves the function exactly as the pipeline deploy owns
+  it.
+- **Adoption is an import with no change.** The private `function_environment` map must equal the live variables;
+  it is sensitive, so plans and logs never show values. Every other function attribute is in `ignore_changes`:
+  code, runtime, handler, memory, timeout, role, layers, VPC, logging and tags. The function is never created or
+  destroyed here (precondition plus `prevent_destroy`).
+- **skipCurrent** is its own input, `search_index_skip_current_enabled`, default false. It needs
+  `SEARCH_INDEX_ENABLED = "1"` and may not be set inside the map. Turning it on is a separate, separately approved
+  plan: the workflow's pinned `IMPORT_ONLY` and `GATE_ALLOW` change in a reviewed PR for it.
+- **Dual ownership.** Before enabling, the pipeline deploy must become code-only: `update-function-code` of a
+  pinned artifact, as the 2026-11-28 12:10 PM PT deploy did. It must no longer apply the function through Alchemy,
+  which re-renders the environment. Until then, keep it off. If it is enabled early, the gate refuses any
+  Alchemy-side environment change as drift.
+- **CI permissions.** The plan role reads the function's configuration. The apply role's `full` scope gets
+  `lambda:UpdateFunctionConfiguration` on this function and an explicit deny on `UpdateFunctionCode`,
+  `PublishVersion` and `CreateFunction`. IAM cannot restrict which configuration field changes; the gate's exact
+  allow does. Moving the apply role to `full`, or adding that statement through the bootstrap CI path, is an IAM
+  change with its own approval.
+
 ## CI
 
 `.github/workflows/hosted-session-pipeline.yml` runs `scripts/hosted/session-pipeline-ci.sh`. A **plan** dispatch reads
@@ -110,6 +134,7 @@ checks its GitHub environment (see the bootstrap README).
 | [aws_iam_role_policy.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy_attachment.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_kms_key_policy.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key_policy) | resource |
+| [aws_lambda_function.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
 | [aws_lambda_permission.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_permission) | resource |
 | [aws_s3_bucket_notification.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_notification) | resource |
 | [aws_s3_bucket_policy.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_policy) | resource |
@@ -137,16 +162,19 @@ checks its GitHub environment (see the bootstrap README).
 | analysis\_results | Analysis jobs (lane F1): the role may write, version-list and erase analysis results, and get data keys for them. | `bool` | `false` | no |
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
+| function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Values never appear in plans or logs. | `map(string)` | `{}` | no |
 | function\_timeout\_seconds | The function's live timeout. The queue's visibility timeout must be at least this. | `number` | `300` | no |
 | import\_existing | Plan the first-run imports. true for every real plan; false only for offline rendering tests (mock providers cannot import). | `bool` | `true` | no |
 | key\_prefix | Tenant key base under which manifests are written (TENANT\_KEY\_BASE). | `string` | `"96bulls"` | no |
 | kms\_policy\_id | The key policy's Id field, if live has one. | `string` | `null` | no |
 | layout\_version | Object layout version the pipeline reads (LAYOUT\_VERSION). | `string` | `"v1"` | no |
 | log\_group | The function's log group, if it exists and should be managed. null leaves it alone. | ```object({ retention_in_days = number tags = optional(map(string), {}) })``` | `null` | no |
+| manage\_function\_environment | Own the session-pipeline function's environment variables here (import as-is first). Requires the pipeline deploy to be code-only; see function\_environment.tf. | `bool` | `false` | no |
 | max\_concurrency | Event source mapping MaximumConcurrency. Self-host's module default is 4; the hosted value is set in the private tfvars, equal to live. | `number` | `4` | no |
 | optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
 | other\_notifications | Every other live notification on the transcripts bucket, verbatim (for example the upload-inbox queue). aws\_s3\_bucket\_notification owns the bucket's WHOLE notification configuration, so anything live that is missing here would be removed (the gate refuses that plan). | ```object({ queues = optional(list(object({ id = string queue_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) lambda_functions = optional(list(object({ id = string lambda_function_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) topics = optional(list(object({ id = string topic_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) eventbridge = optional(bool, false) })``` | `{}` | no |
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
+| search\_index\_skip\_current\_enabled | Render SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED = "true" (absent when false). Off until separately approved; needs SEARCH\_INDEX\_ENABLED = "1" and manage\_function\_environment. | `bool` | `false` | no |
 | secret\_description | The secret's description, as live. | `string` | `"96bulls session pipeline: Supabase HoopDb URL and ClickHouse ingest credentials (JSON)"` | no |
 | tags | Tags on the pipeline resources, exactly as live (the old stack's stack/component/repo tags). | `map(string)` | `{}` | no |
 | visibility\_timeout\_seconds | session-events visibility timeout (old stack: 6 x 300 = 1800). | `number` | `1800` | no |
@@ -156,6 +184,7 @@ checks its GitHub environment (see the bootstrap README).
 | Name | Description |
 | ---- | ----------- |
 | event\_source\_mapping\_max\_concurrency | The mapping's MaximumConcurrency as planned. |
+| function\_environment\_summary | Non-identifying summary of the managed function environment (null when not managed): variable count and whether skipCurrent is on. |
 | optional\_schedules | Optional schedule rule names and states (reconcile and brief live in the module). |
 | queue\_url | session-events queue URL. |
 <!-- END_TF_DOCS -->

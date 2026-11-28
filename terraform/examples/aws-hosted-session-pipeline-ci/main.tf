@@ -192,7 +192,7 @@ locals {
     { Sid = "PlanStoreWriteOnce", Effect = "Allow", Action = "s3:PutObject", Resource = "${local.plan_store}/*", Condition = { StringEquals = { "s3:if-none-match" = "*" } } },
     { Sid = "Identity", Effect = "Allow", Action = ["sts:GetCallerIdentity"], Resource = "*" },
     { Sid = "ReadQueues", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags", "sqs:ListDeadLetterSourceQueues"], Resource = local.queues },
-    { Sid = "ReadFunction", Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListTags", "lambda:GetFunctionCodeSigningConfig"], Resource = local.function_arn },
+    { Sid = "ReadFunction", Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListTags", "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionConcurrency", "lambda:GetRuntimeManagementConfig", "lambda:ListVersionsByFunction"], Resource = local.function_arn },
     { Sid = "ReadMappings", Effect = "Allow", Action = ["lambda:GetEventSourceMapping", "lambda:ListEventSourceMappings", "lambda:ListTags"], Resource = "*" },
     { Sid = "ReadRules", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource"], Resource = local.rules },
     { Sid = "ReadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = "*" },
@@ -226,6 +226,9 @@ locals {
     local.write_mapping,
     { Sid = "WriteQueues", Effect = "Allow", Action = ["sqs:SetQueueAttributes", "sqs:TagQueue", "sqs:UntagQueue"], Resource = local.queues },
     { Sid = "WriteFunctionPolicy", Effect = "Allow", Action = ["lambda:AddPermission", "lambda:RemovePermission"], Resource = local.function_arn },
+    # The function's environment only (aws-hosted-session-pipeline function_environment.tf); code is never updated here.
+    { Sid = "WriteFunctionEnvironment", Effect = "Allow", Action = "lambda:UpdateFunctionConfiguration", Resource = local.function_arn },
+    { Sid = "NeverDeployFunctionCode", Effect = "Deny", Action = ["lambda:UpdateFunctionCode", "lambda:PublishVersion", "lambda:CreateFunction"], Resource = "*" },
     { Sid = "WriteRules", Effect = "Allow", Action = ["events:PutRule", "events:PutTargets", "events:RemoveTargets", "events:EnableRule", "events:DisableRule", "events:TagResource", "events:UntagResource"], Resource = local.rules },
     { Sid = "WriteAlarms", Effect = "Allow", Action = ["cloudwatch:PutMetricAlarm", "cloudwatch:TagResource", "cloudwatch:UntagResource"], Resource = local.alarms },
     { Sid = "WriteLogs", Effect = "Allow", Action = ["logs:PutRetentionPolicy", "logs:TagResource", "logs:UntagResource", "logs:TagLogGroup"], Resource = local.log_groups },
