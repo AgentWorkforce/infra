@@ -21,9 +21,10 @@ The only change to this root outside CI. It creates the bootstrap role along wit
 change has a CI path.
 
 ```sh
-terraform init -backend=false && terraform plan -var-file=private.tfvars -out=bootstrap.tfplan   # layered-infra-ops reviews this plan
+printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf   # local state for the hand run only; never commit it
+terraform init && terraform plan -var-file=private.tfvars -out=bootstrap.tfplan   # layered-infra-ops reviews this plan
 terraform apply bootstrap.tfplan                                                                 # local state
-terraform init -migrate-state -backend-config=bucket=<state bucket> -backend-config=key=hosted/ci-bootstrap.tfstate \
+rm backend_override.tf && terraform init -migrate-state -backend-config=bucket=<state bucket> -backend-config=key=hosted/ci-bootstrap.tfstate \
   -backend-config=region=<region> -backend-config=encrypt=true -backend-config=kms_key_id=<STATE_KMS_KEY_ARN> \
   -backend-config=use_lockfile=true
 terraform output -json github_environment_variables     # hosted-session-pipeline-plan and hosted-session-pipeline
