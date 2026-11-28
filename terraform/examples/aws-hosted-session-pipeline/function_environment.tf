@@ -13,12 +13,15 @@
 # - The environment is imported as-is first (an import with no change: IMPORT_ONLY keeps working). Changing a
 #   variable later, such as turning skipCurrent on, is a separate, separately approved plan with its own GATE_ALLOW.
 
+# The merge lives in a provider-free module so its rendering is tested directly (tests in function_environment/).
+module "function_environment" {
+  source               = "./function_environment"
+  variables            = var.function_environment
+  skip_current_enabled = var.search_index_skip_current_enabled
+}
+
 locals {
-  skip_current_key = "SEARCH_INDEX_SKIP_CURRENT_ENABLED"
-  function_environment = merge(
-    var.function_environment,
-    var.search_index_skip_current_enabled ? { (local.skip_current_key) = "true" } : {},
-  )
+  function_environment = module.function_environment.variables
 }
 
 resource "aws_lambda_function" "pipeline" {

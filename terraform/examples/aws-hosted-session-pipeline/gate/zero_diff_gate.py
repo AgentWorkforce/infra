@@ -49,6 +49,15 @@ def put(obj, path, value):
     return obj
 
 
+def drop(obj, path):
+    obj = json.loads(json.dumps(obj))
+    cur = obj
+    for p in path[:-1]:
+        cur = cur[p]
+    cur.pop(path[-1], None)
+    return obj
+
+
 def any_true(value):
     if value is True:
         return True
@@ -132,7 +141,13 @@ def check(plan, allows, import_only=False, expects=(), incremental=()):
             if get(b, path) != before or get(a, path) != after:
                 problems.append(f"{address}: {'.'.join(map(str, path))} is not the approved change")
                 continue
-            b, a = put(b, path, after), a
+            # An approved "-> null" on a map key the plan drops (for example turning an environment flag off) is a
+            # removal: drop the key, rather than insert a null the plan does not have.
+            parent = get(a, path[:-1]) if len(path) > 1 else a
+            if after is None and isinstance(parent, dict) and path[-1] not in parent:
+                b = drop(b, path)
+            else:
+                b = put(b, path, after)
             used.add((address, path))
         if b != a:
             problems.append(f"{address}: changes beyond the approved attribute(s)")

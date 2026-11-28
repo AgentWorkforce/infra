@@ -135,5 +135,23 @@ class Gate(unittest.TestCase):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
 
 
+    def test_skip_current_off_is_an_approved_removal(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        on = {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "true"}}]}
+        off = {"environment": [{"variables": {"A": "1"}}]}
+        allow = [parse_allow(f'{fn}:environment.0.variables.SEARCH_INDEX_SKIP_CURRENT_ENABLED="true"->null')]
+        self.assertEqual(check(plan(rc(fn, ["update"], on, off)), allow), [])
+        # The removal approval covers only that key: dropping another key too is refused.
+        self.assertTrue(check(plan(rc(fn, ["update"], on, {"environment": [{"variables": {}}]})), allow))
+        # And it is not a licence to set the key to some other value.
+        self.assertTrue(check(plan(rc(fn, ["update"], on, {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "false"}}]})), allow))
+
+    def test_skip_current_on_is_an_approved_addition(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        off = {"environment": [{"variables": {"A": "1"}}]}
+        on = {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "true"}}]}
+        allow = [parse_allow(f'{fn}:environment.0.variables.SEARCH_INDEX_SKIP_CURRENT_ENABLED=null->"true"')]
+        self.assertEqual(check(plan(rc(fn, ["update"], off, on)), allow), [])
+
 if __name__ == "__main__":
     unittest.main()

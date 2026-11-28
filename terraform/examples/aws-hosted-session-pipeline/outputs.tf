@@ -16,7 +16,7 @@ output "optional_schedules" {
 output "function_environment_summary" {
   description = "Non-identifying summary of the managed function environment (null when not managed): variable count and whether skipCurrent is on."
   value = var.manage_function_environment ? {
-    variables    = nonsensitive(length(local.function_environment))
-    skip_current = var.search_index_skip_current_enabled
+    variables    = module.function_environment.variable_count
+    skip_current = module.function_environment.skip_current
   } : null
 }

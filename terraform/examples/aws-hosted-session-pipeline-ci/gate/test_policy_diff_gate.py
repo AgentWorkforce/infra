@@ -125,5 +125,16 @@ class PolicyGate(unittest.TestCase):
                 parse_allow(spec)
 
 
+    def test_lambda_reads_ship_as_an_added_statement(self):
+        # The bootstrapped policy has the original ReadFunction; #598 adds its reads under a new Sid, so the gate
+        # sees an approved addition, never an in-place change of ReadFunction.
+        read = {"Sid": "ReadFunction", "Effect": "Allow", "Action": ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListTags", "lambda:GetFunctionCodeSigningConfig"], "Resource": "arn:aws:lambda:us-east-1:111111111111:function:p-session-pipeline"}
+        meta = {"Sid": "ReadFunctionEnvironmentMetadata", "Effect": "Allow", "Action": ["lambda:GetFunctionConcurrency", "lambda:GetRuntimeManagementConfig", "lambda:ListVersionsByFunction"], "Resource": read["Resource"]}
+        allow = [parse_allow(f"{a}:+ReadFunctionEnvironmentMetadata@{digest(meta)}") for a in (PLAN, APPLY)]
+        self.assertEqual(check(plan(rc(PLAN, doc(STATE, read), doc(STATE, read, meta)), rc(APPLY, doc(STATE, read), doc(STATE, read, meta))), allow), [])
+        widened = dict(read, Action=read["Action"] + meta["Action"])
+        # Widening ReadFunction in place (#598's old head) is refused, even with an approval for the new reads.
+        self.assertTrue(any("ReadFunction changes in place" in p for p in check(plan(rc(PLAN, doc(STATE, read), doc(STATE, widened))), [allow[0]])))
+
 if __name__ == "__main__":
     unittest.main()

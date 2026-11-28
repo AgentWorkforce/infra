@@ -131,6 +131,7 @@ checks its GitHub environment (see the bootstrap README).
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| function\_environment | ./function_environment | n/a |
 | pipeline | ../../modules/aws/functions | n/a |
 
 ### Resources

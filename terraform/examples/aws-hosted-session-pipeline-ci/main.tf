@@ -192,7 +192,10 @@ locals {
     { Sid = "PlanStoreWriteOnce", Effect = "Allow", Action = "s3:PutObject", Resource = "${local.plan_store}/*", Condition = { StringEquals = { "s3:if-none-match" = "*" } } },
     { Sid = "Identity", Effect = "Allow", Action = ["sts:GetCallerIdentity"], Resource = "*" },
     { Sid = "ReadQueues", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags", "sqs:ListDeadLetterSourceQueues"], Resource = local.queues },
-    { Sid = "ReadFunction", Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListTags", "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionConcurrency", "lambda:GetRuntimeManagementConfig", "lambda:ListVersionsByFunction"], Resource = local.function_arn },
+    { Sid = "ReadFunction", Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListTags", "lambda:GetFunctionCodeSigningConfig"], Resource = local.function_arn },
+    # A separate statement, not an extension of ReadFunction: policy_diff_gate.py refuses any in-place change under an
+    # existing Sid, so on a bootstrapped stack only an added statement can ship (with its digest in GATE_ALLOW).
+    { Sid = "ReadFunctionEnvironmentMetadata", Effect = "Allow", Action = ["lambda:GetFunctionConcurrency", "lambda:GetRuntimeManagementConfig", "lambda:ListVersionsByFunction"], Resource = local.function_arn },
     { Sid = "ReadMappings", Effect = "Allow", Action = ["lambda:GetEventSourceMapping", "lambda:ListEventSourceMappings", "lambda:ListTags"], Resource = "*" },
     { Sid = "ReadRules", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource"], Resource = local.rules },
     { Sid = "ReadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = "*" },
