@@ -1,0 +1,8 @@
+# Shape only. Real ids live in private tfvars (CI); never commit them.
+sso_account_id    = "<identity center account id>"
+sso_region        = "<identity center region>"
+sso_instance_arn  = "<identity center instance ARN>"
+target_account_id = "<cluster account id>"
+region            = "<cluster region>"
+cluster_name      = "<cluster name>"
+principal         = { type = "GROUP", id = "<identity store group id>" }
