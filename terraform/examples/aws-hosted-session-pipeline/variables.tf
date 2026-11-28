@@ -238,7 +238,7 @@ variable "manage_function_environment" {
 }
 
 variable "function_environment" {
-  description = "The function's environment variables exactly as live (private tfvars), excluding SEARCH_INDEX_SKIP_CURRENT_ENABLED. Values never appear in plans or logs."
+  description = "The function's environment variables exactly as live (private tfvars), excluding SEARCH_INDEX_SKIP_CURRENT_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket)."
   type        = map(string)
   default     = {}
   sensitive   = true

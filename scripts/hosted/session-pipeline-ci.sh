@@ -37,6 +37,7 @@ TF=${TF_BIN:-terraform}
 [[ "${IMPORT_ONLY:-}" =~ ^(true|false)$ ]] || die "IMPORT_ONLY must be set to true or false (the workflow pins it)"
 [ "$IMPORT_ONLY" = false ] || [ -z "${GATE_ALLOW:-}" ] || die "IMPORT_ONLY=true refuses any GATE_ALLOW"
 [ "$IMPORT_ONLY" = true ] || [ -z "${GATE_EXPECT:-}" ] || die "GATE_EXPECT is only for IMPORT_ONLY=true"
+[ "$IMPORT_ONLY" = true ] || [ -z "${GATE_INCREMENTAL:-}" ] || die "GATE_INCREMENTAL is only for IMPORT_ONLY=true"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 TARGET=${CI_TARGET:-pipeline}
 
@@ -77,8 +78,11 @@ fetch_tfvars() {  # out [version]
   TFVARS_VERSION=$(jq -er .Parameter.Version <<<"$resp")
   jq -j .Parameter.Value <<<"$resp" > "$1"; unset resp
   jq -e 'type == "object"' "$1" >/dev/null 2>&1 || die "the tfvars parameter is not a JSON object"
-  # Mask every string value, so a provider error that echoes one cannot print it in the public log.
-  jq -r '.. | strings | select(length >= 6)' "$1" | while IFS= read -r s; do echo "::add-mask::$s"; done
+  # Mask every string value, so a provider error that echoes one cannot print it in the public log. A workflow
+  # command is one line, so each value is masked line by line (a multi-line value never reaches the log raw), with
+  # the command-data encoding for % and CR applied.
+  jq -r '.. | strings | split("\n")[] | select(length >= 6) | gsub("%"; "%25") | gsub("\r"; "%0D")' "$1" \
+    | while IFS= read -r s; do echo "::add-mask::$s"; done
 }
 
 init() {
@@ -92,6 +96,7 @@ gate() {  # plan file -> report file; returns gate status
   for a in ${GATE_ALLOW:-}; do allow+=(--allow "$a"); done
   [ "$IMPORT_ONLY" = true ] && allow+=(--import-only)
   for e in ${GATE_EXPECT:-}; do allow+=(--expect "$e"); done
+  for e in ${GATE_INCREMENTAL:-}; do allow+=(--incremental "$e"); done
   "$TF" -chdir="$STACK" show -json "$1" | python3 -I "$GATE" /dev/stdin "${allow[@]}" > "$2"
 }
 
@@ -120,10 +125,10 @@ case "${1:-}" in
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")
     jq -n --arg run "$RUN" --arg sha "$plan_sha" --arg ver "$TFVARS_VERSION" --arg vars "$(sha256 "$VARS")" \
-      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" --arg expect "${GATE_EXPECT:-}" --arg target "$TARGET" \
+      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" --arg expect "${GATE_EXPECT:-}" --arg incr "${GATE_INCREMENTAL:-}" --arg target "$TARGET" \
       --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
       '{schema_version: 2, plan_run_id: $run, plan_sha256: $sha, tfvars_version: $ver, tfvars_sha256: $vars,
-        commit: $commit, workflow: $wf, target: $target, gate_allow: $allow, import_only: $io, gate_expect: $expect, gate_pass: $pass}' > "$WORK/manifest.json"
+        commit: $commit, workflow: $wf, target: $target, gate_allow: $allow, import_only: $io, gate_expect: $expect, gate_incremental: $incr, gate_pass: $pass}' > "$WORK/manifest.json"
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
     {
@@ -155,6 +160,7 @@ case "${1:-}" in
     [ "$(m .target)" = "$TARGET" ] || die "plan $PLAN_RUN is for another target"
     [ "$(m .import_only)" = "$IMPORT_ONLY" ] || die "IMPORT_ONLY changed since the plan"
     [ "$(jq -r .gate_expect "$WORK/manifest.json")" = "${GATE_EXPECT:-}" ] || die "GATE_EXPECT changed since the plan"
+    [ "$(jq -r '.gate_incremental // ""' "$WORK/manifest.json")" = "${GATE_INCREMENTAL:-}" ] || die "GATE_INCREMENTAL changed since the plan"
     # The selected attempt, not the run's latest attempt.
     run_json=$(gh api "repos/${GITHUB_REPOSITORY:?}/actions/runs/${PLAN_RUN%-*}/attempts/${PLAN_RUN##*-}") || die "cannot read plan run $PLAN_RUN"
     jq -e --arg wf "$WORKFLOW" --arg sha "$GITHUB_SHA" --argjson id "${PLAN_RUN%-*}" --argjson att "${PLAN_RUN##*-}" \

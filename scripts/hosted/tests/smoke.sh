@@ -169,4 +169,23 @@ okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "F
 sha5=$(sha256sum "$T/e2/tfplan" | cut -d' ' -f1)
 if CI_TARGET=bootstrap CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e4" 403-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: plan of another target applied"; exit 1; fi
 CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { echo "FAIL: protected apply refused"; exit 1; }
+
+# Masking: a multi-line private value is masked line by line; no raw line of it reaches the log.
+export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW="" IMPORT_ONLY=false
+cp "$T/vars" "$T/vars.bak"
+jq -n '{account_id: "111111111111", note: "first-line-canary-AAAA\nsecond-line-canary-BBBB\n50%-pct-canary-CCCC"}' > "$T/vars"
+mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+okrun 500; out=$("$SCRIPT" plan "$T/m1" 500-1 2>&1 || true)
+for c in first-line-canary-AAAA second-line-canary-BBBB; do
+  grep -qx "::add-mask::$c" <<<"$out" || { echo "FAIL: $c not masked as its own line"; exit 1; }
+done
+grep -qx "::add-mask::50%25-pct-canary-CCCC" <<<"$out" || { echo "FAIL: % not encoded in mask command"; exit 1; }
+if grep -v '^::add-mask::' <<<"$out" | grep -q -- "-canary-"; then echo "FAIL: a private line reached the log unmasked"; exit 1; fi
+cp "$T/vars.bak" "$T/vars"
+
+# Incremental adoption reaches the gate and is bound into the manifest.
+okrun 501; jq '.resource_changes[1].change.importing = null' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+IMPORT_ONLY=true GATE_INCREMENTAL="module.pipeline.$ESM" "$SCRIPT" plan "$T/i1" 501-1 >/dev/null || { echo "FAIL: incremental adoption refused"; exit 1; }
+[ "$(jq -r .gate_incremental "$T/s3/plans_hosted_session-pipeline_501-1_manifest.json")" = "module.pipeline.$ESM" ] || { echo "FAIL: GATE_INCREMENTAL not in manifest"; exit 1; }
+if IMPORT_ONLY=false GATE_INCREMENTAL="x" "$SCRIPT" plan "$T/i2" 502-1 >/dev/null 2>&1; then echo "FAIL: GATE_INCREMENTAL accepted without IMPORT_ONLY"; exit 1; fi
 echo "smoke: all checks passed"

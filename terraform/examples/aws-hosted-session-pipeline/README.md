@@ -65,17 +65,30 @@ else (#owner-decisions 252490231752855552), so a flag such as `SEARCH_INDEX_SKIP
 
 - **Off by default.** `manage_function_environment = false` leaves the function exactly as the pipeline deploy owns
   it.
-- **Adoption is an import with no change.** The private `function_environment` map must equal the live variables;
-  it is sensitive, so plans and logs never show values. Every other function attribute is in `ignore_changes`:
-  code, runtime, handler, memory, timeout, role, layers, VPC, logging and tags. The function is never created or
-  destroyed here (precondition plus `prevent_destroy`).
+- **Adoption is an import with no change**, into an already-adopted root. The workflow runs it as an incremental
+  adoption: a reviewed edit swaps the pinned `GATE_EXPECT` for
+  `GATE_INCREMENTAL=aws_lambda_function.pipeline[0]`. The gate then requires that one resource to be a no-op import,
+  and every other resource to be an unchanged no-op already in state.
+- **The private map.** `function_environment` must equal the live variables. It is `sensitive`, so it is redacted
+  in plan output and CI logs. Each tfvars line is masked separately, so a multi-line value never reaches the log raw.
+  The values **are** stored in the saved plan and in state, both SSE-KMS in the private state bucket, readable only
+  by the CI roles and account administrators.
+- **Everything else is ignored.** Every other function attribute is in `ignore_changes`: code, runtime, handler,
+  memory, timeout, role, layers, VPC, logging and tags.
+- **Never created or destroyed.** `prevent_destroy` blocks destruction. The `import_existing` precondition only
+  checks the switch. A real create is refused by the import itself (the plan adopts the existing function), the gate
+  (any create refuses), and IAM (the apply role is denied `lambda:CreateFunction`).
 - **skipCurrent** is its own input, `search_index_skip_current_enabled`, default false. It needs
   `SEARCH_INDEX_ENABLED = "1"` and may not be set inside the map. Turning it on is a separate, separately approved
   plan: the workflow's pinned `IMPORT_ONLY` and `GATE_ALLOW` change in a reviewed PR for it.
 - **Dual ownership.** Before enabling, the pipeline deploy must become code-only: `update-function-code` of a
   pinned artifact, as the 2026-11-28 12:10 PM PT deploy did. It must no longer apply the function through Alchemy,
-  which re-renders the environment. Until then, keep it off. If it is enabled early, the gate refuses any
-  Alchemy-side environment change as drift.
+  which re-renders the environment. Until then, keep it off.
+- **Drift and the writer handoff.** The gate refuses any `resource_drift`: an environment changed outside Terraform
+  refuses the plan, even if the configuration matches. A recheck of the saved plan cannot see a write that lands
+  after planning, so every other environment writer stays frozen from the plan dispatch through the apply. That
+  means no `bin/96bulls up` and no console, CLI or Alchemy configuration writes. The relayhistory-pipeline freeze
+  operator confirms the freeze before the plan and releases it after the verified apply, as for the queue adoption.
 - **CI permissions.** The plan role reads the function's configuration. The apply role's `full` scope gets
   `lambda:UpdateFunctionConfiguration` on this function and an explicit deny on `UpdateFunctionCode`,
   `PublishVersion` and `CreateFunction`. IAM cannot restrict which configuration field changes; the gate's exact
@@ -162,7 +175,7 @@ checks its GitHub environment (see the bootstrap README).
 | analysis\_results | Analysis jobs (lane F1): the role may write, version-list and erase analysis results, and get data keys for them. | `bool` | `false` | no |
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
-| function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Values never appear in plans or logs. | `map(string)` | `{}` | no |
+| function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket). | `map(string)` | `{}` | no |
 | function\_timeout\_seconds | The function's live timeout. The queue's visibility timeout must be at least this. | `number` | `300` | no |
 | import\_existing | Plan the first-run imports. true for every real plan; false only for offline rendering tests (mock providers cannot import). | `bool` | `true` | no |
 | key\_prefix | Tenant key base under which manifests are written (TENANT\_KEY\_BASE). | `string` | `"96bulls"` | no |

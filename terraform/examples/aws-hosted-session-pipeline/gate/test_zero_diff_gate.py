@@ -106,6 +106,31 @@ class Gate(unittest.TestCase):
     def test_expect_without_import_only_refused(self):
         self.assertTrue(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], expects=[parse_expect(f"{ESM}:batch_size=10")]))
 
+    def test_incremental_adoption_of_the_function(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        q = "module.pipeline.aws_sqs_queue.events"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        p = plan(rc(fn, ["no-op"], env, env, importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}))
+        self.assertEqual(check(p, [], import_only=True, incremental=[fn]), [])
+        # Without the incremental mode the already-managed queue is refused (first-adoption rule).
+        self.assertTrue(any("not an import" in x for x in check(p, [], import_only=True)))
+
+    def test_incremental_refuses_other_imports_changes_and_missing_target(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        other = rc("aws_sqs_queue_policy.events", ["no-op"], {}, {}, importing=True)
+        self.assertTrue(any("not named by --incremental" in x for x in check(plan(rc(fn, ["no-op"], env, env, importing=True), other), [], import_only=True, incremental=[fn])))
+        changed = rc(fn, ["update"], env, {"environment": [{"variables": {"A": "2"}}]}, importing=True)
+        self.assertTrue(check(plan(changed), [], import_only=True, incremental=[fn]))
+        self.assertTrue(any("not in the plan" in x for x in check(plan(rc("aws_sqs_queue_policy.events", ["no-op"], {}, {})), [], import_only=True, incremental=[fn])))
+
+    def test_resource_drift_refused_in_every_mode(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        drift = {"address": fn, "change": {"actions": ["update"], "before": {"environment": [{"variables": {"A": "1"}}]}, "after": {"environment": [{"variables": {"A": "2"}}]}}}
+        noop = plan(rc(fn, ["no-op"], {}, {}), resource_drift=[drift])
+        self.assertTrue(any("resource_drift" in x for x in check(noop, [])))
+        self.assertTrue(any("resource_drift" in x for x in check(noop, [], import_only=True, incremental=[fn])))
+
     def test_deferred_data_read_refused(self):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
 
