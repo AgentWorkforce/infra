@@ -1,0 +1,105 @@
+# Hosted: relayhistory-cloud `DELIVERY_INBOX_BRIDGE` (GitHub environment variable)
+
+The old-desktop inbox bridge's org list (relayhistory-cloud `docs/delivery-inbox-bridge.md`) is a GitHub
+Actions variable in the `production` environment of `AgentWorkforce/relayhistory-cloud`. The production
+deploy workflow passes it to the Worker. This root makes that variable a Terraform-owned value, so the list
+changes only by a reviewed tfvars change and a plan, never by `gh variable set` or the GitHub UI.
+
+**Scope:** this variable only. It does not own the `INBOX_BRIDGE_S3_*` variables, the bridge secrets, the
+bridge IAM principal, the bucket wall or ingest-edge's `HISTORY_UPLOAD_DIRECT_ALLOWLIST`. Each of those keeps
+its own owner and approval.
+
+**Applying deploys nothing.** The Worker reads the new list only at the next production deploy of
+relayhistory-cloud, a separate step with its own approval.
+
+## Values stay private
+
+Org ids are never committed. `mode`, `orgs` and `witness_ttl_seconds` come only from private tfvars (CI
+configuration). `mode` has no default, so a missing private input fails the plan instead of turning the
+bridge off. The resource value is marked sensitive, so plans and CI logs never print org ids. Review a plan
+with the `summary` output: mode, org counts by basis, and the value's sha256.
+
+## Adopting the live list (first apply)
+
+1. Write the private tfvars from the live value, **unchanged and in the same order**, every org with
+   `basis = "baseline"`. Copy the live witness lifetime, if one is set.
+2. Plan. With `import_existing = true` (the default) the only planned action is the import, with no
+   update. The value is rendered compact, in the live key order (`version`, `mode`, `orgs`,
+   `witnessTtlSeconds`), so a faithful tfvars renders the same bytes. Confirm `summary.value_sha256` equals
+   the sha256 of the live value. Any update in the plan means the tfvars do not match: fix the tfvars, never
+   the live value.
+
+## Adding an org (a wave)
+
+Append the org (never reorder or drop baseline entries in the same change) with `basis = "wave"` and
+`evidence`, a private receipt reference with no customer name. The validation refuses a wave entry without
+evidence. The receipt must show every prerequisite in relayhistory-cloud's runbook, section 5:
+
+- sessions-pipeline decision 0005: turns path `neon`, Worker HTTP admission stopped, admission queue
+  drained, fence, revision (4096 layout, `--verify` passed) and ownership backfills complete;
+- the org's fence-authority marker written;
+- `UPLOAD_CONSENT_REQUIRES_INGEST` off, and the org's upload consent confirmed;
+- ingest-edge `HISTORY_UPLOAD_DIRECT` at `allowlist` or `on`, with the org (or its workspaces) admitted.
+
+If any item is unknown, the org is not added. Removing an org, or setting `mode = "off"`, is the rollback
+path. It takes effect at the next deploy.
+
+## Validation (mirrors the runtime parser and the deploy check)
+
+- `mode` is `on` or `off`. `on` needs at least one org; `off` takes no orgs and no TTL (the parser accepts
+  exactly two keys).
+- Each org id is one key segment, `^(?!\.)[A-Za-z0-9._-]{1,128}$`, with no duplicates.
+- `witness_ttl_seconds` is a whole number from 14 to 30 days, or null for the Worker's 14-day default.
+- The value is at most 4096 bytes. The environment must be `production`, the only stage the deploy allows.
+
+## Running it
+
+Through CI only, with the same plan, review and apply discipline as the other hosted roots. Not wired yet:
+
+- **A GitHub credential for CI.** It needs a GitHub App installation token that can write Actions
+  environment variables on relayhistory-cloud (`GITHUB_TOKEN` for the provider). That is a credential
+  decision. No personal token.
+- **State.** The partial `s3` backend uses the hosted CI state bucket under its own key.
+- **The workflow.** A plan and apply workflow for this root, like `hosted-session-pipeline.yml`, once the
+  credential exists.
+
+Until then, this root is reviewed code only. Nothing is imported or applied.
+
+<!-- BEGIN_TF_DOCS -->
+### Requirements
+
+| Name | Version |
+| ---- | ------- |
+| terraform | >= 1.7 |
+| github | >= 6.2, < 7.0 |
+
+### Providers
+
+| Name | Version |
+| ---- | ------- |
+| github | >= 6.2, < 7.0 |
+
+### Resources
+
+| Name | Type |
+| ---- | ---- |
+| [github_actions_environment_variable.delivery_inbox_bridge](https://registry.terraform.io/providers/integrations/github/latest/docs/resources/actions_environment_variable) | resource |
+
+### Inputs
+
+| Name | Description | Type | Default | Required |
+| ---- | ----------- | ---- | ------- | :------: |
+| mode | "on" bridges the listed orgs; "off" keeps the bridge deployed and bridges none. No default: the value comes from private tfvars only, so a missing input fails instead of turning the bridge off. | `string` | n/a | yes |
+| environment | GitHub Actions environment that holds the variable. Only production may carry a bridge list (the deploy refuses other stages). | `string` | `"production"` | no |
+| import\_existing | Adopt the existing variable into state on the first apply instead of creating it. | `bool` | `true` | no |
+| orgs | The bridged orgs, in list order (private tfvars only; org ids never go in this repo). basis records why each org is listed: "baseline" for an org already in the live list when this root adopted it, or "wave" for an org added later. A wave entry needs evidence: a private receipt reference (no customer names) for that org's sessions-pipeline decision 0005 checklist and its consent check. | ```list(object({ id = string basis = string evidence = optional(string) }))``` | `[]` | no |
+| owner | GitHub organization that owns the repository. | `string` | `"AgentWorkforce"` | no |
+| repository | Repository whose deploy workflow reads the variable. | `string` | `"relayhistory-cloud"` | no |
+| witness\_ttl\_seconds | Optional witnessTtlSeconds, 14 to 30 days. Null omits the key and the Worker uses its 14-day default. | `number` | `null` | no |
+
+### Outputs
+
+| Name | Description |
+| ---- | ----------- |
+| summary | Non-identifying summary for plan review: mode, org counts by basis and the value's sha256 (compare with the live value's digest). Org ids are never output. |
+<!-- END_TF_DOCS -->

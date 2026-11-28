@@ -1,0 +1,7 @@
+# Copy to private tfvars (never commit real org ids). Fill orgs from the live list first, unchanged and in
+# order, each with basis = "baseline"; append new orgs only with basis = "wave" and a private receipt.
+mode             = "on"
+orgs = [
+  { id = "org_example_baseline", basis = "baseline" },
+  # { id = "org_example_new", basis = "wave", evidence = "<private receipt id>" },
+]

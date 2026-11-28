@@ -23,6 +23,7 @@ terraform/
   examples/{aws,gcp}-foundation      # network and Kubernetes foundation roots
   examples/aws-environments          # environment-scoped AWS data composition
   examples/aws-private-downloads     # private installer bucket behind CloudFront signed URLs
+  examples/github-hosted-delivery-inbox-bridge  # hosted: relayhistory-cloud DELIVERY_INBOX_BRIDGE variable
   scripts/check.sh                   # fmt, validate, tflint, test, docs, checkov
 ```
 
