@@ -53,6 +53,15 @@ resource "aws_iam_role_policy" "watch_reads" {
           "aws:PrincipalTag/agent" = "sessions-latency-owner"
           "aws:RequestedRegion"    = var.region
         } }
+      },
+      {
+        Sid      = "ExcludeWatcherFunctionConfiguration"
+        Effect   = "Deny"
+        Action   = "lambda:GetFunctionConfiguration"
+        Resource = "*"
+        Condition = { StringEquals = {
+          "aws:PrincipalTag/agent" = ["pipeline-handoff-sfmini", "sessions-latency-owner"]
+        } }
       }
     ]
   })

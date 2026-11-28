@@ -174,7 +174,7 @@ run "watch_reads_are_separate" {
       for s in jsondecode(aws_iam_role_policy.watch_reads.policy).Statement :
       s.Condition.StringEquals["aws:PrincipalTag/agent"] == (
         s.Sid == "ReadIndexerDeadLetterQueueDepth" ? "pipeline-handoff-sfmini" : "sessions-latency-owner"
-      )
+      ) if s.Effect == "Allow"
     ])
     error_message = "Every additional permission must bind to its intended watcher."
   }
@@ -184,5 +184,22 @@ run "watch_reads_are_separate" {
       if s.Condition.StringEquals["aws:PrincipalTag/agent"] == "pipeline-handoff-sfmini"
     ]).Resource == "arn:aws:sqs:us-east-1:${var.sessions_account_id}:96bulls-aws-sessions-prod-session-events-dlq" && jsondecode(aws_iam_role_policy.watch_reads.policy).Statement[0].Action == "sqs:GetQueueAttributes"
     error_message = "SF mini receives only GetQueueAttributes on the exact DLQ."
+  }
+}
+
+run "both_watchers_exclude_function_configuration" {
+  command = plan
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_role_policy.watch_reads.policy).Statement : s
+      if s.Effect == "Deny"
+      ]) == {
+      Sid       = "ExcludeWatcherFunctionConfiguration"
+      Action    = "lambda:GetFunctionConfiguration"
+      Effect    = "Deny"
+      Resource  = "*"
+      Condition = { StringEquals = { "aws:PrincipalTag/agent" = ["pipeline-handoff-sfmini", "sessions-latency-owner"] } }
+    }
+    error_message = "Exclude function configuration for precisely the two watcher identities."
   }
 }
