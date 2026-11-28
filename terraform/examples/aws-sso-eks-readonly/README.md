@@ -85,7 +85,7 @@ this root has no CI workflow.
 | target\_account\_id | Account that runs the cluster (private tfvars). | `string` | n/a | yes |
 | target\_admin\_role\_arn | Role in the cluster account that this root assumes to manage the EKS access entry (private tfvars). A different identity from sso\_admin\_role\_arn. | `string` | n/a | yes |
 | permission\_set\_name | Name of the permission set (and so of its role, AWSReservedSSO\_<name>\_<suffix>). | `string` | `"EksReadOnly"` | no |
-| session\_duration | Session length (ISO 8601). Short by default: this is for log and pod reads. | `string` | `"PT1H"` | no |
+| session\_duration | Session length (ISO 8601), PT15M to PT4H. Short by default: this is for log and pod reads. | `string` | `"PT1H"` | no |
 | tags | Tags for the permission set and access entry. | `map(string)` | `{}` | no |
 
 ### Outputs

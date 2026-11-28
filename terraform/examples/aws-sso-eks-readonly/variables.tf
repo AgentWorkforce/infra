@@ -78,9 +78,23 @@ variable "permission_set_name" {
 }
 
 variable "session_duration" {
-  description = "Session length (ISO 8601). Short by default: this is for log and pod reads."
+  description = "Session length (ISO 8601), PT15M to PT4H. Short by default: this is for log and pod reads."
   type        = string
   default     = "PT1H"
+  validation {
+    # PTnH, PTnM or PTnHnM, between 15 minutes and 4 hours. try() makes a malformed value fail the check.
+    condition = try(
+      var.session_duration != "PT" && (
+        tonumber(coalesce(regex("^PT(?:([0-9]+)H)?(?:([0-9]+)M)?$", var.session_duration)[0], "0")) * 60 +
+        tonumber(coalesce(regex("^PT(?:([0-9]+)H)?(?:([0-9]+)M)?$", var.session_duration)[1], "0"))
+        ) >= 15 && (
+        tonumber(coalesce(regex("^PT(?:([0-9]+)H)?(?:([0-9]+)M)?$", var.session_duration)[0], "0")) * 60 +
+        tonumber(coalesce(regex("^PT(?:([0-9]+)H)?(?:([0-9]+)M)?$", var.session_duration)[1], "0"))
+      ) <= 240,
+      false,
+    )
+    error_message = "session_duration must be an ISO 8601 duration (PTnH, PTnM or PTnHnM) from PT15M to PT4H."
+  }
 }
 
 variable "tags" {

@@ -126,3 +126,34 @@ run "regional_identity_center_path_kept_exact" {
     error_message = "A regional Identity Center path is matched and passed through unchanged."
   }
 }
+
+run "session_duration_bounds" {
+  command = plan
+  variables {
+    session_duration = "PT4H"
+  }
+}
+
+run "session_duration_too_long_refused" {
+  command = plan
+  variables {
+    session_duration = "PT12H"
+  }
+  expect_failures = [var.session_duration]
+}
+
+run "session_duration_too_short_refused" {
+  command = plan
+  variables {
+    session_duration = "PT5M"
+  }
+  expect_failures = [var.session_duration]
+}
+
+run "session_duration_malformed_refused" {
+  command = plan
+  variables {
+    session_duration = "1h"
+  }
+  expect_failures = [var.session_duration]
+}
