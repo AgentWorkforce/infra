@@ -232,3 +232,11 @@ run "briefs_producer_root_refused" {
   }
   expect_failures = [var.briefs_queue]
 }
+
+run "briefs_max_receive_count_bounded" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1001 }
+  }
+  expect_failures = [var.briefs_queue]
+}
