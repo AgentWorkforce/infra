@@ -198,6 +198,43 @@ variable "optional_schedules" {
   }
 }
 
+# --- Session read API outcome alarm (new: off by default, outside the import-only adoption) ---
+
+variable "read_api_outcome_alarm" {
+  description = <<-EOT
+    The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at
+    518696c5): two log metric filters on the read API function's log group and one metric-math alarm on the share of
+    replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503. null (the default) plans nothing, so the
+    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. The
+    alarm has no action (no approved destination): it exposes ALARM state only. function_name is the live read API
+    function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least
+    20 replay requests in it.
+  EOT
+  type = object({
+    function_name     = string
+    threshold_percent = optional(number, 50)
+    window_minutes    = optional(number, 30)
+    min_requests      = optional(number, 20)
+  })
+  default = null
+  validation {
+    condition     = var.read_api_outcome_alarm == null || can(regex("^[A-Za-z0-9_-]{1,64}$", var.read_api_outcome_alarm.function_name))
+    error_message = "read_api_outcome_alarm.function_name must be a Lambda function name (1-64 letters, digits, hyphens or underscores)."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.threshold_percent >= 1 && var.read_api_outcome_alarm.threshold_percent <= 99, false)
+    error_message = "read_api_outcome_alarm.threshold_percent must be a number from 1 to 99."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.window_minutes >= 5 && var.read_api_outcome_alarm.window_minutes <= 360 && floor(var.read_api_outcome_alarm.window_minutes) == var.read_api_outcome_alarm.window_minutes, false)
+    error_message = "read_api_outcome_alarm.window_minutes must be an integer from 5 to 360."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.min_requests >= 1 && var.read_api_outcome_alarm.min_requests <= 1000000 && floor(var.read_api_outcome_alarm.min_requests) == var.read_api_outcome_alarm.min_requests, false)
+    error_message = "read_api_outcome_alarm.min_requests must be an integer from 1 to 1000000."
+  }
+}
+
 # --- Secret ---
 
 variable "secret_name" {
