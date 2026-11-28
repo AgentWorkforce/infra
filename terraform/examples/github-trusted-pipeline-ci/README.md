@@ -8,6 +8,10 @@ Under a separate provisioning decision, use a private encrypted and locked S3 ba
 
 The GitHub token is for the launcher's approved snapshot push and workflow dispatch and remains subject to main branch protection. The Blaxel credential must be scoped to the sandbox workspace. This root consumes existing credentials. Runner selection, workflow dispatch and landing CI belong to Pipeline.
 
+The Infra workflow `trusted-pipeline-provision.yml` is manual-only and accepts plans on main. It needs separately configured Infra environments `trusted-pipeline-provision-plan` and `trusted-pipeline-provision` with main-only branch rules. Apply requires independent review by khaliqgant and admin bypass disabled. Configure the shared private state and plan-store settings (`AWS_REGION`, `STATE_BUCKET`, `STATE_KEY`, `STATE_KMS_KEY_ARN`, `TFVARS_PARAMETER`) in each environment, with a dedicated state key, private KMS-encrypted storage, OIDC plan/apply roles, and a protected `TARGET_REPOSITORY_TOKEN` scoped to the target repository. Plan needs metadata, environment, secret-name and variable read access; apply additionally needs writes to the target environment and bindings. These are operator prerequisites.
+
+For an authorized provisioning run, plan the `environment` phase using only the private reviewer input. Review the saved plan, then submit its run-attempt ID and SHA-256 to the apply mode for the same phase and commit. After obtaining the new environment public key, stage the sealed bindings and repeat the plan/review/apply sequence for `bindings`. Both phases refuse adoption and unrelated changes. Existing target names require separate reconciliation. The binding phase verifies live protections and the key ID before plan and apply. A successful bind should be followed by independent readback of the environment rules and binding names before releasing the trusted launcher.
+
 <!-- BEGIN_TF_DOCS -->
 ### Requirements
 
