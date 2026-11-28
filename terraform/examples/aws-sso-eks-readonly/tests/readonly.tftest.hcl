@@ -142,10 +142,33 @@ run "session_duration_too_long_refused" {
   expect_failures = [var.session_duration]
 }
 
-run "session_duration_too_short_refused" {
+run "session_duration_mixed_and_minute_forms" {
   command = plan
   variables {
-    session_duration = "PT5M"
+    session_duration = "PT1H30M"
+  }
+}
+
+run "session_duration_minutes_at_lower_bound" {
+  command = plan
+  variables {
+    session_duration = "PT60M"
+  }
+}
+
+run "session_duration_minutes_over_upper_bound_refused" {
+  command = plan
+  variables {
+    session_duration = "PT4H1M"
+  }
+  expect_failures = [var.session_duration]
+}
+
+run "session_duration_too_short_refused" {
+  # Identity Center refuses account permission-set sessions under one hour.
+  command = plan
+  variables {
+    session_duration = "PT45M"
   }
   expect_failures = [var.session_duration]
 }
