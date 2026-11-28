@@ -46,7 +46,9 @@ Then, once:
 
 `.github/workflows/hosted-session-pipeline-bootstrap.yml` runs `scripts/hosted/session-pipeline-ci.sh` with
 `CI_TARGET=bootstrap`. It is the same plan, write-once plan store and apply-the-exact-plan flow as the hosted root, with
-`gate/policy_diff_gate.py` as the gate.
+`gate/policy_diff_gate.py` as the gate. The manifest records the target, and an apply refuses a plan from the
+other workflow or target. Each job first checks its environment's protections: a branch policy for plan, plus
+required reviewers for apply.
 
 - **What passes:** a plan whose only changes are named statements added to (`+`) or removed from (`-`) the plan
   or apply role's inline policy. Each statement is pinned by its digest.
@@ -108,7 +110,7 @@ decision.
 | pipeline | What the hosted root manages, so both roles are scoped to it and nothing else. | ```object({ name_prefix = string # 96bulls-<stage> function_name = string role_name = string bucket_name = string kms_key_arn = string secret_name = string # 96bulls/<stage>/session-pipeline log_group_names = optional(list(string), []) })``` | n/a | yes |
 | region | The hosted sessions region. | `string` | n/a | yes |
 | apply\_environment | GitHub environment of the apply job (protected: required reviewers, main only). | `string` | `"hosted-session-pipeline"` | no |
-| apply\_scope | adoption (default): the apply role may write state and update the pipeline's event source mapping only, which is all the zero-diff import plus the approved ESM change needs. full: changes to every resource the hosted root manages (for later reviewed changes). | `string` | `"adoption"` | no |
+| apply\_scope | adoption (default): the apply role may write state only, which is all the import-only adoption needs. full: changes to every resource the hosted root manages (for later reviewed changes). | `string` | `"adoption"` | no |
 | bootstrap\_environment | GitHub environment of the bootstrap-root workflow's apply job (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies. | `string` | `"hosted-session-pipeline-bootstrap"` | no |
 | bootstrap\_plan\_environment | GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy. | `string` | `"hosted-session-pipeline-bootstrap-plan"` | no |
 | bootstrap\_state\_key | State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply). | `string` | `"hosted/ci-bootstrap.tfstate"` | no |

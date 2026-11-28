@@ -73,6 +73,21 @@ class Gate(unittest.TestCase):
         p = plan(rc(ESM, ["update"], esm(20), esm(25)), rc("aws_kms_key_policy.transcripts", ["update"], {"policy": "a"}, {"policy": "b"}))
         self.assertTrue(any("aws_kms_key_policy.transcripts" in x for x in check(p, ALLOW)))
 
+    def test_import_only_passes_noop_imports(self):
+        self.assertEqual(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], import_only=True), [])
+
+    def test_import_only_refuses_cap_change_even_if_allowed(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25), importing=True))
+        self.assertTrue(check(p, [], import_only=True))
+        self.assertTrue(any("--import-only" in x for x in check(p, ALLOW, import_only=True)))
+
+    def test_import_only_refuses_visibility_timeout_change(self):
+        q = rc("module.pipeline.aws_sqs_queue.events", ["update"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 330}, importing=True)
+        self.assertTrue(check(plan(q), [], import_only=True))
+
+    def test_import_only_refuses_a_plan_without_imports(self):
+        self.assertTrue(any("imports nothing" in x for x in check(plan(rc(ESM, ["no-op"], esm(20), esm(20))), [], import_only=True)))
+
     def test_deferred_data_read_refused(self):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
 

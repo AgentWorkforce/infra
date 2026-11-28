@@ -30,9 +30,19 @@ case " $* " in
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
 esac
 B
+cat > "$T/bin/gh" <<'G'
+#!/usr/bin/env bash
+# gh api repos/<repo>/actions/runs/<id> or .../environments/<name>: the JSON in STUB_RUNS_DIR or STUB_ENVS_DIR, else 404.
+case "$2" in */environments/*) d=$STUB_ENVS_DIR ;; *) d=$STUB_RUNS_DIR ;; esac
+f="$d/${2##*/}.json"; [ -f "$f" ] && cat "$f" || { echo "HTTP 404" >&2; exit 1; }
+G
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
+export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
+okrun() { jq -n --arg wf "${2:-.github/workflows/hosted-session-pipeline.yml}" --arg c "${3:-success}" --arg sha "$GITHUB_SHA" \
+  '{path: $wf, head_branch: "main", head_sha: $sha, event: "workflow_dispatch", status: "completed", conclusion: $c}' > "$T/runs/$1.json"; }
+for r in 100 101 102; do okrun $r; done
 echo '{"account_id":"111111111111"}' > "$T/vars"; export STUB_TFVARS=$T/vars
 ESM=aws_lambda_event_source_mapping.events
 export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
@@ -64,6 +74,21 @@ if "$SCRIPT" apply "$T/a5" 204-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL:
 GATE_ALLOW="" ; export GATE_ALLOW
 if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL: changed GATE_ALLOW accepted"; exit 1; fi
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
+! grep -q "plans/hosted" "$T/w1/summary.md" || { echo "FAIL: private plan-store prefix in summary"; exit 1; }
+
+# Apply binding: same commit, a successful run of this workflow.
+mk 20 25; export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
+okrun 110; "$SCRIPT" plan "$T/w4" 110-1 >/dev/null; sha4=$(sha256sum "$T/w4/tfplan" | cut -d' ' -f1)
+if GITHUB_SHA=deadbeef "$SCRIPT" apply "$T/a7" 206-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: apply at another commit"; exit 1; fi
+okrun 110 .github/workflows/other.yml; if "$SCRIPT" apply "$T/a8" 207-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: plan run of another workflow accepted"; exit 1; fi
+okrun 110 .github/workflows/hosted-session-pipeline.yml failure; if "$SCRIPT" apply "$T/a9" 208-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: failed plan run accepted"; exit 1; fi
+[ ! -e "$T/s3/plans_hosted_session-pipeline_110-1_apply-attempt.json" ] || { echo "FAIL: an attempt was claimed before the binding checks"; exit 1; }
+
+# Adoption: IMPORT_ONLY refuses the cap change even when GATE_ALLOW names it, and passes no-op imports.
+okrun 120; okrun 121
+if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
+export GATE_ALLOW=""; mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused no-op imports"; exit 1; }
 
 # Bootstrap target: the policy-diff gate decides.
 export CI_TARGET=bootstrap STATE_KEY=hosted/ci-bootstrap.tfstate
@@ -80,4 +105,17 @@ grep -q "Gate | PASS" "$T/b1/summary.md" && grep -q "(bootstrap)" "$T/b1/summary
 mkp "[$Q, {\"Sid\":\"Extra\",\"Effect\":\"Allow\",\"Action\":\"iam:*\",\"Resource\":\"*\"}]"
 if "$SCRIPT" plan "$T/b2" 301-1 >/dev/null 2>&1; then echo "FAIL: extra statement passed on the bootstrap target"; exit 1; fi
 if CI_TARGET=elsewhere "$SCRIPT" plan "$T/b3" 302-1 >/dev/null 2>&1; then echo "FAIL: unknown CI_TARGET accepted"; exit 1; fi
-echo "smoke: 11 checks passed"
+
+# Environment protections (CI_ENVIRONMENT set, as in CI): plan needs a branch policy, apply also required reviewers.
+export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW=""
+mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+echo '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}, "protection_rules": []}' > "$T/envs/p.json"
+echo '{"deployment_branch_policy": null, "protection_rules": []}' > "$T/envs/open.json"
+echo '{"deployment_branch_policy": {"custom_branch_policies": true}, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}]}' > "$T/envs/a.json"
+if CI_ENVIRONMENT=open "$SCRIPT" plan "$T/e1" 400-1 >/dev/null 2>&1; then echo "FAIL: unprotected plan environment accepted"; exit 1; fi
+okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "FAIL: branch-protected plan environment refused"; exit 1; }
+sha5=$(sha256sum "$T/e2/tfplan" | cut -d' ' -f1)
+if CI_ENVIRONMENT=p "$SCRIPT" apply "$T/e3" 402-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: apply without required reviewers accepted"; exit 1; fi
+if CI_TARGET=bootstrap CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e4" 403-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: plan of another target applied"; exit 1; fi
+CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { echo "FAIL: protected apply refused"; exit 1; }
+echo "smoke: 23 checks passed"

@@ -55,8 +55,8 @@ run "roles_are_scoped" {
 run "adoption_scope_is_minimal" {
   command = apply
   assert {
-    condition     = toset([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)]) == toset(["WriteState", "WriteMapping"])
-    error_message = "Adoption scope: the apply role adds only state writes and the mapping update to the plan role's reads."
+    condition     = toset([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)]) == toset(["WriteState"])
+    error_message = "Adoption scope: the apply role adds only state writes to the plan role's reads (import-only)."
   }
 }
 
@@ -94,5 +94,13 @@ run "bootstrap_role_edits_only_ci_role_policies" {
   assert {
     condition     = length([for s in jsondecode(aws_iam_role_policy.bootstrap["bootstrap-plan"].policy).Statement : s if s.Effect == "Allow" && (contains(flatten([s.Action]), "iam:PutRolePolicy") || (contains(flatten([s.Action]), "s3:PutObject") && contains(flatten([s.Resource]), "arn:aws:s3:::hosted-session-pipeline-ci-111111111111-us-east-1/hosted/ci-bootstrap.tfstate")))]) == 0 && contains([for s in jsondecode(aws_iam_role_policy.bootstrap["bootstrap-plan"].policy).Statement : s.Sid], "NeverWritePolicies") && contains([for s in jsondecode(aws_iam_role_policy.bootstrap["bootstrap-plan"].policy).Statement : s.Sid], "NeverWriteState")
     error_message = "The bootstrap plan role can write neither a policy nor state, and denies both explicitly."
+  }
+}
+
+run "tfvars_value_is_write_only" {
+  command = apply
+  assert {
+    condition     = aws_ssm_parameter.tfvars.value_wo_version == 1 && aws_ssm_parameter.tfvars.type == "SecureString" && aws_ssm_parameter.bootstrap_tfvars.value_wo_version == 1 && aws_ssm_parameter.bootstrap_tfvars.type == "SecureString"
+    error_message = "Both tfvars SecureStrings are created with a write-only placeholder, so no refresh stores their values in state."
   }
 }

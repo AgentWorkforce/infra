@@ -9,8 +9,8 @@ STATE = {"Sid": "WriteState", "Effect": "Allow", "Action": "s3:PutObject", "Reso
 QUEUE = {"Sid": "WriteEventsQueueAttributes", "Effect": "Allow", "Action": ["sqs:SetQueueAttributes"], "Resource": "arn:aws:sqs:us-east-1:111111111111:p-session-events"}
 
 
-def doc(*stmts, version="2012-10-17"):
-    return json.dumps({"Version": version, "Statement": list(stmts)})
+def doc(*stmts, version="2012-10-17", **extra):
+    return json.dumps({"Version": version, "Statement": list(stmts), **extra})
 
 
 def rc(address, before, after, actions=("update",), extra_before=None, extra_after=None, **change):
@@ -111,6 +111,13 @@ class PolicyGate(unittest.TestCase):
         for address, typ in (("aws_s3_bucket_policy.state", "aws_s3_bucket_policy"), ("aws_kms_key.state", "aws_kms_key"), ("aws_iam_openid_connect_provider.github[0]", "aws_iam_openid_connect_provider")):
             r = {"address": address, "type": typ, "change": {"actions": ["update"], "before": {"x": 1}, "after": {"x": 2}, "after_unknown": {}}}
             self.assertTrue(check(plan(r), []))
+
+    def test_pending_import_refused_even_as_noop(self):
+        self.assertTrue(any("pending import" in p for p in check(plan(rc(APPLY, doc(STATE), doc(STATE), actions=["no-op"], importing={"id": "x"})), [])))
+
+    def test_id_or_other_top_level_field_change_refused(self):
+        self.assertTrue(any("outside Statement" in p for p in check(plan(rc(APPLY, doc(STATE), doc(STATE, QUEUE, Id="x"))), ADD)))
+        self.assertTrue(any("outside Statement" in p for p in check(plan(rc(APPLY, doc(STATE, Id="a"), doc(STATE, QUEUE, Id="b"))), ADD)))
 
     def test_bad_allow_spec_rejected(self):
         for spec in (f"{APPLY}:WriteX@abc", f"{APPLY}:+WriteX"):

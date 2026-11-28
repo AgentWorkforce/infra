@@ -5,12 +5,6 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws", dns_suffix = "amazonaws.com" }
   }
-  mock_data "aws_lambda_function" {
-    defaults = {
-      arn  = "arn:aws:lambda:us-east-1:111111111111:function:96bulls-test-session-pipeline"
-      role = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline"
-    }
-  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline" }
   }

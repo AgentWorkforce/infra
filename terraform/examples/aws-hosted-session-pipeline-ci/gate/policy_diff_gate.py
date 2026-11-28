@@ -61,7 +61,7 @@ def statements(policy, where, problems):
             problems.append(f"{where}: every statement needs a unique Sid")
             return None, None
         by_sid[sid] = s
-    return doc.get("Version"), by_sid
+    return {k: v for k, v in doc.items() if k != "Statement"}, by_sid
 
 
 def check(plan, allows):
@@ -79,6 +79,9 @@ def check(plan, allows):
     for rc in plan.get("resource_changes", []):
         address, change = rc["address"], rc["change"]
         actions = change.get("actions", [])
+        if change.get("importing"):
+            problems.append(f"{address}: pending import (this root is never adopted by import in CI)")
+            continue
         if actions == ["no-op"]:
             continue
         if actions == ["read"]:
@@ -102,7 +105,7 @@ def check(plan, allows):
         if bs is None or as_ is None:
             continue
         if bv != av:
-            problems.append(f"{address}: policy Version changes")
+            problems.append(f"{address}: policy fields outside Statement change (Version, Id or others)")
         for sid in sorted(set(bs) & set(as_)):
             if bs[sid] != as_[sid]:
                 problems.append(f"{address}: statement {sid} changes in place (not approved)")

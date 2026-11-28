@@ -3,6 +3,7 @@
 
     terraform show -json tfplan > plan.json
     zero_diff_gate.py plan.json [--allow ADDRESS:PATH=BEFORE->AFTER ...]
+    zero_diff_gate.py plan.json --import-only     # adoption: imports only, no change of any kind
 
 Every resource change must be a no-op (an import is a no-op with "importing" set). An --allow names one
 in-place update to one attribute path (dot-separated, list indexes as numbers) with its exact before
@@ -51,8 +52,14 @@ def any_true(value):
     return False
 
 
-def check(plan, allows):
+def check(plan, allows, import_only=False):
     problems = []
+    if import_only:
+        if allows:
+            problems.append("gate: --import-only refuses every --allow")
+            allows = []
+        if not any(rc.get("change", {}).get("importing") for rc in plan.get("resource_changes", [])):
+            problems.append("plan: --import-only but the plan imports nothing")
     if plan.get("errored") is True:
         problems.append("plan: errored")
     if plan.get("complete") is not True:
@@ -99,10 +106,11 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("plan")
     ap.add_argument("--allow", action="append", default=[])
+    ap.add_argument("--import-only", action="store_true", help="adoption: refuse any --allow and any change")
     args = ap.parse_args(argv)
     with open(args.plan) as f:
         plan = json.load(f)
-    problems = check(plan, [parse_allow(s) for s in args.allow])
+    problems = check(plan, [parse_allow(s) for s in args.allow], import_only=args.import_only)
     for p in problems:
         print(f"REFUSED {p}")
     if problems:

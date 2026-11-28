@@ -12,7 +12,11 @@
 #
 # Environment (GitHub environment variables, set by the account owner):
 #   AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW (space-separated --allow
-#   specs, may be empty), TF_BIN (default terraform).
+#   specs, may be empty), IMPORT_ONLY (true: the gate runs --import-only, for adoption), TF_BIN (default terraform).
+# Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
+# this workflow on main at this same commit, for the same CI_TARGET.
+# CI_ENVIRONMENT (both modes, in CI): the job's GitHub environment. Before any AWS call the runner checks it is
+# limited to deployment branches, and, for apply, that it has required reviewers; an unprotected environment stops.
 # Apply rule (Khaliq, #owner-decisions 252346480703528960): apply only a saved plan that passed the gate at plan time
 # AND passes it again at apply time; anything else stops.
 set -euo pipefail
@@ -21,12 +25,27 @@ die() { echo "hosted-ci: $*" >&2; exit 1; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 case "${CI_TARGET:-pipeline}" in
-  pipeline)  STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline;    GATE=$STACK/gate/zero_diff_gate.py ;;
-  bootstrap) STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline-ci; GATE=$STACK/gate/policy_diff_gate.py ;;
+  pipeline)  STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline;    GATE=$STACK/gate/zero_diff_gate.py;   WORKFLOW=.github/workflows/hosted-session-pipeline.yml ;;
+  bootstrap) STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline-ci; GATE=$STACK/gate/policy_diff_gate.py; WORKFLOW=.github/workflows/hosted-session-pipeline-bootstrap.yml ;;
   *) echo "hosted-ci: CI_TARGET must be pipeline or bootstrap" >&2; exit 1 ;;
 esac
 TF=${TF_BIN:-terraform}
+IMPORT_ONLY=${IMPORT_ONLY:-false}
+[[ "$IMPORT_ONLY" =~ ^(true|false)$ ]] || die "IMPORT_ONLY must be true or false"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
+TARGET=${CI_TARGET:-pipeline}
+
+check_environment() {  # mode: plan needs a branch policy; apply also needs required reviewers
+  [ "${GITHUB_ACTIONS:-}" = true ] || [ -n "${CI_ENVIRONMENT:-}" ] || return 0   # local runs (tests without CI) skip
+  [ -n "${CI_ENVIRONMENT:-}" ] || die "CI_ENVIRONMENT is not set"
+  local env_json
+  env_json=$(gh api "repos/${GITHUB_REPOSITORY:?}/environments/$CI_ENVIRONMENT") || die "cannot read environment $CI_ENVIRONMENT"
+  jq -e '.deployment_branch_policy != null' <<<"$env_json" >/dev/null || die "environment $CI_ENVIRONMENT has no deployment branch policy"
+  if [ "$1" = apply ]; then
+    jq -e '[.protection_rules[]? | select(.type == "required_reviewers" and ((.reviewers // []) | length) > 0)] | length > 0' <<<"$env_json" >/dev/null \
+      || die "environment $CI_ENVIRONMENT has no required reviewers"
+  fi
+}
 PREFIX="plans/${STATE_KEY%.tfstate}"
 # Environment variables are not secrets to GitHub, so they are not masked by default: mask them here.
 for v in STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do echo "::add-mask::${!v}"; done
@@ -57,6 +76,7 @@ init() {
 gate() {  # plan file -> report file; returns gate status
   local allow=()
   for a in ${GATE_ALLOW:-}; do allow+=(--allow "$a"); done
+  [ "$IMPORT_ONLY" = true ] && allow+=(--import-only)
   "$TF" -chdir="$STACK" show -json "$1" | python3 -I "$GATE" /dev/stdin "${allow[@]}" > "$2"
 }
 
@@ -71,6 +91,7 @@ case "${1:-}" in
   plan)
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
+    check_environment plan
     fetch_tfvars "$VARS"
     init
     "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
@@ -79,9 +100,10 @@ case "${1:-}" in
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")
     jq -n --arg run "$RUN" --arg sha "$plan_sha" --arg ver "$TFVARS_VERSION" --arg vars "$(sha256 "$VARS")" \
-      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
-      '{schema_version: 1, plan_run_id: $run, plan_sha256: $sha, tfvars_version: $ver, tfvars_sha256: $vars,
-        commit: $commit, gate_allow: $allow, gate_pass: $pass}' > "$WORK/manifest.json"
+      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" --arg target "$TARGET" \
+      --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
+      '{schema_version: 2, plan_run_id: $run, plan_sha256: $sha, tfvars_version: $ver, tfvars_sha256: $vars,
+        commit: $commit, workflow: $wf, target: $target, gate_allow: $allow, import_only: $io, gate_pass: $pass}' > "$WORK/manifest.json"
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
     {
@@ -91,7 +113,7 @@ case "${1:-}" in
       echo "| tfvars version | $TFVARS_VERSION |"; echo "| Gate | $([ $status = 0 ] && echo PASS || echo REFUSED) |"; echo
       summary "$WORK/tfplan"; echo
       sed -E 's/^(REFUSED|PASS)/- \1/' "$WORK/gate.txt"; echo
-      echo "Full plan text: \`s3://<state bucket>/$PREFIX/$RUN/plan.txt\` (reviewers with plan-store read)."
+      echo "Full plan text: in the plan store under run \`$RUN\` (reviewers with plan-store read)."
       [ $status = 0 ] && echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
     } > "$WORK/summary.md"
     exit $status
@@ -101,9 +123,20 @@ case "${1:-}" in
     WORK=$2; RUN=$3; PLAN_RUN=$4; APPROVED=$5; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
     [[ "$PLAN_RUN" =~ ^[0-9]+-[0-9]+$ ]] || die "plan run id must be <run>-<attempt>"
     [[ "$APPROVED" =~ ^[0-9a-f]{64}$ ]] || die "plan sha256 must be 64 hex"
+    check_environment apply
     get "$PLAN_RUN/manifest.json" "$WORK/manifest.json"
     m() { jq -er "$1" "$WORK/manifest.json"; }
-    [ "$(m .schema_version)" = 1 ] || die "unsupported manifest"
+    [ "$(m .schema_version)" = 2 ] || die "unsupported manifest"
+    # Bind the apply to the plan: same commit, same workflow, same gate mode, and a plan run GitHub reports as a
+    # successful dispatch of this workflow on main at that commit. All checked before the one attempt is claimed.
+    [ -n "${GITHUB_SHA:-}" ] && [ "$(m .commit)" = "$GITHUB_SHA" ] || die "plan $PLAN_RUN was made at another commit"
+    [ "$(m .workflow)" = "$WORKFLOW" ] || die "plan $PLAN_RUN is not from this workflow"
+    [ "$(m .target)" = "$TARGET" ] || die "plan $PLAN_RUN is for another target"
+    [ "$(m .import_only)" = "$IMPORT_ONLY" ] || die "IMPORT_ONLY changed since the plan"
+    run_json=$(gh api "repos/${GITHUB_REPOSITORY:?}/actions/runs/${PLAN_RUN%-*}") || die "cannot read plan run $PLAN_RUN"
+    jq -e --arg wf "$WORKFLOW" --arg sha "$GITHUB_SHA" '.path == $wf and .head_branch == "main" and .head_sha == $sha
+      and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"' <<<"$run_json" >/dev/null \
+      || die "plan run $PLAN_RUN is not a successful $WORKFLOW dispatch on main at this commit"
     [ "$(m .plan_sha256)" = "$APPROVED" ] || die "plan $PLAN_RUN is not the approved digest"
     [ "$(m .gate_pass)" = true ] || die "plan $PLAN_RUN did not pass the gate"
     [ "$(m .gate_allow)" = "${GATE_ALLOW:-}" ] || die "GATE_ALLOW changed since the plan"

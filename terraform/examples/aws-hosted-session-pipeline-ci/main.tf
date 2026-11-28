@@ -157,25 +157,27 @@ resource "aws_s3_bucket_policy" "state" {
 }
 
 # The value is the hosted root's private tfvars JSON. Its owner writes it (aws ssm put-parameter ... --overwrite);
-# every write is a new version, and a plan records the version it read. Terraform never manages the value.
+# every write is a new version, and a plan records the version it read. Terraform never manages or reads the value:
+# value_wo is write-only (the placeholder is sent once, at create), so a refresh never puts the populated
+# SecureString into this root's state.
 resource "aws_ssm_parameter" "tfvars" {
-  name   = local.param_name
-  type   = "SecureString"
-  key_id = aws_kms_key.state.arn
-  value  = "{}"
-  tags   = var.tags
-  lifecycle { ignore_changes = [value] }
+  name             = local.param_name
+  type             = "SecureString"
+  key_id           = aws_kms_key.state.arn
+  value_wo         = "{}"
+  value_wo_version = 1
+  tags             = var.tags
 }
 
 # The bootstrap root's own private tfvars JSON (this root's inputs), read by its CI workflow. Written once by the
-# hand-run bootstrap operator; Terraform never manages the value.
+# hand-run bootstrap operator; Terraform never manages or reads the value (write-only placeholder, as for tfvars).
 resource "aws_ssm_parameter" "bootstrap_tfvars" {
-  name   = local.bootstrap_param_name
-  type   = "SecureString"
-  key_id = aws_kms_key.state.arn
-  value  = "{}"
-  tags   = var.tags
-  lifecycle { ignore_changes = [value] }
+  name             = local.bootstrap_param_name
+  type             = "SecureString"
+  key_id           = aws_kms_key.state.arn
+  value_wo         = "{}"
+  value_wo_version = 1
+  tags             = var.tags
 }
 
 # --- Permissions ---
@@ -216,8 +218,8 @@ locals {
   }
   no_deletes = { Sid = "NoDeletes", Effect = "Deny", Action = ["sqs:DeleteQueue", "lambda:DeleteEventSourceMapping", "lambda:DeleteFunction", "events:DeleteRule", "cloudwatch:DeleteAlarms", "secretsmanager:DeleteSecret", "iam:DeleteRole", "iam:DeleteRolePolicy", "s3:DeleteBucketPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"], Resource = "*" }
 
-  # Adoption: an import writes only state, and the one approved change is the mapping's concurrency.
-  adoption_writes = [local.write_state, local.write_mapping, local.no_deletes]
+  # Adoption is import-only (#owner-decisions 252475473259192320, 252484218791096320): an import writes only state.
+  adoption_writes = [local.write_state, local.no_deletes]
 
   full_writes = [
     local.write_state,
