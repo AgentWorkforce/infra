@@ -68,7 +68,8 @@ exactly that plan, once. The repository is public, so the log shows addresses, a
 `IMPORT_ONLY` and `GATE_EXPECT` are pinned in the workflow (adoption). `GATE_ALLOW` is for a later, separately approved
 change in a reviewed workflow edit; `IMPORT_ONLY=true` refuses it. An apply also requires the plan's manifest to name
 this plan run, match this commit, workflow, `IMPORT_ONLY` and `GATE_EXPECT`, and the selected attempt of that run to be
-a successful `workflow_dispatch` of this workflow on `main` at this commit.
+a successful `workflow_dispatch` of this workflow on `main` at this commit. Before any AWS credentials are assumed, each job
+checks its GitHub environment (see the bootstrap README).
 
 ## Tests
 

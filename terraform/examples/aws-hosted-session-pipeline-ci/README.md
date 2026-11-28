@@ -8,24 +8,63 @@ OIDC trust, the state bucket and its KMS key, the private tfvars SecureString, a
 |---|---|---|
 | plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-plan` | read the pipeline resources, state and tfvars; take the lock; write the plan store once. Denied: state writes, secret values |
 | apply | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline` | the same reads, plus changes to the same named resources and state writes. Denied: every delete, secret values |
+| bootstrap-plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap-plan` | plan **this** root from CI: read what it manages, take its lock, write its plan store once. Denied: state writes, every policy write, any change to the bootstrap roles, secret values |
+| bootstrap | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap` | apply an approved saved plan of this root: the same reads, its own state, and `iam:PutRolePolicy` on the plan and apply roles only. Denied: any change to the bootstrap roles, any other IAM write, secret values |
 
 Both are scoped by name to what the hosted root manages: `<name_prefix>-session-*` queues, rules and alarms; the
 pipeline function's policy and its event source mappings; the pipeline role; the secret's metadata; and the
 transcripts bucket's policy and notification and key policy.
 
-## Run once (account administrator, pre-approved: #owner-decisions 252346480703528960)
+## Run once (#owner-decisions 252479780496695296 and 252481389935652864: one hand run, by infra-expert)
+
+The only change to this root outside CI. It creates the bootstrap role along with everything else, so every later
+change has a CI path.
 
 ```sh
-terraform init -backend=false && terraform apply -var-file=private.tfvars   # first apply, local state
+terraform init -backend=false && terraform plan -var-file=private.tfvars -out=bootstrap.tfplan   # layered-infra-ops reviews this plan
+terraform apply bootstrap.tfplan                                                                 # local state
 terraform init -migrate-state -backend-config=bucket=<state bucket> -backend-config=key=hosted/ci-bootstrap.tfstate \
-  -backend-config=region=<region> -backend-config=encrypt=true -backend-config=use_lockfile=true
-terraform output -json github_environment_variables   # set them on both GitHub environments, with the role ARNs
-aws ssm put-parameter --name /hosted-session-pipeline-ci/tfvars --type SecureString --overwrite \
-  --key-id <STATE_KMS_KEY_ARN> --value file://hosted.tfvars.json   # the hosted root's private tfvars
+  -backend-config=region=<region> -backend-config=encrypt=true -backend-config=kms_key_id=<STATE_KMS_KEY_ARN> \
+  -backend-config=use_lockfile=true
+terraform output -json github_environment_variables     # hosted-session-pipeline-plan and hosted-session-pipeline
+terraform output -json bootstrap_environment_variables  # both hosted-session-pipeline-bootstrap* environments
 ```
 
-Create the GitHub environments `hosted-session-pipeline-plan` (branch `main`) and `hosted-session-pipeline`
-(branch `main`, required reviewers). Set `GATE_ALLOW` on both.
+Then, once:
+
+- **GitHub environments:**
+  - `hosted-session-pipeline-plan`: branch `main`, with `PLAN_ROLE_ARN`.
+  - `hosted-session-pipeline`: branch `main`, required reviewers, with `APPLY_ROLE_ARN`.
+  - `hosted-session-pipeline-bootstrap-plan`: branch `main`, with `BOOTSTRAP_PLAN_ROLE_ARN`.
+  - `hosted-session-pipeline-bootstrap`: branch `main`, required reviewer Khaliq, with `BOOTSTRAP_ROLE_ARN`.
+  - Each gets its output's variables, plus `GATE_ALLOW`, which is empty unless an approved change names it.
+- **Private inputs, as SecureStrings with the state key:**
+  - the hosted root's tfvars JSON to the `TFVARS_PARAMETER` of the first two environments;
+  - this root's own `private.tfvars`, as JSON, to `/<name>/bootstrap-tfvars`.
+
+## Changing this root later (CI only)
+
+`.github/workflows/hosted-session-pipeline-bootstrap.yml` runs `scripts/hosted/session-pipeline-ci.sh` with
+`CI_TARGET=bootstrap`. It is the same plan, write-once plan store and apply-the-exact-plan flow as the hosted root, with
+`gate/policy_diff_gate.py` as the gate. The manifest records the target, and an apply refuses a plan from the
+other workflow or target. Before any AWS credentials are assumed, each job runs `session-pipeline-ci.sh
+check-environment plan|apply` as its own step. It requires custom deployment branches with `main` as the only branch,
+and, for apply, the pinned `CI_REQUIRED_REVIEWER` as a required reviewer. Anything else stops before STS.
+
+- **What passes:** a plan whose only changes are named statements added to (`+`) or removed from (`-`) the plan
+  or apply role's inline policy. Each statement is pinned by its digest.
+- **What is refused:** every other create, update, replace or delete, including the trust policy, the bootstrap
+  role's own policy, the bucket, the key and the parameters.
+
+```sh
+GATE_ALLOW='aws_iam_role_policy.ci["apply"]:+<Sid>@<sha256>'
+python3 gate/policy_diff_gate.py --digest < statement.json   # sha256 of one statement (compact JSON, sorted keys)
+```
+
+Only `aws_iam_role_policy.ci["plan"]` and `aws_iam_role_policy.ci["apply"]` may be named in `GATE_ALLOW`; the gate
+rejects any other address. The bootstrap roles cannot widen themselves or each other. An explicit deny covers every IAM
+change to both. A change to their own policies therefore cannot be applied by this workflow and needs a new owner
+decision.
 
 <!-- BEGIN_TF_DOCS -->
 ### Requirements
@@ -46,7 +85,9 @@ Create the GitHub environments `hosted-session-pipeline-plan` (branch `main`) an
 | Name | Type |
 | ---- | ---- |
 | [aws_iam_openid_connect_provider.github](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_openid_connect_provider) | resource |
+| [aws_iam_role.bootstrap](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role.ci](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
+| [aws_iam_role_policy.bootstrap](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.ci](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_kms_alias.state](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_alias) | resource |
 | [aws_kms_key.state](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key) | resource |
@@ -57,6 +98,7 @@ Create the GitHub environments `hosted-session-pipeline-plan` (branch `main`) an
 | [aws_s3_bucket_public_access_block.state](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_public_access_block) | resource |
 | [aws_s3_bucket_server_side_encryption_configuration.state](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_server_side_encryption_configuration) | resource |
 | [aws_s3_bucket_versioning.state](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_versioning) | resource |
+| [aws_ssm_parameter.bootstrap_tfvars](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssm_parameter) | resource |
 | [aws_ssm_parameter.tfvars](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssm_parameter) | resource |
 | [aws_iam_policy_document.trust](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
@@ -70,6 +112,9 @@ Create the GitHub environments `hosted-session-pipeline-plan` (branch `main`) an
 | region | The hosted sessions region. | `string` | n/a | yes |
 | apply\_environment | GitHub environment of the apply job (protected: required reviewers, main only). | `string` | `"hosted-session-pipeline"` | no |
 | apply\_scope | adoption (default): the apply role may write state only, which is all the import-only adoption needs. full: changes to every resource the hosted root manages (for later reviewed changes). | `string` | `"adoption"` | no |
+| bootstrap\_environment | GitHub environment of the bootstrap-root workflow's apply job (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies. | `string` | `"hosted-session-pipeline-bootstrap"` | no |
+| bootstrap\_plan\_environment | GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy. | `string` | `"hosted-session-pipeline-bootstrap-plan"` | no |
+| bootstrap\_state\_key | State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply). | `string` | `"hosted/ci-bootstrap.tfstate"` | no |
 | create\_oidc\_provider | Create the GitHub OIDC provider. false when the account already has one. | `bool` | `true` | no |
 | github\_repository | owner/repo whose workflow assumes the roles. | `string` | `"AgentWorkforce/infra"` | no |
 | name | Prefix for the CI resources (roles, state bucket, key alias, parameter). | `string` | `"hosted-session-pipeline-ci"` | no |
@@ -82,6 +127,9 @@ Create the GitHub environments `hosted-session-pipeline-plan` (branch `main`) an
 | Name | Description |
 | ---- | ----------- |
 | apply\_role\_arn | APPLY\_ROLE\_ARN for the hosted-session-pipeline environment. |
+| bootstrap\_environment\_variables | Variables for both bootstrap GitHub environments (set them there; never commit them), plus the role ARN of each and GATE\_ALLOW. |
+| bootstrap\_plan\_role\_arn | BOOTSTRAP\_PLAN\_ROLE\_ARN for the hosted-session-pipeline-bootstrap-plan environment (plan job). |
+| bootstrap\_role\_arn | BOOTSTRAP\_ROLE\_ARN for the hosted-session-pipeline-bootstrap environment (apply job). |
 | github\_environment\_variables | Shared variables for both GitHub environments (set them there; never commit them). |
 | plan\_role\_arn | PLAN\_ROLE\_ARN for the hosted-session-pipeline-plan environment. |
 <!-- END_TF_DOCS -->

@@ -4,6 +4,9 @@
 #   plan  : read the pipeline resources, read state, take the lock, write the plan store once. Never writes state,
 #           never reads a secret value.
 #   apply : the plan role's reads, plus changes to those same named resources, and state writes.
+#   bootstrap : plans and applies THIS root from CI (hosted-session-pipeline-bootstrap.yml, protected environment).
+#           Its only write outside its own state is the plan and apply roles' inline policies; it cannot change
+#           itself, any other role, the OIDC trust, the bucket, the key or the parameters.
 
 data "aws_partition" "current" {}
 
@@ -18,6 +21,11 @@ locals {
   plan_store = "${local.bucket_arn}/plans/${trimsuffix(var.state_key, ".tfstate")}"
   param_name = "/${var.name}/tfvars"
   param_arn  = "arn:${local.p}:ssm:${local.region}:${local.acct}:parameter${local.param_name}"
+
+  bootstrap_param_name = "/${var.name}/bootstrap-tfvars"
+  bootstrap_param_arn  = "arn:${local.p}:ssm:${local.region}:${local.acct}:parameter${local.bootstrap_param_name}"
+  bootstrap_plan_store = "${local.bucket_arn}/plans/${trimsuffix(var.bootstrap_state_key, ".tfstate")}"
+  ci_role_arns         = { for k in ["plan", "apply", "bootstrap", "bootstrap-plan"] : k => "arn:${local.p}:iam::${local.acct}:role/${var.name}-${k}" }
 
   queues       = ["arn:${local.p}:sqs:${local.region}:${local.acct}:${local.prefix}-session-events", "arn:${local.p}:sqs:${local.region}:${local.acct}:${local.prefix}-session-events-dlq"]
   function_arn = "arn:${local.p}:lambda:${local.region}:${local.acct}:function:${var.pipeline.function_name}"
@@ -39,7 +47,7 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 data "aws_iam_policy_document" "trust" {
-  for_each = { plan = var.plan_environment, apply = var.apply_environment }
+  for_each = { plan = var.plan_environment, apply = var.apply_environment, bootstrap = var.bootstrap_environment, bootstrap-plan = var.bootstrap_plan_environment }
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
@@ -161,6 +169,17 @@ resource "aws_ssm_parameter" "tfvars" {
   tags             = var.tags
 }
 
+# The bootstrap root's own private tfvars JSON (this root's inputs), read by its CI workflow. Written once by the
+# hand-run bootstrap operator; Terraform never manages or reads the value (write-only placeholder, as for tfvars).
+resource "aws_ssm_parameter" "bootstrap_tfvars" {
+  name             = local.bootstrap_param_name
+  type             = "SecureString"
+  key_id           = aws_kms_key.state.arn
+  value_wo         = "{}"
+  value_wo_version = 1
+  tags             = var.tags
+}
+
 # --- Permissions ---
 
 locals {
@@ -234,4 +253,62 @@ resource "aws_iam_role_policy" "ci" {
     Version   = "2012-10-17"
     Statement = concat(local.common_reads, jsondecode(each.key == "plan" ? jsonencode(local.plan_only) : (var.apply_scope == "full" ? jsonencode(local.full_writes) : jsonencode(local.adoption_writes))))
   })
+}
+
+# --- Bootstrap-root CI roles (#owner-decisions 252481389935652864) ---
+#
+# bootstrap-plan plans this root from CI (environment hosted-session-pipeline-bootstrap-plan): reads, its lock and the
+#   write-once plan store only. It can never write state or any IAM policy.
+# bootstrap applies an approved saved plan (environment hosted-session-pipeline-bootstrap, required reviewer): the same
+#   reads, plus its own state and iam:PutRolePolicy on the plan and apply roles only.
+# The policy-diff gate (gate/policy_diff_gate.py) refuses any plan that changes anything else. Neither role can edit
+# itself or the other: an explicit deny covers every IAM change to both, so widening them takes a new owner decision.
+
+locals {
+  bootstrap_roles = [local.ci_role_arns["bootstrap"], local.ci_role_arns["bootstrap-plan"]]
+
+  bootstrap_reads = [
+    { Sid = "Identity", Effect = "Allow", Action = "sts:GetCallerIdentity", Resource = "*" },
+    { Sid = "ParametersRead", Effect = "Allow", Action = ["ssm:GetParameter", "ssm:GetParameters", "ssm:ListTagsForResource"], Resource = [local.param_arn, local.bootstrap_param_arn] },
+    { Sid = "ParametersDescribe", Effect = "Allow", Action = "ssm:DescribeParameters", Resource = "*" },
+    { Sid = "CiKey", Effect = "Allow", Action = ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"], Resource = aws_kms_key.state.arn },
+    { Sid = "CiKeyAliases", Effect = "Allow", Action = "kms:ListAliases", Resource = "*" },
+    { Sid = "StateBucketRead", Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucket*", "s3:GetAccelerateConfiguration", "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration"], Resource = local.bucket_arn },
+    { Sid = "OwnStateRead", Effect = "Allow", Action = "s3:GetObject", Resource = "${local.bucket_arn}/${var.bootstrap_state_key}" },
+    { Sid = "OwnStateLock", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${local.bucket_arn}/${var.bootstrap_state_key}.tflock" },
+    { Sid = "OwnPlanStoreRead", Effect = "Allow", Action = "s3:GetObject", Resource = "${local.bootstrap_plan_store}/*" },
+    { Sid = "OwnPlanStoreWriteOnce", Effect = "Allow", Action = "s3:PutObject", Resource = "${local.bootstrap_plan_store}/*", Condition = { StringEquals = { "s3:if-none-match" = "*" } } },
+    { Sid = "ReadOidcProvider", Effect = "Allow", Action = ["iam:GetOpenIDConnectProvider", "iam:ListOpenIDConnectProviderTags"], Resource = local.oidc_arn },
+    { Sid = "ReadCiRoles", Effect = "Allow", Action = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags"], Resource = values(local.ci_role_arns) },
+    { Sid = "NeverChangeBootstrapRoles", Effect = "Deny", NotAction = ["iam:Get*", "iam:List*"], Resource = local.bootstrap_roles },
+    { Sid = "NoOtherIamWrites", Effect = "Deny", Action = ["iam:Create*", "iam:Delete*", "iam:Attach*", "iam:Detach*", "iam:Update*", "iam:Tag*", "iam:Untag*", "iam:Add*", "iam:Remove*", "iam:Set*", "iam:PassRole", "iam:PutRolePermissionsBoundary", "iam:PutUserPolicy", "iam:PutGroupPolicy", "iam:PutUserPermissionsBoundary"], Resource = "*" },
+    { Sid = "NoSecretValues", Effect = "Deny", Action = "secretsmanager:GetSecretValue", Resource = "*" },
+  ]
+
+  bootstrap_policies = {
+    bootstrap-plan = concat(local.bootstrap_reads, [
+      { Sid = "NeverWriteState", Effect = "Deny", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${local.bucket_arn}/${var.bootstrap_state_key}" },
+      { Sid = "NeverWritePolicies", Effect = "Deny", Action = "iam:PutRolePolicy", Resource = "*" },
+    ])
+    bootstrap = concat(local.bootstrap_reads, [
+      { Sid = "OwnStateWrite", Effect = "Allow", Action = "s3:PutObject", Resource = "${local.bucket_arn}/${var.bootstrap_state_key}" },
+      { Sid = "WriteCiRolePolicies", Effect = "Allow", Action = "iam:PutRolePolicy", Resource = [local.ci_role_arns["plan"], local.ci_role_arns["apply"]] },
+      { Sid = "PolicyWritesOnlyOnPlanAndApply", Effect = "Deny", Action = "iam:PutRolePolicy", NotResource = [local.ci_role_arns["plan"], local.ci_role_arns["apply"]] },
+    ])
+  }
+}
+
+resource "aws_iam_role" "bootstrap" {
+  for_each             = local.bootstrap_policies
+  name                 = "${var.name}-${each.key}"
+  assume_role_policy   = data.aws_iam_policy_document.trust[each.key].json
+  max_session_duration = 3600
+  tags                 = var.tags
+}
+
+resource "aws_iam_role_policy" "bootstrap" {
+  for_each = local.bootstrap_policies
+  name     = "hosted-session-pipeline-${each.key}"
+  role     = aws_iam_role.bootstrap[each.key].name
+  policy   = jsonencode({ Version = "2012-10-17", Statement = each.value })
 }
