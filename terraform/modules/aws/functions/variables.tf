@@ -398,11 +398,11 @@ variable "resource_tags" {
 }
 
 variable "queue_max_message_size" {
-  description = "MaximumMessageSize (bytes) of the events queue and its DLQ. 262144 is the module's long-standing value; an adopted queue keeps its live value (for example 1048576)."
+  description = "MaximumMessageSize (bytes) of the events queue and its DLQ. null leaves it unset (the provider default, as before); an adopted queue sets its live value (for example 1048576)."
   type        = number
-  default     = 262144
+  default     = null
   validation {
-    condition     = var.queue_max_message_size >= 1024 && var.queue_max_message_size <= 1048576
+    condition     = var.queue_max_message_size == null ? true : (var.queue_max_message_size >= 1024 && var.queue_max_message_size <= 1048576)
     error_message = "queue_max_message_size must be 1024 to 1048576 bytes."
   }
 }

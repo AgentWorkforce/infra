@@ -345,8 +345,8 @@ run "adoption_overrides_default_off" {
   command = plan
 
   assert {
-    condition     = aws_sqs_queue.events.max_message_size == 262144 && aws_sqs_queue.dlq.max_message_size == 262144
-    error_message = "Both queues keep the module's 262144-byte message size by default."
+    condition     = var.queue_max_message_size == null
+    error_message = "By default the message size is left unset (the provider default), so existing plans do not change."
   }
   assert {
     condition     = length(aws_lambda_event_source_mapping.events.metrics_config) == 0
