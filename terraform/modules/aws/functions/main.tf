@@ -3,11 +3,9 @@ data "aws_region" "current" {}
 data "aws_partition" "current" {}
 
 # existing_function_name: the function, its role, log group, secret and invoke config already exist and are
-# owned elsewhere; this state manages only the queues, the mapping, the schedules and their permissions.
-data "aws_lambda_function" "existing" {
-  count         = var.existing_function_name != null ? 1 : 0
-  function_name = var.existing_function_name
-}
+# owned elsewhere; this state manages only the queues, the mapping, the schedules and their permissions. The function
+# is addressed by its ARN, built from its name: no data source reads its configuration, so its environment values
+# never enter a plan or state.
 
 locals {
   account_id = data.aws_caller_identity.current.account_id
@@ -25,9 +23,9 @@ locals {
   secret_arn         = local.adopt ? null : (var.create_secret ? aws_secretsmanager_secret.pipeline[0].arn : var.secret_arn)
   in_vpc             = length(var.vpc_subnet_ids) > 0
   is_image           = var.package == null ? false : var.package.image_uri != null
-  execution_role_arn = local.adopt ? data.aws_lambda_function.existing[0].role : (var.existing_execution_role_arn != null ? var.existing_execution_role_arn : aws_iam_role.this[0].arn)
+  execution_role_arn = var.existing_execution_role_arn != null ? var.existing_execution_role_arn : (local.adopt ? null : aws_iam_role.this[0].arn)
   # The function every queue mapping, schedule target and permission points at.
-  pipeline_function_arn = local.adopt ? data.aws_lambda_function.existing[0].arn : aws_lambda_function.this[0].arn
+  pipeline_function_arn = local.adopt ? local.function_arn : aws_lambda_function.this[0].arn
   visibility_timeout    = var.visibility_timeout_seconds != null ? var.visibility_timeout_seconds : 6 * var.timeout_seconds + var.maximum_batching_window_seconds
   brief_enabled         = var.brief_schedule_enabled != null ? var.brief_schedule_enabled : (var.enabled && var.briefs_enabled)
 
