@@ -124,6 +124,12 @@ export class Mirror {
     }
   }
 
+  /** Stops following every relay channel (on shutdown); mirrors stay saved for the next start. */
+  stop(): void {
+    for (const sub of this.#subs.values()) sub.unsubscribe();
+    this.#subs.clear();
+  }
+
   /** True when a Slack channel is mirrored: its messages belong to the mirror, not the thread router. */
   isMirrored(team: string, slackChannel: string): boolean {
     return this.#o.store.bySlack(team, slackChannel)?.status === "active";
@@ -398,28 +404,40 @@ export class Mirror {
     return `<#${channel}> now mirrors \`${relayChannel}\`.`;
   }
 
-  async #begin(team: string, user: string, relayChannel: string, channel: string): Promise<void> {
-    const m = this.#o.store.upsert({ team, slackChannel: channel, relayChannel, mode: this.#o.allowWrites ? "rw" : "ro", createdBy: user });
-    await this.#closeOffer(team, channel);
-    try {
-      await this.#activate(relayChannel);
-      const how = m.mode === "rw" ? "Replies here go to the agents, and you can @mention them." : "It's read-only: messages here don't reach the agents.";
-      await this.#post({ team, channel }, { text: `<@${user}> started mirroring the Agent Relay channel *${relayChannel}* here. ${how}` });
-      await this.#backfill(m);
-    } catch (err) {
-      // Not left half set up: a mirror that can't post or subscribe is removed again.
-      this.#o.store.remove(team, channel);
-      await this.#release(relayChannel);
-      if (slackCode(err) === "not_in_channel" || slackCode(err) === "channel_not_found") throw new Error(`invite the app to <#${channel}> first`);
-      throw err;
-    }
-    this.#o.log(`mirror on: relay #${relayChannel} <-> slack ${team}/${channel} by ${user}`);
+  /**
+   * Sets up a mirror in the Slack channel's queue, like every other change to
+   * it: a stop waits until setup (backfill included) is done, and work queued
+   * meanwhile runs after it, against the mirror as setup left it.
+   */
+  #begin(team: string, user: string, relayChannel: string, channel: string): Promise<void> {
+    return this.#serial(channel, async () => {
+      // Checked again in the queue: another setup may have taken the channel while this waited.
+      const taken = this.#o.store.bySlack(team, channel);
+      if (taken) throw new Error(`<#${channel}> already mirrors \`${taken.relayChannel}\``);
+      const m = this.#o.store.upsert({ team, slackChannel: channel, relayChannel, mode: this.#o.allowWrites ? "rw" : "ro", createdBy: user });
+      await this.#closeOffer(team, channel);
+      try {
+        await this.#activate(relayChannel);
+        const how = m.mode === "rw" ? "Replies here go to the agents, and you can @mention them." : "It's read-only: messages here don't reach the agents.";
+        await this.#post({ team, channel }, { text: `<@${user}> started mirroring the Agent Relay channel *${relayChannel}* here. ${how}` });
+        await this.#backfill(m);
+      } catch (err) {
+        // Not left half set up: a mirror that can't post or subscribe is removed again, and
+        // work queued for it is dropped even if the same mirror is set up again later.
+        this.#o.store.remove(team, channel);
+        this.#bump(team, channel);
+        await this.#release(relayChannel);
+        if (slackCode(err) === "not_in_channel" || slackCode(err) === "channel_not_found") throw new Error(`invite the app to <#${channel}> first`);
+        throw err;
+      }
+      this.#o.log(`mirror on: relay #${relayChannel} <-> slack ${team}/${channel} by ${user}`);
+    });
   }
 
   async #remove(team: string, channel: string): Promise<string> {
     const m = this.#o.store.remove(team, channel);
     if (!m) return "That mirror is gone.";
-    this.#generation.set(`${team}/${channel}`, this.#gen(team, channel) + 1);
+    this.#bump(team, channel);
     await this.#release(m.relayChannel);
     await this.#post({ team, channel }, { text: `This channel no longer mirrors the Agent Relay channel *${m.relayChannel}*.` }).catch(() => undefined);
     this.#o.log(`mirror off: relay #${m.relayChannel} -/- slack ${team}/${channel}`);
@@ -511,8 +529,8 @@ export class Mirror {
 
   /**
    * channelOk, asked on every post with no cache of its own: the router's
-   * channel lookup keeps answers for a minute and forgets a channel as soon as
-   * Slack reports it shared (channel_shared). Fails closed.
+   * channel lookup trusts an answer for 15 seconds at most and forgets a
+   * channel as soon as Slack reports it shared (channel_shared). Fails closed.
    */
   async #channelAllowed(channel: string): Promise<boolean> {
     if (!this.#o.channelOk) return true;
@@ -521,6 +539,11 @@ export class Mirror {
 
   #gen(team: string, slackChannel: string): number {
     return this.#generation.get(`${team}/${slackChannel}`) ?? 0;
+  }
+
+  /** A Slack channel's mirror ended (stopped, or a failed setup rolled back). */
+  #bump(team: string, slackChannel: string): void {
+    this.#generation.set(`${team}/${slackChannel}`, this.#gen(team, slackChannel) + 1);
   }
 
   /** The mirror of a Slack channel if it is the same mirror as when the work was queued: still active, same relay channel, never stopped since. */

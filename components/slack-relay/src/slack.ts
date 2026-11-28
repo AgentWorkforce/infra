@@ -123,24 +123,34 @@ export function channelInfoOf(c: Record<string, unknown>): ChannelInfo {
   return { id: str(c.id), name: str(c.name) || str(c.id), isPrivate: c.is_private === true, isShared: shared };
 }
 
-/** Caches conversations.info per channel for a minute (it gates answers and ingest on sharing). */
+/**
+ * Caches conversations.info per channel (it gates answers, ingest and the
+ * mirror on sharing): a minute by default, less when a caller asks. forget()
+ * drops a channel at once (on channel_shared), and a lookup that was already
+ * on its way when forget() ran can't put its older answer back.
+ */
 export class ChannelDirectory {
   readonly #web: SlackWeb;
   readonly #cache = new Map<string, { info: ChannelInfo; at: number }>();
+  /** Bumped by forget(): a lookup started before it is answered but not cached. */
+  readonly #epoch = new Map<string, number>();
   constructor(web: SlackWeb) {
     this.#web = web;
   }
-  async get(id: string, now = Date.now()): Promise<ChannelInfo> {
+  async get(id: string, opts: { now?: number; maxAgeMs?: number } = {}): Promise<ChannelInfo> {
+    const now = opts.now ?? Date.now();
     const hit = this.#cache.get(id);
-    if (hit && now - hit.at < 60_000) return hit.info;
+    if (hit && now - hit.at < (opts.maxAgeMs ?? 60_000)) return hit.info;
+    const epoch = this.#epoch.get(id) ?? 0;
     const r = await this.#web.call("conversations.info", { channel: id });
     const info = channelInfoOf(r.channel as Record<string, unknown>);
-    this.#cache.set(id, { info, at: now });
+    if ((this.#epoch.get(id) ?? 0) === epoch) this.#cache.set(id, { info, at: now });
     return info;
   }
   /** Drops a channel's cached answer, so the next lookup asks Slack (on channel_shared). */
   forget(id: string): void {
     this.#cache.delete(id);
+    this.#epoch.set(id, (this.#epoch.get(id) ?? 0) + 1);
   }
 }
 

@@ -491,6 +491,60 @@ test("a relay post queued for a stopped mirror is dropped even if the same mirro
   assert.ok(!s.slack.posts().some((p) => p.text === "two"));
 });
 
+test("a failed setup drops work queued for it, even when the same mirror is set up again", async () => {
+  const s = setup();
+  const call = s.slack.call.bind(s.slack);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let fail = true;
+  s.slack.call = async (method, body) => {
+    // The setup's "started mirroring" post waits, then fails: the bot isn't in the channel.
+    if (method === "chat.postMessage" && fail && String(body.text).includes("started mirroring")) {
+      fail = false;
+      await gate;
+      throw Object.assign(new Error("not_in_channel"), { code: "not_in_channel" });
+    }
+    return call(method, body);
+  };
+  const begin = s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  await new Promise((r) => setTimeout(r, 10));
+  const created = s.store.list("T1")[0]!;
+  // A relay message arrives while setup waits: queued behind it under the failing mirror.
+  const queued = s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "early") as never);
+  release();
+  await begin;
+  assert.equal(s.store.bySlack("T1", created.slackChannel), null);
+  // The same mirror is set up again before the queued post would run; it must not post anyway.
+  s.store.upsert({ team: "T1", slackChannel: created.slackChannel, relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await queued;
+  assert.ok(!s.slack.posts().some((p) => p.text === "early"));
+});
+
+test("a stop waits for setup and its backfill to finish, then nothing more is posted", async () => {
+  const s = setup();
+  const call = s.slack.call.bind(s.slack);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let held = false;
+  s.slack.call = async (method, body) => {
+    if (method === "chat.postMessage" && !held && String(body.text).includes("started mirroring")) {
+      held = true;
+      await gate;
+    }
+    return call(method, body);
+  };
+  const begin = s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  await new Promise((r) => setTimeout(r, 10));
+  const channel = s.store.list("T1")[0]!.slackChannel;
+  const stop = s.mirror.onAction(action("mirror.remove", { value: channel }));
+  release();
+  await Promise.all([begin, stop]);
+  const texts = s.slack.posts().map((p) => String(p.text));
+  const stopped = texts.findIndex((t) => t.includes("no longer mirrors"));
+  assert.ok(stopped > texts.findIndex((t) => t.includes("second")), "the backfill finished before the stop");
+  assert.equal(stopped, texts.length - 1, "nothing was posted after the stop");
+});
+
 test("App Home pages long lists, mirrors first, so every mirror keeps its controls", () => {
   const mirrorOf = (i: number) => ({ team: "T1", slackChannel: `C${i}`, relayChannel: `m${i}`, mode: "rw" as const, status: "active" as const, createdBy: "U1", createdAt: 0 });
   const channels = [
@@ -510,8 +564,12 @@ test("App Home pages long lists, mirrors first, so every mirror keeps its contro
   assert.equal(count(second, /"mirror\.create"/g), 5);
   assert.ok(JSON.stringify(second).includes("mirror.page.prev"));
   assert.equal(JSON.parse(String(second.private_metadata)).page, 1);
-  // Past the end shows the last page.
-  assert.deepEqual(view(9).blocks, second.blocks);
+  // Each page's picker offers that page's unmirrored channels.
+  assert.equal(count(first, /"static_select"/g), 0);
+  assert.equal(count(second, /"value":"open\d"/g), 5 * 2); // the Create buttons and the picker's options
+  // Past the end shows the last page (the picker's block id changes each publish, so it is left out).
+  const stable = (v: Record<string, unknown>) => JSON.stringify(v).replace(/map:existing:[0-9a-z]+/g, "map:existing");
+  assert.equal(stable(view(9)), stable(second));
 });
 
 test("App Home shows a read-write mirror as read-only when the install is read-only", () => {

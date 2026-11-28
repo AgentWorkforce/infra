@@ -431,3 +431,44 @@ test("the create wait survives a receipt that isn't visible yet and transient lo
   assert.ok(noReceipts(new Error("MCP error -32601: Unknown tool: get_write_request")));
   assert.ok(!noReceipts(err("not_found")));
 });
+
+test("ChannelDirectory: answers age out, forget() drops one at once, and an in-flight lookup can't restore it", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let shared = false;
+  let calls = 0;
+  let hold: Promise<void> | null = null;
+  const web = {
+    call: async () => {
+      calls++;
+      const answer = shared; // what Slack says when the call is made
+      if (hold) await hold;
+      return { channel: { id: "C1", name: "relay-diag", is_shared: answer, is_ext_shared: answer } };
+    },
+  };
+  const dir = new ChannelDirectory(web as never);
+  assert.equal((await dir.get("C1", { now: 0 })).isShared, false);
+  // Cached within maxAgeMs; asked again after it (a delayed or missed channel_shared is bounded by it).
+  shared = true;
+  assert.equal((await dir.get("C1", { now: 10_000, maxAgeMs: 15_000 })).isShared, false);
+  assert.equal((await dir.get("C1", { now: 16_000, maxAgeMs: 15_000 })).isShared, true);
+  assert.equal(calls, 2);
+  // forget() makes the next lookup ask Slack.
+  shared = false;
+  await dir.get("C1", { now: 17_000 });
+  shared = true;
+  dir.forget("C1");
+  assert.equal((await dir.get("C1", { now: 17_001 })).isShared, true);
+  // A lookup that started before forget() answers, but its older "not shared" isn't cached.
+  dir.forget("C1");
+  shared = false;
+  let release!: () => void;
+  hold = new Promise((r) => (release = r));
+  const pending = dir.get("C1", { now: 18_000 });
+  await new Promise((r) => setTimeout(r, 5));
+  dir.forget("C1"); // channel_shared arrives mid-lookup
+  release();
+  assert.equal((await pending).isShared, false);
+  hold = null;
+  shared = true;
+  assert.equal((await dir.get("C1", { now: 18_001 })).isShared, true, "the stale answer was not kept");
+});

@@ -48,15 +48,24 @@ async function until<T>(fn: () => T | undefined | false | Promise<T | undefined 
   }
 }
 
-test("a relay channel and a Slack channel mirror each other, mentions intact", { skip: !url || !key }, async () => {
+// A hang fails the test instead of the whole CI job.
+test("a relay channel and a Slack channel mirror each other, mentions intact", { skip: !url || !key, timeout: 90_000 }, async () => {
   const run = randomBytes(3).toString("hex");
   const log = () => {};
   const proofSecret = `mirror-e2e-${run}`;
   const relayChannel = `diag-${run}`;
   const slack = await fakeSlack(run);
+  // Every relay client this test opens, closed at the end: an open socket keeps the test process alive.
+  const clients: Array<{ disconnect(): Promise<unknown> }> = [];
+  const open = async (o: Omit<Parameters<typeof connectAgent>[0], "baseUrl" | "workspaceKey" | "proofSecret" | "log">) => {
+    const { agent } = await connectAgent({ baseUrl: url!, workspaceKey: key!, proofSecret, log, ...o });
+    clients.push(agent);
+    return agent;
+  };
+  let mirror: Mirror | undefined;
   try {
-    const { agent: router } = await connectAgent({ baseUrl: url!, workspaceKey: key!, name: `mirror-router-${run}`, persona: "e2e", proofSecret, log });
-    const { agent: db } = await connectAgent({ baseUrl: url!, workspaceKey: key!, name: `db-agent-${run}`, persona: "e2e", proofSecret, log });
+    const router = await open({ name: `mirror-router-${run}`, persona: "e2e" });
+    const db = await open({ name: `db-agent-${run}`, persona: "e2e" });
     await ensureChannel(db, relayChannel, "mirror e2e");
 
     const store = new MirrorStore(new DatabaseSync(":memory:"));
@@ -66,13 +75,13 @@ test("a relay channel and a Slack channel mirror each other, mentions intact", {
       subscribe: (chs, fn) => router.subscribe(chs, fn),
       messages: (ch, o) => router.messages(ch, o) as never,
     };
-    const mirror = new Mirror({
+    mirror = new Mirror({
       store,
       relay,
       slack: new SlackWeb("xoxb-test", slack.base),
       selfName: `mirror-router-${run}`,
       botUserId: "UBOT",
-      connectPerson: async (name, persona) => (await connectAgent({ baseUrl: url!, workspaceKey: key!, name, persona, proofSecret, log, type: "human" })).agent,
+      connectPerson: (name, persona) => open({ name, persona, type: "human" }),
     });
     await mirror.start();
 
@@ -94,6 +103,9 @@ test("a relay channel and a Slack channel mirror each other, mentions intact", {
     await new Promise((r) => setTimeout(r, 1000));
     assert.equal(slack.posts.filter((p) => p.text?.includes("which table?")).length, 0);
   } finally {
+    mirror?.stop();
+    await Promise.all(clients.map((c) => c.disconnect().catch(() => undefined)));
+    slack.server.closeAllConnections();
     slack.server.close();
   }
 });

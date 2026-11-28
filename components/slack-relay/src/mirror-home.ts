@@ -64,7 +64,8 @@ export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; pr
     blocks.push({ type: "divider" }, group(`Not mirrored · ${allOpen.length}`));
     for (const c of open) blocks.push(openRow(c, opts));
   }
-  if (opts.canManage && allOpen.length) blocks.push(...existingPicker(allOpen));
+  // The picker offers this page's unmirrored channels (at most PAGE_SIZE, within Slack's 100 options).
+  if (opts.canManage && open.length) blocks.push(...existingPicker(open));
   if (pages > 1) blocks.push(...pager(page, pages));
   if (!opts.canManage) {
     blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Only mirror admins can add or change mirrors." }] });
