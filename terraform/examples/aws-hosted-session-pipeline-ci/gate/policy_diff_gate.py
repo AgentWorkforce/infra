@@ -31,8 +31,15 @@ def any_true(value):
     return False
 
 
+# The only policies this workflow may change: the bootstrap roles can write these two and nothing else (IAM denies the
+# rest), so an --allow for any other address would pass the gate and then fail at apply, after the plan's one attempt.
+ALLOWED_ADDRESSES = ('aws_iam_role_policy.ci["plan"]', 'aws_iam_role_policy.ci["apply"]')
+
+
 def parse_allow(spec):
     address, rest = spec.rsplit(":", 1)
+    if address not in ALLOWED_ADDRESSES:
+        raise ValueError(f"bad --allow address {address!r}: only {', '.join(ALLOWED_ADDRESSES)}")
     if not rest or rest[0] not in "+-" or "@" not in rest:
         raise ValueError(f"bad --allow {spec!r}: want ADDRESS:+SID@SHA256 or ADDRESS:-SID@SHA256")
     sid, sha = rest[1:].split("@", 1)

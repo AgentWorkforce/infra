@@ -39,9 +39,15 @@ variable "apply_environment" {
 }
 
 variable "bootstrap_environment" {
-  description = "GitHub environment of the bootstrap-root workflow (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies."
+  description = "GitHub environment of the bootstrap-root workflow's apply job (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies."
   type        = string
   default     = "hosted-session-pipeline-bootstrap"
+}
+
+variable "bootstrap_plan_environment" {
+  description = "GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy."
+  type        = string
+  default     = "hosted-session-pipeline-bootstrap-plan"
 }
 
 variable "bootstrap_state_key" {

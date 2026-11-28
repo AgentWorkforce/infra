@@ -94,8 +94,13 @@ class PolicyGate(unittest.TestCase):
         trust = {"address": 'aws_iam_role.ci["apply"]', "type": "aws_iam_role", "change": {"actions": ["update"], "before": {"assume_role_policy": "a"}, "after": {"assume_role_policy": "b"}, "after_unknown": {}}}
         self.assertTrue(any("aws_iam_role.ci" in p for p in check(plan(trust), [])))
 
+    def test_allow_for_other_addresses_rejected(self):
+        for address in ('aws_iam_role_policy.bootstrap["bootstrap"]', 'aws_iam_role_policy.bootstrap["bootstrap-plan"]', 'aws_iam_role.ci["apply"]', "aws_s3_bucket_policy.state"):
+            with self.assertRaises(ValueError):
+                parse_allow(f"{address}:+X@{digest(QUEUE)}")
+
     def test_bootstrap_role_policy_change_refused_even_with_allow_for_apply(self):
-        own = rc("aws_iam_role_policy.bootstrap", doc(STATE), doc(STATE, QUEUE))
+        own = rc('aws_iam_role_policy.bootstrap["bootstrap"]', doc(STATE), doc(STATE, QUEUE))
         self.assertTrue(any("aws_iam_role_policy.bootstrap" in p for p in check(plan(own), ADD)))
 
     def test_extra_action_or_resource_on_approved_sid_refused(self):

@@ -4,10 +4,12 @@
 #
 # PUBLIC repository: the log and summary show addresses, actions, digests and the gate verdict only.
 #
-# Environment (created by the bootstrap operator):
-#   hosted-session-pipeline-bootstrap : BOOTSTRAP_ROLE_ARN plus AWS_REGION, STATE_BUCKET, STATE_KEY (the bootstrap
-#     key), STATE_KMS_KEY_ARN, TFVARS_PARAMETER (the bootstrap tfvars), GATE_ALLOW ('ADDRESS:+SID@SHA256' specs);
-#     deployment branch main, required reviewer Khaliq. Both jobs use it, so a plan also needs that approval.
+# Environments (created by the bootstrap operator), each with AWS_REGION, STATE_BUCKET, STATE_KEY (the bootstrap key),
+# STATE_KMS_KEY_ARN, TFVARS_PARAMETER (the bootstrap tfvars) and GATE_ALLOW ('ADDRESS:+SID@SHA256' specs):
+#   hosted-session-pipeline-bootstrap-plan : BOOTSTRAP_PLAN_ROLE_ARN (reads and plans; never writes state or a policy);
+#     deployment branch main.
+#   hosted-session-pipeline-bootstrap      : BOOTSTRAP_ROLE_ARN (applies an approved plan); deployment branch main,
+#     required reviewer Khaliq.
 name: hosted-session-pipeline-bootstrap
 
 on:
@@ -40,7 +42,7 @@ jobs:
   plan:
     if: inputs.mode == 'plan' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: hosted-session-pipeline-bootstrap
+    environment: hosted-session-pipeline-bootstrap-plan
     permissions:
       contents: read
       id-token: write
@@ -60,7 +62,7 @@ jobs:
           terraform_wrapper: false
       - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
         with:
-          role-to-assume: ${{ vars.BOOTSTRAP_ROLE_ARN }}
+          role-to-assume: ${{ vars.BOOTSTRAP_PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           mask-aws-account-id: true
       - name: Plan and gate

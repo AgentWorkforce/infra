@@ -8,7 +8,8 @@ OIDC trust, the state bucket and its KMS key, the private tfvars SecureString, a
 |---|---|---|
 | plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-plan` | read the pipeline resources, state and tfvars; take the lock; write the plan store once. Denied: state writes, secret values |
 | apply | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline` | the same reads, plus changes to the same named resources and state writes. Denied: every delete, secret values |
-| bootstrap | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap` | plan and apply **this** root from CI: read what it manages, write its own state and plan store, and `iam:PutRolePolicy` on the plan and apply roles only. Denied: any change to itself, any other IAM write, secret values |
+| bootstrap-plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap-plan` | plan **this** root from CI: read what it manages, take its lock, write its plan store once. Denied: state writes, every policy write, any change to the bootstrap roles, secret values |
+| bootstrap | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap` | apply an approved saved plan of this root: the same reads, its own state, and `iam:PutRolePolicy` on the plan and apply roles only. Denied: any change to the bootstrap roles, any other IAM write, secret values |
 
 Both are scoped by name to what the hosted root manages: `<name_prefix>-session-*` queues, rules and alarms; the
 pipeline function's policy and its event source mappings; the pipeline role; the secret's metadata; and the
@@ -26,7 +27,7 @@ terraform init -migrate-state -backend-config=bucket=<state bucket> -backend-con
   -backend-config=region=<region> -backend-config=encrypt=true -backend-config=kms_key_id=<STATE_KMS_KEY_ARN> \
   -backend-config=use_lockfile=true
 terraform output -json github_environment_variables     # hosted-session-pipeline-plan and hosted-session-pipeline
-terraform output -json bootstrap_environment_variables  # hosted-session-pipeline-bootstrap
+terraform output -json bootstrap_environment_variables  # both hosted-session-pipeline-bootstrap* environments
 ```
 
 Then, once:
@@ -34,6 +35,7 @@ Then, once:
 - **GitHub environments:**
   - `hosted-session-pipeline-plan`: branch `main`, with `PLAN_ROLE_ARN`.
   - `hosted-session-pipeline`: branch `main`, required reviewers, with `APPLY_ROLE_ARN`.
+  - `hosted-session-pipeline-bootstrap-plan`: branch `main`, with `BOOTSTRAP_PLAN_ROLE_ARN`.
   - `hosted-session-pipeline-bootstrap`: branch `main`, required reviewer Khaliq, with `BOOTSTRAP_ROLE_ARN`.
   - Each gets its output's variables, plus `GATE_ALLOW`, which is empty unless an approved change names it.
 - **Private inputs, as SecureStrings with the state key:**
@@ -56,8 +58,10 @@ GATE_ALLOW='aws_iam_role_policy.ci["apply"]:+<Sid>@<sha256>'
 python3 gate/policy_diff_gate.py --digest < statement.json   # sha256 of one statement (compact JSON, sorted keys)
 ```
 
-The bootstrap role cannot widen itself. An explicit deny covers every IAM change to it. A change to its own
-policy therefore cannot be applied by this workflow and needs a new owner decision.
+Only `aws_iam_role_policy.ci["plan"]` and `aws_iam_role_policy.ci["apply"]` may be named in `GATE_ALLOW`; the gate
+rejects any other address. The bootstrap roles cannot widen themselves or each other. An explicit deny covers every IAM
+change to both. A change to their own policies therefore cannot be applied by this workflow and needs a new owner
+decision.
 
 <!-- BEGIN_TF_DOCS -->
 ### Requirements
@@ -105,7 +109,8 @@ policy therefore cannot be applied by this workflow and needs a new owner decisi
 | region | The hosted sessions region. | `string` | n/a | yes |
 | apply\_environment | GitHub environment of the apply job (protected: required reviewers, main only). | `string` | `"hosted-session-pipeline"` | no |
 | apply\_scope | adoption (default): the apply role may write state and update the pipeline's event source mapping only, which is all the zero-diff import plus the approved ESM change needs. full: changes to every resource the hosted root manages (for later reviewed changes). | `string` | `"adoption"` | no |
-| bootstrap\_environment | GitHub environment of the bootstrap-root workflow (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies. | `string` | `"hosted-session-pipeline-bootstrap"` | no |
+| bootstrap\_environment | GitHub environment of the bootstrap-root workflow's apply job (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies. | `string` | `"hosted-session-pipeline-bootstrap"` | no |
+| bootstrap\_plan\_environment | GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy. | `string` | `"hosted-session-pipeline-bootstrap-plan"` | no |
 | bootstrap\_state\_key | State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply). | `string` | `"hosted/ci-bootstrap.tfstate"` | no |
 | create\_oidc\_provider | Create the GitHub OIDC provider. false when the account already has one. | `bool` | `true` | no |
 | github\_repository | owner/repo whose workflow assumes the roles. | `string` | `"AgentWorkforce/infra"` | no |
@@ -119,8 +124,9 @@ policy therefore cannot be applied by this workflow and needs a new owner decisi
 | Name | Description |
 | ---- | ----------- |
 | apply\_role\_arn | APPLY\_ROLE\_ARN for the hosted-session-pipeline environment. |
-| bootstrap\_environment\_variables | Variables for the hosted-session-pipeline-bootstrap GitHub environment (set them there; never commit them), plus BOOTSTRAP\_ROLE\_ARN and GATE\_ALLOW. |
-| bootstrap\_role\_arn | BOOTSTRAP\_ROLE\_ARN for the hosted-session-pipeline-bootstrap environment. |
+| bootstrap\_environment\_variables | Variables for both bootstrap GitHub environments (set them there; never commit them), plus the role ARN of each and GATE\_ALLOW. |
+| bootstrap\_plan\_role\_arn | BOOTSTRAP\_PLAN\_ROLE\_ARN for the hosted-session-pipeline-bootstrap-plan environment (plan job). |
+| bootstrap\_role\_arn | BOOTSTRAP\_ROLE\_ARN for the hosted-session-pipeline-bootstrap environment (apply job). |
 | github\_environment\_variables | Shared variables for both GitHub environments (set them there; never commit them). |
 | plan\_role\_arn | PLAN\_ROLE\_ARN for the hosted-session-pipeline-plan environment. |
 <!-- END_TF_DOCS -->

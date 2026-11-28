@@ -20,12 +20,17 @@ output "github_environment_variables" {
 }
 
 output "bootstrap_role_arn" {
-  description = "BOOTSTRAP_ROLE_ARN for the hosted-session-pipeline-bootstrap environment."
-  value       = aws_iam_role.bootstrap.arn
+  description = "BOOTSTRAP_ROLE_ARN for the hosted-session-pipeline-bootstrap environment (apply job)."
+  value       = aws_iam_role.bootstrap["bootstrap"].arn
+}
+
+output "bootstrap_plan_role_arn" {
+  description = "BOOTSTRAP_PLAN_ROLE_ARN for the hosted-session-pipeline-bootstrap-plan environment (plan job)."
+  value       = aws_iam_role.bootstrap["bootstrap-plan"].arn
 }
 
 output "bootstrap_environment_variables" {
-  description = "Variables for the hosted-session-pipeline-bootstrap GitHub environment (set them there; never commit them), plus BOOTSTRAP_ROLE_ARN and GATE_ALLOW."
+  description = "Variables for both bootstrap GitHub environments (set them there; never commit them), plus the role ARN of each and GATE_ALLOW."
   value = {
     AWS_REGION        = var.region
     STATE_BUCKET      = aws_s3_bucket.state.bucket
