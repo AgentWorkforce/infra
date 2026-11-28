@@ -79,6 +79,14 @@
 {{- range $entry := concat (.Values.extraEnv | default list) ($c.env | default list) -}}
 {{- if has ($entry.name | default "") $reserved }}{{ fail (printf "nativeBrief manages %s; remove it from extraEnv/components.session-brief.env" $entry.name) }}{{ end -}}
 {{- end -}}
+{{- /* With push on, no other component (the hoopdb indexer producer included) may override the push timing either. */ -}}
+{{- if $n.push.enabled -}}
+{{- range $component, $settings := .Values.components -}}
+{{- range $entry := ($settings.env | default list) -}}
+{{- if has ($entry.name | default "") (list "SESSION_BRIEF_MAX_DELAY_SECONDS" "SESSION_BRIEF_IDLE_SECONDS") }}{{ fail (printf "nativeBrief.push manages %s; remove it from components.%s.env" $entry.name $component) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.networkPolicy.enabled (not $n.openaiEgress.enabled) }}{{ fail "nativeBrief requires explicit openaiEgress when networkPolicy.enabled=true" }}{{ end -}}
 {{- end -}}
 {{- if $n.openaiEgress.enabled -}}

@@ -112,6 +112,11 @@ class NativeBrief(unittest.TestCase):
         self.assertEqual(env(self.render(manual))['SESSION_BRIEF_IDLE_SECONDS'],'0')
         unmanaged=self.selected();unmanaged['nativeBrief']['push']={'enabled':True,'maxDelaySeconds':8,'idleSeconds':600};unmanaged['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_MAX_DELAY_SECONDS','value':'1'}]
         self.render(unmanaged,refuses='SESSION_BRIEF_MAX_DELAY_SECONDS')
+        # With push on, the timing is refused in every component (the hoopdb indexer producer included); with it off, allowed.
+        indexer=self.selected();indexer['nativeBrief']['push']={'enabled':True,'maxDelaySeconds':8,'idleSeconds':600};indexer['components']['hoopdb-indexer']['env']=[{'name':'SESSION_BRIEF_IDLE_SECONDS','value':'5'}]
+        self.render(indexer,refuses='components.hoopdb-indexer.env')
+        indexer_off=self.selected();indexer_off['components']['hoopdb-indexer']['env']=[{'name':'SESSION_BRIEF_IDLE_SECONDS','value':'5'}]
+        self.render(indexer_off)
         hosted=self.selected();hosted['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_QUEUE_URL','value':'https://sqs.example/q'}]
         self.render(hosted,refuses='SESSION_BRIEF_QUEUE_URL')
 
