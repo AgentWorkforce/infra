@@ -36,7 +36,7 @@ with no default, and only the protected CI plan job sets it (see "CI contract").
 tfvars' own labels. The baseline must be a supported bridge document, or the plan is refused:
 
 - `{"version":1,"mode":"off"}` with exactly those two keys; or
-- `{"version":1,"mode":"on","orgs":[...]}`, where the org list is non-empty and every entry is a segment string,
+- `{"version":1,"mode":"on","orgs":[...]}`, where `orgs` is a JSON array (an object is refused, since its values would otherwise iterate like a list), non-empty, and every entry is a segment string,
   with an optional `witnessTtlSeconds` that is a whole number from 14 to 30 days.
 
 A missing or empty baseline, an unknown mode, `on` without orgs, another version, an unknown key, or valid JSON that

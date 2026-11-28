@@ -19,6 +19,8 @@ locals {
     local.live_version_1
     && try(jsonencode(local.live_doc.mode) == "\"on\"", false)
     && length(setsubtract(local.live_keys, ["version", "mode", "orgs", "witnessTtlSeconds"])) == 0
+    # orgs must be a JSON array: Terraform iterates an object's values like a list's, so {"slot":"x"} would otherwise pass.
+    && try(startswith(jsonencode(local.live_doc.orgs), "["), false)
     && try(length(local.live_doc.orgs) > 0 && alltrue([for x in local.live_doc.orgs : startswith(jsonencode(x), "\"") && can(regex("^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$", x))]), false)
     && (!contains(local.live_keys, "witnessTtlSeconds") || try(can(regex("^[0-9]+$", jsonencode(local.live_doc.witnessTtlSeconds))) && local.live_doc.witnessTtlSeconds >= 1209600 && local.live_doc.witnessTtlSeconds <= 2592000, false))
   )

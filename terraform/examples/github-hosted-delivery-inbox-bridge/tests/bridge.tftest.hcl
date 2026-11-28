@@ -342,3 +342,25 @@ run "baseline_with_ttl_accepted" {
     error_message = "A valid on document with a witness lifetime is accepted."
   }
 }
+
+run "object_orgs_baseline_refused" {
+  # orgs as a JSON object: its values must not be treated as members.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":{\"slot\":\"fixture\"}}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "object_orgs_baseline_member_not_trusted" {
+  # Even labeled baseline, "fixture" is not a live member when orgs is an object.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "fixture", basis = "baseline" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":{\"slot\":\"fixture\"}}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
