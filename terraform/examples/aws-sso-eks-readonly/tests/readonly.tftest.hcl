@@ -48,7 +48,7 @@ run "kubernetes_side_is_view_only" {
   }
   assert {
     condition     = length(aws_eks_access_entry.this.kubernetes_groups) == 0 && aws_eks_access_entry.this.type == "STANDARD"
-    error_message = "No Kubernetes groups, so no other RBAC binding can widen access."
+    error_message = "The entry adds no Kubernetes groups of its own (existing RBAC can still add to effective access)."
   }
   assert {
     condition     = aws_eks_access_entry.this.principal_arn == "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_EksReadOnly_0123456789abcdef"
