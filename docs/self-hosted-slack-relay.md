@@ -752,8 +752,10 @@ name, and can join in.
    join an existing public channel), `groups:write` (invite people into
    private mirrors) and `users:read` (display names, and telling members from
    guests) and `users:read.email` (finding an agent's owner in Slack, for
-   their photo on the agent's avatar), the events `app_home_opened` and `member_joined_channel`, the
-   Home tab, and interactivity. In HTTP mode interactivity goes to
+   their photo on the agent's avatar), the events `app_home_opened`,
+   `member_joined_channel` and `channel_shared` (a mirror stops posting as soon
+   as its channel is shared outside the workspace), the Home tab, and
+   interactivity. In HTTP mode interactivity goes to
    `https://<host>/slack/interactivity`, which the chart's ingress exposes
    when `mirror.enabled` is on.
 2. Set the values and upgrade:

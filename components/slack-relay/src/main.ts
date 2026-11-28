@@ -154,6 +154,8 @@ async function runRouter(): Promise<void> {
   const onEnvelope = (p: SlackEventEnvelope) => {
     void (async () => {
       const team = p.team_id ?? me.teamId;
+      // A channel was just shared outside the workspace: stop trusting its cached "not shared".
+      if (p.event?.type === "channel_shared" && typeof p.event.channel === "string") directory.forget(p.event.channel);
       if (mirror && p.event) {
         const ev = p.event;
         if (ev.type === "app_home_opened" && ev.tab === "home" && typeof ev.user === "string") return void (await mirror.publishHome(team, ev.user));

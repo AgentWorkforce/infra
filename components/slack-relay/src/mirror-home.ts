@@ -20,15 +20,22 @@ export interface HomeChannel {
 /** Block ids and action ids the mirror's action handler reads back. */
 export const EXISTING_BLOCK = "map:existing";
 export const PICK_ACTION = "mirror.pick";
+/** Prefix of the Home tab's Previous/Next buttons; their value is the page to show. */
+export const PAGE_ACTION = "mirror.page";
 
-/** Slack allows 100 blocks in a view and 100 options in a select; each channel takes one block. */
-const MAX_CHANNELS = 80;
+/** Slack allows 100 blocks in a view; each channel takes one, so long lists go over pages. */
+export const PAGE_SIZE = 70;
 
-export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; prefix: string; writesAllowed: boolean; notice?: string }): Record<string, unknown> {
-  // Mirrors come first, so every one keeps its controls (including mirrors of relay channels that are gone).
-  const mirrored = opts.channels.filter((c) => c.mirror).slice(0, MAX_CHANNELS);
-  const open = opts.channels.filter((c) => !c.mirror).slice(0, MAX_CHANNELS - mirrored.length);
-  const hidden = opts.channels.length - mirrored.length - open.length;
+export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; prefix: string; writesAllowed: boolean; notice?: string; page?: number }): Record<string, unknown> {
+  // Mirrors come first, then the rest; every channel is on some page, so every mirror keeps its controls
+  // (including mirrors of relay channels that are gone).
+  const allMirrored = opts.channels.filter((c) => c.mirror);
+  const allOpen = opts.channels.filter((c) => !c.mirror);
+  const pages = Math.max(1, Math.ceil(opts.channels.length / PAGE_SIZE));
+  const page = Math.min(Math.max(0, Math.floor(opts.page ?? 0)), pages - 1);
+  const start = page * PAGE_SIZE;
+  const mirrored = allMirrored.slice(start, start + PAGE_SIZE);
+  const open = allOpen.slice(Math.max(0, start - allMirrored.length), Math.max(0, start + PAGE_SIZE - allMirrored.length));
   const blocks: Array<Record<string, unknown>> = [
     { type: "header", text: { type: "plain_text", text: "Channel mirrors" } },
     {
@@ -50,21 +57,37 @@ export function homeView(opts: { channels: HomeChannel[]; canManage: boolean; pr
     blocks.push({ type: "divider" }, { type: "section", text: { type: "mrkdwn", text: "There are no Agent Relay channels yet." } });
   }
   if (mirrored.length) {
-    blocks.push({ type: "divider" }, group(`Mirrored · ${mirrored.length}`));
+    blocks.push({ type: "divider" }, group(`Mirrored · ${allMirrored.length}`));
     for (const c of mirrored) blocks.push(mirroredRow(c, opts));
   }
   if (open.length) {
-    blocks.push({ type: "divider" }, group(`Not mirrored · ${open.length}`));
+    blocks.push({ type: "divider" }, group(`Not mirrored · ${allOpen.length}`));
     for (const c of open) blocks.push(openRow(c, opts));
-    if (opts.canManage) blocks.push(...existingPicker(open));
   }
-  if (hidden > 0) {
-    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `…and ${hidden} more channels not shown.` }] });
-  }
+  if (opts.canManage && allOpen.length) blocks.push(...existingPicker(allOpen));
+  if (pages > 1) blocks.push(...pager(page, pages));
   if (!opts.canManage) {
     blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "Only mirror admins can add or change mirrors." }] });
   }
-  return { type: "home", blocks };
+  // The page rides along, so acting on a row (or a refused action) shows the same page again.
+  return { type: "home", private_metadata: JSON.stringify({ page }), blocks };
+}
+
+function pager(page: number, pages: number): Array<Record<string, unknown>> {
+  const button = (dir: "prev" | "next", text: string, to: number) => ({
+    type: "button",
+    action_id: `${PAGE_ACTION}.${dir}`,
+    value: String(to),
+    text: { type: "plain_text", text },
+  });
+  const elements = [
+    ...(page > 0 ? [button("prev", "Previous", page - 1)] : []),
+    ...(page < pages - 1 ? [button("next", "Next", page + 1)] : []),
+  ];
+  return [
+    { type: "context", elements: [{ type: "mrkdwn", text: `Page ${page + 1} of ${pages}` }] },
+    { type: "actions", elements },
+  ];
 }
 
 const group = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text: `*${text}*` }] });
@@ -77,7 +100,7 @@ function mirroredRow(c: HomeChannel, opts: { canManage: boolean; writesAllowed: 
   const m = c.mirror!;
   const status = c.missing
     ? ":warning: The Agent Relay channel is gone"
-    : m.mode === "rw"
+    : m.mode === "rw" && opts.writesAllowed
       ? "Replies go to the agents"
       : "Read-only";
   const detail = [status, c.missing ? "" : topicOf(c)].filter(Boolean).join(" · ");

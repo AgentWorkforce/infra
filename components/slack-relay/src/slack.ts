@@ -138,6 +138,10 @@ export class ChannelDirectory {
     this.#cache.set(id, { info, at: now });
     return info;
   }
+  /** Drops a channel's cached answer, so the next lookup asks Slack (on channel_shared). */
+  forget(id: string): void {
+    this.#cache.delete(id);
+  }
 }
 
 export interface SlackWebLike {

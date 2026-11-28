@@ -43,7 +43,8 @@ if a.mirror:
             scopes.append(s)
     scopes.sort()
     events = m["settings"]["event_subscriptions"]["bot_events"]
-    for e in ["app_home_opened", "member_joined_channel"]:
+    # channel_shared: a mirrored channel shared outside the workspace stops getting posts at once.
+    for e in ["app_home_opened", "channel_shared", "member_joined_channel"]:
         if e not in events:
             events.append(e)
     events.sort()

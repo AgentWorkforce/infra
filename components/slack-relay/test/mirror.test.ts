@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Mirror, MIRROR_SOURCE, type MirrorRelay, type PersonRelay } from "../src/mirror.ts";
+import { homeView, PAGE_SIZE } from "../src/mirror-home.ts";
 import { MirrorStore } from "../src/mirror-store.ts";
 import { handleCandidates, relayChannelForSlackName, relayHandleFor, relayToSlackText, slackNameForRelayChannel, slackToRelayText } from "../src/mirror-text.ts";
 
@@ -456,9 +457,76 @@ test("relay messages are withheld from a mirror whose channel is no longer allow
   const s = setup({ channelOk: async () => ok });
   s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
   await s.mirror.start();
+  // Allowed at first: posts go through.
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m0", "db-agent", "hello") as never), 1);
+  // Then the channel is shared: the very next post is withheld (no allowed answer is kept around), and notices too.
   ok = false;
   assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never), 0);
-  assert.equal(s.slack.posts().length, 0);
+  assert.deepEqual(s.slack.posts().map((p) => p.text), ["hello"]);
+  await s.mirror.onAction({ ...action("mirror.remove", { value: "CMIR" }, "UG"), view: undefined, channel: { id: "CMIR" } });
+  assert.equal(s.slack.calls.filter((c) => c.method === "chat.postEphemeral").length, 0);
+});
+
+test("a relay post queued for a stopped mirror is dropped even if the same mirror is set up again", async () => {
+  const s = await mirrored();
+  const gates: Array<() => void> = [];
+  const call = s.slack.call.bind(s.slack);
+  let n = 0;
+  s.slack.call = async (method, body) => {
+    // Hold the first two posts: "one", then the stop notice.
+    if (method === "chat.postMessage" && n++ < 2) await new Promise<void>((r) => gates.push(r));
+    return call(method, body);
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  const a = s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "one") as never);
+  const stop = s.mirror.onAction(action("mirror.remove", { value: "CMIR" }));
+  await tick();
+  const b = s.mirror.fromRelay(relayEvent("message.created", "m2", "db-agent", "two") as never); // queued behind the stop
+  gates.shift()!();
+  await a;
+  await tick(); // the stop is now posting its notice
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  gates.shift()!();
+  await Promise.all([b, stop]);
+  assert.ok(!s.slack.posts().some((p) => p.text === "two"));
+});
+
+test("App Home pages long lists, mirrors first, so every mirror keeps its controls", () => {
+  const mirrorOf = (i: number) => ({ team: "T1", slackChannel: `C${i}`, relayChannel: `m${i}`, mode: "rw" as const, status: "active" as const, createdBy: "U1", createdAt: 0 });
+  const channels = [
+    ...Array.from({ length: 5 }, (_, i) => ({ name: `open${i}`, topic: null, mirror: null })),
+    ...Array.from({ length: 90 }, (_, i) => ({ name: `m${i}`, topic: null, mirror: mirrorOf(i) })),
+  ];
+  const view = (page: number) => homeView({ channels, canManage: true, prefix: "relay", writesAllowed: true, page });
+  const count = (v: unknown, re: RegExp) => (JSON.stringify(v).match(re) ?? []).length;
+  const first = view(0);
+  assert.equal(count(first, /"mirror\.manage"/g), PAGE_SIZE);
+  assert.equal(count(first, /"mirror\.create"/g), 0);
+  assert.ok(JSON.stringify(first).includes("mirror.page.next"));
+  assert.ok(!JSON.stringify(first).includes("mirror.page.prev"));
+  assert.ok((first.blocks as unknown[]).length <= 100);
+  const second = view(1);
+  assert.equal(count(second, /"mirror\.manage"/g), 90 - PAGE_SIZE);
+  assert.equal(count(second, /"mirror\.create"/g), 5);
+  assert.ok(JSON.stringify(second).includes("mirror.page.prev"));
+  assert.equal(JSON.parse(String(second.private_metadata)).page, 1);
+  // Past the end shows the last page.
+  assert.deepEqual(view(9).blocks, second.blocks);
+});
+
+test("App Home shows a read-write mirror as read-only when the install is read-only", () => {
+  const mirror = { team: "T1", slackChannel: "C1", relayChannel: "diag", mode: "rw" as const, status: "active" as const, createdBy: "U1", createdAt: 0 };
+  const text = JSON.stringify(homeView({ channels: [{ name: "diag", topic: null, mirror }], canManage: true, prefix: "relay", writesAllowed: false }));
+  assert.ok(text.includes("Read-only"));
+  assert.ok(!text.includes("Replies go to the agents"));
+});
+
+test("anyone may page the App Home, not only mirror admins", async () => {
+  const s = setup({ admins: ["U2"] });
+  await s.mirror.onAction(action("mirror.page.next", { value: "1" }));
+  const views = s.slack.calls.filter((c) => c.method === "views.publish");
+  assert.equal(views.length, 1);
+  assert.ok(!JSON.stringify(views[0]!.body).includes("Only mirror admins can change mirrors."));
 });
 
 test("a Slack person never gets the router's relay name", async () => {

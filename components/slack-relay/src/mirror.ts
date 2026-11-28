@@ -16,7 +16,7 @@
 import { GateDenied } from "./gate.ts";
 import { dataOf, type RelayEventLike } from "./protocol.ts";
 import { fitSlack, handleCandidates, relayChannelForSlackName, relayHandleFor, relayToSlackText, slackNameForRelayChannel, slackToRelayText } from "./mirror-text.ts";
-import { EXISTING_BLOCK, homeView, PICK_ACTION, type HomeChannel } from "./mirror-home.ts";
+import { EXISTING_BLOCK, homeView, PAGE_ACTION, PICK_ACTION, type HomeChannel } from "./mirror-home.ts";
 import type { AgentLook } from "./mirror-avatar.ts";
 import type { MirrorMode, MirrorRow, MirrorStore } from "./mirror-store.ts";
 
@@ -98,8 +98,11 @@ export class Mirror {
   readonly #offers = new Map<string, string>();
   /** Slack channel names the App Home is creating right now: the bot joining them is not an invitation. */
   readonly #creating = new Set<string>();
-  /** channelOk answers by Slack channel, for a few minutes. */
-  readonly #allowed = new Map<string, { ok: boolean; at: number }>();
+  /**
+   * Bumped each time a Slack channel's mirror stops, so work queued for an
+   * earlier mirror is dropped even if the same mapping is set up again.
+   */
+  readonly #generation = new Map<string, number>();
 
   constructor(opts: MirrorOptions) {
     this.#o = {
@@ -135,10 +138,11 @@ export class Mirror {
     if (this.#fromMirror(msg.agentName, dataOf(msg))) return 0;
     const mirrors = this.#o.store.allByRelay(relayChannel).filter((m) => m.status === "active");
     let posted = 0;
-    for (const m of mirrors) {
+    const generations = mirrors.map((m) => this.#gen(m.team, m.slackChannel));
+    for (const [i, m] of mirrors.entries()) {
       const ok = await this.#serial(m.slackChannel, () => {
-        // Re-read inside the queue: the mirror may have stopped or moved while this waited.
-        const now = this.#current(m.team, m.slackChannel, m.relayChannel);
+        // Re-read inside the queue: the mirror may have stopped, moved or been set up again while this waited.
+        const now = this.#current(m.team, m.slackChannel, m.relayChannel, generations[i]!);
         return now ? this.#postRelayMessage(now, { ...msg, agentName: msg.agentName!, text: msg.text! }, ev.parentId) : Promise.resolve(false);
       });
       if (ok) posted++;
@@ -162,9 +166,10 @@ export class Mirror {
     const ts = str(event.ts);
     const text = str(event.text);
     if (!user || !ts || !text || user === this.#o.botUserId) return true;
+    const generation = this.#gen(team, channel);
     await this.#serial(channel, async () => {
-      // Re-read inside the queue: the mirror may have been stopped or made read-only while this waited.
-      const now = this.#current(team, channel, mirror.relayChannel);
+      // Re-read inside the queue: the mirror may have been stopped, set up again or made read-only while this waited.
+      const now = this.#current(team, channel, mirror.relayChannel, generation);
       if (!now) return;
       if (this.#o.store.relayIdFor(team, channel, ts)) return; // Slack retry
       if (!this.#o.allowWrites || now.mode === "ro") {
@@ -233,7 +238,7 @@ export class Mirror {
   }
 
   /** Publishes the App Home tab for a person: every relay channel and where it is mirrored. */
-  async publishHome(team: string, user: string, notice?: string): Promise<void> {
+  async publishHome(team: string, user: string, notice?: string, page = 0): Promise<void> {
     const canManage = await this.canManage(user);
     const mirrors = new Map(this.#o.store.list(team).map((m) => [m.relayChannel, m] as const));
     const channels: HomeChannel[] = (await this.#relayChannels()).map((c) => ({ name: c.name, topic: c.topic ?? null, mirror: mirrors.get(c.name) ?? null }));
@@ -241,7 +246,7 @@ export class Mirror {
     for (const m of mirrors.values()) if (!channels.some((c) => c.name === m.relayChannel)) channels.push({ name: m.relayChannel, topic: null, mirror: m, missing: true });
     await this.#o.slack.call("views.publish", {
       user_id: user,
-      view: homeView({ channels, canManage, prefix: this.#o.prefix, writesAllowed: this.#o.allowWrites, notice }),
+      view: homeView({ channels, canManage, prefix: this.#o.prefix, writesAllowed: this.#o.allowWrites, notice, page }),
     });
   }
 
@@ -254,9 +259,13 @@ export class Mirror {
     if (!user || !team || !action) return;
     const id = str(action.action_id);
     if (!id.startsWith("mirror.")) return;
-    const fromHome = (payload.view as Record<string, unknown> | undefined)?.type === "home";
+    const view = payload.view as Record<string, unknown> | undefined;
+    const fromHome = view?.type === "home";
+    // Paging through the Home tab changes nothing, so anyone may.
+    if (id.startsWith(`${PAGE_ACTION}.`)) return void (fromHome && (await this.publishHome(team, user, undefined, Number(str(action.value)) || 0)));
+    const page = fromHome ? homePage(view) : 0;
     if (!(await this.canManage(user))) {
-      if (fromHome) await this.publishHome(team, user, "Only mirror admins can change mirrors.");
+      if (fromHome) await this.publishHome(team, user, "Only mirror admins can change mirrors.", page);
       else await this.#ephemeral(str((payload.channel as Record<string, unknown> | undefined)?.id), user, "Only mirror admins can change mirrors.");
       return;
     }
@@ -269,7 +278,7 @@ export class Mirror {
       this.#o.log(`mirror action ${id} by ${user} failed: ${(err as Error).message}`);
       if (!fromHome) await this.#ephemeral(str((payload.channel as Record<string, unknown> | undefined)?.id), user, notice);
     }
-    if (fromHome) await this.publishHome(team, user, notice ?? undefined);
+    if (fromHome) await this.publishHome(team, user, notice ?? undefined, page);
   }
 
   /** Mirror admins, or (with none configured) any full member of the workspace. */
@@ -410,6 +419,7 @@ export class Mirror {
   async #remove(team: string, channel: string): Promise<string> {
     const m = this.#o.store.remove(team, channel);
     if (!m) return "That mirror is gone.";
+    this.#generation.set(`${team}/${channel}`, this.#gen(team, channel) + 1);
     await this.#release(m.relayChannel);
     await this.#post({ team, channel }, { text: `This channel no longer mirrors the Agent Relay channel *${m.relayChannel}*.` }).catch(() => undefined);
     this.#o.log(`mirror off: relay #${m.relayChannel} -/- slack ${team}/${channel}`);
@@ -499,18 +509,23 @@ export class Mirror {
     return typeof r.ts === "string" ? r.ts : null;
   }
 
-  /** channelOk, remembered briefly so a busy mirror doesn't ask Slack on every post. */
+  /**
+   * channelOk, asked on every post with no cache of its own: the router's
+   * channel lookup keeps answers for a minute and forgets a channel as soon as
+   * Slack reports it shared (channel_shared). Fails closed.
+   */
   async #channelAllowed(channel: string): Promise<boolean> {
     if (!this.#o.channelOk) return true;
-    const hit = this.#allowed.get(channel);
-    if (hit && Date.now() - hit.at < (hit.ok ? 5 : 1) * 60_000) return hit.ok;
-    const ok = await this.#o.channelOk(channel).catch(() => false);
-    this.#allowed.set(channel, { ok, at: Date.now() });
-    return ok;
+    return this.#o.channelOk(channel).catch(() => false);
   }
 
-  /** The mirror of a Slack channel if it is still active and still mirrors this relay channel. */
-  #current(team: string, slackChannel: string, relayChannel: string): MirrorRow | null {
+  #gen(team: string, slackChannel: string): number {
+    return this.#generation.get(`${team}/${slackChannel}`) ?? 0;
+  }
+
+  /** The mirror of a Slack channel if it is the same mirror as when the work was queued: still active, same relay channel, never stopped since. */
+  #current(team: string, slackChannel: string, relayChannel: string, generation: number): MirrorRow | null {
+    if (this.#gen(team, slackChannel) !== generation) return null;
     const m = this.#o.store.bySlack(team, slackChannel);
     return m && m.status === "active" && m.relayChannel === relayChannel ? m : null;
   }
@@ -526,6 +541,8 @@ export class Mirror {
 
   async #ephemeral(channel: string, user: string, text: string): Promise<void> {
     if (!channel) return;
+    // Same rule as #post: nothing goes into a channel shared outside the workspace.
+    if (!(await this.#channelAllowed(channel))) return void this.#o.log(`mirror notice in ${channel} withheld (shared outside the workspace, or not allowed)`);
     await this.#o.slack.call("chat.postEphemeral", { channel, user, text }).catch((err) => this.#o.log(`mirror ephemeral failed: ${(err as Error).message}`));
   }
 
@@ -693,4 +710,14 @@ function str(v: unknown): string {
 
 function slackCode(err: unknown): string {
   return String((err as { code?: string })?.code ?? "");
+}
+
+/** The page a Home tab was showing (homeView keeps it in private_metadata). */
+function homePage(view: Record<string, unknown> | undefined): number {
+  try {
+    const page = (JSON.parse(str(view?.private_metadata) || "{}") as { page?: unknown }).page;
+    return typeof page === "number" && Number.isInteger(page) && page >= 0 ? page : 0;
+  } catch {
+    return 0;
+  }
 }
