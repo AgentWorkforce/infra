@@ -108,7 +108,9 @@ class NativeBrief(unittest.TestCase):
         for field,value in [('maxDelaySeconds',0),('maxDelaySeconds',61),('idleSeconds',0),('enabled','yes')]:
             bad=self.selected();bad['nativeBrief']['push']={'enabled':True,'maxDelaySeconds':8,'idleSeconds':600};bad['nativeBrief']['push'][field]=value
             self.render(bad,refuses='nativeBrief.push.'+field)
-        unmanaged=self.selected();unmanaged['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_MAX_DELAY_SECONDS','value':'1'}]
+        manual=self.selected();manual['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_IDLE_SECONDS','value':'0'}]
+        self.assertEqual(env(self.render(manual))['SESSION_BRIEF_IDLE_SECONDS'],'0')
+        unmanaged=self.selected();unmanaged['nativeBrief']['push']={'enabled':True,'maxDelaySeconds':8,'idleSeconds':600};unmanaged['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_MAX_DELAY_SECONDS','value':'1'}]
         self.render(unmanaged,refuses='SESSION_BRIEF_MAX_DELAY_SECONDS')
         hosted=self.selected();hosted['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_QUEUE_URL','value':'https://sqs.example/q'}]
         self.render(hosted,refuses='SESSION_BRIEF_QUEUE_URL')
