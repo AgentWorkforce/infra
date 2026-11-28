@@ -7,10 +7,6 @@
 
 data "aws_partition" "current" {}
 
-data "aws_lambda_function" "pipeline" {
-  function_name = var.function_name
-}
-
 locals {
   partition  = data.aws_partition.current.partition
   region     = var.region
@@ -22,7 +18,9 @@ locals {
   dlq_arn    = "arn:${local.partition}:sqs:${local.region}:${local.account_id}:${local.dlq_name}"
   bucket_arn = "arn:${local.partition}:s3:::${var.bucket_name}"
 
-  function_arn = data.aws_lambda_function.pipeline.arn
+  # Built from the name: no data source reads the function, so its configuration (environment values included)
+  # never enters a plan or state.
+  function_arn = "arn:${local.partition}:lambda:${local.region}:${local.account_id}:function:${var.function_name}"
   role_arn     = aws_iam_role.pipeline.arn
   key_prefix   = trim(var.key_prefix, "/")
 

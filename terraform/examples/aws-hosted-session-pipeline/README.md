@@ -35,21 +35,23 @@ the upload-inbox stack, the Cloudflare ingest Worker and the rest of `stacks/aws
 
 ## First run: import, then apply only an approved plan
 
-The import blocks (`imports.tf`) bring every live resource into state. The rule (Khaliq, 2026-11-27/28): import
-and apply only through infra CI, and only if the reviewed post-import plan has no changes except the ones
-explicitly approved. Today that is one: the ESM's `MaximumConcurrency`, 20 to 25. `gate/zero_diff_gate.py`
-enforces it on `terraform show -json`:
+The import blocks (`imports.tf`) bring every live resource into state. The rule (Khaliq, #owner-decisions
+252475473259192320 and 252484218791096320): import and apply only through infra CI, and the adoption plan is
+**import-only**. Every resource is imported unchanged, with no attribute change at all: the ESM cap stays 20 and the
+events queue visibility timeout stays 1800 s, both equal to live in the private tfvars. `gate/zero_diff_gate.py`
+enforces it on `terraform show -json` with `--import-only`. That mode refuses every `--allow`, every
+create, update, replace or delete, and a plan with no import:
 
 ```sh
-python3 gate/zero_diff_gate.py plan.json \
-  --allow 'module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25'
+python3 gate/zero_diff_gate.py plan.json --import-only
 ```
 
-Any other create, replace, delete or attribute change refuses the plan. The fix is in the private tfvars (make
-them equal live) or a separately approved change. Never edit the live resource.
+The CI runs adoption with `IMPORT_ONLY=true` and an empty `GATE_ALLOW`. Any difference means the private tfvars do
+not equal live; the fix is in the tfvars, never in the live resource.
 
-The relayhistory-pipeline stack must stop managing these resources (Alchemy retirement, its own approval) before
-the first apply, so the two reconcilers never fight.
+Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bulls up` freeze starts before the plan
+dispatch and holds through the apply. After a verified successful apply, the adopted resources are removed from Alchemy
+state (no destroy) and the deploy guard is verified; only then is the freeze lifted.
 
 ## CI
 
@@ -58,8 +60,10 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
-`GATE_ALLOW` (environment variable) holds the approved changes, today
-`module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25`.
+`IMPORT_ONLY` (environment variable, `true` for adoption) runs the gate with `--import-only`. `GATE_ALLOW` holds approved
+changes for a later, separately approved change; it is empty for adoption, and `IMPORT_ONLY=true` refuses it if not.
+An apply also requires the plan's manifest to match this commit, this target and a successful plan run of this
+workflow on `main`.
 
 ## Tests
 
@@ -107,7 +111,6 @@ exactly that plan, once. The repository is public, so the log shows addresses, a
 | [aws_secretsmanager_secret_policy.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_policy) | resource |
 | [aws_sqs_queue_policy.dlq](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
 | [aws_sqs_queue_policy.events](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
-| [aws_lambda_function.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/lambda_function) | data source |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
 
 ### Inputs

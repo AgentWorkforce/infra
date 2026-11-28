@@ -9,8 +9,8 @@ secret_name   = "96bulls/<stage>/session-pipeline"
 tags          = { "96bulls:stack" = "<stage>", "96bulls:component" = "session-pipeline", "96bulls:repo" = "<repo>" }
 
 # Live: whatever the event source mapping reads at plan time, or an approved change.
-max_concurrency            = 4
-visibility_timeout_seconds = 1800
+max_concurrency            = 20   # live; adoption is import-only (cap stays 20)
+visibility_timeout_seconds = 1800 # live
 
 role = {
   name               = "<live role name>"

@@ -70,7 +70,7 @@ variable "tags" {
 }
 
 variable "apply_scope" {
-  description = "adoption (default): the apply role may write state and update the pipeline's event source mapping only, which is all the zero-diff import plus the approved ESM change needs. full: changes to every resource the hosted root manages (for later reviewed changes)."
+  description = "adoption (default): the apply role may write state only, which is all the import-only adoption needs. full: changes to every resource the hosted root manages (for later reviewed changes)."
   type        = string
   default     = "adoption"
   validation {

@@ -55,8 +55,8 @@ run "roles_are_scoped" {
 run "adoption_scope_is_minimal" {
   command = apply
   assert {
-    condition     = toset([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)]) == toset(["WriteState", "WriteMapping"])
-    error_message = "Adoption scope: the apply role adds only state writes and the mapping update to the plan role's reads."
+    condition     = toset([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)]) == toset(["WriteState"])
+    error_message = "Adoption scope: the apply role adds only state writes to the plan role's reads (import-only)."
   }
 }
 
@@ -66,5 +66,13 @@ run "full_scope" {
   assert {
     condition     = contains([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid], "WriteTranscriptsKey")
     error_message = "Full scope grants the writes later reviewed changes need."
+  }
+}
+
+run "tfvars_value_is_write_only" {
+  command = apply
+  assert {
+    condition     = aws_ssm_parameter.tfvars.value_wo_version == 1 && aws_ssm_parameter.tfvars.type == "SecureString"
+    error_message = "The tfvars SecureString is created with a write-only placeholder, so no refresh stores its value in state."
   }
 }
