@@ -68,3 +68,27 @@ run "full_scope" {
     error_message = "Full scope grants the writes later reviewed changes need."
   }
 }
+
+run "bootstrap_role_edits_only_ci_role_policies" {
+  command = apply
+  assert {
+    condition     = toset([for s in jsondecode(aws_iam_role_policy.bootstrap.policy).Statement : s.Sid if s.Effect == "Allow" && can(regex("^iam:(Put|Create|Delete|Attach|Detach|Update|Tag|Untag|PassRole)", join(",", flatten([s.Action]))))]) == toset(["WriteCiRolePolicies"])
+    error_message = "The only IAM write the bootstrap role is allowed is WriteCiRolePolicies."
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.bootstrap.policy).Statement : s if s.Sid == "WriteCiRolePolicies"]).Action == "iam:PutRolePolicy" && toset(one([for s in jsondecode(aws_iam_role_policy.bootstrap.policy).Statement : s if s.Sid == "WriteCiRolePolicies"]).Resource) == toset(["arn:aws:iam::111111111111:role/hosted-session-pipeline-ci-plan", "arn:aws:iam::111111111111:role/hosted-session-pipeline-ci-apply"])
+    error_message = "PutRolePolicy on the plan and apply roles only."
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.bootstrap.policy).Statement : s if s.Sid == "NeverChangeItself"]).Resource == "arn:aws:iam::111111111111:role/hosted-session-pipeline-ci-bootstrap" && one([for s in jsondecode(aws_iam_role_policy.bootstrap.policy).Statement : s if s.Sid == "NeverChangeItself"]).Effect == "Deny"
+    error_message = "The bootstrap role is explicitly denied every change to itself."
+  }
+  assert {
+    condition     = aws_iam_role.bootstrap.name == "hosted-session-pipeline-ci-bootstrap" && aws_ssm_parameter.bootstrap_tfvars.name == "/hosted-session-pipeline-ci/bootstrap-tfvars"
+    error_message = "Role and its tfvars parameter."
+  }
+  assert {
+    condition     = !contains(flatten([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : flatten([s.Action]) if s.Effect == "Allow"]), "iam:PutRolePolicy")
+    error_message = "The hosted apply role never gets an IAM policy write (no self-widening)."
+  }
+}

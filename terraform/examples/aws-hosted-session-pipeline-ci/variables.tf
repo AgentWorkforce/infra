@@ -38,6 +38,18 @@ variable "apply_environment" {
   default     = "hosted-session-pipeline"
 }
 
+variable "bootstrap_environment" {
+  description = "GitHub environment of the bootstrap-root workflow (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies."
+  type        = string
+  default     = "hosted-session-pipeline-bootstrap"
+}
+
+variable "bootstrap_state_key" {
+  description = "State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply)."
+  type        = string
+  default     = "hosted/ci-bootstrap.tfstate"
+}
+
 variable "create_oidc_provider" {
   description = "Create the GitHub OIDC provider. false when the account already has one."
   type        = bool

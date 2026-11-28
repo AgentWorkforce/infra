@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# CI plan and apply for terraform/examples/aws-hosted-session-pipeline (.github/workflows/hosted-session-pipeline.yml).
+# CI plan and apply for terraform/examples/aws-hosted-session-pipeline (.github/workflows/hosted-session-pipeline.yml),
+# and, with CI_TARGET=bootstrap, for its bootstrap root terraform/examples/aws-hosted-session-pipeline-ci
+# (.github/workflows/hosted-session-pipeline-bootstrap.yml), gated by gate/policy_diff_gate.py instead.
 #
 #   session-pipeline-ci.sh plan  <work dir> <run id>
 #   session-pipeline-ci.sh apply <work dir> <run id> <plan run id> <plan sha256>
@@ -18,8 +20,11 @@ umask 077
 die() { echo "hosted-ci: $*" >&2; exit 1; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline
-GATE=$STACK/gate/zero_diff_gate.py
+case "${CI_TARGET:-pipeline}" in
+  pipeline)  STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline;    GATE=$STACK/gate/zero_diff_gate.py ;;
+  bootstrap) STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline-ci; GATE=$STACK/gate/policy_diff_gate.py ;;
+  *) echo "hosted-ci: CI_TARGET must be pipeline or bootstrap" >&2; exit 1 ;;
+esac
 TF=${TF_BIN:-terraform}
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 PREFIX="plans/${STATE_KEY%.tfstate}"
@@ -80,7 +85,7 @@ case "${1:-}" in
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
     {
-      echo "## Hosted session-pipeline plan"; echo
+      echo "## Hosted session-pipeline plan (${CI_TARGET:-pipeline})"; echo
       echo "| | |"; echo "|---|---|"
       echo "| Plan run id | \`$RUN\` |"; echo "| Plan SHA-256 | \`$plan_sha\` |"
       echo "| tfvars version | $TFVARS_VERSION |"; echo "| Gate | $([ $status = 0 ] && echo PASS || echo REFUSED) |"; echo
@@ -114,7 +119,7 @@ case "${1:-}" in
     jq -n --arg run "$RUN" --argjson rc "$rc" '{apply_run_id: $run, exit_code: $rc}' > "$WORK/result.json"
     put_once "$PLAN_RUN/apply-result.json" "$WORK/result.json"
     [ $rc = 0 ] || { put_once "$PLAN_RUN/apply.err" "$WORK/apply.err"; die "apply failed (exit $rc); the error is in the plan store; reconcile and plan again"; }
-    echo "## Hosted session-pipeline apply: plan \`$PLAN_RUN\` (\`$APPROVED\`) applied" > "$WORK/summary.md"
+    echo "## Hosted session-pipeline apply (${CI_TARGET:-pipeline}): plan \`$PLAN_RUN\` (\`$APPROVED\`) applied" > "$WORK/summary.md"
     ;;
   *) die "usage: plan|apply ..." ;;
 esac

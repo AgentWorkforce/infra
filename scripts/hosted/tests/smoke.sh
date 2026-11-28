@@ -64,4 +64,20 @@ if "$SCRIPT" apply "$T/a5" 204-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL:
 GATE_ALLOW="" ; export GATE_ALLOW
 if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL: changed GATE_ALLOW accepted"; exit 1; fi
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
-echo "smoke: 8 checks passed"
+
+# Bootstrap target: the policy-diff gate decides.
+export CI_TARGET=bootstrap STATE_KEY=hosted/ci-bootstrap.tfstate
+Q='{"Sid":"WriteEventsQueueAttributes","Effect":"Allow","Action":["sqs:SetQueueAttributes"],"Resource":"arn:aws:sqs:us-east-1:111111111111:p-session-events"}'
+QSHA=$(printf '%s' "$Q" | python3 -I "$HERE/../../../terraform/examples/aws-hosted-session-pipeline-ci/gate/policy_diff_gate.py" --digest)
+mkp() { jq -n --argjson extra "$1" '{complete: true, errored: false, applyable: true, resource_changes: [
+  {address: "aws_iam_role_policy.ci[\"apply\"]", type: "aws_iam_role_policy", change: {actions: ["update"], after_unknown: {},
+   before: {name: "n", role: "r", policy: ({Version: "2012-10-17", Statement: [{Sid: "WriteState", Effect: "Allow", Action: "s3:PutObject", Resource: "x"}]} | tojson)},
+   after:  {name: "n", role: "r", policy: ({Version: "2012-10-17", Statement: ([{Sid: "WriteState", Effect: "Allow", Action: "s3:PutObject", Resource: "x"}] + $extra)} | tojson)}}}]}' > "$T/plan.json"; }
+export GATE_ALLOW="aws_iam_role_policy.ci[\"apply\"]:+WriteEventsQueueAttributes@$QSHA"
+mkp "[$Q]"
+"$SCRIPT" plan "$T/b1" 300-1 >/dev/null
+grep -q "Gate | PASS" "$T/b1/summary.md" && grep -q "(bootstrap)" "$T/b1/summary.md" || { echo "FAIL: approved grant should pass on the bootstrap target"; exit 1; }
+mkp "[$Q, {\"Sid\":\"Extra\",\"Effect\":\"Allow\",\"Action\":\"iam:*\",\"Resource\":\"*\"}]"
+if "$SCRIPT" plan "$T/b2" 301-1 >/dev/null 2>&1; then echo "FAIL: extra statement passed on the bootstrap target"; exit 1; fi
+if CI_TARGET=elsewhere "$SCRIPT" plan "$T/b3" 302-1 >/dev/null 2>&1; then echo "FAIL: unknown CI_TARGET accepted"; exit 1; fi
+echo "smoke: 11 checks passed"
