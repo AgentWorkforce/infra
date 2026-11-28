@@ -44,6 +44,8 @@ variable "orgs" {
     evidence = optional(string)
   }))
   default = []
+  # Sensitive so no plan error, validation message or log ever prints an org id.
+  sensitive = true
 
   validation {
     condition     = alltrue([for o in var.orgs : can(regex("^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$", o.id))])

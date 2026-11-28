@@ -20,7 +20,8 @@ resource "github_actions_environment_variable" "delivery_inbox_bridge" {
   repository    = var.repository
   environment   = var.environment
   variable_name = "DELIVERY_INBOX_BRIDGE"
-  # Sensitive so plan output and CI logs never show org ids; review with the summary output instead.
+  # Sensitive (from var.orgs, and explicitly) so plan output and CI logs never show org ids; review with the
+  # summary output instead.
   value = sensitive(local.value)
 
   lifecycle {

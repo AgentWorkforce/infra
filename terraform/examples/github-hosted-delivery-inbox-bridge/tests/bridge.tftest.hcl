@@ -124,3 +124,12 @@ run "non_production_fails" {
   }
   expect_failures = [var.environment]
 }
+
+run "oversize_fails_without_printing_ids" {
+  command = plan
+  variables {
+    mode = "on"
+    orgs = [for i in range(300) : { id = format("secretorg%04d", i), basis = "baseline" }]
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
