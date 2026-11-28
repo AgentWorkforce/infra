@@ -432,7 +432,7 @@ test("the create wait survives a receipt that isn't visible yet and transient lo
   assert.ok(!noReceipts(err("not_found")));
 });
 
-test("ChannelDirectory: answers age out, forget() drops one at once, and an in-flight lookup can't restore it", async () => {
+test("ChannelDirectory: answers age out, forget() drops one at once, and an in-flight lookup asks again", async () => {
   const { ChannelDirectory } = await import("../src/slack.ts");
   let shared = false;
   let calls = 0;
@@ -458,17 +458,21 @@ test("ChannelDirectory: answers age out, forget() drops one at once, and an in-f
   shared = true;
   dir.forget("C1");
   assert.equal((await dir.get("C1", { now: 17_001 })).isShared, true);
-  // A lookup that started before forget() answers, but its older "not shared" isn't cached.
+  // A lookup that started before forget() neither returns nor caches its older "not shared": it asks again.
   dir.forget("C1");
   shared = false;
   let release!: () => void;
   hold = new Promise((r) => (release = r));
   const pending = dir.get("C1", { now: 18_000 });
   await new Promise((r) => setTimeout(r, 5));
-  dir.forget("C1"); // channel_shared arrives mid-lookup
-  release();
-  assert.equal((await pending).isShared, false);
-  hold = null;
   shared = true;
-  assert.equal((await dir.get("C1", { now: 18_001 })).isShared, true, "the stale answer was not kept");
+  dir.forget("C1"); // channel_shared arrives mid-lookup
+  hold = null;
+  release();
+  assert.equal((await pending).isShared, true, "the caller gets the answer from after the share");
+  assert.equal((await dir.get("C1", { now: 18_001 })).isShared, true);
+  // A channel forgotten during every lookup fails closed.
+  let forgets = 0;
+  const flappy = new ChannelDirectory({ call: async () => (forgets++ < 5 && flappy.forget("C2"), { channel: { id: "C2", is_shared: false, is_ext_shared: false } }) } as never);
+  await assert.rejects(flappy.get("C2"));
 });

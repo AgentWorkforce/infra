@@ -127,7 +127,8 @@ export function channelInfoOf(c: Record<string, unknown>): ChannelInfo {
  * Caches conversations.info per channel (it gates answers, ingest and the
  * mirror on sharing): a minute by default, less when a caller asks. forget()
  * drops a channel at once (on channel_shared), and a lookup that was already
- * on its way when forget() ran can't put its older answer back.
+ * on its way when forget() ran asks again rather than answer (or cache) what
+ * Slack said before; if the channel keeps changing it fails closed.
  */
 export class ChannelDirectory {
   readonly #web: SlackWeb;
@@ -141,11 +142,15 @@ export class ChannelDirectory {
     const now = opts.now ?? Date.now();
     const hit = this.#cache.get(id);
     if (hit && now - hit.at < (opts.maxAgeMs ?? 60_000)) return hit.info;
-    const epoch = this.#epoch.get(id) ?? 0;
-    const r = await this.#web.call("conversations.info", { channel: id });
-    const info = channelInfoOf(r.channel as Record<string, unknown>);
-    if ((this.#epoch.get(id) ?? 0) === epoch) this.#cache.set(id, { info, at: now });
-    return info;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const epoch = this.#epoch.get(id) ?? 0;
+      const r = await this.#web.call("conversations.info", { channel: id });
+      if ((this.#epoch.get(id) ?? 0) !== epoch) continue; // forgotten mid-lookup: this answer may predate the share
+      const info = channelInfoOf(r.channel as Record<string, unknown>);
+      this.#cache.set(id, { info, at: now });
+      return info;
+    }
+    throw new Error(`channel ${id} changed during every lookup`);
   }
   /** Drops a channel's cached answer, so the next lookup asks Slack (on channel_shared). */
   forget(id: string): void {

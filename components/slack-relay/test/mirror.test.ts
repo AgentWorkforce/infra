@@ -506,17 +506,23 @@ test("a failed setup drops work queued for it, even when the same mirror is set 
     }
     return call(method, body);
   };
+  // The same mirror is set up again the moment the rollback lets go of the relay channel:
+  // still inside the failed setup's turn, so before the queued post below can run.
+  let recreated = false;
+  const leave = s.relay.channels.leave;
+  s.relay.channels.leave = async (name) => {
+    await leave(name);
+    s.store.upsert({ team: "T1", slackChannel: "CNEW", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+    recreated = true;
+  };
   const begin = s.mirror.onAction(action("mirror.create", { value: "diag" }));
   await new Promise((r) => setTimeout(r, 10));
-  const created = s.store.list("T1")[0]!;
   // A relay message arrives while setup waits: queued behind it under the failing mirror.
   const queued = s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "early") as never);
   release();
-  await begin;
-  assert.equal(s.store.bySlack("T1", created.slackChannel), null);
-  // The same mirror is set up again before the queued post would run; it must not post anyway.
-  s.store.upsert({ team: "T1", slackChannel: created.slackChannel, relayChannel: "diag", mode: "rw", createdBy: "U1" });
-  await queued;
+  await Promise.all([begin, queued]);
+  assert.ok(recreated, "the rollback ran before the queued post");
+  assert.equal(s.store.bySlack("T1", "CNEW")?.relayChannel, "diag");
   assert.ok(!s.slack.posts().some((p) => p.text === "early"));
 });
 
