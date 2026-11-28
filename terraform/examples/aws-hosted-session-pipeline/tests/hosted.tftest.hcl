@@ -141,3 +141,34 @@ run "missing_statement_id_refused" {
   }
   expect_failures = [aws_lambda_permission.pipeline]
 }
+
+run "adoption_inputs_reach_live_resources" {
+  command = plan
+
+  variables {
+    tags                   = { "96bulls:stack" = "test" }
+    resource_tags          = { queue = { "old:id" = "q1" }, dlq = { "old:id" = "d1" }, event_source_mapping = { "old:id" = "m1" }, alarm_errors = { "old:id" = "a1" }, secret = { "old:id" = "s1" } }
+    queue_max_message_size = 1048576
+    event_source_metrics   = ["EventCount"]
+  }
+
+  assert {
+    condition     = module.pipeline.queue_arn != null
+    error_message = "The module is planned."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.errors.tags == tomap({ "96bulls:stack" = "test", "old:id" = "a1" }) && aws_secretsmanager_secret.pipeline.tags["old:id"] == "s1" && aws_cloudwatch_metric_alarm.dlq_not_empty.tags == tomap({ "96bulls:stack" = "test" })
+    error_message = "The root's own resources take their per-resource tags over the shared tags, and only their own."
+  }
+}
+
+run "adoption_inputs_validated" {
+  command = plan
+
+  variables {
+    resource_tags          = { lambda = { a = "b" } }
+    queue_max_message_size = 512
+  }
+
+  expect_failures = [var.resource_tags, var.queue_max_message_size]
+}

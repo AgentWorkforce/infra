@@ -64,6 +64,9 @@ module "pipeline" {
   existing_function_name = var.function_name
   timeout_seconds        = var.function_timeout_seconds
   tags                   = var.tags
+  resource_tags          = { for k, v in var.resource_tags : k => v if contains(["queue", "dlq", "event_source_mapping", "reconcile_rule", "brief_rule"], k) }
+  queue_max_message_size = var.queue_max_message_size
+  event_source_metrics   = var.event_source_metrics
 
   visibility_timeout_seconds  = var.visibility_timeout_seconds
   max_concurrency             = var.max_concurrency
@@ -133,7 +136,7 @@ resource "aws_cloudwatch_event_rule" "schedule" {
   description         = each.value.description
   schedule_expression = each.value.rate
   state               = each.value.enabled ? "ENABLED" : "DISABLED"
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "schedule_${each.key}", {}))
 }
 
 resource "aws_cloudwatch_event_target" "schedule" {
@@ -177,7 +180,7 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   actions_enabled     = false
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "alarm_dlq_not_empty", {}))
 }
 
 resource "aws_cloudwatch_metric_alarm" "backlog_age" {
@@ -194,7 +197,7 @@ resource "aws_cloudwatch_metric_alarm" "backlog_age" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   actions_enabled     = false
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "alarm_backlog_age", {}))
 }
 
 resource "aws_cloudwatch_metric_alarm" "errors" {
@@ -211,7 +214,7 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   actions_enabled     = false
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "alarm_errors", {}))
 }
 
 # --- Secret container (value set out of band, never read here) ---
@@ -221,7 +224,13 @@ resource "aws_secretsmanager_secret" "pipeline" {
   #checkov:skip=CKV2_AWS_57:Holds an externally issued database URL and search credentials set out of band; rotation belongs to their issuers, not a Lambda here.
   name        = var.secret_name
   description = var.secret_description
-  tags        = var.tags
+  tags        = merge(var.tags, lookup(var.resource_tags, "secret", {}))
+
+  lifecycle {
+    # Terraform-only arguments (used on delete or replica conflicts); an import leaves them unset in
+    # state, so without this the first plan shows an update that makes no API call.
+    ignore_changes = [recovery_window_in_days, force_overwrite_replica_secret]
+  }
 }
 
 resource "aws_secretsmanager_secret_policy" "pipeline" {

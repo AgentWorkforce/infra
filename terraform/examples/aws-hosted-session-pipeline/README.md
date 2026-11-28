@@ -137,6 +137,7 @@ checks its GitHub environment (see the bootstrap README).
 | analysis\_results | Analysis jobs (lane F1): the role may write, version-list and erase analysis results, and get data keys for them. | `bool` | `false` | no |
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
+| event\_source\_metrics | Event source mapping metrics\_config, as live (for example ["EventCount"]). | `list(string)` | `[]` | no |
 | function\_timeout\_seconds | The function's live timeout. The queue's visibility timeout must be at least this. | `number` | `300` | no |
 | import\_existing | Plan the first-run imports. true for every real plan; false only for offline rendering tests (mock providers cannot import). | `bool` | `true` | no |
 | key\_prefix | Tenant key base under which manifests are written (TENANT\_KEY\_BASE). | `string` | `"96bulls"` | no |
@@ -146,7 +147,9 @@ checks its GitHub environment (see the bootstrap README).
 | max\_concurrency | Event source mapping MaximumConcurrency. Self-host's module default is 4; the hosted value is set in the private tfvars, equal to live. | `number` | `4` | no |
 | optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
 | other\_notifications | Every other live notification on the transcripts bucket, verbatim (for example the upload-inbox queue). aws\_s3\_bucket\_notification owns the bucket's WHOLE notification configuration, so anything live that is missing here would be removed (the gate refuses that plan). | ```object({ queues = optional(list(object({ id = string queue_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) lambda_functions = optional(list(object({ id = string lambda_function_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) topics = optional(list(object({ id = string topic_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) eventbridge = optional(bool, false) })``` | `{}` | no |
+| queue\_max\_message\_size | MaximumMessageSize (bytes) of the events queue and DLQ, as live. | `number` | `null` | no |
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
+| resource\_tags | Extra tags per resource, merged over tags, exactly as live (for example the old stack's per-resource id tags). Keys: queue, dlq, event\_source\_mapping, reconcile\_rule, brief\_rule, alarm\_dlq\_not\_empty, alarm\_backlog\_age, alarm\_errors, secret, schedule\_<key>. Private: lives in the tfvars. | `map(map(string))` | `{}` | no |
 | secret\_description | The secret's description, as live. | `string` | `"96bulls session pipeline: Supabase HoopDb URL and ClickHouse ingest credentials (JSON)"` | no |
 | tags | Tags on the pipeline resources, exactly as live (the old stack's stack/component/repo tags). | `map(string)` | `{}` | no |
 | visibility\_timeout\_seconds | session-events visibility timeout (old stack: 6 x 300 = 1800). | `number` | `1800` | no |
