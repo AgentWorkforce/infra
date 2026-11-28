@@ -50,6 +50,7 @@ if want test && have python3; then
   run python3 -m unittest discover -s "$ROOT/examples/aws-hosted-session-pipeline/gate" -p 'test_*.py'
   run python3 -m unittest discover -s "$ROOT/examples/aws-hosted-session-pipeline-ci/gate" -p 'test_*.py'
   run bash "$ROOT/../scripts/hosted/tests/smoke.sh"
+  run python3 -m unittest discover -s "$ROOT/../scripts/hosted/tests" -p test_trusted_pipeline_gate.py
 fi
 
 for d in "${dirs[@]}"; do

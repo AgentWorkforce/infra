@@ -31,7 +31,12 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 case "${CI_TARGET:-pipeline}" in
   pipeline)  STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline;    GATE=$STACK/gate/zero_diff_gate.py;   WORKFLOW=.github/workflows/hosted-session-pipeline.yml ;;
   bootstrap) STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline-ci; GATE=$STACK/gate/policy_diff_gate.py; WORKFLOW=.github/workflows/hosted-session-pipeline-bootstrap.yml ;;
-  *) echo "hosted-ci: CI_TARGET must be pipeline or bootstrap" >&2; exit 1 ;;
+  trusted-environment|trusted-bindings)
+    STACK=$ROOT/terraform/examples/github-trusted-pipeline-ci
+    GATE=$ROOT/scripts/hosted/trusted-pipeline-gate.py
+    WORKFLOW=.github/workflows/trusted-pipeline-provision.yml
+    ;;
+  *) echo "hosted-ci: unsupported CI_TARGET" >&2; exit 1 ;;
 esac
 TF=${TF_BIN:-terraform}
 [[ "${IMPORT_ONLY:-}" =~ ^(true|false)$ ]] || die "IMPORT_ONLY must be set to true or false (the workflow pins it)"
@@ -53,6 +58,10 @@ check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials 
   jq -e '[.branch_policies[]? | {name, type: (.type // "branch")}] == [{name: "main", type: "branch"}]' <<<"$branches" >/dev/null \
     || die "environment $CI_ENVIRONMENT must deploy from main only"
   if [ "$1" = apply ]; then
+    if [[ "$TARGET" == trusted-* ]]; then
+      jq -e '.can_admins_bypass == false and
+        ([.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] == [true])'         <<<"$env_json" >/dev/null || die "apply requires independent review without admin bypass"
+    fi
     [ -n "${CI_REQUIRED_REVIEWER:-}" ] || die "CI_REQUIRED_REVIEWER is not set"
     # Any one listed reviewer can approve, so the full eligible list must be exactly the designated user.
     jq -e --arg who "$CI_REQUIRED_REVIEWER" '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?
@@ -89,6 +98,10 @@ init() {
 
 gate() {  # plan file -> report file; returns gate status
   local allow=()
+  if [[ "$TARGET" == trusted-* ]]; then
+    "$TF" -chdir="$STACK" show -json "$1" | python3 -I "$GATE" "$TARGET" > "$2"
+    return
+  fi
   for a in ${GATE_ALLOW:-}; do allow+=(--allow "$a"); done
   [ "$IMPORT_ONLY" = true ] && allow+=(--import-only)
   for e in ${GATE_EXPECT:-}; do allow+=(--expect "$e"); done
@@ -113,6 +126,9 @@ case "${1:-}" in
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
     check_environment plan
     fetch_tfvars "$VARS"
+    if [[ "$TARGET" == trusted-* ]]; then
+      "$ROOT/scripts/hosted/trusted-pipeline-preflight.sh" "$TARGET" "$VARS" || die "target preflight refused"
+    fi
     init
     "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
       || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
@@ -131,7 +147,8 @@ case "${1:-}" in
       echo "| | |"; echo "|---|---|"
       echo "| Plan run id | \`$RUN\` |"; echo "| Plan SHA-256 | \`$plan_sha\` |"
       echo "| tfvars version | $TFVARS_VERSION |"; echo "| Gate | $([ $status = 0 ] && echo PASS || echo REFUSED) |"; echo
-      summary "$WORK/tfplan"; echo
+      if [[ "$TARGET" != trusted-* || $status == 0 ]]; then summary "$WORK/tfplan"; fi
+      echo
       sed -E 's/^(REFUSED|PASS)/- \1/' "$WORK/gate.txt"; echo
       echo "Full plan text: in the plan store under run \`$RUN\` (reviewers with plan-store read)."
       [ $status = 0 ] && echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
@@ -168,6 +185,9 @@ case "${1:-}" in
     [ "$(sha256 "$WORK/tfplan")" = "$APPROVED" ] || die "the stored plan does not match its digest"
     fetch_tfvars "$VARS" "$(m .tfvars_version)"
     [ "$(sha256 "$VARS")" = "$(m .tfvars_sha256)" ] || die "tfvars at the planned version changed"
+    if [[ "$TARGET" == trusted-* ]]; then
+      "$ROOT/scripts/hosted/trusted-pipeline-preflight.sh" "$TARGET" "$VARS" || die "target preflight refused"
+    fi
     init
     gate "$WORK/tfplan" "$WORK/gate.txt" || die "the gate refuses this plan at apply time"
     jq -n --arg run "$RUN" '{apply_run_id: $run}' > "$WORK/attempt.json"
