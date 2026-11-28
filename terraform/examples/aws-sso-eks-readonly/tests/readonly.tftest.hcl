@@ -113,3 +113,16 @@ run "no_namespaces_refused" {
   }
   expect_failures = [var.namespaces]
 }
+
+run "regional_identity_center_path_kept_exact" {
+  # Identity Center may create the role under a regional path (/aws-reserved/sso.amazonaws.com/<region>/).
+  command = plan
+  override_data {
+    target = data.aws_iam_roles.sso
+    values = { arns = ["arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_EksReadOnly_0123456789abcdef"] }
+  }
+  assert {
+    condition     = aws_eks_access_entry.this.principal_arn == "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_EksReadOnly_0123456789abcdef"
+    error_message = "A regional Identity Center path is matched and passed through unchanged."
+  }
+}
