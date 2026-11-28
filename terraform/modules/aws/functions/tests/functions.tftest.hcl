@@ -26,12 +26,6 @@ mock_provider "aws" {
   mock_resource "aws_lambda_function" {
     defaults = { arn = "arn:aws:lambda:us-west-2:111111111111:function:relay-session-pipeline" }
   }
-  mock_data "aws_lambda_function" {
-    defaults = {
-      arn  = "arn:aws:lambda:us-west-2:111111111111:function:96bulls-test-session-pipeline"
-      role = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline"
-    }
-  }
   mock_resource "aws_cloudwatch_event_rule" {
     defaults = { arn = "arn:aws:events:us-west-2:111111111111:rule/relay-session-reconcile" }
   }
@@ -244,6 +238,7 @@ run "adopt_existing_function" {
   variables {
     name                        = "96bulls-test"
     existing_function_name      = "96bulls-test-session-pipeline"
+    existing_execution_role_arn = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline"
     visibility_timeout_seconds  = 1800
     max_concurrency             = 25
     brief_schedule_enabled      = true
@@ -278,7 +273,22 @@ run "adopt_existing_function" {
   }
   assert {
     condition     = output.function_arn == "arn:aws:lambda:us-west-2:111111111111:function:96bulls-test-session-pipeline" && output.execution_role_arn == "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline"
-    error_message = "Outputs report the adopted function and its own role."
+    error_message = "Outputs report the adopted function (ARN built from its name, no data source) and the supplied role."
+  }
+}
+
+run "adopt_reads_no_function_configuration" {
+  # No data source may read the adopted function: its configuration (environment values included) would enter the
+  # plan and the state. Without a role input the role output is null, not read from the function.
+  command = plan
+  variables {
+    existing_function_name      = "relay-session-pipeline"
+    manage_schedule_permissions = false
+    create_alarms               = false
+  }
+  assert {
+    condition     = output.execution_role_arn == null && output.function_arn == "arn:aws:lambda:us-west-2:111111111111:function:relay-session-pipeline"
+    error_message = "Adopt mode builds the function ARN from its name and reads nothing from the function."
   }
 }
 
