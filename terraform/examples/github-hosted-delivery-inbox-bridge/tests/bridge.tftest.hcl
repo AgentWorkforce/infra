@@ -1,7 +1,10 @@
 mock_provider "github" {}
 
 variables {
-  import_existing = false
+  import_existing    = false
+  read_live_baseline = false
+  # The authoritative live list the proposed membership is checked against.
+  test_live_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\",\"org_a\"]}"
 }
 
 run "on_list_keeps_established_format" {
@@ -27,7 +30,7 @@ run "on_list_keeps_established_format" {
   }
 }
 
-run "wave_appends_with_ttl" {
+run "wave_appends_with_ttl_and_approved_removal" {
   command = plan
   variables {
     mode                = "on"
@@ -36,6 +39,11 @@ run "wave_appends_with_ttl" {
       { id = "org_b", basis = "baseline" },
       { id = "org_new", basis = "wave", evidence = "receipt-1" },
     ]
+    approved_removals = [{ id = "org_a", evidence = "removal-receipt-1" }]
+  }
+  assert {
+    condition     = output.summary.addition_count == 1 && output.summary.removal_count == 1
+    error_message = "One addition and one approved removal against the live list."
   }
   assert {
     condition     = nonsensitive(github_actions_environment_variable.delivery_inbox_bridge.value) == "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\",\"org_new\"],\"witnessTtlSeconds\":1814400}"
@@ -46,7 +54,8 @@ run "wave_appends_with_ttl" {
 run "off_has_two_keys" {
   command = plan
   variables {
-    mode = "off"
+    mode            = "off"
+    test_live_value = "{\"version\":1,\"mode\":\"off\"}"
   }
   assert {
     condition     = nonsensitive(github_actions_environment_variable.delivery_inbox_bridge.value) == "{\"version\":1,\"mode\":\"off\"}"
@@ -132,4 +141,85 @@ run "oversize_fails_without_printing_ids" {
     orgs = [for i in range(300) : { id = format("secretorg%04d", i), basis = "baseline" }]
   }
   expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "partial_list_refused" {
+  # Dropping a live org without an approved removal.
+  command = plan
+  variables {
+    mode = "on"
+    orgs = [{ id = "org_b", basis = "baseline" }]
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "new_org_labeled_baseline_refused" {
+  # An org that is not live is an addition, whatever its label, and needs wave + evidence.
+  command = plan
+  variables {
+    mode = "on"
+    orgs = [
+      { id = "org_b", basis = "baseline" },
+      { id = "org_a", basis = "baseline" },
+      { id = "org_c", basis = "baseline" },
+    ]
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "new_org_labeled_baseline_with_evidence_refused" {
+  command = plan
+  variables {
+    mode = "on"
+    orgs = [
+      { id = "org_b", basis = "baseline" },
+      { id = "org_a", basis = "baseline" },
+      { id = "org_c", basis = "baseline", evidence = "receipt-2" },
+    ]
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "approved_removal_of_a_kept_org_refused" {
+  command = plan
+  variables {
+    mode              = "on"
+    orgs              = [{ id = "org_b", basis = "baseline" }, { id = "org_a", basis = "baseline" }]
+    approved_removals = [{ id = "org_a", evidence = "removal-receipt-1" }]
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "removal_without_evidence_refused" {
+  command = plan
+  variables {
+    mode              = "on"
+    orgs              = [{ id = "org_b", basis = "baseline" }]
+    approved_removals = [{ id = "org_a", evidence = " " }]
+  }
+  expect_failures = [var.approved_removals]
+}
+
+run "unreadable_live_value_refused" {
+  command = plan
+  variables {
+    mode            = "on"
+    orgs            = [{ id = "org_b", basis = "baseline" }]
+    test_live_value = "not json"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "first_create_needs_wave_evidence" {
+  # No live variable yet: every org is an addition.
+  command = plan
+  variables {
+    mode            = "on"
+    test_live_value = null
+    orgs            = [{ id = "org_new", basis = "wave", evidence = "receipt-1" }]
+  }
+  assert {
+    condition     = output.summary.addition_count == 1 && output.summary.removal_count == 0
+    error_message = "With no live list, the one org is an addition."
+  }
 }

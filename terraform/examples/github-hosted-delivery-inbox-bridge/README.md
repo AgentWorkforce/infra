@@ -29,6 +29,20 @@ with the `summary` output: mode, org counts by basis, and the value's sha256.
    the sha256 of the live value. Any update in the plan means the tfvars do not match: fix the tfvars, never
    the live value.
 
+## Membership is checked against the live list
+
+At plan time the root reads the live variable (`github_actions_environment_variables`) as the authoritative
+baseline. It never trusts the private tfvars' own labels. Against that list:
+
+- **Addition:** any proposed org not in the live list, whatever it is labeled. It must be `basis = "wave"` with
+  evidence. A new org labeled `baseline` refuses the plan.
+- **Baseline:** an org labeled `baseline` must actually be in the live list.
+- **Removal:** any live org missing from `orgs`. It must be listed in `approved_removals` with evidence. A
+  partial list without that refuses the plan. An approved removal must name an org that is really being removed.
+- **Unreadable live value:** a live value that is not valid JSON refuses the plan.
+
+The `summary` output adds `addition_count` and `removal_count`. Messages never name an org.
+
 ## Adding an org (a wave)
 
 Append the org (never reorder or drop baseline entries in the same change) with `basis = "wave"` and
@@ -41,8 +55,9 @@ evidence. The receipt must show every prerequisite in relayhistory-cloud's runbo
 - `UPLOAD_CONSENT_REQUIRES_INGEST` off, and the org's upload consent confirmed;
 - ingest-edge `HISTORY_UPLOAD_DIRECT` at `allowlist` or `on`, with the org (or its workspaces) admitted.
 
-If any item is unknown, the org is not added. Removing an org, or setting `mode = "off"`, is the rollback
-path. It takes effect at the next deploy.
+If any item is unknown, the org is not added. Removing an org (listed in `approved_removals` with evidence), or
+setting `mode = "off"` (every live org then needs an approved removal), is the rollback path. It takes effect at
+the next deploy.
 
 ## Validation (mirrors the runtime parser and the deploy check)
 
@@ -84,22 +99,26 @@ Until then, this root is reviewed code only. Nothing is imported or applied.
 | Name | Type |
 | ---- | ---- |
 | [github_actions_environment_variable.delivery_inbox_bridge](https://registry.terraform.io/providers/integrations/github/latest/docs/resources/actions_environment_variable) | resource |
+| [github_actions_environment_variables.live](https://registry.terraform.io/providers/integrations/github/latest/docs/data-sources/actions_environment_variables) | data source |
 
 ### Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | mode | "on" bridges the listed orgs; "off" keeps the bridge deployed and bridges none. No default: the value comes from private tfvars only, so a missing input fails instead of turning the bridge off. | `string` | n/a | yes |
+| approved\_removals | Orgs to drop from the live list (private tfvars only). Each needs evidence: a private receipt reference for the approved removal. Any live org missing from orgs and not listed here refuses the plan. | ```list(object({ id = string evidence = string }))``` | `[]` | no |
 | environment | GitHub Actions environment that holds the variable. Only production may carry a bridge list (the deploy refuses other stages). | `string` | `"production"` | no |
 | import\_existing | Adopt the existing variable into state on the first apply instead of creating it. | `bool` | `true` | no |
 | orgs | The bridged orgs, in list order (private tfvars only; org ids never go in this repo). basis records why each org is listed: "baseline" for an org already in the live list when this root adopted it, or "wave" for an org added later. A wave entry needs evidence: a private receipt reference (no customer names) for that org's sessions-pipeline decision 0005 checklist and its consent check. | ```list(object({ id = string basis = string evidence = optional(string) }))``` | `[]` | no |
 | owner | GitHub organization that owns the repository. | `string` | `"AgentWorkforce"` | no |
+| read\_live\_baseline | Read the live variable at plan time as the authoritative baseline that membership changes are checked against. Tests set false and pass test\_live\_value instead. | `bool` | `true` | no |
 | repository | Repository whose deploy workflow reads the variable. | `string` | `"relayhistory-cloud"` | no |
+| test\_live\_value | Tests only: the live value to check against when read\_live\_baseline is false. Null means no live variable exists (every org is then an addition). | `string` | `null` | no |
 | witness\_ttl\_seconds | Optional witnessTtlSeconds, 14 to 30 days. Null omits the key and the Worker uses its 14-day default. | `number` | `null` | no |
 
 ### Outputs
 
 | Name | Description |
 | ---- | ----------- |
-| summary | Non-identifying summary for plan review: mode, org counts by basis and the value's sha256 (compare with the live value's digest). Org ids are never output. |
+| summary | Non-identifying summary for plan review: mode, org counts by basis, additions and removals against the live list, and the value's sha256 (compare with the live value's digest). Org ids are never output. |
 <!-- END_TF_DOCS -->

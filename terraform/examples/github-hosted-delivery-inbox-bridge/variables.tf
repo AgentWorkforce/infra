@@ -79,6 +79,34 @@ variable "witness_ttl_seconds" {
   }
 }
 
+variable "approved_removals" {
+  description = "Orgs to drop from the live list (private tfvars only). Each needs evidence: a private receipt reference for the approved removal. Any live org missing from orgs and not listed here refuses the plan."
+  type = list(object({
+    id       = string
+    evidence = string
+  }))
+  default   = []
+  sensitive = true
+
+  validation {
+    condition     = alltrue([for r in var.approved_removals : trimspace(r.evidence) != ""])
+    error_message = "Each approved removal needs evidence."
+  }
+}
+
+variable "read_live_baseline" {
+  description = "Read the live variable at plan time as the authoritative baseline that membership changes are checked against. Tests set false and pass test_live_value instead."
+  type        = bool
+  default     = true
+}
+
+variable "test_live_value" {
+  description = "Tests only: the live value to check against when read_live_baseline is false. Null means no live variable exists (every org is then an addition)."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
 variable "import_existing" {
   description = "Adopt the existing variable into state on the first apply instead of creating it."
   type        = bool
