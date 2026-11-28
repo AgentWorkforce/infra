@@ -1,0 +1,134 @@
+# relayhistory-cloud production DELIVERY_INBOX_BRIDGE (terraform/examples/github-hosted-delivery-inbox-bridge): plan, then
+# apply the exact saved plan (scripts/hosted/delivery-inbox-bridge-ci.sh, gate gate/bridge_gate.py).
+#
+# CODE ONLY. Nothing below is provisioned yet; it needs Khaliq's credential go:
+#   GitHub Apps  bridge-plan  (relayhistory-cloud, Environments: read)  secrets BRIDGE_PLAN_APP_ID, BRIDGE_PLAN_APP_KEY
+#                             in environment hosted-bridge-plan only
+#                bridge-apply (relayhistory-cloud, Environments: write) secrets BRIDGE_APPLY_APP_ID, BRIDGE_APPLY_APP_KEY
+#                             in environment hosted-bridge only
+#   Environments hosted-bridge-plan (custom branch policy: main only)
+#                hosted-bridge      (custom branch policy: main only; required reviewer khaliqgant, the only one)
+#   Variables    AWS_REGION, STATE_BUCKET, STATE_KMS_KEY_ARN, TFVARS_PARAMETER (SSM SecureString, the private tfvars),
+#                BRIDGE_PLAN_ROLE_ARN (plan env) / BRIDGE_APPLY_ROLE_ARN (apply env): OIDC roles, a TODO for the
+#                bootstrap root (aws-hosted-session-pipeline-ci), not created here
+#
+# PUBLIC repository: the log and summary show addresses, actions, digests and the gate verdict only. The bridge value
+# and every org id are masked; the plan key never exists in the apply environment and vice versa.
+name: hosted-delivery-inbox-bridge
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [plan, apply]
+        default: plan
+      plan_run_id:
+        description: "apply: the plan run id from the plan summary (<run>-<attempt>)"
+        type: string
+        default: ""
+      plan_sha256:
+        description: "apply: the plan SHA-256 from the plan summary"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-delivery-inbox-bridge-state
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: 1.16.7
+
+jobs:
+  plan:
+    if: inputs.mode == 'plan' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: hosted-bridge-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
+      TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
+      CI_ENVIRONMENT: hosted-bridge-plan
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Check environment protections (before any token or AWS credential)
+        run: scripts/hosted/delivery-inbox-bridge-ci.sh check-environment plan
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BRIDGE_PLAN_APP_ID }}
+          private-key: ${{ secrets.BRIDGE_PLAN_APP_KEY }}
+          owner: AgentWorkforce
+          repositories: relayhistory-cloud
+          permission-environments: read
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.BRIDGE_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Plan and gate
+        env:
+          BRIDGE_TOKEN: ${{ steps.app.outputs.token }}
+        run: scripts/hosted/delivery-inbox-bridge-ci.sh plan "$RUNNER_TEMP/bridge" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Summary
+        if: always()
+        run: test -f "$RUNNER_TEMP/bridge/summary.md" && cat "$RUNNER_TEMP/bridge/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+  apply:
+    if: inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: hosted-bridge
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
+      TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
+      CI_ENVIRONMENT: hosted-bridge
+      CI_REQUIRED_REVIEWER: khaliqgant
+      GH_TOKEN: ${{ github.token }}
+      PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Check environment protections (before any token or AWS credential)
+        run: scripts/hosted/delivery-inbox-bridge-ci.sh check-environment apply
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.BRIDGE_APPLY_APP_ID }}
+          private-key: ${{ secrets.BRIDGE_APPLY_APP_KEY }}
+          owner: AgentWorkforce
+          repositories: relayhistory-cloud
+          permission-environments: write
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.BRIDGE_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Apply the approved plan
+        env:
+          BRIDGE_TOKEN: ${{ steps.app.outputs.token }}
+        run: scripts/hosted/delivery-inbox-bridge-ci.sh apply "$RUNNER_TEMP/bridge" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$PLAN_RUN_ID" "$PLAN_SHA256"
+      - name: Summary
+        if: always()
+        run: test -f "$RUNNER_TEMP/bridge/summary.md" && cat "$RUNNER_TEMP/bridge/summary.md" >> "$GITHUB_STEP_SUMMARY" || true

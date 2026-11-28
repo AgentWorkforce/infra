@@ -92,16 +92,39 @@ the next deploy.
 
 ## Running it
 
-Through CI only, with the same plan, review and apply discipline as the other hosted roots. Not wired yet:
+Through CI only: `.github/workflows/hosted-delivery-inbox-bridge.yml` runs `scripts/hosted/delivery-inbox-bridge-ci.sh`,
+which implements the CI contract above. It is the same plan, write-once plan store, and apply-the-exact-plan flow as
+the hosted roots:
 
-- **A GitHub credential for CI.** It needs a GitHub App installation token that can write Actions
-  environment variables on relayhistory-cloud (`GITHUB_TOKEN` for the provider). That is a credential
-  decision. No personal token.
-- **State.** The partial `s3` backend uses the hosted CI state bucket under its own key.
-- **The workflow.** A plan and apply workflow for this root, like `hosted-session-pipeline.yml`, implementing the
-  CI contract above. It is not built yet; it waits for the GitHub App credential.
+- **Environment check:** a step before any token or AWS credential. Both environments must have a custom branch
+  policy with `main` as the only branch. The apply environment's only required reviewer must be `khaliqgant`.
+- **Plan** (`hosted-bridge-plan`, App `bridge-plan` with Environments read):
+  - fetches only `DELIVERY_INBOX_BRIDGE`, passes it as `TF_VAR_live_baseline_value`, and masks it and every org id;
+  - plans against state key `hosted/delivery-inbox-bridge.tfstate`, with the private tfvars from an SSM
+    SecureString;
+  - runs `gate/bridge_gate.py`;
+  - writes the plan, its text and a manifest once. The manifest holds the plan sha256, the baseline sha256, the
+    commit, the workflow and the tfvars version.
+- **Gate:** the only change allowed is `github_actions_environment_variable.delivery_inbox_bridge`, either as a
+  no-op (an import included) or as an in-place update of `value`. Anything else refuses the plan.
+- **Apply** (`hosted-bridge`, App `bridge-apply` with Environments write). It verifies, in order:
+  - the manifest;
+  - that the selected run attempt is a successful dispatch of this workflow on main at this commit;
+  - the plan digest;
+  - the re-fetched baseline digest, refusing on a mismatch.
 
-Until then, this root is reviewed code only. Nothing is imported or applied.
+  It then re-runs the gate, claims a one-attempt marker, and applies exactly the saved plan.
+- **Tests:** `scripts/hosted/tests/bridge-smoke.sh` (offline stubs) and `gate/test_bridge_gate.py`.
+
+**Not provisioned (code only; needs Khaliq's credential go):**
+
+- the GitHub Apps `bridge-plan` and `bridge-apply` and their secrets;
+- the two environments and their protections;
+- the SSM tfvars parameter;
+- the OIDC roles `BRIDGE_PLAN_ROLE_ARN` and `BRIDGE_APPLY_ROLE_ARN`. They are a TODO for the bootstrap root
+  (`aws-hosted-session-pipeline-ci`), which this change does not edit.
+
+Until then, nothing is imported or applied.
 
 <!-- BEGIN_TF_DOCS -->
 ### Requirements
