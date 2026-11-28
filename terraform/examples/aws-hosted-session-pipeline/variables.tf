@@ -228,3 +228,25 @@ variable "import_existing" {
   type        = bool
   default     = true
 }
+
+variable "resource_tags" {
+  description = "Extra tags per resource, merged over tags, exactly as live (for example the old stack's per-resource id tags). Keys: queue, dlq, event_source_mapping, reconcile_rule, brief_rule, alarm_dlq_not_empty, alarm_backlog_age, alarm_errors, secret, schedule_<key>. Private: lives in the tfvars."
+  type        = map(map(string))
+  default     = {}
+  validation {
+    condition     = alltrue([for k in keys(var.resource_tags) : contains(["queue", "dlq", "event_source_mapping", "reconcile_rule", "brief_rule", "alarm_dlq_not_empty", "alarm_backlog_age", "alarm_errors", "secret"], k) || can(regex("^schedule_", k))])
+    error_message = "resource_tags keys: queue, dlq, event_source_mapping, reconcile_rule, brief_rule, alarm_dlq_not_empty, alarm_backlog_age, alarm_errors, secret, schedule_<key>."
+  }
+}
+
+variable "queue_max_message_size" {
+  description = "MaximumMessageSize (bytes) of the events queue and DLQ, as live."
+  type        = number
+  default     = 262144
+}
+
+variable "event_source_metrics" {
+  description = "Event source mapping metrics_config, as live (for example [\"EventCount\"])."
+  type        = list(string)
+  default     = []
+}

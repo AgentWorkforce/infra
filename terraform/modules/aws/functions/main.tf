@@ -55,7 +55,8 @@ resource "aws_sqs_queue" "dlq" {
   sqs_managed_sse_enabled           = var.queue_kms_key_arn == null ? true : null
   kms_master_key_id                 = var.queue_kms_key_arn
   kms_data_key_reuse_period_seconds = var.queue_kms_key_arn == null ? null : 300
-  tags                              = var.tags
+  max_message_size                  = var.queue_max_message_size
+  tags                              = merge(var.tags, lookup(var.resource_tags, "dlq", {}))
 }
 
 resource "aws_sqs_queue" "events" {
@@ -74,7 +75,8 @@ resource "aws_sqs_queue" "events" {
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
     maxReceiveCount     = var.max_receive_count
   })
-  tags = var.tags
+  max_message_size = var.queue_max_message_size
+  tags             = merge(var.tags, lookup(var.resource_tags, "queue", {}))
 
   lifecycle {
     # Cross-variable check here, not in the variable, so Terraform 1.6-1.8 still work.
@@ -386,7 +388,14 @@ resource "aws_lambda_event_source_mapping" "events" {
     maximum_concurrency = var.max_concurrency
   }
 
-  tags = var.tags
+  dynamic "metrics_config" {
+    for_each = length(var.event_source_metrics) > 0 ? [1] : []
+    content {
+      metrics = var.event_source_metrics
+    }
+  }
+
+  tags = merge(var.tags, lookup(var.resource_tags, "event_source_mapping", {}))
 }
 
 # ---------------------------------------------------------------------------
@@ -398,7 +407,7 @@ resource "aws_cloudwatch_event_rule" "reconcile" {
   description         = "${var.schedule_description_prefix}: reconcile recent manifests (lost notifications)"
   schedule_expression = "rate(${var.reconcile_minutes} minutes)"
   state               = var.enabled ? "ENABLED" : "DISABLED"
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "reconcile_rule", {}))
 }
 
 resource "aws_cloudwatch_event_target" "reconcile" {
@@ -425,7 +434,7 @@ resource "aws_cloudwatch_event_rule" "brief" {
   description         = "${var.schedule_description_prefix}: one session-brief tick (due wakeups)"
   schedule_expression = var.brief_schedule_expression
   state               = local.brief_enabled ? "ENABLED" : "DISABLED"
-  tags                = var.tags
+  tags                = merge(var.tags, lookup(var.resource_tags, "brief_rule", {}))
 }
 
 resource "aws_cloudwatch_event_target" "brief" {

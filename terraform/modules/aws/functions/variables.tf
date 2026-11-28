@@ -386,3 +386,33 @@ variable "create_alarms" {
   type        = bool
   default     = true
 }
+
+variable "resource_tags" {
+  description = "Extra tags per resource, merged over tags. Keys: queue, dlq, event_source_mapping, reconcile_rule, brief_rule. For adoption: an imported resource keeps its own live tags (for example a per-resource stack id), so the plan stays zero-change."
+  type        = map(map(string))
+  default     = {}
+  validation {
+    condition     = alltrue([for k in keys(var.resource_tags) : contains(["queue", "dlq", "event_source_mapping", "reconcile_rule", "brief_rule"], k)])
+    error_message = "resource_tags keys: queue, dlq, event_source_mapping, reconcile_rule, brief_rule."
+  }
+}
+
+variable "queue_max_message_size" {
+  description = "MaximumMessageSize (bytes) of the events queue and its DLQ. 262144 is the module's long-standing value; an adopted queue keeps its live value (for example 1048576)."
+  type        = number
+  default     = 262144
+  validation {
+    condition     = var.queue_max_message_size >= 1024 && var.queue_max_message_size <= 1048576
+    error_message = "queue_max_message_size must be 1024 to 1048576 bytes."
+  }
+}
+
+variable "event_source_metrics" {
+  description = "Event source mapping metrics_config (for example [\"EventCount\"]). Empty sends no metrics config."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for m in var.event_source_metrics : contains(["EventCount"], m)])
+    error_message = "event_source_metrics may contain only EventCount."
+  }
+}
