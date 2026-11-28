@@ -1,0 +1,100 @@
+{
+ "format_version": "1.2",
+ "complete": true,
+ "errored": false,
+ "applyable": true,
+ "resource_changes": [
+  {
+   "address": "module.pipeline.aws_sqs_queue.events",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "before": {
+     "name": "96bulls-test-session-events",
+     "delay_seconds": 30,
+     "visibility_timeout_seconds": 330,
+     "message_retention_seconds": 345600,
+     "redrive_policy": "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:111111111111:96bulls-test-session-events-dlq\",\"maxReceiveCount\":8}",
+     "sqs_managed_sse_enabled": true,
+     "tags": {}
+    },
+    "after": {
+     "name": "96bulls-test-session-events",
+     "delay_seconds": 30,
+     "visibility_timeout_seconds": 1800,
+     "message_retention_seconds": 345600,
+     "redrive_policy": "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:111111111111:96bulls-test-session-events-dlq\",\"maxReceiveCount\":8}",
+     "sqs_managed_sse_enabled": true,
+     "tags": {}
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "module.pipeline.aws_lambda_event_source_mapping.events",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "batch_size": 10,
+     "maximum_batching_window_in_seconds": 20,
+     "enabled": true,
+     "function_response_types": [
+      "ReportBatchItemFailures"
+     ],
+     "scaling_config": [
+      {
+       "maximum_concurrency": 20
+      }
+     ]
+    },
+    "after": {
+     "batch_size": 10,
+     "maximum_batching_window_in_seconds": 20,
+     "enabled": true,
+     "function_response_types": [
+      "ReportBatchItemFailures"
+     ],
+     "scaling_config": [
+      {
+       "maximum_concurrency": 20
+      }
+     ]
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "module.pipeline.aws_sqs_queue.dlq",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "name": "x"
+    },
+    "after": {
+     "name": "x"
+    },
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_sqs_queue_policy.events",
+   "change": {
+    "actions": [
+     "no-op"
+    ],
+    "before": {
+     "policy": "p"
+    },
+    "after": {
+     "policy": "p"
+    },
+    "after_unknown": {}
+   }
+  }
+ ]
+}

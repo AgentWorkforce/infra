@@ -147,3 +147,24 @@ run "missing_statement_id_refused" {
   }
   expect_failures = [aws_lambda_permission.pipeline]
 }
+
+run "visibility_timeout_330_is_accepted" {
+  # The post-adoption candidate: 300 s timeout + 20 s window + 10 s margin. Only the queue changes; the
+  # mapping's concurrency is whatever the private tfvars already hold.
+  command = plan
+  variables {
+    visibility_timeout_seconds = 330
+  }
+  assert {
+    condition     = output.event_source_mapping_max_concurrency == 25
+    error_message = "Changing the visibility timeout must not touch the mapping's concurrency."
+  }
+}
+
+run "visibility_timeout_below_floor_refused" {
+  command = plan
+  variables {
+    visibility_timeout_seconds = 319
+  }
+  expect_failures = [var.visibility_timeout_seconds]
+}

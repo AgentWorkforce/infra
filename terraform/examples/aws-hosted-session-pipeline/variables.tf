@@ -159,9 +159,17 @@ variable "other_notifications" {
 # --- Queues and mapping ---
 
 variable "visibility_timeout_seconds" {
-  description = "session-events visibility timeout (old stack: 6 x 300 = 1800)."
+  description = "session-events visibility timeout (old stack: 6 x 300 = 1800). Adoption keeps the live value; a lower value is a separate post-adoption change (README, \"Visibility timeout after adoption\")."
   type        = number
   default     = 1800
+
+  # The floor: an invocation can run for the function timeout after a batch has waited the 20 s batching window
+  # (the module default, equal to live), so a shorter timeout lets a message reappear while it is still being
+  # processed and run twice.
+  validation {
+    condition     = var.visibility_timeout_seconds >= var.function_timeout_seconds + 20 && var.visibility_timeout_seconds <= 43200
+    error_message = "visibility_timeout_seconds must be at least function_timeout_seconds + 20 (the batching window), and at most 43200."
+  }
 }
 
 variable "max_concurrency" {

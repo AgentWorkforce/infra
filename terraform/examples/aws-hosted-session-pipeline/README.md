@@ -51,6 +51,30 @@ them equal live) or a separately approved change. Never edit the live resource.
 The relayhistory-pipeline stack must stop managing these resources (Alchemy retirement, its own approval) before
 the first apply, so the two reconcilers never fight.
 
+## Visibility timeout after adoption (candidate, not approved)
+
+Adoption keeps the live 1800 s (`visibility_timeout_seconds` in the private tfvars equals live), so the import
+stays zero-diff. Lowering it to 330 s (the 300 s function timeout, plus the 20 s batching window, plus 10 s) is a
+**separate change after a successful adoption apply**, with its own approval. It is not covered by the adoption
+approval. The plan and gate run it like any other change:
+
+- **Change:** only `visibility_timeout_seconds` in the private tfvars, 1800 to 330. Nothing else in the same
+  version. The mapping's concurrency stays at its value in state (20 until a verified successor target is
+  approved on its own).
+- **Floor:** the variable refuses anything below `function_timeout_seconds + 20`. A shorter timeout would let a
+  message reappear while its invocation still runs, so it would run twice.
+- **Gate:** a plan dispatch with `GATE_ALLOW` set to exactly the forward string. The plan must show one in-place
+  update of the events queue in that attribute and nothing else. A replace, a concurrency change, or any other
+  queue or redrive change refuses it.
+- **Rollback:** the private tfvars back to 1800, and a plan dispatch with the rollback string.
+
+Forward: `module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800->330`
+
+Rollback: `module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=330->1800`
+
+`gate/test_vt330_candidate.py` runs both strings, read from this section, against synthetic plan fixtures
+(`gate/fixtures/`), including the refusals above.
+
 ## CI
 
 `.github/workflows/hosted-session-pipeline.yml` runs `scripts/hosted/session-pipeline-ci.sh`. A **plan** dispatch reads
@@ -140,7 +164,7 @@ exactly that plan, once. The repository is public, so the log shows addresses, a
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
 | secret\_description | The secret's description, as live. | `string` | `"96bulls session pipeline: Supabase HoopDb URL and ClickHouse ingest credentials (JSON)"` | no |
 | tags | Tags on the pipeline resources, exactly as live (the old stack's stack/component/repo tags). | `map(string)` | `{}` | no |
-| visibility\_timeout\_seconds | session-events visibility timeout (old stack: 6 x 300 = 1800). | `number` | `1800` | no |
+| visibility\_timeout\_seconds | session-events visibility timeout (old stack: 6 x 300 = 1800). Adoption keeps the live value; a lower value is a separate post-adoption change (README, "Visibility timeout after adoption"). | `number` | `1800` | no |
 
 ### Outputs
 
