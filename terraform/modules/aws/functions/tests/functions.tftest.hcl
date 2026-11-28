@@ -340,3 +340,56 @@ run "visibility_timeout_bounds" {
   }
   expect_failures = [var.visibility_timeout_seconds]
 }
+
+run "adoption_overrides_default_off" {
+  command = plan
+
+  assert {
+    condition     = aws_sqs_queue.events.max_message_size == 262144 && aws_sqs_queue.dlq.max_message_size == 262144
+    error_message = "Both queues keep the module's 262144-byte message size by default."
+  }
+  assert {
+    condition     = length(aws_lambda_event_source_mapping.events.metrics_config) == 0
+    error_message = "No metrics_config unless event_source_metrics asks for it."
+  }
+}
+
+run "adoption_overrides_applied" {
+  command = plan
+
+  variables {
+    tags                   = { team = "relay", stack = "shared" }
+    resource_tags          = { queue = { stack = "q-own", "old:id" = "q1" }, dlq = { "old:id" = "d1" }, event_source_mapping = { "old:id" = "m1" }, reconcile_rule = { "old:id" = "r1" }, brief_rule = { "old:id" = "b1" } }
+    queue_max_message_size = 1048576
+    event_source_metrics   = ["EventCount"]
+  }
+
+  assert {
+    condition     = aws_sqs_queue.events.tags == tomap({ team = "relay", stack = "q-own", "old:id" = "q1" })
+    error_message = "A per-resource tag wins over the shared tags, and the shared ones remain."
+  }
+  assert {
+    condition     = aws_sqs_queue.dlq.tags["old:id"] == "d1" && aws_lambda_event_source_mapping.events.tags["old:id"] == "m1" && aws_cloudwatch_event_rule.reconcile.tags["old:id"] == "r1" && aws_cloudwatch_event_rule.brief.tags["old:id"] == "b1" && aws_sqs_queue.dlq.tags["stack"] == "shared"
+    error_message = "Each resource gets only its own extra tags."
+  }
+  assert {
+    condition     = aws_sqs_queue.events.max_message_size == 1048576 && aws_sqs_queue.dlq.max_message_size == 1048576
+    error_message = "Both queues take queue_max_message_size."
+  }
+  assert {
+    condition     = aws_lambda_event_source_mapping.events.metrics_config[0].metrics == toset(["EventCount"])
+    error_message = "event_source_metrics renders one metrics_config block."
+  }
+}
+
+run "adoption_overrides_validated" {
+  command = plan
+
+  variables {
+    resource_tags          = { lambda = { a = "b" } }
+    queue_max_message_size = 2000000
+    event_source_metrics   = ["Other"]
+  }
+
+  expect_failures = [var.resource_tags, var.queue_max_message_size, var.event_source_metrics]
+}
