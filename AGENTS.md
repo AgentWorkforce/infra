@@ -9,6 +9,7 @@
 - Act autonomously on routine assigned work; ask forgiveness rather than permission. Preserve explicit production, release and credential gates.
 - For guidance, ask the engineering leads, the agent that spawned you, or the layered owner on Agent Relay.
 - Only a truly pressing or blocking question goes to `khaliq-gant` or `will-washburn` (CODEOWNERS) on Agent Relay.
+- Standing merge rules (#owner-decisions 252509131966771200, a code owner's own words, 2026-11-28; they hold until a code owner revokes or changes them). (1) A code-only change, where merging does not deploy or apply, may land without a per-change go, after the assigned reviewer's PASS on the exact head, a review-bot verdict with no blocking or medium findings where that bot runs, green CI and no open review threads. (2) A new head that only merges the base branch keeps an existing go once the reviewer confirms the PR's range-diff is unchanged. (3) A successor commit produced by that review keeps an existing go once the reviewer passes it. (4) Non-production CI dispatches and reruns are pre-approved; a workflow that applies, deploys or uses production secrets is not. Applies, deploys, production actions, credentials, IAM, destructive teardown and changes to these approval rules still need a code owner's own go. A top-level `#owner-decisions` entry quoting the code owner, posted by the session that heard them, is that go for exactly what it names.
 
 ## Cross-repo context
 
