@@ -8,6 +8,8 @@
 #   deploys code or changes configuration beyond the environment.
 # - The pipeline deploy ships code only (update-function-code of a pinned artifact, as the 12:10 PM PT 2026-11-28
 #   exception did) and must no longer apply the function through Alchemy, which would re-render the environment.
+#   That code deploy changes the function's code hash, size, version and last_modified outside Terraform; the gate
+#   treats drift limited to those fields as expected (zero_diff_gate.py CODE_DEPLOY_FIELDS) and refuses any other.
 #   Until relayhistory-pipeline makes that switch, keep manage_function_environment = false: a plan would otherwise
 #   show every Alchemy-side environment change as drift, and the gate refuses it (the lockstep guard).
 # - The environment is imported as-is first (an import with no change: IMPORT_ONLY keeps working). Changing a

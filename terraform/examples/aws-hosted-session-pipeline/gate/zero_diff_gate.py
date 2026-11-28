@@ -10,7 +10,9 @@
         a later adoption into an already-adopted root: each named address must be a no-op import, and every other
         managed resource must be an unchanged no-op already in state (no other import, no change).
 Every mode refuses resource_drift: a resource changed outside Terraform since the last apply refuses the plan, even
-when the configuration happens to match the drifted value.
+when the configuration happens to match the drifted value. The one exception is the managed function's code-deploy
+metadata (code hash, size, version, last_modified, ...), which the pipeline's code-only deploy changes by design; any
+other drifted field of the function, its environment included, still refuses.
 
 Every resource change must be a no-op (an import is a no-op with "importing" set). An --allow names one
 in-place update to one attribute path (dot-separated, list indexes as numbers) with its exact before
@@ -49,6 +51,27 @@ def put(obj, path, value):
     return obj
 
 
+# The pipeline deploy ships code with update-function-code, outside Terraform (function_environment.tf). That changes
+# only these fields of the function, which this root ignores; drift limited to them is expected. Any other drifted
+# field, the environment included, still refuses the plan.
+FUNCTION_ADDRESS = "aws_lambda_function.pipeline[0]"
+CODE_DEPLOY_FIELDS = frozenset({
+    "code_sha256", "source_code_hash", "source_code_size", "last_modified", "version",
+    "qualified_arn", "qualified_invoke_arn", "signing_job_arn", "signing_profile_version_arn",
+})
+
+
+def code_deploy_only(drift):
+    if drift.get("address") != FUNCTION_ADDRESS:
+        return False
+    change = drift.get("change") or {}
+    if change.get("actions") != ["update"]:
+        return False
+    b, a = change.get("before") or {}, change.get("after") or {}
+    changed = {k for k in set(b) | set(a) if b.get(k) != a.get(k)}
+    return bool(changed) and changed <= CODE_DEPLOY_FIELDS
+
+
 def drop(obj, path):
     obj = json.loads(json.dumps(obj))
     cur = obj
@@ -81,6 +104,8 @@ def check(plan, allows, import_only=False, expects=(), incremental=()):
     if incremental and not import_only:
         problems.append("gate: --incremental is only for --import-only")
     for d in plan.get("resource_drift", []) or []:
+        if code_deploy_only(d):
+            continue
         problems.append(f"{d.get('address', '?')}: changed outside Terraform (resource_drift)")
     if import_only:
         if allows:

@@ -131,6 +131,22 @@ class Gate(unittest.TestCase):
         self.assertTrue(any("resource_drift" in x for x in check(noop, [])))
         self.assertTrue(any("resource_drift" in x for x in check(noop, [], import_only=True, incremental=[fn])))
 
+    def test_code_only_deploy_drift_is_expected(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        before = dict(env, code_sha256="old", last_modified="t1", version="20", qualified_arn="arn:...:20", source_code_size=1)
+        after = dict(env, code_sha256="new", last_modified="t2", version="21", qualified_arn="arn:...:21", source_code_size=2)
+        drift = {"address": fn, "change": {"actions": ["update"], "before": before, "after": after}}
+        self.assertEqual(check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[drift]), []), [])
+        # A code deploy that also changed the environment, or any other field, still refuses.
+        env_too = {"address": fn, "change": {"actions": ["update"], "before": before, "after": dict(after, environment=[{"variables": {"A": "2"}}])}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[env_too]), [])))
+        mem = {"address": fn, "change": {"actions": ["update"], "before": dict(before, memory_size=512), "after": dict(after, memory_size=1024)}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[mem]), [])))
+        # The exception is for the managed function only.
+        other = {"address": "aws_sqs_queue.events", "change": {"actions": ["update"], "before": {"version": "1"}, "after": {"version": "2"}}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[other]), [])))
+
     def test_deferred_data_read_refused(self):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
 
