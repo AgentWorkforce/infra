@@ -147,6 +147,12 @@ for e in open prot dev two; do
   if CI_ENVIRONMENT=$e "$SCRIPT" check-environment plan >/dev/null 2>&1; then echo "FAIL: environment $e accepted"; exit 1; fi
 done
 if CI_ENVIRONMENT=r "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: wrong required reviewer accepted"; exit 1; fi
+mixed='[{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"login": "khaliqgant"}}, {"type": "Team", "reviewer": {"slug": "infra"}}]}]'
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": $mixed}" > "$T/envs/m.json"; cp "$T/envs/p.branches.json" "$T/envs/m.branches.json"
+mixed2="[$(rev khaliqgant | jq -c '.[0]'), $(rev someone-else | jq -c '.[0]')]"
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": $mixed2}" > "$T/envs/m2.json"; cp "$T/envs/p.branches.json" "$T/envs/m2.branches.json"
+if CI_ENVIRONMENT=m "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: designated reviewer plus a team accepted"; exit 1; fi
+if CI_ENVIRONMENT=m2 "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: designated reviewer plus another user accepted"; exit 1; fi
 if CI_ENVIRONMENT=p "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: apply environment without reviewers accepted"; exit 1; fi
 [ ! -e "$T/s3/aws.calls" ] || { echo "FAIL: check-environment made an AWS call"; exit 1; }
 CI_ENVIRONMENT=p "$SCRIPT" check-environment plan >/dev/null && CI_ENVIRONMENT=a "$SCRIPT" check-environment apply >/dev/null \

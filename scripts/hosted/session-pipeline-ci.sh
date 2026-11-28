@@ -54,9 +54,10 @@ check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials 
     || die "environment $CI_ENVIRONMENT must deploy from main only"
   if [ "$1" = apply ]; then
     [ -n "${CI_REQUIRED_REVIEWER:-}" ] || die "CI_REQUIRED_REVIEWER is not set"
+    # Any one listed reviewer can approve, so the full eligible list must be exactly the designated user.
     jq -e --arg who "$CI_REQUIRED_REVIEWER" '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?
-        | select(.type == "User" and .reviewer.login == $who)] | length == 1' <<<"$env_json" >/dev/null \
-      || die "environment $CI_ENVIRONMENT does not require $CI_REQUIRED_REVIEWER as reviewer"
+        | {type, login: .reviewer.login}] == [{type: "User", login: $who}]' <<<"$env_json" >/dev/null \
+      || die "environment $CI_ENVIRONMENT must require exactly $CI_REQUIRED_REVIEWER as its only reviewer"
   fi
 }
 PREFIX="plans/${STATE_KEY%.tfstate}"
