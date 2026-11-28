@@ -166,3 +166,23 @@ run "rejects_wildcards_and_a_malformed_broker_role" {
   }
   expect_failures = [var.function_name, var.log_group_name, var.broker_role_arn]
 }
+
+run "watch_reads_are_separate" {
+  command = plan
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.watch_reads.policy).Statement :
+      s.Condition.StringEquals["aws:PrincipalTag/agent"] == (
+        s.Sid == "ReadIndexerDeadLetterQueueDepth" ? "pipeline-handoff-sfmini" : "sessions-latency-owner"
+      )
+    ])
+    error_message = "Every additional permission must bind to its intended watcher."
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_role_policy.watch_reads.policy).Statement : s
+      if s.Condition.StringEquals["aws:PrincipalTag/agent"] == "pipeline-handoff-sfmini"
+    ]).Resource == "arn:aws:sqs:us-east-1:${var.sessions_account_id}:96bulls-aws-sessions-prod-session-events-dlq" && jsondecode(aws_iam_role_policy.watch_reads.policy).Statement[0].Action == "sqs:GetQueueAttributes"
+    error_message = "SF mini receives only GetQueueAttributes on the exact DLQ."
+  }
+}
