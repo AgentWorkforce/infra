@@ -1,10 +1,9 @@
 mock_provider "github" {}
 
 variables {
-  import_existing    = false
-  read_live_baseline = false
-  # The authoritative live list the proposed membership is checked against.
-  test_live_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\",\"org_a\"]}"
+  import_existing = false
+  # The authoritative live list the proposed membership is checked against (protected CI sets it in production).
+  live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\",\"org_a\"]}"
 }
 
 run "on_list_keeps_established_format" {
@@ -54,8 +53,8 @@ run "wave_appends_with_ttl_and_approved_removal" {
 run "off_has_two_keys" {
   command = plan
   variables {
-    mode            = "off"
-    test_live_value = "{\"version\":1,\"mode\":\"off\"}"
+    mode                = "off"
+    live_baseline_value = "{\"version\":1,\"mode\":\"off\"}"
   }
   assert {
     condition     = nonsensitive(github_actions_environment_variable.delivery_inbox_bridge.value) == "{\"version\":1,\"mode\":\"off\"}"
@@ -203,23 +202,143 @@ run "removal_without_evidence_refused" {
 run "unreadable_live_value_refused" {
   command = plan
   variables {
-    mode            = "on"
-    orgs            = [{ id = "org_b", basis = "baseline" }]
-    test_live_value = "not json"
+    mode                = "on"
+    orgs                = [{ id = "org_b", basis = "baseline" }]
+    live_baseline_value = "not json"
   }
   expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
 }
 
-run "first_create_needs_wave_evidence" {
-  # No live variable yet: every org is an addition.
+
+run "missing_baseline_refused" {
   command = plan
   variables {
-    mode            = "on"
-    test_live_value = null
-    orgs            = [{ id = "org_new", basis = "wave", evidence = "receipt-1" }]
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = null
+  }
+  expect_failures = [var.live_baseline_value]
+}
+
+run "empty_baseline_refused" {
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "  "
+  }
+  expect_failures = [var.live_baseline_value]
+}
+
+run "unknown_mode_baseline_refused" {
+  # A mode other than on/off is not a bridge document.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"maybe\",\"orgs\":[\"org_b\"]}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "on_without_orgs_baseline_refused" {
+  # on without an org list.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\"}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "on_with_empty_orgs_baseline_refused" {
+  # on with an empty org list.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[]}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "non_string_org_baseline_refused" {
+  # A non-string org.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\",5]}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "wrong_version_baseline_refused" {
+  # An unsupported version.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":2,\"mode\":\"on\",\"orgs\":[\"org_b\"]}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "extra_key_baseline_refused" {
+  # An unknown key.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\"],\"extra\":true}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "off_with_extra_key_baseline_refused" {
+  # off with more than two keys.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"off\",\"orgs\":[]}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "bad_ttl_baseline_refused" {
+  # A witness lifetime outside 14-30 days.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\"],\"witnessTtlSeconds\":60}"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "non_object_baseline_refused" {
+  # Valid JSON that is not a bridge object.
+  command = plan
+  variables {
+    mode                = "on"
+    orgs                = [{ id = "org_new", basis = "wave", evidence = "r1" }]
+    live_baseline_value = "[\"org_b\"]"
+  }
+  expect_failures = [github_actions_environment_variable.delivery_inbox_bridge]
+}
+
+run "baseline_with_ttl_accepted" {
+  command = plan
+  variables {
+    mode                = "on"
+    witness_ttl_seconds = 1814400
+    orgs                = [{ id = "org_b", basis = "baseline" }]
+    live_baseline_value = "{\"version\":1,\"mode\":\"on\",\"orgs\":[\"org_b\"],\"witnessTtlSeconds\":1814400}"
   }
   assert {
-    condition     = output.summary.addition_count == 1 && output.summary.removal_count == 0
-    error_message = "With no live list, the one org is an addition."
+    condition     = output.summary.addition_count == 0 && output.summary.removal_count == 0
+    error_message = "A valid on document with a witness lifetime is accepted."
   }
 }

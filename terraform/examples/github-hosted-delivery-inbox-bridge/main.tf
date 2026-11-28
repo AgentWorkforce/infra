@@ -5,19 +5,25 @@
 # Changing this variable deploys nothing: the Worker picks it up only at the next production deploy,
 # which stays a separate, separately approved step.
 
-# The authoritative baseline: the live variable, read at plan time (not the private tfvars' own claim about it).
-data "github_actions_environment_variables" "live" {
-  count       = var.read_live_baseline ? 1 : 0
-  name        = var.repository
-  environment = var.environment
-}
-
 locals {
   org_ids = [for o in var.orgs : o.id]
 
-  live_value = var.read_live_baseline ? one([for v in data.github_actions_environment_variables.live[0].variables : v.value if v.name == "DELIVERY_INBOX_BRIDGE"]) : var.test_live_value
-  live_doc   = try(jsondecode(local.live_value == null ? "{\"version\":1,\"mode\":\"off\"}" : local.live_value), null)
-  live_orgs  = try(local.live_doc.mode == "on" ? tolist(local.live_doc.orgs) : [], [])
+  # The authoritative baseline (var.live_baseline_value, from protected CI), parsed strictly. Only a supported bridge
+  # document is accepted: {"version":1,"mode":"off"} with exactly those two keys, or {"version":1,"mode":"on",
+  # "orgs":[non-empty list of segment strings],"witnessTtlSeconds"?:whole number of 14-30 days}.
+  live_doc       = try(jsondecode(var.live_baseline_value), null)
+  live_keys      = try(keys(local.live_doc), [])
+  live_version_1 = try(jsonencode(local.live_doc.version) == "1", false)
+  live_off       = local.live_version_1 && try(jsonencode(local.live_doc.mode) == "\"off\"", false) && length(local.live_keys) == 2
+  live_on = (
+    local.live_version_1
+    && try(jsonencode(local.live_doc.mode) == "\"on\"", false)
+    && length(setsubtract(local.live_keys, ["version", "mode", "orgs", "witnessTtlSeconds"])) == 0
+    && try(length(local.live_doc.orgs) > 0 && alltrue([for x in local.live_doc.orgs : startswith(jsonencode(x), "\"") && can(regex("^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$", x))]), false)
+    && (!contains(local.live_keys, "witnessTtlSeconds") || try(can(regex("^[0-9]+$", jsonencode(local.live_doc.witnessTtlSeconds))) && local.live_doc.witnessTtlSeconds >= 1209600 && local.live_doc.witnessTtlSeconds <= 2592000, false))
+  )
+  live_valid = local.live_off || local.live_on
+  live_orgs  = local.live_on ? [for x in local.live_doc.orgs : tostring(x)] : []
 
   additions   = [for o in var.orgs : o if !contains(local.live_orgs, o.id)]
   removals    = [for id in local.live_orgs : id if !contains(local.org_ids, id)]
@@ -45,8 +51,8 @@ resource "github_actions_environment_variable" "delivery_inbox_bridge" {
       error_message = "An \"on\" list needs at least one org; an \"off\" list takes no orgs and no witness lifetime (the parser rejects extra keys)."
     }
     precondition {
-      condition     = local.live_doc != null
-      error_message = "The live DELIVERY_INBOX_BRIDGE value is not valid JSON, so membership cannot be checked against it."
+      condition     = local.live_valid
+      error_message = "The live baseline is not a supported bridge document (version 1; off with exactly two keys, or on with a non-empty list of segment-string orgs and an optional 14-30 day witnessTtlSeconds), so membership cannot be checked against it."
     }
     precondition {
       condition     = alltrue([for o in local.additions : o.basis == "wave" && trimspace(o.evidence == null ? "" : o.evidence) != ""])

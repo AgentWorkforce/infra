@@ -94,17 +94,20 @@ variable "approved_removals" {
   }
 }
 
-variable "read_live_baseline" {
-  description = "Read the live variable at plan time as the authoritative baseline that membership changes are checked against. Tests set false and pass test_live_value instead."
-  type        = bool
-  default     = true
-}
-
-variable "test_live_value" {
-  description = "Tests only: the live value to check against when read_live_baseline is false. Null means no live variable exists (every org is then an addition)."
+variable "live_baseline_value" {
+  description = <<-EOT
+    The live DELIVERY_INBOX_BRIDGE value: the authoritative baseline that membership changes are checked against.
+    Set only by this root's protected CI plan job, which fetches exactly this one variable through GitHub's
+    single-variable REST endpoint and records its sha256 in the write-once plan manifest; the apply re-fetches it and
+    refuses on a digest mismatch (README, "CI contract"). No default: a missing baseline fails the plan.
+  EOT
   type        = string
-  default     = null
   sensitive   = true
+
+  validation {
+    condition     = var.live_baseline_value != null && trimspace(coalesce(var.live_baseline_value, " ")) != ""
+    error_message = "live_baseline_value is required: the live variable must exist and be non-empty."
+  }
 }
 
 variable "import_existing" {
