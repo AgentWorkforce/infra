@@ -44,6 +44,9 @@ esac
 [ -f "$f" ] && cat "$f" || { echo "HTTP 404" >&2; exit 1; }
 G
 chmod +x "$T/bin/"*
+# Offline: the runner checks environments only when CI_ENVIRONMENT is set (each case sets it explicitly), even when the
+# suite itself runs inside GitHub Actions.
+unset GITHUB_ACTIONS CI_ENVIRONMENT
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
