@@ -197,8 +197,12 @@ locals {
   }
   no_deletes = { Sid = "NoDeletes", Effect = "Deny", Action = ["sqs:DeleteQueue", "lambda:DeleteEventSourceMapping", "lambda:DeleteFunction", "events:DeleteRule", "cloudwatch:DeleteAlarms", "secretsmanager:DeleteSecret", "iam:DeleteRole", "iam:DeleteRolePolicy", "s3:DeleteBucketPolicy", "kms:ScheduleKeyDeletion", "kms:DisableKey"], Resource = "*" }
 
-  # Adoption: an import writes only state, and the one approved change is the mapping's concurrency.
-  adoption_writes = [local.write_state, local.write_mapping, local.no_deletes]
+  # Opt-in: the events queue's attributes (the post-adoption visibility-timeout change). The queue only: never its
+  # DLQ, tags or any other resource.
+  write_events_queue = { Sid = "WriteEventsQueueAttributes", Effect = "Allow", Action = ["sqs:SetQueueAttributes"], Resource = local.queues[0] }
+
+  # Adoption: an import writes only state, and the mapping update; plus, when enabled, the events queue's attributes.
+  adoption_writes = concat([local.write_state, local.write_mapping], var.allow_events_queue_attribute_writes ? [local.write_events_queue] : [], [local.no_deletes])
 
   full_writes = [
     local.write_state,

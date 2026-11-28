@@ -68,3 +68,20 @@ run "full_scope" {
     error_message = "Full scope grants the writes later reviewed changes need."
   }
 }
+
+run "events_queue_attribute_writes_opt_in" {
+  command = apply
+  variables { allow_events_queue_attribute_writes = true }
+  assert {
+    condition     = toset([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)]) == toset(["WriteState", "WriteMapping", "WriteEventsQueueAttributes"])
+    error_message = "The opt-in adds exactly one statement to the adoption scope."
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s if s.Sid == "WriteEventsQueueAttributes"]).Action == ["sqs:SetQueueAttributes"] && one([for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s if s.Sid == "WriteEventsQueueAttributes"]).Resource == "arn:aws:sqs:us-east-1:111111111111:96bulls-test-session-events"
+    error_message = "SetQueueAttributes only, on the session-events queue ARN only (not the DLQ)."
+  }
+  assert {
+    condition     = !contains([for s in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : s.Sid], "WriteEventsQueueAttributes")
+    error_message = "The plan role never gets it."
+  }
+}

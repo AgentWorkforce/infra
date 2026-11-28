@@ -69,6 +69,12 @@ variable "tags" {
   default     = {}
 }
 
+variable "allow_events_queue_attribute_writes" {
+  description = "Adds sqs:SetQueueAttributes on the session-events queue only (not its DLQ) to the adoption-scope apply role, for the reviewed post-adoption visibility-timeout change. IAM cannot limit which attribute is written, so the zero-diff gate (GATE_ALLOW naming only visibility_timeout_seconds) is what constrains the change. Off by default; turning it on is an IAM change with its own approval."
+  type        = bool
+  default     = false
+}
+
 variable "apply_scope" {
   description = "adoption (default): the apply role may write state and update the pipeline's event source mapping only, which is all the zero-diff import plus the approved ESM change needs. full: changes to every resource the hosted root manages (for later reviewed changes)."
   type        = string
