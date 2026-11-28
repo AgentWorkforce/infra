@@ -291,3 +291,31 @@ variable "event_source_metrics" {
   type        = list(string)
   default     = []
 }
+
+variable "briefs_queue" {
+  description = "Push-summary queue. create plans the queue, DLQ, policy, alarm and a DISABLED mapping; esm_enabled turns consumption on (production enablement, held)."
+  type = object({
+    create            = optional(bool, false)
+    esm_enabled       = optional(bool, false)
+    max_concurrency   = optional(number, 2)
+    batch_size        = optional(number, 10)
+    max_receive_count = optional(number, 8)
+    # The contract's producer is the ingest writer: it sends the hint right after the authoritative manifest CAS.
+    # Its sending identities (for example the srv-writer IAM principal) come from the private tfvars. Empty: only the
+    # pipeline role (recovery sweep) can send. Send-only, TLS-only.
+    producer_principal_arns = optional(list(string), [])
+  })
+  default = {}
+  validation {
+    condition     = var.briefs_queue.max_concurrency >= 2 && var.briefs_queue.max_concurrency <= 1000 && var.briefs_queue.batch_size >= 1 && var.briefs_queue.batch_size <= 10
+    error_message = "briefs_queue: max_concurrency 2-1000, batch_size 1-10."
+  }
+  validation {
+    condition     = !var.briefs_queue.esm_enabled || var.briefs_queue.create
+    error_message = "briefs_queue.esm_enabled needs create."
+  }
+  validation {
+    condition     = alltrue([for a in var.briefs_queue.producer_principal_arns : can(regex("^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)(/[A-Za-z0-9+=,.@_-]+)+$", a))])
+    error_message = "briefs_queue.producer_principal_arns: exact IAM role or user ARNs only (no wildcard, account root or service principal)."
+  }
+}

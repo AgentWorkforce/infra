@@ -12,3 +12,8 @@ output "optional_schedules" {
   description = "Optional schedule rule names and states (reconcile and brief live in the module)."
   value       = { for k, r in aws_cloudwatch_event_rule.schedule : k => { name = r.name, state = r.state } }
 }
+
+output "briefs_queue_url" {
+  description = "Push-summary queue URL (SESSION_BRIEF_QUEUE_URL), or null."
+  value       = var.briefs_queue.create ? aws_sqs_queue.briefs["briefs"].id : null
+}
