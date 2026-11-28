@@ -13,6 +13,24 @@ variable "sso_instance_arn" {
   type        = string
 }
 
+variable "sso_admin_role_arn" {
+  description = "Role in the Identity Center account that this root assumes to manage the permission set and assignment (private tfvars)."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.sso_admin_role_arn))
+    error_message = "sso_admin_role_arn must be an IAM role ARN."
+  }
+}
+
+variable "target_admin_role_arn" {
+  description = "Role in the cluster account that this root assumes to manage the EKS access entry (private tfvars). A different identity from sso_admin_role_arn."
+  type        = string
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.target_admin_role_arn))
+    error_message = "target_admin_role_arn must be an IAM role ARN."
+  }
+}
+
 variable "target_account_id" {
   description = "Account that runs the cluster (private tfvars)."
   type        = string
@@ -26,6 +44,15 @@ variable "region" {
 variable "cluster_name" {
   description = "EKS cluster the permission set may read."
   type        = string
+}
+
+variable "namespaces" {
+  description = "Namespaces whose workloads, pod logs and events the role may read. Named namespaces only (cluster scope would read unrelated workloads)."
+  type        = list(string)
+  validation {
+    condition     = length(var.namespaces) > 0 && alltrue([for n in var.namespaces : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", n))])
+    error_message = "namespaces must be a non-empty list of Kubernetes namespace names."
+  }
 }
 
 variable "principal" {

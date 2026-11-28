@@ -5,4 +5,7 @@ sso_instance_arn  = "<identity center instance ARN>"
 target_account_id = "<cluster account id>"
 region            = "<cluster region>"
 cluster_name      = "<cluster name>"
+namespaces        = ["<workload namespace>"]
+sso_admin_role_arn    = "<role in the Identity Center account>"
+target_admin_role_arn = "<role in the cluster account>"
 principal         = { type = "GROUP", id = "<identity store group id>" }
