@@ -1,6 +1,6 @@
 import unittest
 
-from zero_diff_gate import check, parse_allow
+from zero_diff_gate import check, parse_allow, parse_expect
 
 ESM = "aws_lambda_event_source_mapping.events"
 
@@ -86,7 +86,25 @@ class Gate(unittest.TestCase):
         self.assertTrue(check(plan(q), [], import_only=True))
 
     def test_import_only_refuses_a_plan_without_imports(self):
-        self.assertTrue(any("imports nothing" in x for x in check(plan(rc(ESM, ["no-op"], esm(20), esm(20))), [], import_only=True)))
+        self.assertTrue(any("not an import" in x for x in check(plan(rc(ESM, ["no-op"], esm(20), esm(20))), [], import_only=True)))
+        self.assertTrue(any("imports nothing" in x for x in check(plan(), [], import_only=True)))
+
+    def test_import_only_refuses_noop_that_is_not_an_import(self):
+        p = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True), rc("aws_sqs_queue_policy.events", ["no-op"], {}, {}))
+        self.assertTrue(any("not an import" in x for x in check(p, [], import_only=True)))
+
+    def test_import_only_expectations(self):
+        q = "module.pipeline.aws_sqs_queue.events"
+        exp = [parse_expect(f"{q}:visibility_timeout_seconds=1800"), parse_expect(f"{ESM}:scaling_config.0.maximum_concurrency=20")]
+        good = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}, importing=True))
+        self.assertEqual(check(good, [], import_only=True, expects=exp), [])
+        wrong = plan(rc(ESM, ["no-op"], esm(25), esm(25), importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}, importing=True))
+        self.assertTrue(any("expected live value" in x for x in check(wrong, [], import_only=True, expects=exp)))
+        missing = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True))
+        self.assertTrue(any("expected import is not in the plan" in x for x in check(missing, [], import_only=True, expects=exp)))
+
+    def test_expect_without_import_only_refused(self):
+        self.assertTrue(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], expects=[parse_expect(f"{ESM}:batch_size=10")]))
 
     def test_deferred_data_read_refused(self):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))

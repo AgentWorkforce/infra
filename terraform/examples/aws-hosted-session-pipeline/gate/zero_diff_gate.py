@@ -3,7 +3,9 @@
 
     terraform show -json tfplan > plan.json
     zero_diff_gate.py plan.json [--allow ADDRESS:PATH=BEFORE->AFTER ...]
-    zero_diff_gate.py plan.json --import-only     # adoption: imports only, no change of any kind
+    zero_diff_gate.py plan.json --import-only [--expect ADDRESS:PATH=VALUE ...]
+        adoption: every resource change is a no-op import (nothing already in state, nothing changed), and each
+        --expect names a resource that must be among those imports with that exact value at PATH.
 
 Every resource change must be a no-op (an import is a no-op with "importing" set). An --allow names one
 in-place update to one attribute path (dot-separated, list indexes as numbers) with its exact before
@@ -52,14 +54,33 @@ def any_true(value):
     return False
 
 
-def check(plan, allows, import_only=False):
+def parse_expect(spec):
+    address, rest = spec.split(":", 1)
+    path, value = rest.split("=", 1)
+    return address, tuple(int(p) if p.isdigit() else p for p in path.split(".")), json.loads(value)
+
+
+def check(plan, allows, import_only=False, expects=()):
     problems = []
+    if expects and not import_only:
+        problems.append("gate: --expect is only for --import-only")
     if import_only:
         if allows:
             problems.append("gate: --import-only refuses every --allow")
             allows = []
-        if not any(rc.get("change", {}).get("importing") for rc in plan.get("resource_changes", [])):
+        changes = plan.get("resource_changes", [])
+        if not changes:
             problems.append("plan: --import-only but the plan imports nothing")
+        for rc in changes:
+            if rc.get("mode", "managed") == "managed" and not rc.get("change", {}).get("importing"):
+                problems.append(f"{rc['address']}: --import-only but not an import")
+        by_address = {rc["address"]: rc for rc in changes}
+        for address, path, value in expects:
+            rc = by_address.get(address)
+            if rc is None or not rc.get("change", {}).get("importing"):
+                problems.append(f"{address}: expected import is not in the plan")
+            elif get(rc["change"].get("after"), path) != value or get(rc["change"].get("before"), path) != value:
+                problems.append(f"{address}: {'.'.join(map(str, path))} is not the expected live value")
     if plan.get("errored") is True:
         problems.append("plan: errored")
     if plan.get("complete") is not True:
@@ -107,10 +128,12 @@ def main(argv):
     ap.add_argument("plan")
     ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--import-only", action="store_true", help="adoption: refuse any --allow and any change")
+    ap.add_argument("--expect", action="append", default=[], help="with --import-only: ADDRESS:PATH=VALUE")
     args = ap.parse_args(argv)
     with open(args.plan) as f:
         plan = json.load(f)
-    problems = check(plan, [parse_allow(s) for s in args.allow], import_only=args.import_only)
+    problems = check(plan, [parse_allow(s) for s in args.allow], import_only=args.import_only,
+                     expects=[parse_expect(s) for s in args.expect])
     for p in problems:
         print(f"REFUSED {p}")
     if problems:

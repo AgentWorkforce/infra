@@ -10,7 +10,10 @@
 #
 # Environment (GitHub environment variables, set by the account owner):
 #   AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW (space-separated --allow
-#   specs, may be empty), IMPORT_ONLY (true: the gate runs --import-only, for adoption), TF_BIN (default terraform).
+#   specs, may be empty), TF_BIN (default terraform).
+# Pinned by the workflow, not by environment variables: IMPORT_ONLY (required, true or false; true runs the gate
+#   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
+#   adoption plan must contain with exactly those live values).
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit.
 # Apply rule (Khaliq, #owner-decisions 252346480703528960): apply only a saved plan that passed the gate at plan time
@@ -24,8 +27,9 @@ STACK=$ROOT/terraform/examples/aws-hosted-session-pipeline
 GATE=$STACK/gate/zero_diff_gate.py
 WORKFLOW=.github/workflows/hosted-session-pipeline.yml
 TF=${TF_BIN:-terraform}
-IMPORT_ONLY=${IMPORT_ONLY:-false}
-[[ "$IMPORT_ONLY" =~ ^(true|false)$ ]] || die "IMPORT_ONLY must be true or false"
+[[ "${IMPORT_ONLY:-}" =~ ^(true|false)$ ]] || die "IMPORT_ONLY must be set to true or false (the workflow pins it)"
+[ "$IMPORT_ONLY" = false ] || [ -z "${GATE_ALLOW:-}" ] || die "IMPORT_ONLY=true refuses any GATE_ALLOW"
+[ "$IMPORT_ONLY" = true ] || [ -z "${GATE_EXPECT:-}" ] || die "GATE_EXPECT is only for IMPORT_ONLY=true"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 PREFIX="plans/${STATE_KEY%.tfstate}"
 # Environment variables are not secrets to GitHub, so they are not masked by default: mask them here.
@@ -58,6 +62,7 @@ gate() {  # plan file -> report file; returns gate status
   local allow=()
   for a in ${GATE_ALLOW:-}; do allow+=(--allow "$a"); done
   [ "$IMPORT_ONLY" = true ] && allow+=(--import-only)
+  for e in ${GATE_EXPECT:-}; do allow+=(--expect "$e"); done
   "$TF" -chdir="$STACK" show -json "$1" | python3 -I "$GATE" /dev/stdin "${allow[@]}" > "$2"
 }
 
@@ -80,10 +85,10 @@ case "${1:-}" in
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")
     jq -n --arg run "$RUN" --arg sha "$plan_sha" --arg ver "$TFVARS_VERSION" --arg vars "$(sha256 "$VARS")" \
-      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" \
+      --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" --arg expect "${GATE_EXPECT:-}" \
       --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
       '{schema_version: 2, plan_run_id: $run, plan_sha256: $sha, tfvars_version: $ver, tfvars_sha256: $vars,
-        commit: $commit, workflow: $wf, gate_allow: $allow, import_only: $io, gate_pass: $pass}' > "$WORK/manifest.json"
+        commit: $commit, workflow: $wf, gate_allow: $allow, import_only: $io, gate_expect: $expect, gate_pass: $pass}' > "$WORK/manifest.json"
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
     {
@@ -110,9 +115,13 @@ case "${1:-}" in
     # successful dispatch of this workflow on main at that commit. All checked before the one attempt is claimed.
     [ -n "${GITHUB_SHA:-}" ] && [ "$(m .commit)" = "$GITHUB_SHA" ] || die "plan $PLAN_RUN was made at another commit"
     [ "$(m .workflow)" = "$WORKFLOW" ] || die "plan $PLAN_RUN is not from this workflow"
+    [ "$(m .plan_run_id)" = "$PLAN_RUN" ] || die "the manifest is not for plan run $PLAN_RUN"
     [ "$(m .import_only)" = "$IMPORT_ONLY" ] || die "IMPORT_ONLY changed since the plan"
-    run_json=$(gh api "repos/${GITHUB_REPOSITORY:?}/actions/runs/${PLAN_RUN%-*}") || die "cannot read plan run $PLAN_RUN"
-    jq -e --arg wf "$WORKFLOW" --arg sha "$GITHUB_SHA" '.path == $wf and .head_branch == "main" and .head_sha == $sha
+    [ "$(jq -r .gate_expect "$WORK/manifest.json")" = "${GATE_EXPECT:-}" ] || die "GATE_EXPECT changed since the plan"
+    # The selected attempt, not the run's latest attempt.
+    run_json=$(gh api "repos/${GITHUB_REPOSITORY:?}/actions/runs/${PLAN_RUN%-*}/attempts/${PLAN_RUN##*-}") || die "cannot read plan run $PLAN_RUN"
+    jq -e --arg wf "$WORKFLOW" --arg sha "$GITHUB_SHA" --argjson id "${PLAN_RUN%-*}" --argjson att "${PLAN_RUN##*-}" \
+      '.id == $id and .run_attempt == $att and .path == $wf and .head_branch == "main" and .head_sha == $sha
       and .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"' <<<"$run_json" >/dev/null \
       || die "plan run $PLAN_RUN is not a successful $WORKFLOW dispatch on main at this commit"
     [ "$(m .plan_sha256)" = "$APPROVED" ] || die "plan $PLAN_RUN is not the approved digest"
