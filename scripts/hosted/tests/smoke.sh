@@ -8,6 +8,7 @@ cat > "$T/bin/aws" <<'A'
 #!/usr/bin/env bash
 set -euo pipefail
 S3=$STUB_S3
+echo "$1 $2" >> "$S3/aws.calls"
 case "$1 $2" in
   "ssm get-parameter") jq -n --arg v "$(cat "$STUB_TFVARS")" '{Parameter: {Version: 3, Value: $v}}' ;;
   "s3api put-object")
@@ -32,16 +33,24 @@ esac
 B
 cat > "$T/bin/gh" <<'G'
 #!/usr/bin/env bash
-# gh api repos/<repo>/actions/runs/<id> or .../environments/<name>: the JSON in STUB_RUNS_DIR or STUB_ENVS_DIR, else 404.
-case "$2" in */environments/*) d=$STUB_ENVS_DIR ;; *) d=$STUB_RUNS_DIR ;; esac
-f="$d/${2##*/}.json"; [ -f "$f" ] && cat "$f" || { echo "HTTP 404" >&2; exit 1; }
+# gh api: repos/<repo>/actions/runs/<id>/attempts/<n> -> STUB_RUNS_DIR/<id>-<n>.json;
+# repos/<repo>/environments/<name>[/deployment-branch-policies] -> STUB_ENVS_DIR/<name>[.branches].json; else 404.
+case "$2" in
+  */actions/runs/*/attempts/*) r=${2#*/actions/runs/}; f="$STUB_RUNS_DIR/${r%%/*}-${2##*/}.json" ;;
+  */environments/*/deployment-branch-policies) e=${2#*/environments/}; f="$STUB_ENVS_DIR/${e%%/*}.branches.json" ;;
+  */environments/*) f="$STUB_ENVS_DIR/${2##*/}.json" ;;
+  *) f=/nonexistent ;;
+esac
+[ -f "$f" ] && cat "$f" || { echo "HTTP 404" >&2; exit 1; }
 G
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
 okrun() { jq -n --arg wf "${2:-.github/workflows/hosted-session-pipeline.yml}" --arg c "${3:-success}" --arg sha "$GITHUB_SHA" \
-  '{path: $wf, head_branch: "main", head_sha: $sha, event: "workflow_dispatch", status: "completed", conclusion: $c}' > "$T/runs/$1.json"; }
+  --argjson id "$1" --argjson att "${4:-1}" '{id: $id, run_attempt: $att, path: $wf, head_branch: "main", head_sha: $sha,
+  event: "workflow_dispatch", status: "completed", conclusion: $c}' > "$T/runs/$1-${4:-1}.json"; }
+export IMPORT_ONLY=false
 for r in 100 101 102; do okrun $r; done
 echo '{"account_id":"111111111111"}' > "$T/vars"; export STUB_TFVARS=$T/vars
 ESM=aws_lambda_event_source_mapping.events
@@ -84,11 +93,24 @@ okrun 110 .github/workflows/other.yml; if "$SCRIPT" apply "$T/a8" 207-1 110-1 "$
 okrun 110 .github/workflows/hosted-session-pipeline.yml failure; if "$SCRIPT" apply "$T/a9" 208-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: failed plan run accepted"; exit 1; fi
 [ ! -e "$T/s3/plans_hosted_session-pipeline_110-1_apply-attempt.json" ] || { echo "FAIL: an attempt was claimed before the binding checks"; exit 1; }
 
-# Adoption: IMPORT_ONLY refuses the cap change even when GATE_ALLOW names it, and passes no-op imports.
-okrun 120; okrun 121
-if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
-export GATE_ALLOW=""; mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
-IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused no-op imports"; exit 1; }
+# The selected attempt is bound: attempt 2 of the run is not attempt 1.
+okrun 110 .github/workflows/hosted-session-pipeline.yml success 2; rm -f "$T/runs/110-1.json"
+if "$SCRIPT" apply "$T/a10" 209-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: another attempt of the plan run accepted"; exit 1; fi
+cp "$T/s3/plans_hosted_session-pipeline_100-1_manifest.json" "$T/m100"; okrun 110
+jq '.plan_run_id = "999-1"' "$T/s3/plans_hosted_session-pipeline_110-1_manifest.json" > "$T/mx" && cp "$T/mx" "$T/s3/plans_hosted_session-pipeline_110-1_manifest.json"
+if "$SCRIPT" apply "$T/a11" 210-1 110-1 "$sha4" >/dev/null 2>&1; then echo "FAIL: manifest of another plan run accepted"; exit 1; fi
+
+# Adoption: IMPORT_ONLY must be set; true refuses any GATE_ALLOW and the cap change, and checks the expected imports.
+okrun 120; okrun 121; okrun 122
+if (unset IMPORT_ONLY; "$SCRIPT" plan "$T/w7" 122-1 >/dev/null 2>&1); then echo "FAIL: missing IMPORT_ONLY accepted"; exit 1; fi
+if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only accepted a GATE_ALLOW"; exit 1; fi
+export GATE_ALLOW=""
+if IMPORT_ONLY=true "$SCRIPT" plan "$T/w8" 123-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
+mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+export GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20"
+IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused the expected no-op imports"; exit 1; }
+if IMPORT_ONLY=true GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=25" "$SCRIPT" plan "$T/w9" 124-1 >/dev/null 2>&1; then echo "FAIL: wrong expected cap passed"; exit 1; fi
+unset GATE_EXPECT
 
 # Bootstrap target: the policy-diff gate decides.
 export CI_TARGET=bootstrap STATE_KEY=hosted/ci-bootstrap.tfstate
@@ -106,16 +128,36 @@ mkp "[$Q, {\"Sid\":\"Extra\",\"Effect\":\"Allow\",\"Action\":\"iam:*\",\"Resourc
 if "$SCRIPT" plan "$T/b2" 301-1 >/dev/null 2>&1; then echo "FAIL: extra statement passed on the bootstrap target"; exit 1; fi
 if CI_TARGET=elsewhere "$SCRIPT" plan "$T/b3" 302-1 >/dev/null 2>&1; then echo "FAIL: unknown CI_TARGET accepted"; exit 1; fi
 
-# Environment protections (CI_ENVIRONMENT set, as in CI): plan needs a branch policy, apply also required reviewers.
+# Environment protections, checked before any AWS call (the workflow runs check-environment before credentials).
 export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW=""
 mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
-echo '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}, "protection_rules": []}' > "$T/envs/p.json"
+pol='{"protected_branches": false, "custom_branch_policies": true}'
+rev() { jq -n --arg who "$1" '[{type: "required_reviewers", reviewers: [{type: "User", reviewer: {login: $who}}]}]'; }
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": []}" > "$T/envs/p.json"
+echo '{"branch_policies": [{"name": "main", "type": "branch"}]}' > "$T/envs/p.branches.json"
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": $(rev khaliqgant)}" > "$T/envs/a.json"; cp "$T/envs/p.branches.json" "$T/envs/a.branches.json"
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": $(rev someone-else)}" > "$T/envs/r.json"; cp "$T/envs/p.branches.json" "$T/envs/r.branches.json"
 echo '{"deployment_branch_policy": null, "protection_rules": []}' > "$T/envs/open.json"
-echo '{"deployment_branch_policy": {"custom_branch_policies": true}, "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}]}' > "$T/envs/a.json"
-if CI_ENVIRONMENT=open "$SCRIPT" plan "$T/e1" 400-1 >/dev/null 2>&1; then echo "FAIL: unprotected plan environment accepted"; exit 1; fi
-okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "FAIL: branch-protected plan environment refused"; exit 1; }
+echo '{"deployment_branch_policy": {"protected_branches": true, "custom_branch_policies": false}, "protection_rules": []}' > "$T/envs/prot.json"
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": []}" > "$T/envs/dev.json"; echo '{"branch_policies": [{"name": "dev", "type": "branch"}]}' > "$T/envs/dev.branches.json"
+echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": []}" > "$T/envs/two.json"; echo '{"branch_policies": [{"name": "main", "type": "branch"}, {"name": "*", "type": "branch"}]}' > "$T/envs/two.branches.json"
+export CI_REQUIRED_REVIEWER=khaliqgant
+rm -f "$T/s3/aws.calls"
+for e in open prot dev two; do
+  if CI_ENVIRONMENT=$e "$SCRIPT" check-environment plan >/dev/null 2>&1; then echo "FAIL: environment $e accepted"; exit 1; fi
+done
+if CI_ENVIRONMENT=r "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: wrong required reviewer accepted"; exit 1; fi
+if CI_ENVIRONMENT=p "$SCRIPT" check-environment apply >/dev/null 2>&1; then echo "FAIL: apply environment without reviewers accepted"; exit 1; fi
+[ ! -e "$T/s3/aws.calls" ] || { echo "FAIL: check-environment made an AWS call"; exit 1; }
+CI_ENVIRONMENT=p "$SCRIPT" check-environment plan >/dev/null && CI_ENVIRONMENT=a "$SCRIPT" check-environment apply >/dev/null \
+  || { echo "FAIL: protected environments refused"; exit 1; }
+for wf in "$HERE/../../../.github/workflows/hosted-session-pipeline.yml" "$HERE/../../../.github/workflows/hosted-session-pipeline-bootstrap.yml"; do
+  [ "$(grep -c 'check-environment' "$wf")" = 2 ] || { echo "FAIL: $wf does not check both environments"; exit 1; }
+  awk '/check-environment/{c=NR} /configure-aws-credentials/{if (!c || c > NR) bad=1; c=0} END{exit bad}' "$wf" \
+    || { echo "FAIL: $wf assumes AWS credentials before checking its environment"; exit 1; }
+done
+okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "FAIL: protected plan refused"; exit 1; }
 sha5=$(sha256sum "$T/e2/tfplan" | cut -d' ' -f1)
-if CI_ENVIRONMENT=p "$SCRIPT" apply "$T/e3" 402-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: apply without required reviewers accepted"; exit 1; fi
 if CI_TARGET=bootstrap CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e4" 403-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: plan of another target applied"; exit 1; fi
 CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { echo "FAIL: protected apply refused"; exit 1; }
-echo "smoke: 23 checks passed"
+echo "smoke: all checks passed"

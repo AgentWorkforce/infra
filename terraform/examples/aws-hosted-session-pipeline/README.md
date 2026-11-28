@@ -43,10 +43,15 @@ enforces it on `terraform show -json` with `--import-only`. That mode refuses ev
 create, update, replace or delete, and a plan with no import:
 
 ```sh
-python3 gate/zero_diff_gate.py plan.json --import-only
+python3 gate/zero_diff_gate.py plan.json --import-only \
+  --expect module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800 \
+  --expect module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20
 ```
 
-The CI runs adoption with `IMPORT_ONLY=true` and an empty `GATE_ALLOW`. Any difference means the private tfvars do
+In import-only mode every managed resource change must be an import with no change (nothing already in state), and
+each `--expect` resource must be among those imports with exactly that value before and after. The workflow pins
+`IMPORT_ONLY=true` and these two expectations in its own text; they are not environment variables, and the runner
+refuses to start without `IMPORT_ONLY`. `GATE_ALLOW` must be empty. Any difference means the private tfvars do
 not equal live; the fix is in the tfvars, never in the live resource.
 
 Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bulls up` freeze starts before the plan
@@ -60,11 +65,11 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
-`IMPORT_ONLY` (environment variable, `true` for adoption) runs the gate with `--import-only`. `GATE_ALLOW` holds approved
-changes for a later, separately approved change; it is empty for adoption, and `IMPORT_ONLY=true` refuses it if not.
-An apply also requires the plan's manifest to match this commit, this target and a successful plan run of this
-workflow on `main`. Before any AWS call, each job checks that its GitHub environment has a deployment branch policy,
-and that an apply environment also has required reviewers.
+`IMPORT_ONLY` and `GATE_EXPECT` are pinned in the workflow (adoption). `GATE_ALLOW` is for a later, separately approved
+change in a reviewed workflow edit; `IMPORT_ONLY=true` refuses it. An apply also requires the plan's manifest to name
+this plan run, match this commit, workflow, `IMPORT_ONLY` and `GATE_EXPECT`, and the selected attempt of that run to be
+a successful `workflow_dispatch` of this workflow on `main` at this commit. Before any AWS credentials are assumed, each job
+checks its GitHub environment (see the bootstrap README).
 
 ## Tests
 

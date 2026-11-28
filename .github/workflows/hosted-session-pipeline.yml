@@ -6,8 +6,10 @@
 # Environments (set up once by the account owner):
 #   hosted-session-pipeline-plan : PLAN_ROLE_ARN plus the shared variables; deployment branch main.
 #   hosted-session-pipeline      : APPLY_ROLE_ARN plus the shared variables; deployment branch main, required reviewers.
-# Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW, IMPORT_ONLY
-# (true for adoption: the gate refuses any change and any GATE_ALLOW).
+# Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW.
+# Pinned here, not configurable: IMPORT_ONLY=true (adoption, #owner-decisions 252475473259192320/252484218791096320: the
+# gate refuses any change and any GATE_ALLOW) and GATE_EXPECT (the queue and ESM must be imported at VT 1800, cap 20).
+# A later, separately approved change edits these lines in a reviewed PR.
 name: hosted-session-pipeline
 
 on:
@@ -53,13 +55,18 @@ jobs:
       GATE_ALLOW: ${{ vars.GATE_ALLOW }}
       CI_ENVIRONMENT: hosted-session-pipeline-plan
       GH_TOKEN: ${{ github.token }}
-      IMPORT_ONLY: ${{ vars.IMPORT_ONLY }}
+      IMPORT_ONLY: "true"
+      GATE_EXPECT: >-
+        module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800
+        module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+      - name: Check environment protections (before any AWS credentials)
+        run: scripts/hosted/session-pipeline-ci.sh check-environment plan
       - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
         with:
           role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
@@ -86,8 +93,12 @@ jobs:
       STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
       TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
       GATE_ALLOW: ${{ vars.GATE_ALLOW }}
+      CI_REQUIRED_REVIEWER: khaliqgant
       CI_ENVIRONMENT: hosted-session-pipeline
-      IMPORT_ONLY: ${{ vars.IMPORT_ONLY }}
+      IMPORT_ONLY: "true"
+      GATE_EXPECT: >-
+        module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800
+        module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20
       PLAN_RUN_ID: ${{ inputs.plan_run_id }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
       GH_TOKEN: ${{ github.token }}
@@ -97,6 +108,8 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+      - name: Check environment protections (before any AWS credentials)
+        run: scripts/hosted/session-pipeline-ci.sh check-environment apply
       - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
         with:
           role-to-assume: ${{ vars.APPLY_ROLE_ARN }}

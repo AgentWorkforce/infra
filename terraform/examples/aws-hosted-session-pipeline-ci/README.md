@@ -47,8 +47,9 @@ Then, once:
 `.github/workflows/hosted-session-pipeline-bootstrap.yml` runs `scripts/hosted/session-pipeline-ci.sh` with
 `CI_TARGET=bootstrap`. It is the same plan, write-once plan store and apply-the-exact-plan flow as the hosted root, with
 `gate/policy_diff_gate.py` as the gate. The manifest records the target, and an apply refuses a plan from the
-other workflow or target. Each job first checks its environment's protections: a branch policy for plan, plus
-required reviewers for apply.
+other workflow or target. Before any AWS credentials are assumed, each job runs `session-pipeline-ci.sh
+check-environment plan|apply` as its own step. It requires custom deployment branches with `main` as the only branch,
+and, for apply, the pinned `CI_REQUIRED_REVIEWER` as a required reviewer. Anything else stops before STS.
 
 - **What passes:** a plan whose only changes are named statements added to (`+`) or removed from (`-`) the plan
   or apply role's inline policy. Each statement is pinned by its digest.
