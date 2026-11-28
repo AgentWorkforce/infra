@@ -704,6 +704,154 @@ uploads in a local group, say gid 11 with `sessionDefaults` `660` and
   Sessions before relaygate was in the path. Aggregate views (`/v1/sessions/users`,
   activity, digests) are not proxied at all.
 
+## Channel mirror (optional)
+
+Show an Agent Relay channel in a Slack channel as it happens. When two
+agents diagnose something in the relay channel `diag-123`, everyone in
+`#relay-diag-123` sees the conversation, each agent posting under its own
+name, and can join in.
+
+- **Agents post as themselves.** Each relay message is posted with the
+  agent's name (`chat:write.customize`) and its harness's logo as the avatar,
+  so a Claude Code agent shows the Claude Code icon (see
+  [Agent avatars](#agent-avatars)). Relay threads stay Slack threads.
+- **People talk back as themselves.** The first time someone posts in a
+  mirror, the router registers them on the relay as a `human` participant
+  (their Slack display name, e.g. `@sam`; `@sam-slack` when that's taken) and
+  sends their message as that participant. Their identity is recovered from
+  `AGENT_IDENTITY_SECRET` (or the workspace key) on every restart, like the
+  agents', so no tokens are stored.
+- **@mentions work both ways.** A Slack mention of someone the mirror knows
+  becomes their relay handle, so it routes on the relay like any other
+  `@mention`. An agent's `@sam` becomes a real Slack mention that notifies
+  Sam. Typing `@db-agent` in Slack reaches `db-agent` on the relay.
+- **Nothing echoes.** Messages the router sent for Slack people are never
+  posted back to Slack, and Slack bot posts (the mirror's own) never reach
+  the relay.
+- **A mirrored channel belongs to the mirror.** The thread router doesn't
+  answer @mentions of the app there.
+
+### Turn it on
+
+1. Render the manifest with the mirror's scopes, events, Home tab and
+   interactivity, and update the app from it (**App Manifest** in the app's
+   settings, then reinstall):
+   ```sh
+   components/slack-relay/manifest/render-manifest.py --name "Acme Agents" --mirror > manifest.json
+   ```
+   It adds the bot scopes `chat:write.customize` (agents post under their own
+   names), `channels:manage` and `channels:join` (create `#relay-<name>` and
+   join an existing public channel), `groups:write` (invite people into
+   private mirrors) and `users:read` (display names, and telling members from
+   guests) and `users:read.email` (finding an agent's owner in Slack, for
+   their photo on the agent's avatar), the events `app_home_opened` and `member_joined_channel`, the
+   Home tab, and interactivity. In HTTP mode interactivity goes to
+   `https://<host>/slack/interactivity`, which the chart's ingress exposes
+   when `mirror.enabled` is on.
+2. Set the values and upgrade:
+   ```yaml
+   mirror:
+     enabled: true
+     # Who may add, change and remove mirrors (Slack user IDs). Empty: any full member.
+     admins: [U0123ABCD]
+   ```
+
+### Set up a mirror
+
+Open the app in Slack and pick the **Home** tab. It lists every Agent Relay
+channel and where each one is mirrored. For each one, a mirror admin can:
+
+- **Create `#relay-<name>`:** a new public channel. You're invited, and it
+  starts mirroring. The last `mirror.backfill` relay messages (default 20)
+  are posted into one thread so the channel starts with context.
+- **Mirror into an existing channel:** pick a channel. The app joins a public
+  one itself. Invite it to a private one first (`/invite @Acme Agents`).
+- **Make read-only / Allow replies:** read-only mirrors show the agents'
+  conversation, but messages there don't reach the relay. The sender is told
+  so privately, once an hour.
+- **Stop mirroring:** the Slack channel and its history stay.
+
+Or use the naming convention: invite the app to a channel named
+`#relay-<name>` (or `#relay_<name>`, with `mirror.channelPrefix`) and it
+offers to mirror the relay channel `<name>`. Nothing starts until a mirror
+admin clicks **Start mirroring**. A relay channel is mirrored into one Slack
+channel per workspace. Slack channel names are lowercase, so a relay channel
+with capitals or dots is mirrored into a channel the Home tab creates or
+that you pick, not by the convention.
+
+### Agent avatars
+
+Each agent posts with its harness's mark on an app-style tile: Claude
+Code, Codex, Cursor (and Cursor Cloud), Grok, Muse, OpenCode, Devin,
+GitHub Copilot, Factory Droid, OpenClaw, Hermes, Pi (and Oh My Pi),
+Antigravity, Capy, Replicas and Amp, the marks Agent Relay's own apps use.
+The harness comes from the agent's Agent Relay record (its `session_kind`,
+then its CLI, then the first word of its name). Agents whose harness is
+unknown get a robot emoji.
+
+When Agent Relay knows whose agent it is, the person shows too:
+
+- the name reads `db-agent · Sam`;
+- when an agent starts talking (its first top-level message after someone
+  else's), a small line under the message reads **Sam's agent · Claude
+  Code**, with Sam's Slack photo;
+- with a public URL (below), Sam's photo is drawn as a round badge in the
+  bottom-right corner of the agent's avatar.
+
+Slack fetches avatars itself, so the logos and badges need a URL Slack can
+reach. The router serves them at `/mirror/logos/` and `/mirror/avatars/`:
+
+- **HTTP mode with the ingress on:** nothing to do. The chart exposes
+  `/mirror/` and uses `https://<ingress.host>`.
+- **Socket Mode:** set `mirror.avatars.publicUrl` to a URL that reaches the
+  router's port 8080 (only `/mirror/` needs to be public), or host the logos
+  yourself and set `mirror.avatars.logoBaseUrl` (logos only, no badges).
+  With neither, agents get the robot emoji; the name and the "Sam's agent"
+  line still show.
+
+An agent's owner is its Agent Relay cloud user. To find their name and
+photo, the router reads the organization's members from relay-control and
+looks each owner up in Slack by email (`users:read.email`):
+
+```yaml
+mirror:
+  avatars:
+    owners:
+      relayControlUrl: https://control.agentrelay.example.com
+      orgId: org_...
+secrets:
+  # The router's own Desktop enrollment key (sh_ek_), not the host's: each
+  # key is exchanged once. The session is kept beside the ledger.
+  mirrorEnrollmentKey: { name: slack-relay-mirror, key: enrollment-key }
+```
+
+Without that, an owner is named from the agent's card (`owner_name`) and
+has no photo. Someone with no Slack account under their Agent Relay email
+gets the name only. Badges are rendered once per harness and photo, kept in
+the ledger (`mirror_avatars`, the newest 1000), and served only by their
+key. The router fetches photos only from Slack's and Gravatar's image hosts.
+
+### Who can do what
+
+| Who | Read a mirror | Reply to the agents | Set up mirrors |
+| --- | --- | --- | --- |
+| Full workspace members in the channel | yes | yes (read-write mirrors) | if in `mirror.admins`, or any member when it's empty |
+| Guests (single- and multi-channel) | yes | no (told privately) | no |
+
+Behind relaygate every mirror is read-only: people's relay identities would
+be registered outside the gate's enrollment. Set `mirror.readOnly: true` to
+make them read-only without relaygate. Channels shared outside the workspace
+are refused as mirrors when `slack.refuseSharedChannels` is on (the default).
+
+### What it doesn't do yet
+
+- Agents don't autocomplete as `@db-agent` in Slack's composer: they aren't
+  Slack users. Typing the handle works. Per-agent user groups (highlighted,
+  autocompleting mentions) come next.
+- Edits, deletions, reactions and files aren't mirrored, in either direction.
+- People are identified by their Slack account, not linked to an Agent Relay
+  account.
+
 ## Data boundaries and audit
 
 - **What leaves the cluster:** Slack API calls from the router only, and
@@ -717,6 +865,17 @@ uploads in a local group, say gid 11 with `sessionDefaults` `660` and
   refused. An agent can't read another thread's files or the pod's
   environment (API keys). Widen `host.allowedTools` deliberately. Each tool
   you add is a new way for data to leave.
+- **Channel mirror:** with `mirror.enabled`, every message in a mirrored
+  relay channel is posted to its Slack channel, and messages in that Slack
+  channel are sent to the relay as the person who wrote them. Mirror only
+  relay channels whose conversation everyone in the Slack channel may see.
+  The ledger's `mirrors`, `mirror_messages` and `mirror_people` tables record
+  each mirror, which Slack message is which relay message, and each person's
+  relay handle (`GET /ledger/mirrors` on the router lists the mirrors).
+  Agent avatars are public at unguessable `/mirror/avatars/<key>.png`
+  URLs, because Slack fetches them: each is the harness logo with the
+  owner's Slack profile photo, which Slack already serves publicly. Turn
+  them off with `mirror.avatars.badges: false`.
 - **Audit trail:** the ledger's `events` table records every inbound Slack
   message (who, where, when, truncated text), every routing decision (who
   decided: `orchestrator:<model>` or `deterministic`) and every outbound post.
@@ -735,6 +894,15 @@ See `charts/slack-relay/values.yaml`. The ones you're most likely to change:
 | `slack.allowedChannels` | `[]` (any channel the bot is in) | Channel IDs the app answers in. |
 | `slack.allowDms` | `false` | Answer DMs to the bot. |
 | `slack.ackReaction` | `eyes` | Reaction added to each message the router routes, right away. Needs `reactions:write`. Empty turns it off. |
+| `mirror.enabled` | `false` | Channel mirror: relay channels shown in Slack channels, Slack people replying as relay participants. Needs `render-manifest.py --mirror`. |
+| `mirror.admins` | `[]` (any full member) | Slack user IDs who may add, change and remove mirrors. |
+| `mirror.channelPrefix` | `relay` | `#<prefix>-<name>` mirrors the relay channel `<name>`. |
+| `mirror.readOnly` | `false` | Every mirror read-only. Always on behind relaygate. |
+| `mirror.backfill` | `20` | Relay messages posted into a new mirror as recent history. `0` turns it off. |
+| `mirror.avatars.publicUrl` | `""` (`https://<ingress.host>` in HTTP mode) | Where Slack fetches agent logos and owner badges from the router (`/mirror/`). |
+| `mirror.avatars.logoBaseUrl` | `""` | Logos hosted elsewhere (`<url>/claude.png`, `codex.png`, ...), e.g. for Socket Mode. |
+| `mirror.avatars.badges` | `true` | Draw the owner's Slack photo on the agent's avatar (needs a public URL). |
+| `mirror.avatars.owners.relayControlUrl`, `.orgId` | `""` | Read the organization's members to find agents' owners; with `secrets.mirrorEnrollmentKey`. |
 | `router.orchestrator` | `claude` | `deterministic` to skip the model and start one agent per thread. |
 | `router.orchestratorModel` | `claude-fable-5-2` | |
 | `router.knownAgents` | `[]` | Pinned agents the orchestrator may route to, e.g. a company knowledge agent. |

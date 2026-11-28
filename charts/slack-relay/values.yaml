@@ -85,6 +85,10 @@ secrets:
   # for the user sessions are uploaded as. Used once; the host keeps the
   # resulting session on its volume.
   sessionsEnrollmentKey: { name: "", key: enrollment-key }
+  # With mirror.avatars.owners: the router's own Desktop enrollment key
+  # (sh_ek_) for reading the organization's members. Not the host's key:
+  # each key is exchanged once.
+  mirrorEnrollmentKey: { name: "", key: enrollment-key }
 
 slack:
   # socket: outbound WebSocket to Slack, no ingress needed (default).
@@ -102,6 +106,52 @@ slack:
   # it takes it (before the agent starts). Needs the bot scope reactions:write;
   # without it the router logs once and carries on. Empty turns it off.
   ackReaction: eyes
+
+# Channel mirror: an Agent Relay channel shown in a Slack channel as it
+# happens, each agent posting under its own name. People in the Slack channel
+# reply to the agents as their own relay participants (type human), so
+# @mentions work both ways. Set mirrors up from the app's Home tab, or invite
+# the app to a channel named #<channelPrefix>-<relay channel> and accept its
+# offer. A mirrored channel is the mirror's: the thread router doesn't answer
+# there. Shared channels are refused when slack.refuseSharedChannels is on.
+# Behind relaygate every mirror is read-only. Needs the manifest's mirror
+# scopes and events (docs/self-hosted-slack-relay.md, "Channel mirror").
+mirror:
+  enabled: false
+  # Slack channel names #<prefix>-<name> (or _<name>) mirror relay channel <name>.
+  channelPrefix: relay
+  # Slack user IDs (U...) who may add, change and remove mirrors. Empty: any
+  # full member of the workspace (not guests).
+  admins: []
+  # Every mirror read-only: Slack messages never reach the relay.
+  readOnly: false
+  # Relay messages posted into a new mirror as recent history (0 turns it off).
+  backfill: 20
+  # How agents look in Slack: their harness's logo as the avatar (Claude Code
+  # agents get the Claude Code icon), "agent · owner" as the name, and a
+  # "Sam's agent · Claude Code" line with the owner's Slack photo when an agent
+  # starts talking. Slack fetches avatars itself, so logos and badges need a
+  # URL Slack can reach.
+  avatars:
+    # The router's public base URL: it serves logos at <url>/mirror/logos/ and
+    # badged avatars at <url>/mirror/avatars/. Empty: https://<ingress.host>
+    # in http mode with the ingress on, otherwise none (agents then get an
+    # emoji avatar, unless logoBaseUrl is set).
+    publicUrl: ""
+    # Logos hosted elsewhere instead (<url>/claude.png, codex.png, ...),
+    # e.g. for Socket Mode without ingress. Badges still need publicUrl.
+    logoBaseUrl: ""
+    # Draw the owner's Slack photo as a badge in the avatar's bottom-right
+    # corner (needs a public URL).
+    badges: true
+    # Who owns an agent: Agent Relay records the owner's cloud user id; the
+    # router looks the member up in relay-control (name, email) and finds them
+    # in Slack by email (scope users:read.email). Needs relayControlUrl, orgId
+    # and secrets.mirrorEnrollmentKey; without them owners are named from the
+    # agent's card only, with no photo.
+    owners:
+      relayControlUrl: ""
+      orgId: ""
 
 # Remote MCP servers behind OAuth client credentials, e.g. a gbrain company
 # brain. Agents get the ones listed in host.mcpServers as tools (add

@@ -23,11 +23,27 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
-          # Only Slack's event endpoint is public; the ledger endpoints stay in-cluster.
+          # Only Slack's endpoints are public; the ledger endpoints stay in-cluster.
           - path: /slack/events
             pathType: Exact
             backend:
               service:
                 name: {{ $full }}-router
                 port: { name: http }
+          {{- if .Values.mirror.enabled }}
+          # Block Kit actions (the mirror's Home tab and buttons).
+          - path: /slack/interactivity
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $full }}-router
+                port: { name: http }
+          # Agent avatars (harness logos, owner badges): Slack fetches them.
+          - path: /mirror/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-router
+                port: { name: http }
+          {{- end }}
 {{- end }}

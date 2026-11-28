@@ -26,6 +26,8 @@ export async function connectAgent(opts: {
   name: string;
   persona: string;
   proofSecret: string;
+  /** Relay participant type (default "agent"); the Slack mirror registers people as "human". */
+  type?: "agent" | "human";
   log: (m: string) => void;
   /** With relaygate: register through the gate (its enrollment key picks the group) and talk to Relaycast through it. */
   gate?: RelaygateClient;
@@ -42,7 +44,7 @@ export async function connectAgent(opts: {
   try {
     const created = await relay.agents.register({
       name: opts.name,
-      type: "agent",
+      type: opts.type ?? "agent",
       persona: opts.persona,
       recoveryProofHash: sha256Hex(proof),
     } as Parameters<RelayCast["agents"]["register"]>[0]);

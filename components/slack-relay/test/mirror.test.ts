@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { Mirror, MIRROR_SOURCE, type MirrorRelay, type PersonRelay } from "../src/mirror.ts";
+import { MirrorStore } from "../src/mirror-store.ts";
+import { handleCandidates, relayChannelForSlackName, relayHandleFor, relayToSlackText, slackNameForRelayChannel, slackToRelayText } from "../src/mirror-text.ts";
+
+// --- naming and text --------------------------------------------------------
+
+test("naming convention: #relay-<name> and #relay_<name> mirror relay channel <name>", () => {
+  assert.equal(relayChannelForSlackName("relay-diag"), "diag");
+  assert.equal(relayChannelForSlackName("relay_diag-123"), "diag-123");
+  assert.equal(relayChannelForSlackName("#relay-ops_db"), "ops_db");
+  assert.equal(relayChannelForSlackName("relay-"), null);
+  assert.equal(relayChannelForSlackName("general"), null);
+  assert.equal(relayChannelForSlackName("agents-diag", "agents"), "diag");
+  assert.deepEqual(slackNameForRelayChannel("diag-123"), { name: "relay-diag-123", exact: true });
+  // Slack names are lowercase: an uppercase relay channel needs an explicit mapping.
+  assert.deepEqual(slackNameForRelayChannel("DB.Incidents"), { name: "relay-db-incidents", exact: false });
+  assert.ok(slackNameForRelayChannel("x".repeat(200)).name.length <= 80);
+});
+
+test("relay handles for Slack people are relay-safe, with fallbacks when taken", () => {
+  assert.equal(relayHandleFor("Sam Rivera", "U1"), "sam-rivera");
+  assert.equal(relayHandleFor("José", "U1"), "jose");
+  assert.equal(relayHandleFor("🙂", "U1ABC"), "slack-u1abc");
+  assert.deepEqual(handleCandidates("sam", "U01ABCD"), ["sam", "sam-slack", "sam-abcd", "slack-u01abcd"]);
+});
+
+test("Slack markup to relay text: mentions become relay handles", () => {
+  const names = { person: (id: string) => ({ U1: "sam" })[id], displayName: (id: string) => ({ U9: "Pat" })[id], group: (id: string) => ({ S1: "db-agent" })[id] };
+  assert.equal(slackToRelayText("<@U1> and <!subteam^S1|@db-agent> check <#C1|ops>", names), "@sam and @db-agent check #ops");
+  assert.equal(slackToRelayText("ask <@U9>", names), "ask @Pat");
+  assert.equal(slackToRelayText("<!subteam^S2|@other-agent> hi", names), "@other-agent hi");
+  assert.equal(slackToRelayText("<!here> see <https://x.dev/a|the doc> and <https://y.dev>", names), "@here see the doc (https://x.dev/a) and https://y.dev");
+  assert.equal(slackToRelayText("a &lt; b &amp;&amp; c &gt; d", names), "a < b && c > d");
+});
+
+test("relay text to Slack: known people become real mentions, others stay as typed", () => {
+  const names = { person: (h: string) => ({ sam: "U1" })[h], group: (h: string) => ({ "db-agent": "S1" })[h] };
+  assert.equal(relayToSlackText("@sam can you look? cc @db-agent and @nobody", names), "<@U1> can you look? cc <!subteam^S1> and @nobody");
+  assert.equal(relayToSlackText("x < y & email a@sam.dev", names), "x &lt; y &amp; email a@sam.dev");
+});
+
+// --- fakes -----------------------------------------------------------------
+
+interface Call {
+  method: string;
+  body: Record<string, unknown>;
+}
+
+function fakeSlack(users: Record<string, Record<string, unknown>> = {}) {
+  const calls: Call[] = [];
+  let n = 0;
+  const fail = new Map<string, string>();
+  return {
+    calls,
+    fail,
+    posts: () => calls.filter((c) => c.method === "chat.postMessage").map((c) => c.body),
+    async call(method: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+      calls.push({ method, body });
+      const code = fail.get(method);
+      if (code) throw Object.assign(new Error(code), { code });
+      if (method === "users.info") {
+        const u = users[String(body.user)];
+        if (!u) throw Object.assign(new Error("user_not_found"), { code: "user_not_found" });
+        return { ok: true, user: u };
+      }
+      if (method === "chat.postMessage") return { ok: true, ts: `${++n}.000` };
+      if (method === "conversations.create") return { ok: true, channel: { id: "CNEW", name: body.name } };
+      if (method === "conversations.info") return { ok: true, channel: { id: body.channel, name: "relay-diag" } };
+      return { ok: true };
+    },
+  };
+}
+
+const person = (name: string, extra: Record<string, unknown> = {}) => ({ name, profile: { display_name: name }, ...extra });
+
+function fakeRelay(channels = [{ name: "diag", topic: "db locks" }, { name: "slack" }]) {
+  const handlers = new Map<string, (raw: unknown) => void>();
+  const joined: string[] = [];
+  const left: string[] = [];
+  const relay: MirrorRelay = {
+    channels: {
+      list: async () => channels,
+      join: async (name) => void joined.push(name),
+      leave: async (name) => void left.push(name),
+    },
+    subscribe: (chs, fn) => {
+      for (const c of chs) handlers.set(c, fn);
+      return { unsubscribe: () => chs.forEach((c) => handlers.delete(c)) };
+    },
+    messages: async () => [
+      { id: "old2", agentName: "db-agent", text: "second", createdAt: "2026-11-26T10:01:00Z" },
+      { id: "old1", agentName: "web-agent", text: "first", createdAt: "2026-11-26T10:00:00Z" },
+    ],
+  };
+  return { relay, handlers, joined, left };
+}
+
+function fakePeople(taken: string[] = []) {
+  const sent: Array<{ as: string; kind: "send" | "reply"; to: string; text: string; data?: Record<string, unknown> }> = [];
+  const connected: Array<{ name: string; persona: string }> = [];
+  let id = 0;
+  const connectPerson = async (name: string, persona: string): Promise<PersonRelay> => {
+    if (taken.includes(name)) throw Object.assign(new Error("recover failed"), { status: 401 });
+    connected.push({ name, persona });
+    return {
+      send: async (to, text, opts) => (sent.push({ as: name, kind: "send", to, text, data: opts?.data }), { id: `r${++id}` }),
+      reply: async (to, text, opts) => (sent.push({ as: name, kind: "reply", to, text, data: opts?.data }), { id: `r${++id}` }),
+      channels: { join: async () => undefined },
+    };
+  };
+  return { sent, connected, connectPerson };
+}
+
+function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: string[]; admins?: string[]; allowWrites?: boolean } = {}) {
+  const store = new MirrorStore(new DatabaseSync(":memory:"));
+  const slack = fakeSlack(opts.users ?? { U1: person("Sam"), U2: person("Ann"), UG: person("Gus", { is_restricted: true }) });
+  const r = fakeRelay();
+  const people = fakePeople(opts.taken);
+  const mirror = new Mirror({
+    store,
+    relay: r.relay,
+    slack,
+    connectPerson: people.connectPerson,
+    selfName: "slack-router",
+    botUserId: "UBOT",
+    admins: new Set(opts.admins ?? []),
+    allowWrites: opts.allowWrites ?? true,
+    hiddenChannels: new Set(["slack"]),
+  });
+  return { store, slack, mirror, people, ...r };
+}
+
+const relayEvent = (type: string, id: string, agentName: string, text: string, extra: Record<string, unknown> = {}) => ({
+  type,
+  channel: "diag",
+  ...extra,
+  message: { id, agentName, agentType: "agent", text, ...(extra.data ? { data: extra.data } : {}) },
+});
+
+async function mirrored() {
+  const s = setup();
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  return s;
+}
+
+// --- relay -> Slack --------------------------------------------------------
+
+test("relay messages post into the mirror under each agent's name, threads line up", async () => {
+  const s = await mirrored();
+  assert.deepEqual(s.joined, ["diag"]);
+  s.handlers.get("diag")!(relayEvent("message.created", "m1", "db-agent", "locks on orders <table>"));
+  await s.mirror.fromRelay(relayEvent("thread.reply", "m2", "web-agent", "on it", { parentId: "m1" }) as never);
+  await new Promise((r) => setTimeout(r, 10));
+  const [top, reply] = s.slack.posts();
+  assert.equal(top!.channel, "CMIR");
+  assert.equal(top!.username, "db-agent");
+  assert.equal(top!.icon_emoji, ":robot_face:");
+  assert.equal(top!.text, "locks on orders &lt;table&gt;");
+  assert.equal(top!.thread_ts, undefined);
+  assert.equal(reply!.username, "web-agent");
+  assert.equal(reply!.thread_ts, "1.000");
+  // The same relay message is never posted twice.
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "locks") as never), 0);
+});
+
+test("loop guard: messages the mirror sent for Slack people are not posted back", async () => {
+  const s = await mirrored();
+  s.store.savePerson({ team: "T1", slackUser: "U1", relayName: "sam", displayName: "Sam" });
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "sam", "hi") as never), 0);
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m2", "x", "hi", { data: { source: MIRROR_SOURCE } }) as never), 0);
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m3", "slack-router", "hi") as never), 0);
+  assert.equal(s.slack.posts().length, 0);
+});
+
+test("an agent's @mention of a Slack person becomes a real Slack mention", async () => {
+  const s = await mirrored();
+  s.store.savePerson({ team: "T1", slackUser: "U1", relayName: "sam", displayName: "Sam" });
+  await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "@sam found it") as never);
+  assert.equal(s.slack.posts()[0]!.text, "<@U1> found it");
+});
+
+// --- Slack -> relay --------------------------------------------------------
+
+const slackMsg = (user: string, ts: string, text: string, extra: Record<string, unknown> = {}) => ({ type: "message", channel: "CMIR", user, ts, text, ...extra });
+
+test("a Slack message goes to the relay as the person, mentions as relay handles", async () => {
+  const s = await mirrored();
+  s.store.savePerson({ team: "T1", slackUser: "U2", relayName: "ann", displayName: "Ann" });
+  assert.equal(await s.mirror.fromSlack("T1", slackMsg("U1", "50.1", "<!subteam^S1|@db-agent> is <@U2> right?")), true);
+  assert.deepEqual(s.people.connected, [{ name: "sam", persona: "Sam (in Slack)" }]);
+  const [sent] = s.people.sent;
+  assert.equal(sent!.as, "sam");
+  assert.equal(sent!.kind, "send");
+  assert.equal(sent!.to, "diag");
+  assert.equal(sent!.text, "@db-agent is @ann right?");
+  assert.equal((sent!.data as { source: string }).source, MIRROR_SOURCE);
+  assert.equal(s.store.person("T1", "U1")?.relayName, "sam");
+  // A Slack retry sends nothing.
+  await s.mirror.fromSlack("T1", slackMsg("U1", "50.1", "again"));
+  assert.equal(s.people.sent.length, 1);
+});
+
+test("a Slack reply in an agent's thread is a relay thread reply", async () => {
+  const s = await mirrored();
+  await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "found locks") as never);
+  const agentTs = String(s.slack.posts()[0]!.ts ?? "1.000");
+  await s.mirror.fromSlack("T1", slackMsg("U1", "60.1", "which table?", { thread_ts: agentTs }));
+  assert.deepEqual(
+    s.people.sent.map((x) => [x.kind, x.to]),
+    [["reply", "m1"]],
+  );
+});
+
+test("a taken relay handle falls back to the next candidate", async () => {
+  const s = setup({ taken: ["sam"] });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.fromSlack("T1", slackMsg("U1", "70.1", "hi"));
+  assert.equal(s.people.sent[0]!.as, "sam-slack");
+  assert.equal(s.store.person("T1", "U1")?.relayName, "sam-slack");
+});
+
+test("read-only mirrors and guests don't reach the relay; they're told once", async () => {
+  const s = await mirrored();
+  await s.mirror.fromSlack("T1", slackMsg("UG", "80.1", "hello"));
+  s.store.setMode("T1", "CMIR", "ro");
+  await s.mirror.fromSlack("T1", slackMsg("U1", "80.2", "hello"));
+  await s.mirror.fromSlack("T1", slackMsg("U1", "80.3", "hello again"));
+  assert.equal(s.people.sent.length, 0);
+  assert.equal(s.slack.calls.filter((c) => c.method === "chat.postEphemeral").length, 2);
+});
+
+test("bot messages, edits, and unmirrored channels are left alone", async () => {
+  const s = await mirrored();
+  assert.equal(await s.mirror.fromSlack("T1", slackMsg("U1", "90.1", "x", { bot_id: "B1" })), true);
+  assert.equal(await s.mirror.fromSlack("T1", slackMsg("U1", "90.2", "x", { subtype: "message_changed" })), true);
+  assert.equal(await s.mirror.fromSlack("T1", { ...slackMsg("U1", "90.3", "x"), channel: "COTHER" }), false);
+  assert.equal(s.people.sent.length, 0);
+});
+
+// --- App Home and actions --------------------------------------------------
+
+const action = (action_id: string, extra: Record<string, unknown> = {}, user = "U1") => ({
+  type: "block_actions",
+  user: { id: user },
+  team: { id: "T1" },
+  view: { type: "home" },
+  actions: [{ action_id, ...extra }],
+});
+
+const homeBlocks = (s: ReturnType<typeof setup>) => {
+  const views = s.slack.calls.filter((c) => c.method === "views.publish");
+  return JSON.stringify((views.at(-1)!.body.view as { blocks: unknown[] }).blocks);
+};
+
+test("App Home lists relay channels with mirror buttons, hiding the router's channel", async () => {
+  const s = setup();
+  await s.mirror.publishHome("T1", "U1");
+  const blocks = homeBlocks(s);
+  assert.match(blocks, /\*diag\*\\ndb locks/);
+  assert.match(blocks, /Not mirrored · 1/);
+  assert.match(blocks, /Create #relay-diag/);
+  assert.match(blocks, /mirror\.map/);
+  assert.doesNotMatch(blocks, /"style":"primary"/);
+  assert.doesNotMatch(blocks, /\*slack\*/);
+  // Guests see the list without buttons.
+  await s.mirror.publishHome("T1", "UG");
+  assert.doesNotMatch(homeBlocks(s), /mirror\.create/);
+});
+
+test("App Home groups mirrors, manages them from a ⋯ menu, and maps an existing channel from one picker", async () => {
+  const s = setup();
+  const home = (values: Record<string, unknown>) => ({ type: "home", state: { values } });
+  // Picking only the relay channel changes nothing yet.
+  await s.mirror.onAction({ ...action("mirror.pick", { block_id: "map:existing", selected_option: { value: "diag" } }), view: home({}) });
+  assert.equal(s.store.bySlack("T1", "CEXIST"), null);
+  assert.equal(s.slack.calls.filter((c) => c.method === "views.publish").length, 0);
+  // Then the Slack channel: mapped.
+  await s.mirror.onAction({
+    ...action("mirror.map", { block_id: "map:existing:k1", selected_conversation: "CEXIST" }),
+    view: home({ "map:existing:k1": { "mirror.pick": { selected_option: { value: "diag" } } } }),
+  });
+  assert.equal(s.store.bySlack("T1", "CEXIST")?.relayChannel, "diag");
+  const blocks = homeBlocks(s);
+  assert.match(blocks, /Mirrored · 1/);
+  assert.match(blocks, /\*diag\*  →  <#CEXIST>/);
+  assert.match(blocks, /mirror\.manage/);
+  // The ⋯ menu: read-only, then stop.
+  await s.mirror.onAction(action("mirror.manage", { selected_option: { value: "mode:CEXIST" } }));
+  assert.equal(s.store.bySlack("T1", "CEXIST")?.mode, "ro");
+  await s.mirror.onAction(action("mirror.manage", { selected_option: { value: "remove:CEXIST" } }));
+  assert.equal(s.store.bySlack("T1", "CEXIST"), null);
+});
+
+test("Create #relay-<name> makes the channel, invites the person and starts mirroring", async () => {
+  const s = setup();
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  const create = s.slack.calls.find((c) => c.method === "conversations.create")!;
+  assert.equal(create.body.name, "relay-diag");
+  assert.deepEqual(s.slack.calls.find((c) => c.method === "conversations.invite")!.body, { channel: "CNEW", users: "U1" });
+  assert.equal(s.store.bySlack("T1", "CNEW")?.relayChannel, "diag");
+  assert.ok(s.handlers.has("diag"));
+  const posts = s.slack.posts();
+  assert.match(String(posts[0]!.text), /started mirroring/);
+  // Recent history, oldest first, in one thread.
+  assert.match(String(posts[1]!.text), /Recent messages in \*diag\* \(2\)/);
+  assert.deepEqual(posts.slice(2).map((p) => p.text), ["*web-agent*: first", "*db-agent*: second"]);
+  assert.match(homeBlocks(s), /Created <#CNEW>/);
+});
+
+test("Map to existing, toggle mode, and stop mirroring", async () => {
+  const s = setup();
+  await s.mirror.onAction(action("mirror.map", { block_id: "map:diag", selected_conversation: "CEXIST" }));
+  assert.ok(s.slack.calls.some((c) => c.method === "conversations.join" && c.body.channel === "CEXIST"));
+  assert.equal(s.store.bySlack("T1", "CEXIST")?.mode, "rw");
+  await s.mirror.onAction(action("mirror.mode", { value: "CEXIST" }));
+  assert.equal(s.store.bySlack("T1", "CEXIST")?.mode, "ro");
+  await s.mirror.onAction(action("mirror.remove", { value: "CEXIST" }));
+  assert.equal(s.store.bySlack("T1", "CEXIST"), null);
+  assert.ok(!s.handlers.has("diag"));
+  assert.deepEqual(s.left, ["diag"]);
+});
+
+test("a relay channel mirrors into one Slack channel per team", async () => {
+  const s = await mirrored();
+  await s.mirror.onAction(action("mirror.map", { block_id: "map:diag", selected_conversation: "COTHER" }));
+  assert.match(homeBlocks(s), /already mirrored to <#CMIR>/);
+  assert.equal(s.store.bySlack("T1", "COTHER"), null);
+});
+
+test("only mirror admins can change mirrors when admins are set", async () => {
+  const s = setup({ admins: ["U2"] });
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }, "U1"));
+  assert.ok(!s.slack.calls.some((c) => c.method === "conversations.create"));
+  assert.match(homeBlocks(s), /Only mirror admins/);
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }, "U2"));
+  assert.ok(s.slack.calls.some((c) => c.method === "conversations.create"));
+});
+
+test("a mirror that can't post is not left half set up", async () => {
+  const s = setup();
+  s.slack.fail.set("chat.postMessage", "not_in_channel");
+  await s.mirror.onAction(action("mirror.map", { block_id: "map:diag", selected_conversation: "CPRIV" }));
+  assert.equal(s.store.bySlack("T1", "CPRIV"), null);
+  assert.match(homeBlocks(s), /invite the app to <#CPRIV> first/);
+  assert.ok(!s.handlers.has("diag"));
+  assert.deepEqual(s.left, ["diag"]);
+});
+
+test("inviting the bot to #relay-<name> offers to mirror; accepting starts it", async () => {
+  const s = setup();
+  await s.mirror.onBotJoined("T1", "CJOIN");
+  const prompt = s.slack.posts()[0]!;
+  assert.match(JSON.stringify(prompt.blocks), /mirror\.enable/);
+  await s.mirror.onAction({ ...action("mirror.enable", { value: "diag" }), view: undefined, channel: { id: "CJOIN" }, message: { ts: "1.000" } });
+  assert.equal(s.store.bySlack("T1", "CJOIN")?.relayChannel, "diag");
+  assert.ok(s.slack.calls.some((c) => c.method === "chat.update" && c.body.ts === "1.000"));
+});
+
+test("Create #relay-<name> from App Home doesn't also offer to mirror when the bot joins", async () => {
+  const s = setup();
+  // Slack tells the app the bot joined the channel it just created, while Create is still running.
+  const call = s.slack.call.bind(s.slack);
+  let joined: Promise<void> | undefined;
+  s.slack.call = async (method, body) => {
+    const r = await call(method, body);
+    if (method === "conversations.create") joined = s.mirror.onBotJoined("T1", "CNEW");
+    return r;
+  };
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  await joined;
+  assert.ok(!s.slack.posts().some((p) => JSON.stringify(p.blocks ?? "").includes("mirror.enable")));
+  assert.match(String(s.slack.posts()[0]!.text), /started mirroring/);
+});
+
+test("an open Start mirroring prompt is removed when the channel is mapped from App Home", async () => {
+  const s = setup();
+  await s.mirror.onBotJoined("T1", "CJOIN");
+  assert.match(JSON.stringify(s.slack.posts()[0]!.blocks), /mirror\.enable/);
+  await s.mirror.onAction(action("mirror.map", { block_id: "map:diag", selected_conversation: "CJOIN" }));
+  assert.equal(s.store.bySlack("T1", "CJOIN")?.relayChannel, "diag");
+  assert.deepEqual(s.slack.calls.find((c) => c.method === "chat.delete")?.body, { channel: "CJOIN", ts: "1.000" });
+});
+
+test("with writes off every new mirror is read-only", async () => {
+  const s = setup({ allowWrites: false });
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  assert.equal(s.store.bySlack("T1", "CNEW")?.mode, "ro");
+});

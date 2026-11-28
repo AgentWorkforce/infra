@@ -295,6 +295,18 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$av" "repos app fractional app id" "appId must be the GitHub App" --set-json repos.app.appId=1234567.5
         render "$chart" "$v" | yq 'select(.kind == "ConfigMap") | .data | keys | sort | join(",")' | grep -qx 'github-app.mts,repo-list.mts,repo-sync.sh' \
           || err "$chart: the repo-sync ConfigMap must carry repo-sync.sh, repo-list.mts and github-app.mts"
+        # mirror: off renders nothing of it; on renders its env and (http mode) the interactivity path.
+        ! grep -q 'MIRROR_\|/slack/interactivity' <<<"$(render "$chart" charts/slack-relay/ci/http-values.yaml)" \
+          || err "$chart: mirror off must render no MIRROR_ env or interactivity path"
+        mirror_out=$(render "$chart" charts/slack-relay/ci/mirror-values.yaml) || { err "$chart: mirror render failed"; continue; }
+        [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "router") | .env[] | select(.name == "MIRROR_ENABLED" or .name == "MIRROR_ADMINS") | .name + "=" + .value' <<<"$mirror_out")" = $'MIRROR_ENABLED=true\nMIRROR_ADMINS=U0ADMIN1,U0ADMIN2' ] \
+          || err "$chart: mirror on must render MIRROR_ENABLED and MIRROR_ADMINS on the router"
+        [ "$(yq 'select(.kind == "Ingress") | .spec.rules[0].http.paths[].path' <<<"$mirror_out" | tr '\n' ' ')" = '/slack/events /slack/interactivity /mirror/ ' ] \
+          || err "$chart: mirror on in http mode must expose /slack/interactivity and /mirror/ (agent avatars) next to /slack/events"
+        # Avatars: the public URL defaults to the ingress host; owner lookup only with relay-control settings.
+        [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "router") | .env[] | select(.name == "MIRROR_PUBLIC_URL") | .value' <<<"$mirror_out")" = 'https://slack.example.com' ] \
+          || err "$chart: mirror avatars must default MIRROR_PUBLIC_URL to the ingress host in http mode"
+        ! grep -q 'MIRROR_ENROLLMENT_KEY' <<<"$mirror_out" || err "$chart: mirror owners must stay off without relayControlUrl and orgId"
         ;;
       sessions-pipeline-worker)
         v=charts/sessions-pipeline-worker/ci/pod-identity-values.yaml

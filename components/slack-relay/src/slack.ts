@@ -234,16 +234,25 @@ export class SocketModeClient {
   readonly #web: SlackWeb;
   readonly #appToken: string;
   readonly #onEnvelope: (payload: SlackEventEnvelope) => void;
+  readonly #onInteractive: ((payload: Record<string, unknown>) => void) | undefined;
   readonly #log: (msg: string) => void;
   #ws: WebSocket | null = null;
   #stopped = false;
   #attempt = 0;
   connected = false;
 
-  constructor(opts: { web: SlackWeb; appToken: string; onEnvelope: (p: SlackEventEnvelope) => void; log?: (m: string) => void }) {
+  constructor(opts: {
+    web: SlackWeb;
+    appToken: string;
+    onEnvelope: (p: SlackEventEnvelope) => void;
+    /** Block Kit actions (App Home buttons and the like). */
+    onInteractive?: (p: Record<string, unknown>) => void;
+    log?: (m: string) => void;
+  }) {
     this.#web = opts.web;
     this.#appToken = opts.appToken;
     this.#onEnvelope = opts.onEnvelope;
+    this.#onInteractive = opts.onInteractive;
     this.#log = opts.log ?? (() => {});
   }
 
@@ -297,6 +306,9 @@ export class SocketModeClient {
       if (typeof msg.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
       if (msg.type === "events_api" && msg.payload && typeof msg.payload === "object") {
         this.#onEnvelope(msg.payload as SlackEventEnvelope);
+      }
+      if (msg.type === "interactive" && msg.payload && typeof msg.payload === "object") {
+        this.#onInteractive?.(msg.payload as Record<string, unknown>);
       }
     };
     ws.onclose = () => {

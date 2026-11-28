@@ -31,9 +31,9 @@ dependencies:
   version: 0.1.0
 - name: slack-relay
   repository: file://../slack-relay
-  version: 0.3.12
+  version: 0.3.13
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.13
-digest: sha256:82519b2df98fd099504b386b9075037fe6f390f19be6e3d6cbe784103a0592e3
-generated: "2026-11-27T00:14:27.995209-08:00"
+digest: sha256:22e285b106f8a3d12faf940f96dad491dd5d89c510f70c519f43da1ae8566fa6
+generated: "2026-11-28T07:30:54.264817-08:00"

@@ -11,6 +11,14 @@ One image, two roles:
 | `router` | `src/router.ts`, `src/ledger.ts`, `src/orchestrator.ts`, `src/slack.ts` | Slack app (Socket Mode or HTTP Events), the routing ledger, and the orchestrator for unowned threads. |
 | `host` | `src/host.ts` | Runs per-thread agents as headless Claude Code on the relay. |
 
+With `MIRROR_ENABLED=true` the router also runs the channel mirror
+(`src/mirror.ts`, `src/mirror-store.ts`, `src/mirror-text.ts`, `src/mirror-home.ts`):
+relay channels shown in Slack channels, Slack people replying as their own
+`human` relay participants, set up from the app's Home tab.
+`src/mirror-avatar.ts` gives each agent its harness's logo as the avatar
+(`assets/harness/`: Agent Relay Desktop's agent marks on brand-colour tiles, one per harness; see `assets/harness/NOTICE.md`) and, when its owner is known,
+the owner's name and a badge of their Slack photo.
+
 `src/protocol.ts` is the contract between them: the `data` carried on relay
 messages in the Slack relay channel. `src/relay.ts` handles relay identity.
 An agent registers once with a recovery-proof verifier and recovers the same

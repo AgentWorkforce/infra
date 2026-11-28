@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { AgentHost, claudeTurn } from "./host.ts";
 import { Ledger } from "./ledger.ts";
 import { ClaudeOrchestrator, DeterministicOrchestrator, ThreadPolicy, type KnownAgent, type Orchestrator } from "./orchestrator.ts";
-import type { RelayEventLike } from "./protocol.ts";
 import { connectAgent, ensureChannel } from "./relay.ts";
 import { Router } from "./router.ts";
 import { checkWithRetry, inboxStreamId, kbStreamId, RelaygateClient, slackStreamId } from "./gate.ts";
@@ -19,6 +18,9 @@ import { MemberDirectory, SessionReadCredential, SessionsReadProxy } from "./ses
 import { sessionsMcpServer } from "./sessions-mcp.ts";
 import { agentsMcpServer, GATED_RELAYCAST_DENIED } from "./agents-mcp.ts";
 import { channelMessageOf, ChannelDirectory, normalizeSlackEvent, SlackWeb, SocketModeClient, verifySlackSignature, type SlackEventEnvelope } from "./slack.ts";
+import { Mirror, toRelayEvent, type MirrorRelay } from "./mirror.ts";
+import { MirrorStore } from "./mirror-store.ts";
+import { AgentLooks } from "./mirror-avatar.ts";
 
 const env = process.env;
 const log = (m: string) => console.log(`${new Date().toISOString()} [${env.ROLE ?? "?"}] ${m}`);
@@ -52,21 +54,7 @@ const channel = (env.RELAY_CHANNEL ?? "slack").replace(/^#/, "");
 const routerName = env.ROUTER_AGENT_NAME ?? "slack-router";
 
 /** SDK events arrive camelized; older engines send snake_case. Accept both. */
-export function toEvent(raw: Record<string, unknown>): RelayEventLike {
-  const m = (raw.message ?? {}) as Record<string, unknown>;
-  return {
-    type: String(raw.type ?? ""),
-    channel: (raw.channel as string | undefined) ?? undefined,
-    parentId: (raw.parentId ?? raw.parent_id) as string | undefined,
-    message: {
-      id: String(m.id ?? ""),
-      agentName: (m.agentName ?? m.agent_name) as string | undefined,
-      text: m.text as string | undefined,
-      metadata: m.metadata as Record<string, unknown> | undefined,
-      data: m.data as Record<string, unknown> | undefined,
-    },
-  };
-}
+export const toEvent = toRelayEvent;
 
 type Health = { ready: () => boolean; extra?: (req: IncomingMessage, res: ServerResponse) => boolean };
 
@@ -95,7 +83,7 @@ async function runRouter(): Promise<void> {
   const me = await slack.authTest();
   log(`slack bot ${me.userId} in team ${me.teamId}; mode ${mode}; channels ${allowed.size ? [...allowed].join(",") : "(any the bot is in)"}`);
 
-  const { agent, token: routerToken } = await connectAgent({ baseUrl: relayBase, workspaceKey, name: routerName, persona: "Slack router", proofSecret, log, gate });
+  const { agent, relay: routerRelay, token: routerToken } = await connectAgent({ baseUrl: relayBase, workspaceKey, name: routerName, persona: "Slack router", proofSecret, log, gate });
   await ensureChannel(agent, channel, "Slack threads routed to agents");
 
   const known: KnownAgent[] = env.KNOWN_AGENTS_JSON ? (JSON.parse(env.KNOWN_AGENTS_JSON) as KnownAgent[]) : [];
@@ -126,6 +114,15 @@ async function runRouter(): Promise<void> {
   });
 
   const refuseShared = env.SLACK_REFUSE_SHARED_CHANNELS !== "false";
+  const directory = new ChannelDirectory(slack);
+  // A mirror never lands in a channel shared outside the workspace (fail closed when Slack can't say).
+  const mirrorChannelOk = async (id: string): Promise<boolean> => {
+    if (!refuseShared) return true;
+    return directory.get(id).then((info) => !info.isShared, () => false);
+  };
+  const mirrored = env.MIRROR_ENABLED === "true" ? channelMirror({ ledger, ledgerPath, agent, routerRelay, slack, me, gate, routerToken, routerName, channel, mirrorChannelOk }) : null;
+  const mirror = mirrored?.mirror ?? null;
+  if (mirror) await mirror.start();
   // Continuous ingest of channel messages into a knowledge base over MCP.
   const ingestCfg = ingestFromEnv(env, {
     log,
@@ -140,7 +137,6 @@ async function runRouter(): Promise<void> {
 
   // Channels shared outside the workspace are refused for answers and ingest
   // (needs channels:read / groups:read). Fail closed when Slack can't say.
-  const directory = new ChannelDirectory(slack);
   const channelOk = async (id: string): Promise<{ ok: boolean; name: string; isPrivate: boolean; known: boolean }> => {
     if (allowed.size > 0 && !allowed.has(id)) return { ok: false, name: id, isPrivate: true, known: false };
     // Ingest needs the channel's real name and privacy to pick its source, so
@@ -158,6 +154,28 @@ async function runRouter(): Promise<void> {
   const onEnvelope = (p: SlackEventEnvelope) => {
     void (async () => {
       const team = p.team_id ?? me.teamId;
+      if (mirror && p.event) {
+        const ev = p.event;
+        if (ev.type === "app_home_opened" && ev.tab === "home" && typeof ev.user === "string") return void (await mirror.publishHome(team, ev.user));
+        if (ev.type === "member_joined_channel" && ev.user === me.userId && typeof ev.channel === "string") {
+          if (await mirrorChannelOk(ev.channel)) await mirror.onBotJoined(team, ev.channel);
+          return;
+        }
+        // A mirrored channel's messages belong to the mirror, not the thread router.
+        if (typeof ev.channel === "string" && mirror.isMirrored(team, ev.channel)) {
+          if (!(await mirrorChannelOk(ev.channel))) return void log(`ignored message in mirrored ${ev.channel} (shared outside the workspace)`);
+          // Ingest still sees it, on the same terms as any other channel (slack.allowedChannels included).
+          const cm = ingest ? channelMessageOf(ev, me.userId) : null;
+          if (cm && ingest) {
+            const g = await channelOk(ev.channel);
+            if (g.ok && g.known && (!g.isPrivate || ingestPrivate)) {
+              void ingest.add({ ...cm, channelName: g.name, isPrivate: g.isPrivate }).catch((err) => log(`ingest failed in #${g.name}: ${(err as Error).message}`));
+            }
+          }
+          await mirror.fromSlack(team, ev);
+          return;
+        }
+      }
       const cm = ingest ? channelMessageOf(p.event, me.userId) : null;
       const m = normalizeSlackEvent(p.event, {
         botUserId: me.userId,
@@ -180,9 +198,13 @@ async function runRouter(): Promise<void> {
     })().catch((err) => log(`slack -> relay failed: ${(err as Error).message}`));
   };
 
+  const onInteractive = (p: Record<string, unknown>) => {
+    void mirror?.onAction(p).catch((err) => log(`mirror action failed: ${(err as Error).message}`));
+  };
+
   let socket: SocketModeClient | null = null;
   if (mode === "socket") {
-    socket = new SocketModeClient({ web: slack, appToken: secret("SLACK_APP_TOKEN"), onEnvelope, log });
+    socket = new SocketModeClient({ web: slack, appToken: secret("SLACK_APP_TOKEN"), onEnvelope, onInteractive, log });
     await socket.start();
   }
   const signingSecret = mode === "http" ? secret("SLACK_SIGNING_SECRET") : "";
@@ -200,39 +222,39 @@ async function runRouter(): Promise<void> {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ledger.roster(), null, 2));
         return true;
       }
+      if (req.method === "GET" && req.url === "/ledger/mirrors") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mirror ? new MirrorStore(ledger.db).list() : [], null, 2));
+        return true;
+      }
+      // Agent avatars for Slack (public when the router is: Slack fetches them itself).
+      const img = req.method === "GET" && mirrored ? /^\/mirror\/(logos|avatars)\/([A-Za-z0-9._-]+?)(?:\.png)?$/.exec((req.url ?? "").split("?")[0]!) : null;
+      if (img) {
+        const png = img[1] === "logos" ? mirrored!.looks.logo(`${img[2]}.png`) : mirrored!.looks.avatar(img[2]!);
+        if (!png) {
+          res.writeHead(404).end();
+          return true;
+        }
+        res.writeHead(200, { "content-type": "image/png", "cache-control": img[1] === "avatars" ? "public, max-age=31536000, immutable" : "public, max-age=86400", "x-content-type-options": "nosniff" }).end(png);
+        return true;
+      }
       if (req.method === "GET" && req.url?.startsWith("/ledger/events")) {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ledger.events(200), null, 2));
         return true;
       }
-      if (mode === "http" && req.method === "POST" && req.url === "/slack/events") {
-        // Bounded before the signature check: an unsigned caller can't make
-        // the router buffer an arbitrarily large body.
-        const MAX_BODY = 1024 * 1024;
-        const chunks: Buffer[] = [];
-        let size = 0;
-        let tooLarge = false;
-        req.on("data", (c: Buffer) => {
-          if (tooLarge) return;
-          size += c.length;
-          if (size > MAX_BODY) {
-            tooLarge = true;
-            res.writeHead(413, { connection: "close" }).end();
-            req.destroy();
+      if (mode === "http" && req.method === "POST" && (req.url === "/slack/events" || req.url === "/slack/interactivity")) {
+        readSignedSlackBody(req, res, signingSecret, (body) => {
+          if (req.url === "/slack/interactivity") {
+            // Block Kit actions arrive form-encoded: payload=<json>.
+            let payload: Record<string, unknown>;
+            try {
+              payload = JSON.parse(new URLSearchParams(body).get("payload") ?? "") as Record<string, unknown>;
+            } catch {
+              return void res.writeHead(400).end();
+            }
+            res.writeHead(200).end();
+            onInteractive(payload);
             return;
           }
-          chunks.push(c);
-        });
-        req.on("end", () => {
-          if (tooLarge) return;
-          // Decoded once, whole: a multibyte character split across chunks stays intact for the signature.
-          const body = Buffer.concat(chunks).toString("utf8");
-          const ok = verifySlackSignature({
-            signingSecret,
-            timestamp: req.headers["x-slack-request-timestamp"] as string | undefined,
-            signature: req.headers["x-slack-signature"] as string | undefined,
-            rawBody: body,
-          });
-          if (!ok) return void res.writeHead(401).end();
           let p: SlackEventEnvelope;
           try {
             p = JSON.parse(body) as SlackEventEnvelope;
@@ -248,6 +270,135 @@ async function runRouter(): Promise<void> {
       return false;
     },
   });
+}
+
+/**
+ * Reads a Slack request body and checks its signature, then hands it on.
+ * Bounded before the signature check: an unsigned caller can't make the
+ * router buffer an arbitrarily large body.
+ */
+function readSignedSlackBody(req: IncomingMessage, res: ServerResponse, signingSecret: string, onBody: (body: string) => void): void {
+  const MAX_BODY = 1024 * 1024;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let tooLarge = false;
+  req.on("data", (c: Buffer) => {
+    if (tooLarge) return;
+    size += c.length;
+    if (size > MAX_BODY) {
+      tooLarge = true;
+      res.writeHead(413, { connection: "close" }).end();
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on("end", () => {
+    if (tooLarge) return;
+    // Decoded once, whole: a multibyte character split across chunks stays intact for the signature.
+    const body = Buffer.concat(chunks).toString("utf8");
+    const ok = verifySlackSignature({
+      signingSecret,
+      timestamp: req.headers["x-slack-request-timestamp"] as string | undefined,
+      signature: req.headers["x-slack-signature"] as string | undefined,
+      rawBody: body,
+    });
+    if (!ok) return void res.writeHead(401).end();
+    onBody(body);
+  });
+}
+
+/**
+ * The channel mirror (MIRROR_ENABLED=true): relay channels shown in Slack
+ * channels, with Slack people talking back as their own relay participants.
+ * Behind relaygate it is read-only: people's relay identities would bypass
+ * the gate's enrollment.
+ */
+function channelMirror(o: {
+  ledger: Ledger;
+  ledgerPath: string;
+  agent: Awaited<ReturnType<typeof connectAgent>>["agent"];
+  routerRelay: Awaited<ReturnType<typeof connectAgent>>["relay"];
+  slack: SlackWeb;
+  me: { userId: string };
+  gate: RelaygateClient | undefined;
+  routerToken: string;
+  routerName: string;
+  channel: string;
+  mirrorChannelOk: (id: string) => Promise<boolean>;
+}): { mirror: Mirror; looks: AgentLooks } {
+  const { workspaceKey, proofSecret } = identity();
+  const readOnly = Boolean(o.gate) || env.MIRROR_READ_ONLY === "true";
+  const admins = new Set((env.MIRROR_ADMINS ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+  const prefix = (env.MIRROR_CHANNEL_PREFIX ?? "relay").trim() || "relay";
+  log(`mirror: on (#${prefix}-<name>; ${readOnly ? "read-only" : "read-write"}${o.gate ? " behind relaygate" : ""}; admins ${admins.size ? [...admins].join(",") : "any full member"})`);
+  const relay: MirrorRelay = {
+    channels: {
+      list: () => o.agent.channels.list() as Promise<Array<{ name: string; topic?: string | null; isArchived?: boolean }>>,
+      join: (name) => o.agent.channels.join(name),
+      leave: (name) => o.agent.channels.leave(name),
+    },
+    subscribe: (channels, onMessage) => o.agent.subscribe(channels, onMessage),
+    messages: (ch, opts) => o.agent.messages(ch, opts) as Promise<Array<{ id: string; agentName?: string; text?: string; createdAt?: string }>>,
+  };
+  const gate = o.gate;
+  const store = new MirrorStore(o.ledger.db);
+  const looks = new AgentLooks({
+    assetsDir: join(dirname(fileURLToPath(import.meta.url)), "..", "assets", "harness"),
+    publicUrl: (env.MIRROR_PUBLIC_URL ?? "").trim() || undefined,
+    logoBaseUrl: (env.MIRROR_LOGO_BASE_URL ?? "").trim() || undefined,
+    badges: env.MIRROR_AVATAR_BADGES !== "false",
+    agent: async (name) => (await o.routerRelay.agents.get(name)) as { metadata?: Record<string, unknown> },
+    member: mirrorMembers(o.ledgerPath),
+    slack: o.slack,
+    store,
+    log,
+  });
+  log(`mirror avatars: logos ${env.MIRROR_LOGO_BASE_URL ? "from MIRROR_LOGO_BASE_URL" : env.MIRROR_PUBLIC_URL ? "served by the router" : "off (no public URL: emoji)"}; owner badges ${env.MIRROR_PUBLIC_URL && env.MIRROR_AVATAR_BADGES !== "false" ? "on" : "off"}`);
+  const mirror = new Mirror({
+    store,
+    looks,
+    relay,
+    slack: o.slack,
+    selfName: o.routerName,
+    botUserId: o.me.userId,
+    prefix,
+    admins,
+    backfill: Number(env.MIRROR_BACKFILL ?? "20") || 0,
+    allowWrites: !readOnly,
+    hiddenChannels: new Set([o.channel]),
+    channelOk: o.mirrorChannelOk,
+    egress: gate ? (ref, text) => checkWithRetry(gate, o.routerToken, { op: "w", resource: { kind: "stream", id: slackStreamId(ref) }, content: text }) : undefined,
+    connectPerson: async (name, persona) => {
+      const { agent } = await connectAgent({ baseUrl: relayBase, workspaceKey, name, persona, proofSecret, log, type: "human" });
+      return agent;
+    },
+    log,
+  });
+  return { mirror, looks };
+}
+
+/**
+ * Who owns an agent, by its cloud_user_id: the organization's members from relay-control, read with the router's
+ * own Desktop enrollment (MIRROR_ENROLLMENT_KEY, exchanged once and kept beside the ledger). Off without one: owners
+ * are then named only from the agent's owner_name metadata, without a photo.
+ */
+function mirrorMembers(ledgerPath: string): ((id: string) => Promise<{ name: string | null; email: string | null } | null>) | undefined {
+  const controlUrl = (env.MIRROR_RELAY_CONTROL_URL ?? "").trim();
+  const orgId = (env.MIRROR_ORG_ID ?? "").trim();
+  if (!controlUrl || !orgId || !secret("MIRROR_ENROLLMENT_KEY", false)) return undefined;
+  const directory = new MemberDirectory({
+    controlUrl,
+    orgId,
+    control: new EnrollmentCredential({
+      controlUrl,
+      enrollmentKey: () => secret("MIRROR_ENROLLMENT_KEY", false),
+      stateFile: join(dirname(ledgerPath), "mirror", ".credential.json"),
+      hostName: routerName,
+    }),
+  });
+  log(`mirror owners: relay-control members (${controlUrl}, org ${orgId})`);
+  return async (id) => (await directory.list()).find((m) => m.id === id) ?? null;
 }
 
 /** What session upload and session reads share: the Sessions proxy, the account, and the uploader user's session. */
