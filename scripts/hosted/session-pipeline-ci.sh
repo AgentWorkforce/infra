@@ -76,7 +76,14 @@ fetch_tfvars() {  # out [version]
   [ -n "${2:-}" ] && name="$TFVARS_PARAMETER:$2"
   resp=$(aws ssm get-parameter --name "$name" --with-decryption --output json) || die "cannot read the tfvars parameter"
   TFVARS_VERSION=$(jq -er .Parameter.Version <<<"$resp")
-  jq -j .Parameter.Value <<<"$resp" > "$1"; unset resp
+  # A JSON object, or "gzip+base64:<data>" when the JSON is over SSM's 8 KB value limit (live policy statements are).
+  if jq -er '.Parameter.Value | startswith("gzip+base64:")' <<<"$resp" >/dev/null; then
+    jq -j '.Parameter.Value | ltrimstr("gzip+base64:")' <<<"$resp" | base64 -d 2>/dev/null | gzip -dc > "$1" 2>/dev/null \
+      || die "the tfvars parameter is not valid gzip+base64"
+  else
+    jq -j .Parameter.Value <<<"$resp" > "$1"
+  fi
+  unset resp
   jq -e 'type == "object"' "$1" >/dev/null 2>&1 || die "the tfvars parameter is not a JSON object"
   # Mask every string value, so a provider error that echoes one cannot print it in the public log. A workflow
   # command is one line, so each value is masked line by line (a multi-line value never reaches the log raw), with

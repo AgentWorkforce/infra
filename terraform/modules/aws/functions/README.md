@@ -119,6 +119,7 @@ does not adopt, detach or forget existing IAM resources automatically.
 | dlq\_retention\_seconds | DLQ retention (14 days, the SQS maximum). | `number` | `1209600` | no |
 | enabled | Enable queue consumption and schedules. Set false while provisioning the function, secret and database bootstrap; direct authorized invocations remain possible. | `bool` | `true` | no |
 | environment | Extra (non-secret) environment variables, merged over the module's defaults (see the README). Secrets go in the pipeline secret, never here. | `map(string)` | `{}` | no |
+| event\_source\_metrics | Event source mapping metrics\_config (for example ["EventCount"]). Empty sends no metrics config. | `list(string)` | `[]` | no |
 | existing\_execution\_role\_arn | Existing same-account Lambda execution role. Null creates the role and inline policy; otherwise this module authors neither. The operator must verify trust, permissions, boundary and guards separately. | `string` | `null` | no |
 | existing\_function\_name | Adopt an existing pipeline function instead of creating it. Its role, log group, secret and invoke config are owned elsewhere and not authored here; this state manages the queues, the event source mapping, the schedules and (with manage\_schedule\_permissions) their invoke permissions. Null creates the function. | `string` | `null` | no |
 | handler | Handler for zip packages (ignored for images). | `string` | `"index.handler"` | no |
@@ -137,9 +138,11 @@ does not adopt, detach or forget existing IAM resources automatically.
 | package | The pipeline code, exactly one of: image\_uri (a container image in ECR, package\_type Image), s3\_bucket + s3\_key (a zip in S3), or filename (a local zip). The hosted stack builds src/session-pipeline/lambda.ts from AgentWorkforce/96BullSessions with export "handler". null only with existing\_function\_name (adopt mode). | ```object({ image_uri = optional(string) s3_bucket = optional(string) s3_key = optional(string) s3_object_version = optional(string) filename = optional(string) source_code_hash = optional(string) })``` | `null` | no |
 | permissions\_boundary\_arn | Permissions boundary for the managed execution role; unused with existing\_execution\_role\_arn. | `string` | `null` | no |
 | queue\_kms\_key\_arn | Customer managed KMS key for both queues. null uses SQS-managed SSE. A CMK's key policy must let s3.amazonaws.com use it (kms:GenerateDataKey, kms:Decrypt) for the bucket notification. | `string` | `null` | no |
+| queue\_max\_message\_size | MaximumMessageSize (bytes) of the events queue and its DLQ. null leaves it unset (the provider default, as before); an adopted queue sets its live value (for example 1048576). | `number` | `null` | no |
 | queue\_retention\_seconds | session-events retention. | `number` | `345600` | no |
 | reconcile\_minutes | Reconcile schedule (lost notifications). The lookback (PIPELINE\_RECONCILE\_LOOKBACK\_MINUTES) is twice this. | `number` | `30` | no |
 | reserved\_concurrent\_executions | Reserved concurrency for the function (-1: unreserved). | `number` | `-1` | no |
+| resource\_tags | Extra tags per resource, merged over tags. Keys: queue, dlq, event\_source\_mapping, reconcile\_rule, brief\_rule. For adoption: an imported resource keeps its own live tags (for example a per-resource stack id), so the plan stays zero-change. | `map(map(string))` | `{}` | no |
 | role\_path | IAM path for the managed execution role; unused with existing\_execution\_role\_arn. | `string` | `"/"` | no |
 | runtime | Runtime for zip packages (ignored for images). The hosted pipeline runs nodejs24.x. | `string` | `"nodejs24.x"` | no |
 | schedule\_description\_prefix | Prefix of the reconcile and brief rules' descriptions. Set it only to match an adopted stack's live rules. | `string` | `"agent-relay session pipeline"` | no |

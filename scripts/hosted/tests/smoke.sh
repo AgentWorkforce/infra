@@ -188,4 +188,13 @@ okrun 501; jq '.resource_changes[1].change.importing = null' "$T/plan.json" > "$
 IMPORT_ONLY=true GATE_INCREMENTAL="module.pipeline.$ESM" "$SCRIPT" plan "$T/i1" 501-1 >/dev/null || { echo "FAIL: incremental adoption refused"; exit 1; }
 [ "$(jq -r .gate_incremental "$T/s3/plans_hosted_session-pipeline_501-1_manifest.json")" = "module.pipeline.$ESM" ] || { echo "FAIL: GATE_INCREMENTAL not in manifest"; exit 1; }
 if IMPORT_ONLY=false GATE_INCREMENTAL="x" "$SCRIPT" plan "$T/i2" 502-1 >/dev/null 2>&1; then echo "FAIL: GATE_INCREMENTAL accepted without IMPORT_ONLY"; exit 1; fi
+# Over SSM's 8 KB limit the parameter holds "gzip+base64:<data>"; it must decode to the same tfvars. Garbage is refused.
+okrun 601; okrun 602; okrun 603
+"$SCRIPT" plan "$T/gz0" 601-1 >/dev/null
+printf 'gzip+base64:%s' "$(printf %s "$(cat "$T/vars")" | gzip -9c | base64 | tr -d '\n')" > "$T/vars.gz"
+STUB_TFVARS=$T/vars.gz "$SCRIPT" plan "$T/gz1" 602-1 >/dev/null || { echo "FAIL: gzip+base64 tfvars refused"; exit 1; }
+vsha() { jq -r .tfvars_sha256 "$T"/s3/*"$1"_manifest.json; }
+[ -n "$(vsha 601-1)" ] && [ "$(vsha 601-1)" = "$(vsha 602-1)" ] || { echo "FAIL: gzip+base64 tfvars decoded differently"; exit 1; }
+printf 'gzip+base64:not-base64!!' > "$T/vars.bad"
+if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 603-1 >/dev/null 2>&1; then echo "FAIL: invalid gzip+base64 tfvars accepted"; exit 1; fi
 echo "smoke: all checks passed"
