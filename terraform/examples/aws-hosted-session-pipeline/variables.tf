@@ -243,6 +243,10 @@ variable "queue_max_message_size" {
   description = "MaximumMessageSize (bytes) of the events queue and DLQ, as live."
   type        = number
   default     = 262144
+  validation {
+    condition     = var.queue_max_message_size >= 1024 && var.queue_max_message_size <= 1048576
+    error_message = "queue_max_message_size must be 1024 to 1048576 bytes."
+  }
 }
 
 variable "event_source_metrics" {

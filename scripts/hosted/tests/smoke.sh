@@ -169,4 +169,13 @@ okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "F
 sha5=$(sha256sum "$T/e2/tfplan" | cut -d' ' -f1)
 if CI_TARGET=bootstrap CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e4" 403-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: plan of another target applied"; exit 1; fi
 CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { echo "FAIL: protected apply refused"; exit 1; }
+# Over SSM's 8 KB limit the parameter holds "gzip+base64:<data>"; it must decode to the same tfvars. Garbage is refused.
+okrun 501; okrun 502; okrun 503
+"$SCRIPT" plan "$T/gz0" 501-1 >/dev/null
+printf 'gzip+base64:%s' "$(printf %s "$(cat "$T/vars")" | gzip -9c | base64 | tr -d '\n')" > "$T/vars.gz"
+STUB_TFVARS=$T/vars.gz "$SCRIPT" plan "$T/gz1" 502-1 >/dev/null || { echo "FAIL: gzip+base64 tfvars refused"; exit 1; }
+vsha() { jq -r .tfvars_sha256 "$T"/s3/*"$1"_manifest.json; }
+[ -n "$(vsha 501-1)" ] && [ "$(vsha 501-1)" = "$(vsha 502-1)" ] || { echo "FAIL: gzip+base64 tfvars decoded differently"; exit 1; }
+printf 'gzip+base64:not-base64!!' > "$T/vars.bad"
+if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 503-1 >/dev/null 2>&1; then echo "FAIL: invalid gzip+base64 tfvars accepted"; exit 1; fi
 echo "smoke: all checks passed"
