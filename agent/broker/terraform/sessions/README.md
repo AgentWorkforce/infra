@@ -41,7 +41,7 @@ can query the indexing log group, read the URL and attributes of the source
 queue and DLQ, and read event source mappings for the indexing function.
 Listing mappings and reading classic CloudWatch metrics are regional reads
 with a wildcard resource. Each credential still requires its own approved
-session policy. Both watcher tags explicitly deny `lambda:GetFunctionConfiguration`, including the base role grant. Neither lane receives messages or modifies a queue.
+session policy. SF mini explicitly denies `lambda:GetFunctionConfiguration`. The latency owner may request that action on the indexing function ARN under the base role grant. Keep all environment values out of Relay. Neither lane receives messages or modifies a queue.
 
 ## What the base policy does not cover
 

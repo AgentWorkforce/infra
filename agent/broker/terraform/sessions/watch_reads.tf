@@ -55,12 +55,12 @@ resource "aws_iam_role_policy" "watch_reads" {
         } }
       },
       {
-        Sid      = "ExcludeWatcherFunctionConfiguration"
+        Sid      = "ExcludeSfMiniFunctionConfiguration"
         Effect   = "Deny"
         Action   = "lambda:GetFunctionConfiguration"
         Resource = "*"
         Condition = { StringEquals = {
-          "aws:PrincipalTag/agent" = ["pipeline-handoff-sfmini", "sessions-latency-owner"]
+          "aws:PrincipalTag/agent" = "pipeline-handoff-sfmini"
         } }
       }
     ]
