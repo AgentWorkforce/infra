@@ -22,7 +22,7 @@ gets **no table privileges and no `USAGE` on `sessions`**. It gets only:
 | `admission_gap_summary()` | orgs in `session_index`; unadmitted; unadmitted seed-only; unadmitted with a row in a gate table |
 | `admission_gap_by_table()` | per gate table (and seed epochs): unadmitted orgs with a row there (table names only) |
 | `orgs_admitted(org_ids text[])` | requested, admitted (counts; the caller supplies at most 500 ids) |
-| `session_index_recent(since timestamptz)` | created since, of which unindexed |
+| `session_index_recent(since timestamptz)` | pointers created since (no "unindexed" count: `indexed_at` defaults to `now()`, so it isn't a searchable-yet signal) |
 | `session_index_summary()` | live-row estimate (`pg_stat_user_tables`), distinct orgs, distinct org/workspace pairs |
 | `session_activity()` | `pg_stat_activity` for **this database only**: pid, user, application, backend type, state, times, wait event, `backend_xid`/`backend_xmin`. **Never** query text or client address |
 

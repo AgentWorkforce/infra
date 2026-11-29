@@ -75,7 +75,7 @@ eq "SELECT * FROM $O.buffer_admission_summary()" "1|1"
 eq "SELECT * FROM $O.admission_gap_summary()" "4|3|1|1"
 eq "SELECT * FROM $O.admission_gap_by_table() ORDER BY 1" $'ingest_batches|1\ningest_seed_source_epochs|1\nupload_resets|0'
 eq "SELECT * FROM $O.orgs_admitted(ARRAY['o1','o2','o9'])" "3|1"
-eq "SELECT created, unindexed FROM $O.session_index_recent(now() - interval '1 day')" "3|1"
+eq "SELECT created FROM $O.session_index_recent(now() - interval '1 day')" "3"
 eq "SELECT distinct_orgs, distinct_workspaces FROM $O.session_index_summary()" "4|4"
 o=$(ro "SELECT * FROM $O.orgs_admitted(ARRAY(SELECT 'x' || g FROM generate_series(1, 501) AS g))" || true)
 grep -q "22023" <<<"$o" && echo "ok   orgs_admitted refuses more than 500 ids" || { echo "FAIL 500 cap: $o"; fail=1; }

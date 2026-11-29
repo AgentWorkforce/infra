@@ -110,13 +110,13 @@ locals {
     }
     session_index_recent = {
       args    = [{ name = "since", type = "timestamptz" }]
-      returns = "TABLE(created bigint, unindexed bigint)"
+      returns = "TABLE(created bigint)"
       body    = <<-SQL
         BEGIN
           ${local.pin}
           ${format(local.rls_check, "ARRAY['sessions.session_index'::pg_catalog.regclass]")}
-          RETURN QUERY SELECT pg_catalog.count(*), pg_catalog.count(*) FILTER (WHERE i.indexed_at IS NULL)
-            FROM sessions.session_index AS i WHERE i.created_at >= since;
+          -- No "unindexed" count: indexed_at defaults to now(), so it is not a searchable-yet signal.
+          RETURN QUERY SELECT pg_catalog.count(*) FROM sessions.session_index AS i WHERE i.created_at >= since;
         END
       SQL
     }
