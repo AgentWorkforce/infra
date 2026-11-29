@@ -9,6 +9,7 @@ import sys
 import tempfile
 import yaml
 from render_pod import render
+from publisher import deployment as publisher_deployment
 
 LONG = {"Deployment","StatefulSet","DaemonSet"}
 JOBS = {"Job","CronJob"}
@@ -74,6 +75,11 @@ def assemble(docs, contract):
         need(all(existing.get(k, v) == v for k, v in labels.items()), "proof label mismatch")
         existing.update(labels)
 
+    publisher = publisher_deployment(contract)
+    publisher_rule = {"role":"publisher", "sasContainer":"publisher", "permission":"racwl"}
+    need(contract["workloads"].get("Deployment/session-publication") == publisher_rule,
+         "publisher requires the exact scoped writer profile")
+    docs = [*docs, publisher]
     namespaces = [doc for doc in docs if doc["kind"] == "Namespace"]
     if not namespaces:
         namespace = dict(apiVersion="v1", kind="Namespace", metadata={"name": contract["namespace"]})
@@ -148,6 +154,7 @@ def assemble(docs, contract):
         workloads.add(key)
         rule=contract["workloads"][key]
         role=rule["role"]
+        need((role=="publisher") == (doc is publisher),"ambiguous publisher workload")
         if kind in LONG:
             roles.add(role)
         need(doc["metadata"].get("namespace",contract["namespace"]) == contract["namespace"],
@@ -183,6 +190,10 @@ def assemble(docs, contract):
              "ambiguous storage credential source")
         validate_blob_endpoints(env, contract["account"])
         target_env={e["name"]:e.get("value") for e in env}
+        if role in {"ingest-edge","read-api","search-indexer","publisher"}:
+            need(app["image"] == resolve(contract["publisher"]["servicesImage"]), "services digest mismatch")
+        if role in {"read-api","search-indexer"}:
+            need(target_env.get("PIPELINE_KEY_PREFIX")=="96bulls","publication reader prefix mismatch")
         for k,v in {"LOCKER_PROVIDER":"azure","LOCKER_AZURE_ACCOUNT":contract["account"],
                     "LOCKER_BUCKET":contract["container"]}.items():
             need(target_env.get(k)==v,"storage namespace mismatch")

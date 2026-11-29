@@ -37,6 +37,11 @@ class FullRender(unittest.TestCase):
                                         resources={"requests":{"storage":"32Gi"}})))
         relay=next(d for d in self.docs if d["metadata"]["name"]=="relaycast")
         relay["spec"]["template"]["spec"]["volumes"]=[dict(name="data",persistentVolumeClaim={"claimName":pvc})]
+        self.contract["publisher"]=dict(servicesImage="fixture",compiledGeneration="a"*64,caSha256="c"*64)
+        self.contract["workloads"]["Deployment/session-publication"]=dict(role="publisher",sasContainer="publisher",permission="racwl")
+        for doc in self.docs:
+            if doc["metadata"]["name"] in {"read-api","search-indexer"}:
+                doc["spec"]["template"]["spec"]["containers"][0]["env"].append(dict(name="PIPELINE_KEY_PREFIX",value="96bulls"))
         self.rehash()
 
     def rehash(self):
@@ -58,13 +63,13 @@ class FullRender(unittest.TestCase):
 
     def test_complete(self):
         output=assemble(self.docs,self.contract)
-        sockets=[d["spec"]["template"]["spec"] for d in output if d["kind"]=="Deployment" and d["metadata"]["name"]!="relaycast"]
+        sockets=[d["spec"]["template"]["spec"] for d in output if d["kind"]=="Deployment" and d["metadata"]["name"] not in {"relaycast","session-publication"}]
         self.assertTrue(all(s["initContainers"][-1]["restartPolicy"]=="Always" for s in sockets))
         labels={"agentrelay.com/proof-run":"run1","agentrelay.com/proof-workspace":"ws1"}
         self.assertEqual(output[0]["metadata"]["labels"],labels)
         for d in output:
             if d["kind"]=="Deployment":
-                self.assertEqual(d["spec"]["template"]["metadata"]["labels"],labels)
+                self.assertLessEqual(labels.items(),d["spec"]["template"]["metadata"]["labels"].items())
         for spec in sockets:
             init,rx=spec["initContainers"]
             self.assertNotIn("restartPolicy",init)
@@ -116,6 +121,32 @@ class FullRender(unittest.TestCase):
         self.docs[0]["spec"]["template"]["spec"]["volumes"]=[dict(name="old-key",secret={"secretName":"fixture"})]
         with self.assertRaisesRegex(ValueError,"ambiguous storage credential"): assemble(self.docs,self.contract)
 
+    def test_publisher_overlay(self):
+        doc=next(d for d in assemble(self.docs,self.contract) if d["metadata"]["name"]=="session-publication")
+        spec=doc["spec"]["template"]["spec"]
+        app,=spec["containers"]
+        env={row["name"]:row["value"] for row in app["env"]}
+        self.assertEqual((doc["spec"]["replicas"],doc["spec"]["strategy"]["type"]),(1,"Recreate"))
+        self.assertEqual(env["SERVICE"],"session-publication")
+        self.assertEqual(env["INGEST_PUBLISH_AZURE_SAS_SOCKET"],"/lease/socket/lease.sock")
+        self.assertEqual(spec["initContainers"][-1]["args"][-2],"racwl")
+        self.assertEqual(env["INGEST_PUBLISH_DATABASE_URL_FILE"],"/run/publisher-db/database-url")
+        self.assertEqual(spec["volumes"][0]["secret"]["items"],[dict(key="database-url",path="database-url")])
+        self.assertFalse(any("GC" in k or "ACCOUNT_KEY" in k for k in env))
+
+    def test_publisher_input_refusals(self):
+        for edit in ("permission","generation","override","prefix"):
+            with self.subTest(edit=edit):
+                c=deepcopy(self.contract)
+                docs=deepcopy(self.docs)
+                if edit=="permission": c["workloads"]["Deployment/session-publication"]["permission"]="racwdl"
+                if edit=="generation": c["publisher"]["compiledGeneration"]="unverified"
+                if edit=="override": c["publisher"]["accountKey"]="forbidden"
+                if edit=="prefix":
+                    reader=next(d for d in docs if d["metadata"]["name"]=="read-api")
+                    reader["spec"]["template"]["spec"]["containers"][0]["env"][-1]["value"]="foreign"
+                with self.assertRaises(ValueError): assemble(docs,c)
+
     def test_missing_workload_or_image(self):
         with self.assertRaises(ValueError): assemble(deepcopy(self.docs[1:]),self.contract)
         self.contract["images"].clear()
@@ -137,7 +168,7 @@ class FullRender(unittest.TestCase):
                                  chart=ref(base/"synthetic-0.1.0.tgz"))])
             config=base/"contract.json"
             config.write_text(json.dumps(self.contract))
-            self.assertEqual(len(run(config)),len(self.docs)+1)
+            self.assertEqual(len(run(config)),len(self.docs)+2)
             from unittest.mock import patch
             failed=subprocess.CompletedProcess([],1,b"",b"template failure: sensitive-fixture")
             with patch("render_release.subprocess.run",return_value=failed):
