@@ -11,6 +11,9 @@ import yaml
 from render_pod import render
 from publisher import deployment as publisher_deployment
 
+RELAYCAST_INDEX = ("ghcr.io/agentworkforce/relaycast-self-host@sha256:"
+                  "33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d")
+
 LONG = {"Deployment","StatefulSet","DaemonSet"}
 JOBS = {"Job","CronJob"}
 REQUIRED = {"relaycast","read-api","ingest-edge","search-indexer","summary","status","metadata-index"}
@@ -176,7 +179,16 @@ def assemble(docs, contract):
                 need(role=="relaycast" and claim_name==pvc,"unexpected mounted claim")
                 relay_claims.append(claim_name)
         for container in spec.get("initContainers",[])+spec["containers"]:
-            container["image"]=resolve(container["image"])
+            if container["image"] == RELAYCAST_INDEX:
+                need((kind, name, role, container["name"]) ==
+                     ("Deployment", "relaycast", "relaycast", "relaycast")
+                     and any(container is app for app in spec["containers"]),
+                     "public Relaycast index outside its application container")
+                selector = spec.setdefault("nodeSelector", {})
+                for label, value in (("kubernetes.io/os", "linux"), ("kubernetes.io/arch", "amd64")):
+                    need(selector.setdefault(label, value) == value, "incompatible Relaycast platform")
+            else:
+                container["image"]=resolve(container["image"])
         target=rule.get("sasContainer")
         if not target:
             need(role not in {"read-api","ingest-edge","search-indexer","summary","status","metadata-index"},

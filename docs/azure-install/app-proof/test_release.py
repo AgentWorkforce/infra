@@ -1,6 +1,6 @@
 from copy import deepcopy
 import unittest
-from render_release import assemble, REQUIRED, run
+from render_release import assemble, REQUIRED, RELAYCAST_INDEX, run
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
@@ -169,6 +169,31 @@ class FullRender(unittest.TestCase):
                 {"name": "ctl", "mountPath": "/ctl"},
                 {"name": "lease", "mountPath": "/lease"},
             ])
+
+    def test_public_relaycast_platform_and_scope(self):
+        for scenario in ("valid", "sidecar-init", "other-app", "arm", "alias"):
+            with self.subTest(scenario=scenario):
+                docs = deepcopy(self.docs)
+                relay = next(d for d in docs if d["metadata"]["name"] == "relaycast")
+                spec = relay["spec"]["template"]["spec"]
+                spec["containers"][0].update(name="relaycast", image=RELAYCAST_INDEX)
+                if scenario == "valid":
+                    assemble(docs, self.contract)
+                    self.assertEqual(spec["containers"][0]["image"], RELAYCAST_INDEX)
+                    self.assertEqual(spec["nodeSelector"], {"kubernetes.io/os": "linux",
+                                                            "kubernetes.io/arch": "amd64"})
+                    continue
+                if scenario == "sidecar-init":
+                    spec["initContainers"] = [deepcopy(spec["containers"][0])]
+                elif scenario == "other-app":
+                    other = next(d for d in docs if d["metadata"]["name"] == "read-api")
+                    other["spec"]["template"]["spec"]["containers"][0]["image"] = RELAYCAST_INDEX
+                elif scenario == "arm":
+                    spec["nodeSelector"] = {"kubernetes.io/arch": "arm64"}
+                else:
+                    spec["containers"][0]["image"] = RELAYCAST_INDEX.replace("@sha256:", ":")
+                with self.assertRaises(ValueError):
+                    assemble(docs, self.contract)
 
     def test_publisher_input_refusals(self):
         for edit in ("permission","generation","override","prefix"):
