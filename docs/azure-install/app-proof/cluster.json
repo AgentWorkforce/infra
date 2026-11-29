@@ -1,0 +1,226 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "clusterName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "registryName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nodeGroup": {
+      "type": "string",
+      "minLength": 1
+    },
+    "publisherObjectId": {
+      "type": "string",
+      "minLength": 1,
+      "allowedValues": [
+        "PRIVATE_RENDER_REQUIRED"
+      ]
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ContainerService/managedClusters",
+      "apiVersion": "2025-10-01",
+      "name": "[parameters('clusterName')]",
+      "location": "eastus2",
+      "tags": {
+        "runId": "[parameters('runId')]"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "sku": {
+        "name": "Base",
+        "tier": "Free"
+      },
+      "properties": {
+        "dnsPrefix": "[parameters('clusterName')]",
+        "nodeResourceGroup": "[parameters('nodeGroup')]",
+        "kubernetesVersion": "1.35.9",
+        "enableRBAC": true,
+        "disableLocalAccounts": true,
+        "aadProfile": {
+          "managed": true,
+          "enableAzureRBAC": true
+        },
+        "agentPoolProfiles": [
+          {
+            "name": "system",
+            "mode": "System",
+            "type": "VirtualMachineScaleSets",
+            "vmSize": "Standard_D8as_v7",
+            "count": 2,
+            "enableAutoScaling": false,
+            "osType": "Linux",
+            "osSKU": "Ubuntu2404",
+            "osDiskType": "Managed",
+            "osDiskSizeGB": 128,
+            "maxPods": 30,
+            "enableNodePublicIP": false,
+            "availabilityZones": [
+              "1"
+            ],
+            "upgradeSettings": {
+              "maxSurge": "1",
+              "maxUnavailable": "0"
+            }
+          }
+        ],
+        "networkProfile": {
+          "networkPlugin": "azure",
+          "networkPluginMode": "overlay",
+          "podCidr": "10.244.0.0/16",
+          "serviceCidr": "10.96.0.0/16",
+          "dnsServiceIP": "10.96.0.10",
+          "loadBalancerSku": "standard",
+          "outboundType": "loadBalancer",
+          "loadBalancerProfile": {
+            "managedOutboundIPs": {
+              "count": 1
+            }
+          }
+        },
+        "autoUpgradeProfile": {
+          "upgradeChannel": "none",
+          "nodeOSUpgradeChannel": "None"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.ContainerRegistry/registries",
+      "apiVersion": "2025-11-01",
+      "name": "[parameters('registryName')]",
+      "location": "eastus2",
+      "sku": {
+        "name": "Basic"
+      },
+      "tags": {
+        "runId": "[parameters('runId')]"
+      },
+      "properties": {
+        "adminUserEnabled": false,
+        "anonymousPullEnabled": false,
+        "roleAssignmentMode": "LegacyRegistryPermissions",
+        "publicNetworkAccess": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('registryName'))]",
+      "name": "[guid(resourceGroup().id, parameters('runId'), parameters('registryName'), '8311e382-0749-4cb8-b61a-304f252e45ec')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]",
+        "[resourceId('Microsoft.ContainerRegistry/registries', parameters('registryName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8311e382-0749-4cb8-b61a-304f252e45ec')]",
+        "principalId": "[parameters('publisherObjectId')]",
+        "principalType": "User"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerRegistry/registries', parameters('registryName'))]",
+      "name": "[guid(resourceGroup().id, parameters('runId'), parameters('registryName'), '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]",
+        "[resourceId('Microsoft.ContainerRegistry/registries', parameters('registryName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+        "principalId": "[reference(resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName')), '2025-10-01').identityProfile.kubeletidentity.objectId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]",
+      "name": "[guid(resourceGroup().id, parameters('runId'), parameters('clusterName'), 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', parameters('clusterName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b')]",
+        "principalId": "[parameters('publisherObjectId')]",
+        "principalType": "User"
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('storageAccount')]",
+      "properties": {
+        "accessTier": "Hot",
+        "supportsHttpsTrafficOnly": true,
+        "minimumTlsVersion": "TLS1_2",
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false
+      },
+      "kind": "StorageV2",
+      "location": "eastus2",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "tags": {
+        "runId": "[parameters('runId')]"
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('storageAccount'), '/default')]",
+      "properties": {
+        "isVersioningEnabled": true,
+        "deleteRetentionPolicy": {
+          "enabled": false
+        },
+        "containerDeleteRetentionPolicy": {
+          "enabled": false
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccount'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('storageAccount'), '/default/app-proof')]",
+      "properties": {
+        "publicAccess": "None"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('storageAccount'), 'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccount'))]",
+      "name": "[guid(resourceGroup().id, parameters('runId'), variables('storageAccount'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccount'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+        "principalType": "User",
+        "principalId": "[parameters('publisherObjectId')]"
+      }
+    }
+  ],
+  "variables": {
+    "storageAccount": "[concat('st', parameters('runId'))]"
+  }
+}
