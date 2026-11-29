@@ -146,6 +146,50 @@ run "missing_statement_id_refused" {
   expect_failures = [aws_lambda_permission.pipeline]
 }
 
+run "function_environment_unmanaged_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_lambda_function.pipeline) == 0 && output.function_environment_summary == null
+    error_message = "By default the function (code and environment) stays with the pipeline deploy."
+  }
+}
+
+run "function_is_never_created" {
+  # Managing the environment only ever adopts the function by import; without the import the plan refuses.
+  command = plan
+  variables {
+    manage_function_environment = true
+    function_environment        = { SEARCH_INDEX_ENABLED = "1" }
+  }
+  expect_failures = [aws_lambda_function.pipeline]
+}
+
+run "skip_current_needs_search_index" {
+  command = plan
+  variables {
+    manage_function_environment       = true
+    function_environment              = { SEARCH_INDEX_ENABLED = "0" }
+    search_index_skip_current_enabled = true
+  }
+  expect_failures = [var.search_index_skip_current_enabled]
+}
+
+run "skip_current_needs_managed_environment" {
+  command = plan
+  variables {
+    search_index_skip_current_enabled = true
+  }
+  expect_failures = [var.search_index_skip_current_enabled]
+}
+
+run "skip_current_key_not_in_free_map" {
+  command = plan
+  variables {
+    function_environment = { SEARCH_INDEX_SKIP_CURRENT_ENABLED = "true" }
+  }
+  expect_failures = [var.function_environment]
+}
+
 run "adoption_inputs_reach_live_resources" {
   command = plan
 

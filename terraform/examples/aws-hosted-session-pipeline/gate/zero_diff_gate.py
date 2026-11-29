@@ -4,8 +4,15 @@
     terraform show -json tfplan > plan.json
     zero_diff_gate.py plan.json [--allow ADDRESS:PATH=BEFORE->AFTER ...]
     zero_diff_gate.py plan.json --import-only [--expect ADDRESS:PATH=VALUE ...]
-        adoption: every resource change is a no-op import (nothing already in state, nothing changed), and each
-        --expect names a resource that must be among those imports with that exact value at PATH.
+        first adoption: every resource change is a no-op import (nothing already in state, nothing changed), and
+        each --expect names a resource that must be among those imports with that exact value at PATH.
+    zero_diff_gate.py plan.json --import-only --incremental ADDRESS [--incremental ADDRESS ...]
+        a later adoption into an already-adopted root: each named address must be a no-op import, and every other
+        managed resource must be an unchanged no-op already in state (no other import, no change).
+Every mode refuses resource_drift: a resource changed outside Terraform since the last apply refuses the plan, even
+when the configuration happens to match the drifted value. The one exception is the managed function's code-deploy
+metadata (code hash, size, version, last_modified, ...), which the pipeline's code-only deploy changes by design; any
+other drifted field of the function, its environment included, still refuses.
 
 Every resource change must be a no-op (an import is a no-op with "importing" set). An --allow names one
 in-place update to one attribute path (dot-separated, list indexes as numbers) with its exact before
@@ -44,6 +51,36 @@ def put(obj, path, value):
     return obj
 
 
+# The pipeline deploy ships code with update-function-code, outside Terraform (function_environment.tf). That changes
+# only these fields of the function, which this root ignores; drift limited to them is expected. Any other drifted
+# field, the environment included, still refuses the plan.
+FUNCTION_ADDRESS = "aws_lambda_function.pipeline[0]"
+CODE_DEPLOY_FIELDS = frozenset({
+    "code_sha256", "source_code_hash", "source_code_size", "last_modified", "version",
+    "qualified_arn", "qualified_invoke_arn", "signing_job_arn", "signing_profile_version_arn",
+})
+
+
+def code_deploy_only(drift):
+    if drift.get("address") != FUNCTION_ADDRESS:
+        return False
+    change = drift.get("change") or {}
+    if change.get("actions") != ["update"]:
+        return False
+    b, a = change.get("before") or {}, change.get("after") or {}
+    changed = {k for k in set(b) | set(a) if b.get(k) != a.get(k)}
+    return bool(changed) and changed <= CODE_DEPLOY_FIELDS
+
+
+def drop(obj, path):
+    obj = json.loads(json.dumps(obj))
+    cur = obj
+    for p in path[:-1]:
+        cur = cur[p]
+    cur.pop(path[-1], None)
+    return obj
+
+
 def any_true(value):
     if value is True:
         return True
@@ -60,20 +97,36 @@ def parse_expect(spec):
     return address, tuple(int(p) if p.isdigit() else p for p in path.split(".")), json.loads(value)
 
 
-def check(plan, allows, import_only=False, expects=()):
+def check(plan, allows, import_only=False, expects=(), incremental=()):
     problems = []
     if expects and not import_only:
         problems.append("gate: --expect is only for --import-only")
+    if incremental and not import_only:
+        problems.append("gate: --incremental is only for --import-only")
+    for d in plan.get("resource_drift", []) or []:
+        if code_deploy_only(d):
+            continue
+        problems.append(f"{d.get('address', '?')}: changed outside Terraform (resource_drift)")
     if import_only:
         if allows:
             problems.append("gate: --import-only refuses every --allow")
             allows = []
         changes = plan.get("resource_changes", [])
+        targets = set(incremental)
         if not changes:
             problems.append("plan: --import-only but the plan imports nothing")
         for rc in changes:
-            if rc.get("mode", "managed") == "managed" and not rc.get("change", {}).get("importing"):
+            if rc.get("mode", "managed") != "managed":
+                continue
+            importing = bool(rc.get("change", {}).get("importing"))
+            if not targets and not importing:
                 problems.append(f"{rc['address']}: --import-only but not an import")
+            elif targets and importing and rc["address"] not in targets:
+                problems.append(f"{rc['address']}: import not named by --incremental")
+            elif targets and not importing and rc["address"] in targets:
+                problems.append(f"{rc['address']}: --incremental target is not an import")
+        for address in sorted(targets - {rc["address"] for rc in changes if rc.get("change", {}).get("importing")}):
+            problems.append(f"{address}: --incremental import is not in the plan")
         by_address = {rc["address"]: rc for rc in changes}
         for address, path, value in expects:
             rc = by_address.get(address)
@@ -113,7 +166,13 @@ def check(plan, allows, import_only=False, expects=()):
             if get(b, path) != before or get(a, path) != after:
                 problems.append(f"{address}: {'.'.join(map(str, path))} is not the approved change")
                 continue
-            b, a = put(b, path, after), a
+            # An approved "-> null" on a map key the plan drops (for example turning an environment flag off) is a
+            # removal: drop the key, rather than insert a null the plan does not have.
+            parent = get(a, path[:-1]) if len(path) > 1 else a
+            if after is None and isinstance(parent, dict) and path[-1] not in parent:
+                b = drop(b, path)
+            else:
+                b = put(b, path, after)
             used.add((address, path))
         if b != a:
             problems.append(f"{address}: changes beyond the approved attribute(s)")
@@ -129,11 +188,12 @@ def main(argv):
     ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--import-only", action="store_true", help="adoption: refuse any --allow and any change")
     ap.add_argument("--expect", action="append", default=[], help="with --import-only: ADDRESS:PATH=VALUE")
+    ap.add_argument("--incremental", action="append", default=[], help="with --import-only: ADDRESS imported into an adopted root")
     args = ap.parse_args(argv)
     with open(args.plan) as f:
         plan = json.load(f)
     problems = check(plan, [parse_allow(s) for s in args.allow], import_only=args.import_only,
-                     expects=[parse_expect(s) for s in args.expect])
+                     expects=[parse_expect(s) for s in args.expect], incremental=args.incremental)
     for p in problems:
         print(f"REFUSED {p}")
     if problems:
