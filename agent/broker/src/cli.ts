@@ -50,6 +50,7 @@ import { azureBlobIssuer, azureCredentialHealth, readAzureCredential, readAzureP
 import { neonCredentialSupport } from "./neon.ts";
 import { readNeonProtectedFile, readNeonSigningKey, validateNeonGatewayPolicy } from "./neon-gateway.ts";
 import { requestNeon } from "./request-neon.ts";
+import { pippenLeaseSupport } from "./pippen.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -117,7 +118,7 @@ let out: unknown;
 if (cmd === "service-status") {
   let azure: Awaited<ReturnType<typeof azureCredentialHealth>> = { ready: false, reason: "Managed Azure credential is unavailable" };
   try { azure = await azureCredentialHealth(readAzureCredential("/run/agent-host/azure-agentrelay-broker.json")); } catch { /* Missing credentials are status, never a stack trace. */ }
-  out = { aws: "installed", gcp: existsSync("/etc/gcp-cred-broker/policy.json") ? "configured; request verification required" : "not configured", azure, neon: neonCredentialSupport, supabase: "read-only adapter available; OAuth profile not configured" };
+  out = { aws: "installed", pippen: pippenLeaseSupport, gcp: existsSync("/etc/gcp-cred-broker/policy.json") ? "configured; request verification required" : "not configured", azure, neon: neonCredentialSupport, supabase: "read-only adapter available; OAuth profile not configured" };
 }
 else if (cmd === "sweep") out = { removed: await broker.sweep() };
 else if (cmd === "ship-audit") {

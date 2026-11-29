@@ -155,3 +155,8 @@ test("Neon client stores only a broker token and dedicated reader uses loopback 
   assert.deepEqual(JSON.parse(read.stdout), { project: { id: PROJECT, name: "safe" } });
   assert.equal(read.stderr, "");
 });
+
+test("a Neon capability cannot survive a workspace cutover with the same signing key", () => {
+  const { token } = mintNeonCapability(policy, KEY, input, NOW);
+  assert.throws(() => verifyNeonCapability(token, KEY, { ...policy, workspaceId: "other-workspace" }, NOW));
+});

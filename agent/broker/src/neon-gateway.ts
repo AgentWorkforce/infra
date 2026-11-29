@@ -17,7 +17,7 @@ export interface NeonGatewayPolicy {
 }
 export interface NeonCapability {
   v: 1; aud: typeof NEON_AUDIENCE; jti: string;
-  project: string; profile: string; requesterId: string;
+  project: string; profile: string; requesterId: string; workspaceId: string;
   iat: number; exp: number;
 }
 export type NeonReadKind = "project" | "branches" | "endpoints" | "operations" | "databases";
@@ -65,7 +65,7 @@ export function mintNeonCapability(policy: NeonGatewayPolicy, key: Buffer, input
   if (!profile.projects.includes(input.project) || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 15 || input.durationMinutes > profile.maxMinutes) throw new Error("Neon capability denied");
   const iat = Math.floor(now.getTime() / 1000);
   if (!Number.isFinite(iat)) throw new Error("invalid clock");
-  const claims: NeonCapability = { v: 1, aud: NEON_AUDIENCE, jti: randomBytes(16).toString("hex"), project: input.project, profile: input.profile, requesterId: input.requesterId, iat, exp: iat + input.durationMinutes * 60 };
+  const claims: NeonCapability = { v: 1, aud: NEON_AUDIENCE, jti: randomBytes(16).toString("hex"), project: input.project, profile: input.profile, requesterId: input.requesterId, workspaceId: input.workspaceId, iat, exp: iat + input.durationMinutes * 60 };
   return { token: signNeonCapability(claims, key), claims };
 }
 
@@ -81,7 +81,7 @@ export function verifyNeonCapability(token: string, key: Buffer, policy: NeonGat
   const claims = JSON.parse(bytes.toString("utf8")) as NeonCapability;
   validateNeonGatewayPolicy(policy);
   const clock = Math.floor(now.getTime() / 1000);
-  if (!claims || Object.keys(claims).sort().join(",") !== "aud,exp,iat,jti,profile,project,requesterId,v" || claims.v !== 1 || claims.aud !== NEON_AUDIENCE || !/^[a-f0-9]{32}$/.test(claims.jti) || typeof claims.requesterId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.requesterId) || !Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || !Number.isFinite(clock) || claims.iat > clock + 30 || claims.exp <= clock || claims.exp - claims.iat < 900 || claims.exp - claims.iat > 3600 || typeof claims.profile !== "string" || !Object.hasOwn(policy.profiles, claims.profile)) throw new Error("Neon capability denied");
+  if (!claims || Object.keys(claims).sort().join(",") !== "aud,exp,iat,jti,profile,project,requesterId,v,workspaceId" || claims.v !== 1 || claims.aud !== NEON_AUDIENCE || claims.workspaceId !== policy.workspaceId || !/^[a-f0-9]{32}$/.test(claims.jti) || typeof claims.requesterId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.requesterId) || !Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || !Number.isFinite(clock) || claims.iat > clock + 30 || claims.exp <= clock || claims.exp - claims.iat < 900 || claims.exp - claims.iat > 3600 || typeof claims.profile !== "string" || !Object.hasOwn(policy.profiles, claims.profile)) throw new Error("Neon capability denied");
   const profile = policy.profiles[claims.profile]!;
   if (!profile.projects.includes(claims.project) || claims.exp - claims.iat > profile.maxMinutes * 60) throw new Error("Neon capability denied");
   return claims;
