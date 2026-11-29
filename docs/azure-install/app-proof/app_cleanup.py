@@ -168,7 +168,7 @@ class Adapter:
         same_id(obj["id"], path)
         return obj
 
-    def items(self, group, *, partial=False):
+    def items(self, group, *, partial=False, cluster_birth=False):
         path = group + "/resources"
         url = HOST + path + "?api-version=2021-04-01&$expand=createdTime"
         items = {}
@@ -183,11 +183,15 @@ class Adapter:
             require(status == 200 and isinstance(page["value"], list), "incomplete inventory")
             for row in page["value"]:
                 rid = row["id"]
-                require(rid.casefold().startswith(group.casefold() + "/providers/"), "foreign resource")
+                require(isinstance(rid, str) and rid.isascii() and rid.casefold().startswith(group.casefold() + "/providers/"), "foreign resource")
                 key = group + "/providers/" + rid[len(group + "/providers/"):].lower()
                 if rid.casefold() == self.cluster.casefold():
                     key = self.cluster
                 require(key not in items and len(items) < 4096, "invalid inventory cardinality")
+                if cluster_birth:
+                    items[key] = ({"id":rid, "runTag":(row.get("tags") or {}).get("runId"),
+                                   "createdTime":row.get("createdTime")} if key == self.cluster else None)
+                    continue
                 if partial:
                     items[key] = row.get("tags") or {}
                     continue
@@ -196,6 +200,11 @@ class Adapter:
             url = page.get("nextLink")
             require(url is None or isinstance(url, str) and bool(url), "invalid continuation")
         return items
+
+    def cluster_birth_row(self, plan):
+        row = self.items(self.parent, cluster_birth=True).get(self.cluster)
+        require(row and row["runTag"] == plan.run, "missing or foreign cluster inventory row")
+        return row
 
     def read(self, plan):
         result = {}
@@ -319,7 +328,7 @@ def record_inventory(store, plan, group, planned_ids, operation_resources):
     for row in operation_resources:
         rid = row["id"]
         prefix = group + "/providers/"
-        require(rid.casefold().startswith(prefix.casefold()), "foreign creator receipt")
+        require(isinstance(rid, str) and rid.isascii() and rid.casefold().startswith(prefix.casefold()), "foreign creator receipt")
         key = prefix + rid[len(prefix):].lower()
         birth = row["createdTime"]
         require(isinstance(birth, str) and bool(birth), "missing resource birth")
@@ -402,6 +411,9 @@ def partial_cleanup(adapter, plan, intent, receipt):
             if props.get("resourceUID") is not None:
                 uid = cluster_uid(props["resourceUID"])
                 require(original is None or original["uid"] == uid, "cluster replaced")
+                if original and original.get("inventoryCreatedTime"):
+                    row = adapter.cluster_birth_row(plan)
+                    require(row["createdTime"] == original["inventoryCreatedTime"], "inventory birth changed")
             if not backlink:
                 uid = None
         stamp = None

@@ -68,22 +68,34 @@ def cluster_fields(response, expected_nodes):
         return {"nodeGroup": "<invalid>", "uid": "<invalid>", "createdAt": "<invalid>"}
     node = props.get("nodeResourceGroup")
     uid = observed(props.get("resourceUID"), CLUSTER_UID)
-    system = response.get("systemData", {})
+    system = response.get("systemData")
+    if system is None:
+        system = {}
     birth = observed(system.get("createdAt"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+]00:00)") if isinstance(system, dict) else "<invalid>"
     return {"nodeGroup": expected_nodes if matches_arm_id(node, expected_nodes) else "<invalid>",
             "uid": uid, "createdAt": birth}
 
 
-def check_cluster_readback(plan, intent, ack, prior, current, previous_uid):
+def check_cluster_readback(plan, intent, ack, prior, current, previous_uid, inventory_row):
     """A GET supplies its own identity evidence. It never supplies PUT fields."""
     _, path, nodes = plan.paths()
-    require(matches_arm_id(current.get("id"), path) and current["tags"]["runId"] == plan.run,
+    require(matches_arm_id(current.get("id"), path) and current["tags"].get("runId") == plan.run,
             "cluster readback scope")
     fields = cluster_fields(current, nodes.split("/")[-1])
     require("<invalid>" not in fields.values(), "cluster readback properties")
-    birth = fields["createdAt"]
-    require(birth and (prior["createdAt"] is None or prior["createdAt"] == birth), "cluster readback birth")
+    require(matches_arm_id(inventory_row.get("id"), path) and inventory_row.get("runTag") == plan.run,
+            "cluster inventory scope")
+    birth = inventory_row.get("createdTime")
+    require(isinstance(birth, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,7})?(?:Z|[+]00:00)", birth),
+        "missing or malformed inventory createdTime")
+    def birth_key(value):
+        seconds, _, fraction = value.removesuffix("Z").removesuffix("+00:00").partition(".")
+        return seconds, fraction.rstrip("0")
     stamp = datetime.fromisoformat(birth.replace("Z", "+00:00")).timestamp()
+    require(all(birth_key(v) == birth_key(birth) for v in (fields["createdAt"], prior.get("createdAt")) if v is not None)
+            and prior.get("inventoryCreatedTime", birth) == birth, "cluster birth conflict")
+    fields["inventoryCreatedTime"] = birth
     end = parsedate_to_datetime(ack["httpDate"]).timestamp()
     require(intent["started"] <= stamp < end + 1 and end <= time.time()+60, "cluster outside PUT birth window")
     uid = fields["uid"]
@@ -228,11 +240,11 @@ def write_run(plan, publisher, store, arm, armed):
                     if deferred:
                         fields = check_cluster_readback(plan, intent, store.read("ack-headers-1"),
                             first_fields or store.read("ack-cluster-fields"), current,
-                            first_fields["uid"] if first_fields else None)
+                            first_fields["uid"] if first_fields else None, client.cluster_birth_row(plan))
                         first_fields = fields
                         if state == "Succeeded" and fields["uid"]:
                             store.put("cluster-get-identity", dict(cluster=path, operation=rid, nodes=nodes,
-                                uid=fields["uid"], createdAt=fields["createdAt"], source="GET",
+                                uid=fields["uid"], createdAt=fields["createdAt"], inventoryCreatedTime=fields["inventoryCreatedTime"], source="GET",
                                 observedAt=int(time.time())))
                         elif state == "Succeeded":
                             time.sleep(15)

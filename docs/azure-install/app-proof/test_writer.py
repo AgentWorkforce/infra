@@ -55,9 +55,10 @@ class WriterTest(unittest.TestCase):
         headers={"Date":formatdate(usegmt=True),"x-ms-request-id":self.user}
         arm=self.transport([(201,headers,{"id":p,"tags":{"runId":self.plan.run}}),
                             (201,headers,cluster),(201,headers,{"id":op})])
-        readback=dict(cluster,systemData={"createdAt":birth},
+        row={"id":c,"createdTime":birth,"tags":{"runId":self.plan.run}}
+        readback=dict(cluster,systemData=None,
                       properties=dict(props,resourceUID="0123456789abcdef01234567",provisioningState="Succeeded"))
-        self.arm.call.side_effect=[(404,{})]*4+[(200,readback),
+        self.arm.call.side_effect=[(404,{})]*4+[(200,readback),(200,{"value":[row]}),
             (200,{"id":n,"managedBy":c,"tags":{"runId":self.plan.run}}),
             (200,{"id":op,"properties":{"provisioningState":"Succeeded"}})]
         write_run(self.plan,self.user,self.store,arm,lambda:True)
@@ -66,13 +67,14 @@ class WriterTest(unittest.TestCase):
         self.assertEqual(self.records["cluster-get-identity"]["uid"],readback["properties"]["resourceUID"])
         self.assertEqual(self.records["cluster-get-identity"]["source"],"GET")
         from create_app import check_cluster_readback
-        for changed in (dict(readback,id=p),dict(readback,systemData={}),
+        for changed in (dict(readback,id=p),dict(readback,tags={}),
                         dict(readback,systemData={"createdAt":"2099-01-01T00:00:00Z"}),
                         dict(readback,properties=dict(props,resourceUID=intent["operation"])),
                         dict(readback,tags={"runId":"other"})):
             with self.assertRaises(ValueError):
                 check_cluster_readback(self.plan,intent,self.records["ack-headers-1"],
-                    self.records["ack-cluster-fields"],changed,readback["properties"]["resourceUID"])
+                    self.records["ack-cluster-fields"],changed,readback["properties"]["resourceUID"],
+                    dict(id=c,runTag=self.plan.run,createdTime=birth))
 
     def test_guard_off_or_scope_collision(self):
         for armed in (False,True):
