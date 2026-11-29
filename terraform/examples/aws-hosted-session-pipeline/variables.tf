@@ -318,4 +318,8 @@ variable "briefs_queue" {
     condition     = alltrue([for a in var.briefs_queue.producer_principal_arns : can(regex("^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)(/[A-Za-z0-9+=,.@_-]+)+$", a))])
     error_message = "briefs_queue.producer_principal_arns: exact IAM role or user ARNs only (no wildcard, account root or service principal)."
   }
+  validation {
+    condition     = var.briefs_queue.max_receive_count >= 1 && var.briefs_queue.max_receive_count <= 1000 && floor(var.briefs_queue.max_receive_count) == var.briefs_queue.max_receive_count
+    error_message = "briefs_queue.max_receive_count must be a whole number from 1 to 1000 (SQS's redrive range)."
+  }
 }
