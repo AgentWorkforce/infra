@@ -110,6 +110,8 @@ def assemble(docs, contract):
     cnpg=0
     database_image = None
     ping_image = None
+    database_source = None
+    migration_wait_images = []
     for doc in docs:
         kind=doc["kind"]
         name=doc["metadata"]["name"]
@@ -160,7 +162,8 @@ def assemble(docs, contract):
             need(spec["instances"]==2 and spec["storage"]=={"storageClass":"proof-lrs","size":"32Gi"}
                  and not any(spec.get(k) for k in ("walStorage","tablespaces","managed","plugins")),"CNPG storage contract")
             need(not spec.get("imageCatalogRef"), "proof requires explicit database image")
-            database_image = resolve(spec["imageName"], postgres=True)
+            database_source = spec["imageName"]
+            database_image = resolve(database_source, postgres=True)
             spec["imageName"] = database_image
         if kind not in LONG|JOBS|{"Pod"}:
             continue
@@ -196,6 +199,13 @@ def assemble(docs, contract):
                      "unexpected database test hook")
                 ping_image = resolve(container["image"], postgres=True)
                 container["image"] = ping_image
+            elif (kind == "Job" and role == "migrate" and container["name"] == "wait-for-role"
+                  and doc["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "hoopdb-migrate"
+                  and [c["name"] for c in spec["containers"]] == ["migrate"]
+                  and any(container is init for init in spec.get("initContainers", []))):
+                source = container["image"]
+                container["image"] = resolve(source, postgres=True)
+                migration_wait_images.append((source, container["image"]))
             elif container["image"] == RELAYCAST_INDEX:
                 need((kind, name, role, container["name"]) ==
                      ("Deployment", "relaycast", "relaycast", "relaycast")
@@ -291,6 +301,8 @@ def assemble(docs, contract):
                           {"name": "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "value": "0"}])
         append_unique(spec,"initContainers",[setup,rx])
     need("storage.k8s.io/v1/StorageClass/proof-lrs" in inventory and inventory==set(approved) and claims==[pvc] and relay_claims==[pvc],"incomplete storage or resource inventory")
+    need(all(pair == (database_source, database_image) for pair in migration_wait_images),
+         "migration init image differs from Cluster")
     need(ping_image is None or ping_image == database_image, "database test image differs from Cluster")
     expected=REQUIRED|set(contract["extraRequiredRoles"])
     if contract["relayAuthEnabled"]:
