@@ -1,0 +1,4 @@
+replicaCount: 1
+runtime: {backend: sqlite}
+persistence: {enabled: true, size: 32Gi, storageClass: proof-lrs}
+backup: {enabled: false}

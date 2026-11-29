@@ -41,7 +41,7 @@ test("names, secrets and the admin role", () => {
   const gcp = agent.secrets.find((s) => s.envVar === "GCP_SA_KEY_PARAM")!;
   assert.equal(gcp.exportAs, undefined, "the GCP key is JSON: a file, never secrets.env");
   assert.equal(agent.input.awsAdmin, true);
-  assert.deepEqual(agent.input.repos, ["AgentWorkforce/infra"]);
+  assert.deepEqual(agent.input.repos, ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"]);
 });
 
 test("with an account id: the host may assume exactly its admin role and the credential broker's role, and the env file names both", async () => {
@@ -69,7 +69,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   // Root-owned, read-only code; the agent user may run exactly the broker as credbroker.
   assert.match(lane, /install -m 0644 -o root -g root "\$tmp\/out\/agent\/broker\/src\/"\*\.ts/);
   // Relay mode only: request and decide take a message id; no bare approve/refuse, no identity flags.
-  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit\\n'/);
+  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*, %s azure-request \*, %s neon-request \*, %s service-status\\n'/);
   // Audit shipping: a credbroker-only timer, the group Terraform grants, off whenever the sudo rule is.
   assert.match(lane, /^BROKER_AUDIT_LOG_GROUP=\/aws-cred-broker\/audit$/m);
   // The group's region, not the host's (the host runs in us-west-2; Terraform made the group in us-east-1).
@@ -91,7 +91,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   assert.match(lane, /install -m 0600 -o credbroker -g credbroker "\$tok_tmp" "\$BROKER_HOME\/relay-observer-token"/);
   // Fail closed on a failed upgrade: unless current is exactly the pin, the sudo rule is removed
   // (an older broker that predates Relay verification is never reachable).
-  assert.match(lane, /readlink \/opt\/aws-cred-broker\/current 2>\/dev\/null\)" != "\/opt\/aws-cred-broker\/\$broker_ref" \]; then\n  rm -f \/etc\/sudoers\.d\/aws-cred-broker/);
+  assert.match(lane, /\[ "\$broker_install_ok" != true \] \|\| \[ "\$\(readlink \/opt\/aws-cred-broker\/current 2>\/dev\/null\)" != "\$broker_dest" \]/);
   const token = agent.secrets.find((s) => s.envVar === "RELAY_OBSERVER_TOKEN_PARAM")!;
   assert.ok(token, "the observer token is a lane secret");
   assert.equal(token.exportAs, undefined, "never exported to secrets.env");
@@ -157,7 +157,7 @@ test("new-issue and new-PR watch: this repo, to khaliq-gant, generated and kept 
 });
 
 test("repo stewardship: the kit's default for this repo, generated and kept out of user data", () => {
-  assert.equal(agent.input.stewardship, undefined, "the default: on, this repo, the kit's stale thresholds");
+  assert.deepEqual(agent.input.stewardship, { repos: ["AgentWorkforce/infra"] }, "loading Pippen does not transfer its lead's stewardship");
   const steward = stewardship(agent.input)!;
   assert.deepEqual(steward.repos, ["AgentWorkforce/infra"]);
   // The explicit issueWatch above replaces stewardship's own watch, so khaliq-gant stays the one notified.

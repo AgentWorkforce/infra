@@ -1,0 +1,7 @@
+# Copy outside the checkout. These aliases and paths are examples, not a live account inventory.
+profile_inventory_path = "/operator/private/aws-profile-inventory.json"
+allowlist_path         = "/operator/private/aws-broker-runtime-allowlist.json"
+broker_profile         = "broker"
+tooling_profile        = "tooling"
+management_profile     = "management"
+sessions_profile       = "jobs"

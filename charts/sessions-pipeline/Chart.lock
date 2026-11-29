@@ -1,7 +1,7 @@
 dependencies:
 - name: sessions-pipeline-worker
   repository: file://../sessions-pipeline-worker
-  version: 0.7.18
+  version: 0.7.19
 - name: session-ingest-api
   repository: file://../session-ingest-api
   version: 0.4.6
@@ -17,5 +17,5 @@ dependencies:
 - name: opentelemetry-collector
   repository: oci://ghcr.io/open-telemetry/opentelemetry-helm-charts
   version: 0.178.0
-digest: sha256:b8171841e856bedc2a3c0bb05814fff621e020bf96aed9ae64fcff69da1bf158
+digest: sha256:d9c9266a7e3d4a22728cb92ad810ee785aec10868e42142402b35165f850c58b
 generated: "2026-11-28T15:59:16.582296075-08:00"
