@@ -196,6 +196,13 @@ export function formBody(body: Record<string, unknown>): string {
   return form.toString();
 }
 
+export interface SlackCallOptions {
+  /** Asked before resending after a 429; false gives up (SlackApiError code RETRY_WITHHELD). */
+  beforeRetry?: () => Promise<boolean>;
+}
+/** The code of a call given up because beforeRetry said no. */
+export const RETRY_WITHHELD = "retry_withheld";
+
 /** The few Slack Web API calls the bridge makes. */
 export class SlackWeb implements SlackWebLike {
   readonly #token: string;
@@ -206,7 +213,11 @@ export class SlackWeb implements SlackWebLike {
     this.#baseUrl = baseUrl.replace(/\/$/, "");
   }
 
-  async call(method: string, body: Record<string, unknown>, token = this.#token): Promise<Record<string, unknown>> {
+  /**
+   * One Web API call, retried up to three times on 429. `beforeRetry`, when given, is asked after each wait:
+   * false gives up with a `retry_withheld` error instead of sending (the mirror re-checks the channel there).
+   */
+  async call(method: string, body: Record<string, unknown>, token = this.#token, opts: SlackCallOptions = {}): Promise<Record<string, unknown>> {
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(`${this.#baseUrl}/${method}`, {
         method: "POST",
@@ -218,6 +229,7 @@ export class SlackWeb implements SlackWebLike {
       if (res.status === 429 && attempt < 3) {
         const wait = Number(res.headers.get("retry-after") ?? "1");
         await new Promise((r) => setTimeout(r, Math.min(Math.max(wait, 1), 30) * 1000));
+        if (opts.beforeRetry && !(await opts.beforeRetry().catch(() => false))) throw new SlackApiError(method, 429, RETRY_WITHHELD);
         continue;
       }
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;

@@ -516,3 +516,26 @@ test("ChannelDirectory: simultaneous lookups of one channel share a Slack call, 
   fail = false;
   assert.equal((await flaky.get("C2")).isShared, false);
 });
+
+test("SlackWeb.call asks beforeRetry after a 429 wait and gives up without resending when it says no", async () => {
+  const { SlackWeb, RETRY_WITHHELD } = await import("../src/slack.ts");
+  const realFetch = globalThis.fetch;
+  let sent = 0;
+  let statuses: number[] = [];
+  globalThis.fetch = (async () => {
+    const status = statuses[sent++] ?? 200;
+    return new Response(JSON.stringify(status === 200 ? { ok: true, ts: "1.0" } : { ok: false, error: "ratelimited" }), { status, headers: { "retry-after": "0" } });
+  }) as typeof fetch;
+  try {
+    const web = new SlackWeb("xoxb-test", "http://slack.invalid/api");
+    statuses = [429];
+    await assert.rejects(web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => false }), (e: { code?: string }) => e.code === RETRY_WITHHELD);
+    assert.equal(sent, 1, "not resent");
+    sent = 0;
+    statuses = [429];
+    assert.equal((await web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => true })).ts, "1.0");
+    assert.equal(sent, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

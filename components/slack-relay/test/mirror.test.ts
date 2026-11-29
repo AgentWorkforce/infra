@@ -59,7 +59,7 @@ function fakeSlack(users: Record<string, Record<string, unknown>> = {}) {
     calls,
     fail,
     posts: () => calls.filter((c) => c.method === "chat.postMessage").map((c) => c.body),
-    async call(method: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    async call(method: string, body: Record<string, unknown>, _token?: string, _opts?: import("../src/slack.ts").SlackCallOptions): Promise<Record<string, unknown>> {
       calls.push({ method, body });
       const code = fail.get(method);
       if (code) throw Object.assign(new Error(code), { code });
@@ -643,4 +643,50 @@ test("a read-only install can't open a mirror for replies", async () => {
   const view = JSON.stringify(s.slack.calls.filter((c) => c.method === "views.publish").at(-1)!.body);
   assert.ok(!view.includes("Allow replies"));
   assert.ok(view.includes("Stop mirroring"));
+});
+
+test("a relay message sent while a mirror starts is posted once, not by both the backfill and the live feed", async () => {
+  const s = setup();
+  const call = s.slack.call.bind(s.slack);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let held = false;
+  s.slack.call = async (method, body, ...rest) => {
+    if (method === "chat.postMessage" && !held && String(body.text).includes("started mirroring")) {
+      held = true;
+      await gate;
+    }
+    return call(method, body, ...rest);
+  };
+  const begin = s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  await new Promise((r) => setTimeout(r, 10));
+  // "old2" arrives live while setup is still running; the backfill will show it too.
+  s.handlers.get("diag")!(relayEvent("message.created", "old2", "db-agent", "second"));
+  const fresh = s.mirror.fromRelay(relayEvent("message.created", "new1", "db-agent", "third") as never);
+  release();
+  await begin;
+  await fresh;
+  await new Promise((r) => setTimeout(r, 10));
+  const texts = s.slack.posts().map((p) => String(p.text));
+  assert.equal(texts.filter((t) => t.includes("second")).length, 1, texts.join(" | "));
+  assert.equal(texts.filter((t) => t.includes("third")).length, 1, "messages the backfill didn't show still go through");
+});
+
+test("a rate-limited post re-checks the channel before it is resent, and is withheld once the channel is shared", async () => {
+  let ok = true;
+  const s = setup({ channelOk: async () => ok });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  const { RETRY_WITHHELD, SlackApiError } = await import("../src/slack.ts");
+  const call = s.slack.call.bind(s.slack);
+  // Like SlackWeb.call on a 429: wait, then ask beforeRetry before sending again.
+  s.slack.call = async (method, body, token, opts) => {
+    if (method === "chat.postMessage" && opts?.beforeRetry) {
+      ok = false; // channel_shared during the wait
+      if (!(await opts.beforeRetry())) throw new SlackApiError(method, 429, RETRY_WITHHELD);
+    }
+    return call(method, body, token, opts);
+  };
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never), 0);
+  assert.deepEqual(s.slack.posts(), []);
 });

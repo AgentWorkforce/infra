@@ -15,6 +15,7 @@
 // the mirror's own posts) are never sent to the relay.
 import { GateDenied } from "./gate.ts";
 import { dataOf, type RelayEventLike } from "./protocol.ts";
+import { RETRY_WITHHELD, SlackApiError, type SlackCallOptions } from "./slack.ts";
 import { fitSlack, handleCandidates, relayChannelForSlackName, relayHandleFor, relayToSlackText, slackNameForRelayChannel, slackToRelayText } from "./mirror-text.ts";
 import { EXISTING_BLOCK, homeView, PAGE_ACTION, PICK_ACTION, type HomeChannel } from "./mirror-home.ts";
 import type { AgentLook } from "./mirror-avatar.ts";
@@ -39,7 +40,8 @@ export interface PersonRelay {
 }
 
 export interface MirrorSlack {
-  call(method: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** `opts.beforeRetry` is asked before a rate-limited call is sent again (SlackWeb.call). */
+  call(method: string, body: Record<string, unknown>, token?: string, opts?: SlackCallOptions): Promise<Record<string, unknown>>;
 }
 
 /** Marks relay messages the mirror sent for a Slack person. */
@@ -103,6 +105,8 @@ export class Mirror {
    * earlier mirror is dropped even if the same mapping is set up again.
    */
   readonly #generation = new Map<string, number>();
+  /** Relay messages a setup's backfill showed, per mirror generation: the live posts queued behind setup skip them. */
+  readonly #backfilled = new Map<string, { generation: number; ids: Set<string> }>();
 
   constructor(opts: MirrorOptions) {
     this.#o = {
@@ -471,13 +475,19 @@ export class Mirror {
     if (!msgs.length) return;
     const head = await this.#post({ team: m.team, channel: m.slackChannel }, { text: `Recent messages in *${m.relayChannel}* (${msgs.length}), before this mirror started:` });
     if (!head) return;
+    // The live subscription is already running: a message in both is shown here only (#postRelayMessage checks).
+    const shown = { generation: this.#gen(m.team, m.slackChannel), ids: new Set<string>() };
+    this.#backfilled.set(`${m.team}/${m.slackChannel}`, shown);
     for (const x of msgs) {
-      await this.#post({ team: m.team, channel: m.slackChannel, threadTs: head }, { text: fitSlack(`*${x.agentName}*: ${relayToSlackText(x.text!, this.#slackNames(m.team))}`) });
+      const ts = await this.#post({ team: m.team, channel: m.slackChannel, threadTs: head }, { text: fitSlack(`*${x.agentName}*: ${relayToSlackText(x.text!, this.#slackNames(m.team))}`) });
+      if (ts) shown.ids.add(x.id);
     }
   }
 
   async #postRelayMessage(m: MirrorRow, msg: { id: string; agentName: string; text: string; agentType?: string }, parentId?: string): Promise<boolean> {
     if (this.#o.store.slackTsFor(m.team, m.slackChannel, msg.id)) return false; // already posted
+    const shown = this.#backfilled.get(`${m.team}/${m.slackChannel}`);
+    if (shown && shown.generation === this.#gen(m.team, m.slackChannel) && shown.ids.has(msg.id)) return false; // shown by the setup's backfill
     const threadTs = parentId ? this.#o.store.slackTsFor(m.team, m.slackChannel, parentId) ?? undefined : undefined;
     const text = fitSlack(relayToSlackText(msg.text, this.#slackNames(m.team)));
     const look = this.#o.looks
@@ -518,12 +528,20 @@ export class Mirror {
       return null;
     }
     if (this.#o.egress) await this.#o.egress({ team: ref.team, channel: ref.channel, thread_ts: ref.threadTs ?? "" }, body.text);
-    const r = await this.#o.slack.call("chat.postMessage", {
-      channel: ref.channel,
-      ...(ref.threadTs ? { thread_ts: ref.threadTs } : {}),
-      unfurl_links: false,
-      ...body,
-    });
+    let r: Record<string, unknown>;
+    try {
+      r = await this.#o.slack.call(
+        "chat.postMessage",
+        { channel: ref.channel, ...(ref.threadTs ? { thread_ts: ref.threadTs } : {}), unfurl_links: false, ...body },
+        undefined,
+        // A rate-limited post waits before it is resent; the channel may have been shared meanwhile.
+        { beforeRetry: () => this.#channelAllowed(ref.channel) },
+      );
+    } catch (err) {
+      if (!(err instanceof SlackApiError && err.code === RETRY_WITHHELD)) throw err;
+      this.#o.log(`mirror post to ${ref.channel} withheld on retry (shared outside the workspace, or not allowed)`);
+      return null;
+    }
     return typeof r.ts === "string" ? r.ts : null;
   }
 
@@ -566,7 +584,7 @@ export class Mirror {
     if (!channel) return;
     // Same rule as #post: nothing goes into a channel shared outside the workspace.
     if (!(await this.#channelAllowed(channel))) return void this.#o.log(`mirror notice in ${channel} withheld (shared outside the workspace, or not allowed)`);
-    await this.#o.slack.call("chat.postEphemeral", { channel, user, text }).catch((err) => this.#o.log(`mirror ephemeral failed: ${(err as Error).message}`));
+    await this.#o.slack.call("chat.postEphemeral", { channel, user, text }, undefined, { beforeRetry: () => this.#channelAllowed(channel) }).catch((err) => this.#o.log(`mirror ephemeral failed: ${(err as Error).message}`));
   }
 
   /** Messages sent through the mirror (by its people or the router) are never mirrored back. */
