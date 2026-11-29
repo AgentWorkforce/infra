@@ -99,7 +99,11 @@ export function checkNamespace(p, ns) {
   labels(p,ns.metadata.labels);
 }
 function labels(p, l) { check(l?.['agentrelay.com/proof-run'] === p.runId && l?.['agentrelay.com/proof-workspace'] === p.workspaceId); }
-function imageDigest(v) { return typeof v === 'string' ? v.match(/(?:@|\/\/)(sha256:[a-f0-9]{64})$/)?.[1] : undefined; }
+function imageDigest(v) {
+  if (typeof v !== 'string') return undefined;
+  if (/^sha256:[a-f0-9]{64}$/.test(v)) return v;
+  return v.match(/(?:@|\/\/)(sha256:[a-f0-9]{64})$/)?.[1];
+}
 export function checkPod(p, pod) {
   check(pod.metadata?.uid === p.kube.podUid && !pod.metadata.deletionTimestamp && pod.metadata.name === p.kube.pod && pod.metadata.namespace === p.kube.namespace);
   labels(p,pod.metadata.labels);

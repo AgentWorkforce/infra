@@ -173,3 +173,18 @@ test('isolated launcher ignores hostile cwd and PYTHONPATH before reading plan',
   for(const incomplete of [['-S'],['-I']]){const refused=spawnSync('/usr/bin/python3',[...incomplete,fileURLToPath(new URL('./launch.py',import.meta.url)),'--plan',plan],{cwd:dir,env:{PATH:'/usr/bin:/bin',PYTHONPATH:dir},encoding:'utf8',timeout:5000});assert.equal(refused.status,1);assert.equal(refused.stderr.trim(),'proof delivery refused');assert.equal(fs.existsSync(marker),false);}
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+for (const nativeSidecar of [false,true]) test(`bare containerd digest preserves exact runtime identity for ${nativeSidecar?'init':'regular'} receiver`,()=>{
+  const {p,pod}=fixture();
+  for(const status of pod.status.containerStatuses) status.imageID=digest;
+  if(nativeSidecar){
+    const receiver=pod.spec.containers.shift();receiver.restartPolicy='Always';pod.spec.initContainers=[receiver];
+    pod.status.initContainerStatuses=[pod.status.containerStatuses.shift()];delete p.kube.imageIds.receiver;p.kube.initImageIds.receiver=digest;
+    p.kube.podSpecSha256=hash(canonical(pod.spec));
+  }
+  checkPod(p,pod);
+  const status=nativeSidecar?pod.status.initContainerStatuses[0]:pod.status.containerStatuses[0];
+  for(const invalid of ['sha256:'+'f'.repeat(64),'prefix'+digest,' '+digest,digest+' ',digest+'suffix','sha256:'+'a'.repeat(63),'sha256:'+'a'.repeat(65),'sha256:'+'A'.repeat(64),'sha512:'+'a'.repeat(64)]){
+    status.imageID=invalid;assert.throws(()=>checkPod(p,pod),invalid);
+  }
+});
