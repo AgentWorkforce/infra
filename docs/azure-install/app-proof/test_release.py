@@ -324,6 +324,42 @@ class FullRender(unittest.TestCase):
         self.contract["images"].clear()
         with self.assertRaises(ValueError): assemble(self.docs,self.contract)
 
+    def test_rendered_migration_wait_init(self):
+        chart = Path(__file__).resolve().parents[3] / "charts/sessions-pipeline-worker"
+        source = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:" + "a" * 64
+        output = subprocess.check_output(["helm", "template", "fixture", str(chart), "-n", self.contract["namespace"],
+            "-f", str(chart / "ci/migration-owner-values.yaml"),
+            "--set", "migrations.waitForRole.enabled=true", "--set-string", "migrations.waitForRole.image="+source])
+        job, = [d for d in yaml.safe_load_all(output) if d and d["kind"] == "Job"
+                and d["metadata"]["labels"].get("app.kubernetes.io/component") == "hoopdb-migrate"]
+        db = next(d for d in self.docs if d["kind"] == "Cluster")
+        db["spec"]["imageName"] = source
+        self.rehash()
+        db_image = self.contract["images"]["pg-fixture"]
+        self.contract["images"][source] = db_image
+        pod = job["spec"]["template"]["spec"]
+        self.contract["images"][pod["containers"][0]["image"]] = self.contract["images"]["fixture"]
+        key = "Job/" + job["metadata"]["name"]
+        self.contract["workloads"][key] = {"role":"migrate"}
+        for case in ("valid", "different source", "wrong role", "different init"):
+            with self.subTest(case=case):
+                candidate = deepcopy(job)
+                contract = deepcopy(self.contract)
+                init = candidate["spec"]["template"]["spec"]["initContainers"][0]
+                if case == "different source":
+                    init["image"] = "alias"
+                    contract["images"]["alias"] = db_image
+                elif case == "wrong role":
+                    contract["workloads"][key]["role"] = "other"
+                elif case == "different init":
+                    init["name"] = "other"
+                if case == "valid":
+                    assemble([candidate] + deepcopy(self.docs), contract)
+                    self.assertEqual(init["image"], db_image)
+                else:
+                    with self.assertRaises(ValueError):
+                        assemble([candidate] + deepcopy(self.docs), contract)
+
     def test_locked_helm_archive(self):
         with TemporaryDirectory() as tmp:
             base=Path(tmp)
