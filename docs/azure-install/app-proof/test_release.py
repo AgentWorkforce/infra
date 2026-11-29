@@ -269,6 +269,34 @@ class FullRender(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "services digest mismatch"):
                     assemble(docs, self.contract)
 
+    def test_chart_socket_settings_and_group(self):
+        settings = [dict(name="LOCKER_AZURE_AUTH", value="sas-socket"),
+                    dict(name="LOCKER_AZURE_SAS_SOCKET", value="/lease/socket/lease.sock")]
+        for scenario, entries in (("complete", settings), ("auth-only", settings[:1]),
+                                  ("path-only", settings[1:]),
+                                  ("wrong-path", [settings[0], dict(settings[1], value="/other")]),
+                                  ("wrong-auth", [dict(settings[0], value="other"), settings[1]])):
+            with self.subTest(scenario=scenario):
+                docs = deepcopy(self.docs)
+                consumers = []
+                for doc in docs:
+                    if doc["kind"] == "Deployment" and doc["metadata"]["name"] != "relaycast":
+                        pod = doc["spec"]["template"]["spec"]
+                        pod["securityContext"] = {"fsGroup": 1000}
+                        pod["containers"][0]["env"].extend(deepcopy(entries))
+                        consumers.append(pod)
+                self.assertEqual(len(consumers), 6)
+                if scenario != "complete":
+                    with self.assertRaises(ValueError):
+                        assemble(docs, self.contract)
+                    continue
+                assemble(docs, self.contract)
+                for pod in consumers:
+                    self.assertEqual(pod["securityContext"]["fsGroup"], 2300)
+                    self.assertEqual([c["name"] for c in pod["initContainers"]].count("receiver"), 1)
+                    env = pod["containers"][0]["env"]
+                    for setting in settings:
+                        self.assertEqual([e for e in env if e["name"] == setting["name"]], [setting])
     def test_database_and_hook_require_the_same_versioned_digest(self):
         image = self.contract["images"]["pg-fixture"]
         hook = dict(apiVersion="batch/v1", kind="Job", metadata={"name":"hoopdb-ping-test",

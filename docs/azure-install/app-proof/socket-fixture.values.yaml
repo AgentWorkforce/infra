@@ -1,0 +1,76 @@
+components:
+  webapp: false
+relaycast:
+  persistence:
+    enabled: true
+    size: 32Gi
+    storageClass: proof-lrs
+sessions-pipeline:
+  alleyoop:
+    deployment:
+      enabled: false
+  ingestEdge:
+    locker:
+      accountKeyKey: ''
+      azure: &id001
+        account: fixtureaccount
+        auth: sas-socket
+      bucket: fixture-blob
+      credentials:
+        mode: secret
+      endpoint: https://fixtureaccount.blob.core.windows.net
+      existingSecret: ''
+      provider: azure
+      region: eastus2
+  searchIndexer:
+    locker:
+      accountKeyKey: ''
+      azure: *id001
+      bucket: fixture-blob
+      credentials:
+        mode: secret
+      endpoint: https://fixtureaccount.blob.core.windows.net
+      existingSecret: ''
+      provider: azure
+      region: eastus2
+  session-object-storage:
+    enabled: false
+  sessionReadApi:
+    extraEnv:
+    - name: PIPELINE_ORG_FROM_PREFIX
+      value: 'true'
+    - name: PIPELINE_KEY_PREFIX
+      value: 96bulls
+    - name: READ_API_CANONICAL_PIN_LAGGING_POINTER
+      value: 'true'
+    - name: READ_API_TIMING_ASSUME_NO_TURNS
+      value: 'true'
+    - name: READ_API_BRIEF_TITLES_WORKSPACES
+      value: '*'
+    - name: READ_API_SESSION_QUERY
+      value: 'true'
+    - name: READ_API_CANONICAL_SCOPE_BYTES
+      value: 64MiB
+    - name: LOCKER_PROVIDER
+      value: azure
+    - name: LOCKER_REGION
+      value: eastus2
+    - name: LOCKER_BUCKET
+      value: fixture-blob
+    - name: LOCKER_AZURE_ACCOUNT
+      value: fixtureaccount
+    - name: LOCKER_AZURE_AUTH
+      value: sas-socket
+    - name: LOCKER_AZURE_SAS_SOCKET
+      value: /lease/socket/lease.sock
+  worker:
+    locker:
+      azure: *id001
+      bucket: fixture-blob
+      endpoint: https://fixtureaccount.blob.core.windows.net
+      provider: azure
+      region: eastus2
+    lockerInit:
+      enabled: false
+    secretKeys:
+      lockerAzureAccountKey: ''

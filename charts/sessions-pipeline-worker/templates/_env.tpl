@@ -52,6 +52,11 @@ unless a separate mark_pass step runs, which this chart does not have. */ -}}
 Locker provider validation; runs last so the other value checks report first.
 */}}
 {{- define "sessions-pipeline-worker.validateLocker" -}}
+{{- $auth := dig "azure" "auth" "" .Values.locker -}}
+{{- if not (has $auth (list "" "sas-socket")) }}{{ fail "unexpected Azure authentication mode" }}{{ end -}}
+{{- $socket := eq $auth "sas-socket" -}}
+{{- if and $socket (ne .Values.locker.provider "azure") }}{{ fail "sas-socket requires Azure Blob" }}{{ end -}}
+{{- if and $socket (or .Values.secretKeys.lockerAzureAccountKey .Values.sessionAnalysis.enabled (index .Values.components "coordination-advisor").enabled) }}{{ fail "sas-socket excludes account key, analysis and advisor" }}{{ end -}}
 {{- $credentialsMode := .Values.locker.credentials.mode | default "secret" -}}
 {{- /* Locker provider. The services image selects S3 (unset LOCKER_PROVIDER) or
 native GCS (LOCKER_PROVIDER=gcs, Workload Identity through the GKE metadata
@@ -88,7 +93,7 @@ LOCKER_AZURE_ACCOUNT_KEY; it refuses S3 keys and an endpoint that is not https
 {{- $origin := printf "(https://%s(\\.%s)*|http://(localhost|127\\.0\\.0\\.1|\\[::1\\]))(:[0-9]{1,5})?" $label $label -}}
 {{- if not (regexMatch (printf "^%s(/%s)?/?$" $origin (dig "azure" "account" "" $.Values.locker)) .) }}{{ fail "sessions-pipeline-worker: locker.endpoint with locker.provider=azure must be empty (https://<account>.blob.core.windows.net), https://<host>[:port], or http to loopback, optionally with the path /<account> (no credentials, query or fragment)" }}{{ end -}}
 {{- end }}
-{{- if not (.Values.secretKeys.lockerAzureAccountKey | default "") }}{{ fail "sessions-pipeline-worker: secretKeys.lockerAzureAccountKey is required with locker.provider=azure" }}{{ end -}}
+{{- if and (not $socket) (not (.Values.secretKeys.lockerAzureAccountKey | default "")) }}{{ fail "sessions-pipeline-worker: secretKeys.lockerAzureAccountKey is required with locker.provider=azure" }}{{ end -}}
 {{- if .Values.lockerInit.enabled }}{{ fail "sessions-pipeline-worker: lockerInit.enabled must be false with locker.provider=azure: create the container (with blob versioning on the account) outside the chart" }}{{ end -}}
 {{- /* The services admit LOCKER_PROVIDER=azure only in a process that reads the Locker through
 its own store and claims no pipeline stage (src/shared/env.ts vendorBindings `ownLocker`, as of
@@ -96,7 +101,7 @@ sessions-pipeline fefbc87c, the agent-relay-2026.11.24 image, and 155f7ba6): coo
 and session-analysis. The stage workers (bob-costas, referee, hoopdb-indexer) and session-brief
 throw at startup ("not available to the vendored pipeline routes"), so refuse them here. */ -}}
 {{- range $name := list "bob-costas" "referee" "hoopdb-indexer" "session-brief" }}
-{{- if (index $.Values.components $name).enabled }}{{ fail (printf "sessions-pipeline-worker: locker.provider=azure requires components.%s.enabled=false: the services refuse LOCKER_PROVIDER=azure in that worker (only coordination-advisor and session-analysis read Azure Blob)" $name) }}{{ end -}}
+{{- if and (index $.Values.components $name).enabled (or (not $socket) (eq $name "session-brief")) }}{{ fail (printf "sessions-pipeline-worker: locker.provider=azure requires components.%s.enabled=false: the services refuse LOCKER_PROVIDER=azure in that worker (only coordination-advisor and session-analysis read Azure Blob)" $name) }}{{ end -}}
 {{- end }}
 {{- range $name := list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY" "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s with locker.provider=azure: use locker.azure and secretKeys" $name) }}{{ end }}{{ end -}}
 {{- end }}
@@ -155,11 +160,16 @@ Usage: include "sessions-pipeline-worker.env" (dict "context" . "service" "refer
   value: "azure"
 - name: LOCKER_AZURE_ACCOUNT
   value: {{ $v.locker.azure.account | quote }}
+{{- if (eq (dig "azure" "auth" "" $v.locker) "sas-socket") }}
+- { name: LOCKER_AZURE_AUTH, value: sas-socket }
+- { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
+{{- else }}
 - name: LOCKER_AZURE_ACCOUNT_KEY
   valueFrom:
     secretKeyRef:
       name: {{ $v.existingSecret }}
       key: {{ $v.secretKeys.lockerAzureAccountKey }}
+{{- end }}
 {{- else if eq ($v.locker.credentials.mode | default "secret") "secret" }}
 - name: LOCKER_ACCESS_KEY_ID
   valueFrom:
