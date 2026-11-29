@@ -16,8 +16,10 @@
 #
 # Trust boundary: the broker runs on the layered-infra-ops host, whose
 # instance role can assume the broker role, so a role here is also reachable
-# by that host's lead without approval. Use this module only in accounts where
-# that host already has administrator access (DESIGN.md).
+# by that host's lead without approval. Use the default PowerUser base only
+# where that host already has administrator access (DESIGN.md). An explicitly
+# approved read-only expansion may use a ReadOnlyAccess base, as the
+# profile-accounts root does; it adds read reach, never administrator reach.
 
 locals {
   session_tag_keys = ["broker-request-id", var.tag_key, "agent-ns", "agent"]

@@ -7,7 +7,7 @@ dependencies:
   version: 0.1.5
 - name: sessions-pipeline
   repository: file://../sessions-pipeline
-  version: 0.8.66
+  version: 0.8.70
 - name: relay-control
   repository: file://../relay-control
   version: 0.4.27
@@ -31,9 +31,9 @@ dependencies:
   version: 0.1.0
 - name: slack-relay
   repository: file://../slack-relay
-  version: 0.3.12
+  version: 0.3.13
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.13
-digest: sha256:d37f87ebbb015ce3300756806ec64e4870e819f90bcebd5c26bc89c18fd11213
-generated: "2026-11-27T06:54:46.006885847-08:00"
+digest: sha256:6f39f1d54b46dc40155698faee1dda1b0506fde409c5cff6385561ea98c7d1bb
+generated: "2026-11-29T12:23:52.758775-08:00"

@@ -29,7 +29,7 @@ export default defineLayeredAgent({
   // a deliberate change of this id: a full deploy, dispatched with allow_restart.
   ami: "ami-08cf17e3856f70154",
   rootVolumeGiB: 150,
-  laneFiles: ["lead-prompt.md", "setup-lane.sh", "load-secrets-lane.sh", "broker.ref"],
+  laneFiles: ["lead-prompt.md", "setup-lane.sh", "load-secrets-lane.sh", "supabase-install.sh", "broker.ref", "broker-engine.ref"],
   aptPackages: ["shellcheck", "yamllint"],
   // The host assumes layered-agent-admin-infra-ops-<stage> (AdministratorAccess,
   // made by the layered-agents platform deploy); setup-lane.sh makes it the
@@ -56,13 +56,17 @@ export default defineLayeredAgent({
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
   ],
   relaySessions: { tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops` },
-  repos: ["AgentWorkforce/infra"],
+  repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
+  // Pippen is available for assigned work; its own lead retains stewardship.
+  stewardship: { repos: ["AgentWorkforce/infra"] },
   // New issues in the infra repo wake the lead, which DMs khaliq-gant (Khaliq, 2026-11-14).
   issueWatch: { repos: ["AgentWorkforce/infra"], notify: "khaliq-gant" },
   relayDescription: "infra-ops layered lead: AWS, Cloudflare, GCP, PostHog and Azure operator for AgentWorkforce/infra",
   // Codex until the Anthropic credit is topped up (Khaliq, 2026-11-24). Must match
   // layered-agents infra/agents.ts (#69), which lets the host read this key.
-  lead: { harness: "codex", model: "gpt-6.2-astra", openaiKeyParam: `/relaycast-agent-host/${stage}/openai-api-key-infra-ops` },
+  // Low effort on the fast tier (kit 0.1.44): its turns are mostly approvals,
+  // routing and webhook triage (Khaliq, 2026-11-27).
+  lead: { harness: "codex", model: "gpt-6.2-astra", openaiKeyParam: `/relaycast-agent-host/${stage}/openai-api-key-infra-ops`, reasoningEffort: "low", serviceTier: "fast" },
   names: { platformPrefix: `/relaycast-agent-host/${stage}` },
   // The A2A card the lead publishes on the relay (set_relay_agent_card), so a
   // peer can see what to hand it before delegating. Delivered by hot update.

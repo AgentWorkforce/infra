@@ -1,0 +1,5 @@
+# Shape only. The real values live with the applying CI job; the connection comes from PGHOST/PGUSER/PGPASSWORD/PGSSLMODE.
+database = "<sessions database name>"
+# role_name = "sessions_readonly"
+# The sessions.ingest_*/upload_* tables the admission gate scans (names only):
+org_id_tables = ["ingest_example", "upload_example"]

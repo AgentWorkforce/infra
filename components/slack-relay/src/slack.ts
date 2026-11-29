@@ -123,20 +123,71 @@ export function channelInfoOf(c: Record<string, unknown>): ChannelInfo {
   return { id: str(c.id), name: str(c.name) || str(c.id), isPrivate: c.is_private === true, isShared: shared };
 }
 
-/** Caches conversations.info per channel for a minute (it gates answers and ingest on sharing). */
+/**
+ * Caches conversations.info per channel (it gates answers, ingest and the
+ * mirror on sharing): a minute by default, less when a caller asks. forget()
+ * drops a channel at once (on channel_shared), and a lookup that was already
+ * on its way when forget() ran asks again rather than answer (or cache) what
+ * Slack said before; if the channel keeps changing it fails closed.
+ */
 export class ChannelDirectory {
   readonly #web: SlackWeb;
+  readonly #clock: () => number;
   readonly #cache = new Map<string, { info: ChannelInfo; at: number }>();
-  constructor(web: SlackWeb) {
+  /** Bumped by forget(): a lookup started before it is answered but not cached. */
+  readonly #epoch = new Map<string, number>();
+  /** Lookups waiting on Slack, so simultaneous checks of one channel share a single call. */
+  readonly #inflight = new Map<string, Promise<{ info: ChannelInfo; sampledAt: number }>>();
+  constructor(web: SlackWeb, opts: { clock?: () => number } = {}) {
     this.#web = web;
+    this.#clock = opts.clock ?? Date.now;
   }
-  async get(id: string, now = Date.now()): Promise<ChannelInfo> {
+  /**
+   * A channel's info, from the cache when younger than `maxAgeMs` (default 60 s). An answer from Slack
+   * is never older than that either: one that took longer to arrive (a rate-limit wait, say) is asked
+   * again once, and rejected if the second is late too, so callers fail closed.
+   */
+  async get(id: string, opts: { now?: number; maxAgeMs?: number } = {}): Promise<ChannelInfo> {
+    const now = opts.now ?? this.#clock();
+    const maxAge = opts.maxAgeMs ?? 60_000;
     const hit = this.#cache.get(id);
-    if (hit && now - hit.at < 60_000) return hit.info;
-    const r = await this.#web.call("conversations.info", { channel: id });
-    const info = channelInfoOf(r.channel as Record<string, unknown>);
-    this.#cache.set(id, { info, at: now });
-    return info;
+    if (hit && now - hit.at < maxAge) return hit.info;
+    let late: Promise<{ info: ChannelInfo; sampledAt: number }> | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Joining is safe even across a forget(): the shared lookup re-asks Slack if the channel was forgotten while it waited.
+      // A retry never rejoins the late lookup, but does join a replacement another caller started after it settled,
+      // so a burst of callers behind one slow answer asks Slack once more, not once each.
+      let pending = this.#inflight.get(id);
+      if (pending === late) pending = undefined;
+      if (!pending) {
+        const started: Promise<{ info: ChannelInfo; sampledAt: number }> = this.#lookup(id, now).finally(() => {
+          if (this.#inflight.get(id) === started) this.#inflight.delete(id);
+        });
+        pending = started;
+        this.#inflight.set(id, started);
+      }
+      const r = await pending;
+      if (this.#clock() - r.sampledAt <= maxAge) return r.info;
+      late = pending;
+    }
+    throw new Error(`channel ${id}: Slack's answer arrived after ${maxAge}ms twice`);
+  }
+  async #lookup(id: string, now: number): Promise<{ info: ChannelInfo; sampledAt: number }> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const epoch = this.#epoch.get(id) ?? 0;
+      const sampledAt = this.#clock();
+      const r = await this.#web.call("conversations.info", { channel: id });
+      if ((this.#epoch.get(id) ?? 0) !== epoch) continue; // forgotten mid-lookup: this answer may predate the share
+      const info = channelInfoOf(r.channel as Record<string, unknown>);
+      this.#cache.set(id, { info, at: now });
+      return { info, sampledAt };
+    }
+    throw new Error(`channel ${id} changed during every lookup`);
+  }
+  /** Drops a channel's cached answer, so the next lookup asks Slack (on channel_shared). */
+  forget(id: string): void {
+    this.#cache.delete(id);
+    this.#epoch.set(id, (this.#epoch.get(id) ?? 0) + 1);
   }
 }
 
@@ -166,6 +217,13 @@ export function formBody(body: Record<string, unknown>): string {
   return form.toString();
 }
 
+export interface SlackCallOptions {
+  /** Asked before resending after a 429; false gives up (SlackApiError code RETRY_WITHHELD). */
+  beforeRetry?: () => Promise<boolean>;
+}
+/** The code of a call given up because beforeRetry said no. */
+export const RETRY_WITHHELD = "retry_withheld";
+
 /** The few Slack Web API calls the bridge makes. */
 export class SlackWeb implements SlackWebLike {
   readonly #token: string;
@@ -176,7 +234,11 @@ export class SlackWeb implements SlackWebLike {
     this.#baseUrl = baseUrl.replace(/\/$/, "");
   }
 
-  async call(method: string, body: Record<string, unknown>, token = this.#token): Promise<Record<string, unknown>> {
+  /**
+   * One Web API call, retried up to three times on 429. `beforeRetry`, when given, is asked after each wait:
+   * false gives up with a `retry_withheld` error instead of sending (the mirror re-checks the channel there).
+   */
+  async call(method: string, body: Record<string, unknown>, token = this.#token, opts: SlackCallOptions = {}): Promise<Record<string, unknown>> {
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(`${this.#baseUrl}/${method}`, {
         method: "POST",
@@ -188,6 +250,7 @@ export class SlackWeb implements SlackWebLike {
       if (res.status === 429 && attempt < 3) {
         const wait = Number(res.headers.get("retry-after") ?? "1");
         await new Promise((r) => setTimeout(r, Math.min(Math.max(wait, 1), 30) * 1000));
+        if (opts.beforeRetry && !(await opts.beforeRetry().catch(() => false))) throw new SlackApiError(method, 429, RETRY_WITHHELD);
         continue;
       }
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -234,16 +297,25 @@ export class SocketModeClient {
   readonly #web: SlackWeb;
   readonly #appToken: string;
   readonly #onEnvelope: (payload: SlackEventEnvelope) => void;
+  readonly #onInteractive: ((payload: Record<string, unknown>) => void) | undefined;
   readonly #log: (msg: string) => void;
   #ws: WebSocket | null = null;
   #stopped = false;
   #attempt = 0;
   connected = false;
 
-  constructor(opts: { web: SlackWeb; appToken: string; onEnvelope: (p: SlackEventEnvelope) => void; log?: (m: string) => void }) {
+  constructor(opts: {
+    web: SlackWeb;
+    appToken: string;
+    onEnvelope: (p: SlackEventEnvelope) => void;
+    /** Block Kit actions (App Home buttons and the like). */
+    onInteractive?: (p: Record<string, unknown>) => void;
+    log?: (m: string) => void;
+  }) {
     this.#web = opts.web;
     this.#appToken = opts.appToken;
     this.#onEnvelope = opts.onEnvelope;
+    this.#onInteractive = opts.onInteractive;
     this.#log = opts.log ?? (() => {});
   }
 
@@ -297,6 +369,9 @@ export class SocketModeClient {
       if (typeof msg.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
       if (msg.type === "events_api" && msg.payload && typeof msg.payload === "object") {
         this.#onEnvelope(msg.payload as SlackEventEnvelope);
+      }
+      if (msg.type === "interactive" && msg.payload && typeof msg.payload === "object") {
+        this.#onInteractive?.(msg.payload as Record<string, unknown>);
       }
     };
     ws.onclose = () => {

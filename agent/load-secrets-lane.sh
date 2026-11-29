@@ -17,11 +17,44 @@ out=/run/agent-host/secrets.env
 key=/run/agent-host/gcp-service-account.json
 val() { sed -n "s/^$1=//p" "$out" | tail -1; }
 
+# Expected WIF metadata is protected operator configuration, never a baked-in
+# project/account identity. A missing or unsafe file disables broker hydration.
+broker_gcp_dir=/etc/gcp-cred-broker
+broker_gcp_file=$broker_gcp_dir/workload-identity.json
+if [ -n "$(tr -d '[:space:]' < /opt/agent-host/broker-engine.ref 2>/dev/null || true)" ]; then
+  broker_gcp_dir=/etc/layered-credential-broker
+  broker_gcp_file=$broker_gcp_dir/gcp-workload-identity.json
+fi
+broker_gcp_expected=$broker_gcp_dir/gcp-workload-identity.expected.json
+protected_root_file() {
+  local target=$1 mode
+  [ -f "$target" ] && [ ! -L "$target" ] && [ "$(stat -c %u "$target")" = 0 ] || return 1
+  mode=$(stat -c %a "$target")
+  [ "$((8#$mode & 8#022))" = 0 ]
+}
+gcp_broker_identity_matches() {
+  local mode
+  [ -d "$broker_gcp_dir" ] && [ ! -L "$broker_gcp_dir" ] && [ "$(stat -c %u "$broker_gcp_dir")" = 0 ] || return 1
+  mode=$(stat -c %a "$broker_gcp_dir")
+  [ "$((8#$mode & 8#022))" = 0 ] && protected_root_file "$broker_gcp_expected" || return 1
+  jq -e --slurpfile expected "$broker_gcp_expected" '
+    ($expected[0].audience | type == "string" and length > 0) and
+    ($expected[0].service_account_impersonation_url | type == "string" and length > 0) and
+    .type == "external_account" and .audience == $expected[0].audience and
+    .service_account_impersonation_url == $expected[0].service_account_impersonation_url
+  ' "$key" >/dev/null 2>&1
+}
+# Revoke both copies before refreshing, including when the selected engine changes.
+rm -f /etc/gcp-cred-broker/workload-identity.json /etc/layered-credential-broker/gcp-workload-identity.json
+
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ -n "${GCP_SA_KEY_PARAM:-}" ] \
   && aws ssm get-parameter --region "$AWS_REGION" --with-decryption --name "$GCP_SA_KEY_PARAM" --query Parameter.Value --output text > "$tmp/gcp" 2>/dev/null \
   && jq -e '.type == "service_account" or .type == "external_account"' "$tmp/gcp" >/dev/null 2>&1; then
   install -m 0640 -o root -g agent "$tmp/gcp" "$key"
+  if id credbroker >/dev/null 2>&1 && gcp_broker_identity_matches; then
+    install -m 0640 -o root -g credbroker "$key" "$broker_gcp_file"
+  fi
   project=$(jq -r '.project_id // .quota_project_id // empty' "$key")
   sudo -H -u agent env KEY="$key" PROJECT="$project" bash -c '
     gcloud auth login --cred-file="$KEY" --quiet >/dev/null 2>&1 || echo "load-secrets-lane: gcloud sign-in failed" >&2

@@ -11,22 +11,30 @@ The current target is [one RDS instance with separate logical service databases]
 remain development evidence; they do not satisfy the managed-RDS target. Verify service migrations, owner/runtime
 separation and cross-database access refusals on actual managed RDS.
 
-## Evidence status — 2026-11-07
+## Evidence status — 2026-11-29
 
-| Layer | Evidence available | Remaining requirement |
+Full customer-owned Terraform and Helm lifecycle proof remains **open**.
+The [November 7 baseline](https://github.com/AgentWorkforce/infra/blob/37a0c495/docs/terraform-helm-application-proof.md)
+recorded AWS/GCP source checks, scoped synthetic RDS/S3 lifecycle receipts,
+historical EKS and retained GKE Helm evidence, and partial recovery and cleanup.
+Its AWS quarantine applied to the designated proof sandbox. Its current native
+inventory and recovery status still need confirmation from the sandbox owner
+before reuse.
+
+| Environment and date (UTC) | Observed stage and result | Remaining proof |
 |---|---|---|
-| Terraform source | AWS/GCP module validation and mock-provider checks in CI | Checks on the final composed source and locked providers |
-| AWS managed data | Scoped synthetic RDS/S3 create, use, restore and cleanup receipts | Bind the complete application to its own Terraform-managed data resources |
-| AWS foundation and application | Historical EKS/Helm proof, plus partial artifact checks | Fresh Terraform foundation lifecycle, managed RDS activation, deployed Lambda/OpenSearch path and the complete application trace |
-| GCP foundation and application | Retained GKE/Cloud SQL installation and historical Helm proof | Terraform-created foundation/data lifecycle and the complete application trace on that installation |
-| Recovery and retirement | Partial fixture recovery/cleanup evidence | Restore the complete deployment, repeat application checks, then prove owned teardown and retained-data disposition |
+| AWS production EKS, November 25 | An operator recorded a live scoped Helm upgrade from revision 63 to 64. The sessions read API reached 1/1 Ready with the intended image and summary-list setting. One load balancer response was 502 during the single-replica swap. Subsequent monitoring recorded zero 5xx responses and zero pod restarts. | The readiness check covered one workload. Signed-in summary validation and the hosted MCP route were separate checks. Fresh Terraform provisioning, managed-RDS bootstrap and the full customer lifecycle remain open. |
+| AWS staging EKS, November 25 | An operator recorded a scoped Terraform apply adding the ingest-edge IAM role, policy and Pod Identity association to an existing staging installation. After restart, ingest edge was running with zero restarts and an empty backlog. | The receipt covers infrastructure bindings and workload recovery. It did not exercise a new session through ingest, search and readback. A fresh foundation and data apply, managed-RDS activation, and the full staging trace remain separate from this receipt. |
+| GCP GKE, recorded November 14 and 24 | The existing guide records Helm installs of 2026.11.1 on private regional GKE, including a new-project run with Cloud SQL and GCS. On the earlier installation upgraded through 2026.11.4 to 2026.11.6, re-stamping restored older GCS reads and the driver passed delivery, reads and durability cases. The 2026.11.19 guide values and release overlay were render-checked. [Fresh-project findings](https://github.com/AgentWorkforce/infra/pull/306) · [GKE qualification and limits](gcp-install/NOT-QUALIFIED.md) | A complete source-bound Terraform lifecycle receipt, flow-dependent isolation and cleanup, live Desktop upload, and coherent restore and retirement are still needed. The 2026.11.19 render is scoped to its manifests. |
+| Azure AKS, November 17 | A disposable AKS install on 2026.11.8 ran a scoped Control and Relaycast receipts image upgrade over port-forward, restored the Control database and Relaycast SQLite volume, and checked the restored seed message and schema. The disposable resource group was reported deleted. [AKS receipts upgrade qualification](azure-install/README.md#aks-receipts-upgrade-qualification) | This was a SQLite Relaycast upgrade and two-store restore. The native Blob profile, full release upgrade, public edge and Terraform-owned lifecycle require separate receipts. |
+| Azure AKS native Blob, November 29 | The guarded writer, renderer and credential delivery tooling passed offline checks. An operator later reported readback of seven image patches and replacement of the old pods in a disposable cluster. [Writer and renderer](https://github.com/AgentWorkforce/infra/pull/611) · [Credential delivery controller](https://github.com/AgentWorkforce/infra/pull/612) · [Proof handoff](azure-install/private-app-proof.md) | At that checkpoint, fresh SAS delivery and readiness, restoration of the deployment strategy, end-to-end ingest and search, failover, and reconciled cleanup were still open. The operator report is partial rollout evidence. |
 
-Full application proof is **OPEN**. AWS execution is blocked by the proof
-sandbox's quarantine; its stored cleanup reason does not independently prove
-which native resources still exist. Recovery requires the sandbox owner's
-reviewed inventory and recovery path. Do not bypass it with a new lease, state
-removal or changed IAM. RDS migration-emulation results do not establish that
-customer RDS LOGIN activation works; that needs its own reviewed path.
+The AWS and November 29 Azure observations are dated summaries of internal
+operator records. The GKE and November 17 AKS receipts above are documented
+in the repository. For AWS, the remaining scope includes actual managed-RDS
+LOGIN activation, the selected Lambda/SQS/OpenSearch path, and a source-bound
+application trace through recovery and retirement. Apply the sandbox owner's
+reviewed inventory and recovery plan before resuming that proof.
 
 ## Source and execution contract
 
