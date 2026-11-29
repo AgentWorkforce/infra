@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { verifyAudit } from "../broker/src/audit.ts";
 import { newKeyPair, open } from "../broker/src/envelope.ts";
-import { azureBlobIssuer, readAzureCredential, readAzurePolicy, requestAzure, signContainerSas, validateAzurePolicy, type AzureCredential, type AzurePolicy, type DelegationKey } from "../broker/src/azure.ts";
+import { azureBlobIssuer, azureCredentialHealth, readAzureCredential, readAzurePolicy, requestAzure, signContainerSas, validateAzurePolicy, type AzureCredential, type AzurePolicy, type DelegationKey } from "../broker/src/azure.ts";
 import { dmChannelId, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 
 const NOW = new Date("2026-11-29T06:00:00Z");
@@ -129,4 +129,23 @@ test("Azure issuer sends the long-lived secret in OAuth POST only and validates 
   assert.equal(result.sasToken.includes(SECRET), false);
   oid = "44444444-4444-4444-4444-444444444444";
   await assert.rejects(issue(policy.profiles["azure-read"]!, 30));
+});
+
+test("Azure health proves only the fixed subscription identity and never returns OAuth or client secrets", async () => {
+  const token = "fake-ARM-OAuth-token-must-never-be-returned";
+  const seen: string[] = [];
+  const fakeFetch: typeof fetch = async (url) => {
+    const text = String(url); seen.push(text);
+    return text.includes("login.microsoftonline.com") ? new Response(JSON.stringify({ access_token: token })) : new Response(JSON.stringify({ subscriptionId: credential.subscriptionId, state: "Enabled" }));
+  };
+  const result = await azureCredentialHealth(credential, fakeFetch);
+  assert.equal(result.ready, true);
+  assert.equal(JSON.stringify(result).includes(token), false);
+  assert.equal(JSON.stringify(result).includes(SECRET), false);
+  assert.equal(seen[1], `https://management.azure.com/subscriptions/${credential.subscriptionId}?api-version=2022-12-01`);
+  const failed = await azureCredentialHealth(credential, async () => { throw new Error(SECRET); });
+  assert.equal(failed.ready, false);
+  assert.equal(JSON.stringify(failed).includes(SECRET), false);
+  const wrong = await azureCredentialHealth(credential, async (url) => String(url).includes("login.microsoftonline.com") ? new Response(JSON.stringify({ access_token: token })) : new Response(JSON.stringify({ subscriptionId: "another-subscription", state: "Enabled" })));
+  assert.equal(wrong.ready, false);
 });

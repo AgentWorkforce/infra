@@ -48,6 +48,29 @@ function protectedJson(path: string, secret: boolean): unknown {
 export function readAzurePolicy(path: string): AzurePolicy { const p = protectedJson(path, false); validateAzurePolicy(p); return p; }
 export function readAzureCredential(path: string): AzureCredential { const c = protectedJson(path, true); validateAzureCredential(c); return c; }
 
+/** Read-only operational proof for the installed identity. OAuth stays in
+ * memory; only fixed identity/expiry metadata and subscription state return.
+ */
+export async function azureCredentialHealth(credential: AzureCredential, fetchImpl: typeof fetch = fetch): Promise<
+  { ready: true; tenantId: string; clientId: string; principalId: string; subscriptionId: string; expiresAt: string; subscriptionState: string } |
+  { ready: false; reason: string }
+> {
+  try {
+    validateAzureCredential(credential);
+    const auth = await fetchImpl(`https://login.microsoftonline.com/${credential.tenantId}/oauth2/v2.0/token`, { method: "POST", body: new URLSearchParams({ client_id: credential.clientId, client_secret: credential.clientSecret, grant_type: "client_credentials", scope: "https://management.azure.com/.default" }), signal: AbortSignal.timeout(15_000), redirect: "error" });
+    if (!auth.ok) throw new Error();
+    const token = await auth.json() as { access_token?: unknown };
+    if (typeof token.access_token !== "string" || token.access_token.length < 20 || token.access_token.length > 32768) throw new Error();
+    const response = await fetchImpl(`https://management.azure.com/subscriptions/${credential.subscriptionId}?api-version=2022-12-01`, { headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(15_000), redirect: "error" });
+    if (!response.ok) throw new Error();
+    const subscription = await response.json() as { subscriptionId?: unknown; state?: unknown };
+    if (subscription.subscriptionId !== credential.subscriptionId || subscription.state !== "Enabled") throw new Error();
+    return { ready: true, tenantId: credential.tenantId, clientId: credential.clientId, principalId: credential.principalId, subscriptionId: credential.subscriptionId, expiresAt: credential.expiresAt, subscriptionState: subscription.state };
+  } catch {
+    return { ready: false, reason: "Azure broker authentication or subscription verification failed; no credential printed" };
+  }
+}
+
 /** Official 2020-12-06+ SAS signing layout, pinned below 2025-07-05. */
 export function signContainerSas(profile: AzureProfile, key: DelegationKey, start: string, expiry: string): string {
   const fields = [profile.permissions, start, expiry, `/blob/${profile.account}/${profile.container}`,

@@ -39,6 +39,10 @@ Blob flow; an OAuth resource/scope alone cannot narrow an Owner token.
    `requestAzure` with `azureBlobIssuer(credential)`. No caller-supplied
    credentials path, endpoint, body, profile permissions or sender identity
    reaches the cloud API.
+   A read-only status command can call `azureCredentialHealth(credential)`:
+   it verifies an enabled ARM subscription with an in-memory OAuth token and
+   returns only non-secret identity and expiry metadata. This proves the
+   installed credential works; it does not claim a Blob profile is qualified.
 4. Create `/etc/azure-cred-broker` root:credbroker 0750 and copy
    `azure-policy.example.json` to `policy.json`, root:credbroker 0640.
    Replace the workspace placeholder with the existing broker's actual
