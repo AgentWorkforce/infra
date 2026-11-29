@@ -2,6 +2,7 @@
 import http from 'node:http';
 import { chmodSync, lstatSync, statfsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import {performance} from 'node:perf_hooks';
 import { newKeyPair, open } from './envelope.ts';
 
 function check(condition) {
@@ -47,10 +48,13 @@ async function serve() {
   function command(frame) {
     check(frame.uid === uid);
     if (frame.op === 'prepare') {
-      challenge = {...newKeyPair(), deadline: Date.now() + 300000};
-      return {uid, publicKey: challenge.publicKey};
+      const now = Date.now();
+      const deadline = frame.deadline ?? now + 300000;
+      check(Number.isSafeInteger(deadline) && deadline > now && deadline <= now + 300000);
+      challenge = {...newKeyPair(), deadline, monotonicDeadline:performance.now() + (deadline-now)};
+      return {uid, publicKey: challenge.publicKey, deadline};
     }
-    check(challenge && Date.now() < challenge.deadline && frame.publicKey === challenge.publicKey);
+    check(challenge && Date.now() < challenge.deadline && performance.now() < challenge.monotonicDeadline && frame.publicKey === challenge.publicKey);
     check(typeof frame.requestId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(frame.requestId));
     if (frame.op === 'bind') {
       check(!challenge.requestId);
@@ -59,9 +63,11 @@ async function serve() {
     }
     check(frame.op === 'deliver' && challenge.requestId === frame.requestId);
     const key = challenge.privateKey;
+    const deadline = challenge.deadline, monotonicDeadline = challenge.monotonicDeadline;
     challenge = undefined;
     const next = validate(JSON.parse(open(frame.envelope, key, frame.requestId)));
     check(!lease || Date.parse(next.expiresAt) > Date.parse(lease.expiresAt));
+    check(Date.now() < deadline && performance.now() < monotonicDeadline);
     lease = next;
     return {accepted: true};
   }
