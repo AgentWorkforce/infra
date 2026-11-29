@@ -22,7 +22,7 @@ export interface NeonCapability {
 }
 export type NeonReadKind = "project" | "branches" | "endpoints" | "operations" | "databases";
 export interface NeonReadRoute { project: string; kind: NeonReadKind; path: string; branch?: string }
-export interface NeonGatewayAudit { kind: "read" | "refused"; requestId: string; requesterId: string; project: string; resource: NeonReadKind }
+export interface NeonGatewayAudit { kind: "read" | "refused"; requestId: string; requesterId: string; project: string; resource: NeonReadKind | "unknown" }
 
 export function validateNeonGatewayPolicy(value: unknown): asserts value is NeonGatewayPolicy {
   const p = value as NeonGatewayPolicy;
@@ -133,7 +133,16 @@ export function curateNeonMetadata(value: unknown, route: NeonReadRoute, forbidd
     return { project };
   }
   if (!Array.isArray(body[route.kind])) throw new Error("invalid Neon list response");
-  return { [route.kind]: (body[route.kind] as unknown[]).slice(0, 100).flatMap((item) => { const safe = one(item); return safe ? [safe] : []; }) };
+  const items = body[route.kind] as unknown[];
+  const pagination = body.pagination && typeof body.pagination === "object" && !Array.isArray(body.pagination) ? body.pagination as Record<string, unknown> : {};
+  // Neon branches return pagination.next; operations return pagination.cursor.
+  // Signal incomplete data without returning an opaque cursor or allowing
+  // callers to bypass the gateway's no-query boundary to follow it.
+  const hasContinuation = [pagination.next, pagination.cursor].some((cursor) => typeof cursor === "string" && cursor.length > 0);
+  return {
+    [route.kind]: items.slice(0, 100).flatMap((item) => { const safe = one(item); return safe ? [safe] : []; }),
+    ...(items.length > 100 || hasContinuation ? { truncated: true } : {}),
+  };
 }
 
 async function boundedJson(response: Response): Promise<unknown> {
@@ -158,15 +167,23 @@ export function neonGatewayHandler(deps: { policy: NeonGatewayPolicy; signingKey
   if (!/^[A-Za-z0-9._~-]{20,4096}$/.test(deps.parentApiKey) || deps.signingKey.length !== 32) throw new Error("invalid Neon gateway credentials");
   const send = (res: ServerResponse, status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(JSON.stringify(body)); };
   return (req, res) => { void (async () => {
-    let claims: NeonCapability;
-    let route: NeonReadRoute;
+    let claims: NeonCapability | undefined;
+    let route: NeonReadRoute | undefined;
     try {
       const auth = req.headers.authorization;
       if (typeof auth !== "string" || req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index]!.toLowerCase() === "authorization").length !== 1 || !auth.startsWith("Bearer ")) throw new Error();
       claims = verifyNeonCapability(auth.slice(7), deps.signingKey, deps.policy, (deps.now ?? (() => new Date()))());
       route = neonReadRoute(req.method, req.url, req.headers);
       if (route.project !== claims.project) throw new Error();
-    } catch { req.resume(); send(res, 403, { error: "Neon read access denied" }); return; }
+    } catch {
+      req.resume();
+      try {
+        // Never record the supplied bearer, raw path, headers or body. Only
+        // claims authenticated before the refusal can identify a requester.
+        deps.audit({ kind: "refused", requestId: claims?.jti ?? "unverified", requesterId: claims?.requesterId ?? "unverified", project: claims?.project ?? "unverified", resource: route?.kind ?? "unknown" });
+      } catch { send(res, 503, { error: "Neon gateway unavailable" }); return; }
+      send(res, 403, { error: "Neon read access denied" }); return;
+    }
     try {
       const response = await (deps.fetchImpl ?? fetch)(`https://console.neon.tech${route.path}`, { method: "GET", headers: { Authorization: `Bearer ${deps.parentApiKey}`, Accept: "application/json", "User-Agent": "layered-neon-readonly-gateway/1" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
       const data = curateNeonMetadata(await boundedJson(response), route, [deps.parentApiKey, req.headers.authorization!.slice(7)]);

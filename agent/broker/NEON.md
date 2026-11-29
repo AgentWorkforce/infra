@@ -29,13 +29,20 @@ Queries, bodies, method-override headers, encoded paths, dot segments,
 backslashes and alternate hosts are refused before any upstream request.
 The upstream host is fixed to `https://console.neon.tech`, redirects are
 refused, calls time out, and responses are capped at 1 MiB and 100 list items.
+When a list exceeds that item cap, or Neon's branch/operation pagination reports
+a continuation, the response adds `truncated: true`. It never forwards the
+provider's cursor. Complete list responses keep their existing shape.
 
 Responses contain only explicitly selected metadata fields: ids, names,
 state, timestamps and selected compute limits. SQL, connection strings,
 passwords, role details, nested settings, upstream errors and upstream
 headers are never forwarded. Returned objects must belong to the selected
 project or branch. Exact credential values are scrubbed even if echoed into
-a metadata field. Successful reads are audited before delivery. The signing
+a metadata field. Successful reads are audited before delivery. Refused tokens,
+methods, paths and project scopes also produce bounded audit events; identity
+comes only from verified claims, otherwise literal `unverified`. No supplied
+token, raw request path, headers or body is written into those refusal events.
+The signing
 key and native Neon API key never appear in capabilities or audit records.
 
 No HTTP route mints capabilities. `request-neon.ts` accepts only a verified

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { verifyAudit } from "../broker/src/audit.ts";
 import { newKeyPair, open, seal } from "../broker/src/envelope.ts";
-import { curateNeonMetadata, mintNeonCapability, neonGatewayHandler, neonReadRoute, readNeonProtectedFile, readNeonSigningKey, signNeonCapability, validateNeonGatewayPolicy, verifyNeonCapability, type NeonGatewayPolicy } from "../broker/src/neon-gateway.ts";
+import { curateNeonMetadata, mintNeonCapability, neonGatewayHandler, neonReadRoute, readNeonProtectedFile, readNeonSigningKey, signNeonCapability, validateNeonGatewayPolicy, verifyNeonCapability, type NeonGatewayAudit, type NeonGatewayPolicy } from "../broker/src/neon-gateway.ts";
 import { dmChannelId, type RelayApi } from "../broker/src/relay.ts";
 import { requestNeon } from "../broker/src/request-neon.ts";
 
@@ -127,6 +127,23 @@ test("gateway rejects writes, forged tokens, wrong projects and unknown GETs bef
   assert.equal(calls, 0);
 });
 
+test("bad tokens, writes and cross-project requests produce bounded sanitized refusal audits", async (t) => {
+  const audit: NeonGatewayAudit[] = [];
+  const server = createServer(neonGatewayHandler({ policy, signingKey: KEY, parentApiKey: PARENT, now: () => NOW, audit: (event) => { audit.push(event); }, fetchImpl: async () => { assert.fail("a refused request cannot reach Neon"); } }));
+  const port = await start(server); t.after(() => close(server));
+  const { token, claims } = mint();
+  assert.equal((await read(port, `/api/v2/projects/${PROJECT}?secret=${PARENT}`, PARENT)).status, 403);
+  assert.equal((await read(port, `/api/v2/projects/${PROJECT}`, token, "DELETE")).status, 403);
+  assert.equal((await read(port, "/api/v2/projects/other-project-123/branches", token)).status, 403);
+  assert.deepEqual(audit, [
+    { kind: "refused", requestId: "unverified", requesterId: "unverified", project: "unverified", resource: "unknown" },
+    { kind: "refused", requestId: claims.jti, requesterId: "agent1", project: PROJECT, resource: "unknown" },
+    { kind: "refused", requestId: claims.jti, requesterId: "agent1", project: PROJECT, resource: "branches" },
+  ]);
+  const text = JSON.stringify(audit);
+  for (const untrusted of [PARENT, token, "other-project-123", "DELETE", "?secret=", "/api/v2"]) assert.equal(text.includes(untrusted), false);
+});
+
 test("upstream redirects, errors, oversized output and audit failures reveal no upstream secrets", async (t) => {
   const responses = [() => new Response(PARENT, { status: 302, headers: { Location: "https://evil.example" } }), () => new Response(PARENT, { status: 403 }), () => new Response("x".repeat((1 << 20) + 1), { headers: { "Content-Type": "application/json" } }), () => { throw new Error(PARENT); }];
   for (const response of responses) {
@@ -143,6 +160,21 @@ test("upstream redirects, errors, oversized output and audit failures reveal no 
 test("curated output has finite scalar fields only and binds database metadata to the requested branch", () => {
   const route = neonReadRoute("GET", `/api/v2/projects/${PROJECT}/branches/br-main/databases`, {});
   assert.deepEqual(curateNeonMetadata({ databases: [{ id: 1, branch_id: "br-main", name: "neondb", owner_name: "admin", password: PARENT }, { id: 2, branch_id: "br-other", name: "private" }] }, route, [PARENT]), { databases: [{ id: 1, branch_id: "br-main", name: "neondb" }] });
+});
+
+test("metadata list limits and provider continuation are visible without leaking cursors", () => {
+  const route = neonReadRoute("GET", `/api/v2/projects/${PROJECT}/branches`, {});
+  const item = { id: "br-main", project_id: PROJECT, name: "main" };
+  const full = curateNeonMetadata({ branches: Array.from({ length: 101 }, () => item) }, route, [PARENT]);
+  assert.equal((full.branches as unknown[]).length, 100);
+  assert.equal(full.truncated, true);
+  assert.deepEqual(curateNeonMetadata({ branches: [item] }, route, [PARENT]), { branches: [item] });
+  assert.deepEqual(curateNeonMetadata({ branches: [item], pagination: { next: "", cursor: null } }, route, [PARENT]), { branches: [item] });
+  for (const pagination of [{ next: PARENT }, { cursor: PARENT }]) {
+    const data = curateNeonMetadata({ branches: [item], pagination }, route, [PARENT]);
+    assert.deepEqual(data, { branches: [item], truncated: true });
+    assert.equal(JSON.stringify(data).includes(PARENT), false);
+  }
 });
 
 test("Relay issuance encrypts capability, audits requester identity, and consumes the shared replay receipt", async (t) => {
