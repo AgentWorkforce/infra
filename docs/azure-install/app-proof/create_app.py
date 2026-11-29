@@ -5,10 +5,12 @@ import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.request import Request
 from uuid import uuid4
 
@@ -46,16 +48,82 @@ def digest(body):
     return hashlib.sha256(json.dumps(body,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
+class AckFailure(Exception):
+    """Only fixed local codes may be displayed or persisted."""
+
+
+def observed(value, pattern):
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) <= 128 and re.fullmatch(pattern, value):
+        return value
+    return "<invalid>"
+
+
+def check_ack(store, plan, arm, index, path, version, body, rid):
+    slot = str(index)
+    def headers_received(status, headers):
+        echo = observed(headers.get("x-ms-client-request-id"),
+                        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+        date = observed(headers.get("Date"),
+                        r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT")
+        store.put("ack-headers-"+slot, dict(status=status, requestEcho=echo, httpDate=date))
+
+    try:
+        status, headers, response = arm.put(path, version, body, rid, headers_received)
+        resource = response.get("id")
+        tags = response.get("tags")
+        run = tags.get("runId") if isinstance(tags, dict) else None
+        safe_id = None if resource is None else "<unexpected>"
+        if isinstance(resource,str) and resource.lower() == path.lower():
+            safe_id = resource
+        store.put("ack-body-"+slot, dict(resourceId=safe_id, runTag=observed(run,r"araz[0-9]{10}[a-f0-9]{4}")))
+        if status not in ((201,) if index < 2 else (200,201,202)):
+            raise AckFailure("PUT_STATUS")
+        if headers.get("x-ms-client-request-id") != rid:
+            raise AckFailure("PUT_ECHO")
+        if safe_id in (None,"<unexpected>"):
+            raise AckFailure("PUT_RESOURCE_ID")
+        if index < 2 and run != plan.run:
+            raise AckFailure("PUT_RUN_TAG")
+        if index == 0:
+            if not headers.get("Date"):
+                raise AckFailure("PUT_DATE_MISSING")
+            record_parent(store,plan,status,response,rid,headers.get("x-ms-client-request-id"),headers["Date"])
+        elif index == 1:
+            record_cluster(store,plan,status,response,headers.get("x-ms-client-request-id"))
+    except Exception as exc:
+        code = exc.args[0] if isinstance(exc,AckFailure) else "PUT_UNCONFIRMED"
+        if isinstance(exc,(KeyError,ValueError,TypeError,AttributeError,OverflowError)):
+            code = "PUT_HOOK_REJECTED"
+        store.put("put-failure-"+slot, {"code":code})
+        raise AckFailure(code) from None
+
+
 class WriterArm(Arm):
-    def put(self, path, version, body, rid):
+    def put(self, path, version, body, rid, headers_received):
         headers = {"Authorization":self.auth.authorization(), "Content-Type":"application/json",
                    "x-ms-client-request-id":rid, "x-ms-return-client-request-id":"true"}
         request = Request(HOST+path+version, method="PUT", headers=headers,
                           data=json.dumps(body).encode())
-        with self.auth.opener.open(request, timeout=30) as response:
+        try:
+            opened = self.auth.opener.open(request, timeout=30)
+        except HTTPError as error:
+            with error:
+                headers_received(error.code,error.headers)
+            raise AckFailure("PUT_HTTP_ERROR") from None
+        with opened as response:
+            headers_received(response.status,response.headers)
             raw = response.read(LIMIT+1)
-            require(len(raw)<=LIMIT,"oversized provider response")
-            return response.status, response.headers, json.loads(raw)
+            if len(raw)>LIMIT:
+                raise AckFailure("PUT_BODY_LIMIT")
+            try:
+                decoded = json.loads(raw)
+            except (ValueError, RecursionError):
+                raise AckFailure("PUT_BODY_INVALID") from None
+            if not isinstance(decoded,dict):
+                raise AckFailure("PUT_BODY_INVALID")
+            return response.status, response.headers, decoded
 
 
 def write_run(plan, publisher, store, arm, armed):
@@ -83,15 +151,7 @@ def write_run(plan, publisher, store, arm, armed):
             if index == 2:
                 journal["publisherBlobContributor"] = True
             store.put("put-"+str(index), journal)
-            status,headers,response = arm.put(path,version,body,rid)
-            if index == 0:
-                record_parent(store,plan,status,response,rid,headers.get("x-ms-client-request-id"),headers["Date"])
-            elif index == 1:
-                record_cluster(store,plan,status,response,headers.get("x-ms-client-request-id"))
-            else:
-                same_id(response["id"],path)
-                require(status in (200,201,202) and headers.get("x-ms-client-request-id")==rid,
-                        "deployment acknowledgement")
+            check_ack(store,plan,arm,index,path,version,body,rid)
             if index:
                 for _ in range(180):
                     require(time.time()+300 < cutoff,"guard deadline")
@@ -126,5 +186,5 @@ if __name__ == "__main__":
                                        "azure-app-proof-"+args.run+".timer"]).returncode==0
             write_run(plan,user,Store(plan),WriterArm(),armed)
     except Exception as error:
-        print("writer stopped:",type(error).__name__,file=sys.stderr)
+        print("writer stopped:",str(error) if isinstance(error,AckFailure) else type(error).__name__,file=sys.stderr)
         sys.exit(1)

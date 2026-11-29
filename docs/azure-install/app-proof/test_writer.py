@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 from email.utils import formatdate
 import time
-from create_app import Plan,bodies,write_run
+from create_app import Plan,bodies,write_run,AckFailure,WriterArm
 
 class WriterTest(unittest.TestCase):
     def setUp(self):
@@ -33,9 +33,10 @@ class WriterTest(unittest.TestCase):
         p,_,_=self.plan.paths()
         self.arm.put.side_effect=[(201,{"Date":formatdate(usegmt=True),"x-ms-client-request-id":"request"},
                                   {"id":p,"tags":{"runId":self.plan.run}}),TimeoutError()]
-        with self.assertRaises(TimeoutError): write_run(self.plan,self.user,self.store,self.arm,lambda:True)
+        with self.assertRaisesRegex(AckFailure,"PUT_UNCONFIRMED"): write_run(self.plan,self.user,self.store,self.arm,lambda:True)
         self.assertEqual(self.records["parent201"]["id"],p)
         self.assertIn("put-1",self.records)
+        self.assertNotIn("ack-headers-1",self.records)
         self.assertNotIn("cluster201",self.records)
 
     def test_guard_off_or_scope_collision(self):
@@ -48,3 +49,55 @@ class WriterTest(unittest.TestCase):
         ops=bodies(self.plan,self.user)
         self.assertEqual(ops[1][0],self.plan.paths()[1])
         self.assertEqual(len(ops[2][2]["properties"]["template"]["resources"]),8)
+
+    def transport(self, responses):
+        from email.message import Message
+        from io import BytesIO
+        import json
+        from types import SimpleNamespace
+        arm=WriterArm.__new__(WriterArm)
+        opener=Mock()
+        arm.auth=SimpleNamespace(authorization=lambda:"fixture",opener=opener)
+        streams=[]
+        for status, headers, body in responses:
+            stream=BytesIO(body if isinstance(body,bytes) else json.dumps(body).encode())
+            stream.status=status
+            stream.headers=Message()
+            for k,v in headers.items(): stream.headers[k]=v
+            streams.append(stream)
+        opener.open.side_effect=streams
+        arm.call=self.arm.call
+        return arm
+
+    def test_rejected_echo_preserves_only_bounded_observations(self):
+        p,_,_=self.plan.paths()
+        headers={"Date":formatdate(usegmt=True),"x-ms-client-request-id":"unsafe fixture",
+                 "X-Other":"private-fixture"}
+        arm=self.transport([(201,headers,{"id":p,"tags":{"runId":self.plan.run},"extra":"private-fixture"})])
+        with self.assertRaisesRegex(AckFailure,"PUT_ECHO"):
+            write_run(self.plan,self.user,self.store,arm,lambda:True)
+        self.assertEqual(self.records["ack-headers-0"],dict(status=201,requestEcho="<invalid>",httpDate=headers["Date"]))
+        self.assertEqual(self.records["ack-body-0"],dict(resourceId=p,runTag=self.plan.run))
+        self.assertNotIn("private-fixture",str(self.records))
+        self.assertNotIn("parent201",self.records)
+
+    def test_cluster_hook_refusal_has_diagnostics_only(self):
+        p,c,_=self.plan.paths()
+        a=self.records["create-intent"]
+        responses=[(201,{"Date":formatdate(usegmt=True),"x-ms-client-request-id":a[key]},
+                       {"id":path,"tags":{"runId":self.plan.run}}) for key,path in
+                       (("parentRequest",p),("operation",c))]
+        with self.assertRaisesRegex(AckFailure,"PUT_HOOK_REJECTED"):
+            write_run(self.plan,self.user,self.store,self.transport(responses),lambda:True)
+        self.assertIn("parent201",self.records)
+        self.assertIn("ack-headers-1",self.records)
+        self.assertEqual(self.records["ack-body-1"]["resourceId"],c)
+        self.assertNotIn("cluster201",self.records)
+
+    def test_invalid_body_keeps_headers(self):
+        arm=self.transport([(201,{},b"private-fixture")])
+        with self.assertRaisesRegex(AckFailure,"PUT_BODY_INVALID"):
+            write_run(self.plan,self.user,self.store,arm,lambda:True)
+        self.assertEqual(self.records["ack-headers-0"],dict(status=201,requestEcho=None,httpDate=None))
+        self.assertNotIn("ack-body-0",self.records)
+        self.assertNotIn("parent201",self.records)
