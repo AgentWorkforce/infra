@@ -219,6 +219,17 @@ run "read_outcome_alarm_defaults" {
   }
   assert {
     condition = (
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).name == aws_cloudwatch_metric_alarm.read_init[0].metric_name &&
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).namespace == aws_cloudwatch_metric_alarm.read_init[0].namespace &&
+      aws_cloudwatch_metric_alarm.read_init[0].namespace == "96bulls-test/session-read-api" &&
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).value == "1" &&
+      aws_cloudwatch_metric_alarm.read_init[0].statistic == "Sum" &&
+      aws_cloudwatch_log_metric_filter.read_init[0].log_group_name == "/aws/lambda/96bulls-test-session-read-api"
+    )
+    error_message = "The init alarm reads exactly the metric its filter writes (name and namespace), summed, from the read API's log group."
+  }
+  assert {
+    condition = (
       aws_cloudwatch_log_metric_filter.read_outcome["requests"].name == "96bulls-test-session-read-api-replay-requests" &&
       aws_cloudwatch_log_metric_filter.read_outcome["unavailable"].name == "96bulls-test-session-read-api-replay-unavailable"
     )
