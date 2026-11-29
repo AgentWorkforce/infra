@@ -59,11 +59,11 @@ data "aws_iam_policy_document" "trust" {
       variable = "${local.oidc_host}:aud"
       values   = ["sts.amazonaws.com"]
     }
-    # A job bound to a GitHub environment presents repo:<owner/repo>:environment:<name>; only that job can assume.
+    # A job bound to a GitHub environment presents repo:<owner@id/repo@id>:environment:<name> (immutable subject); only that job can assume.
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${var.github_repository}:environment:${each.value}"]
+      values   = ["repo:${var.github_subject_repository}:environment:${each.value}"]
     }
   }
 }

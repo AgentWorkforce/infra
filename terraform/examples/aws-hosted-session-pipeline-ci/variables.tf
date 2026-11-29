@@ -20,10 +20,14 @@ variable "name" {
   default     = "hosted-session-pipeline-ci"
 }
 
-variable "github_repository" {
-  description = "owner/repo whose workflow assumes the roles."
+variable "github_subject_repository" {
+  description = "Owner and repository exactly as GitHub's OIDC subject carries them. A repository with immutable subjects uses owner@ownerID/repo@repoID: sub_claim_prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, without repo:. The ids are public."
   type        = string
-  default     = "AgentWorkforce/infra"
+  default     = "AgentWorkforce@252050005/infra@1330523622"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9-]+@[0-9]+/[A-Za-z0-9._-]+@[0-9]+$", var.github_subject_repository))
+    error_message = "github_subject_repository must be owner@ownerID/repo@repoID, with no wildcard: the plain owner/repo form never matches this repository's tokens."
+  }
 }
 
 variable "plan_environment" {
