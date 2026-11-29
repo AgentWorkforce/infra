@@ -233,10 +233,48 @@ run "briefs_producer_root_refused" {
   expect_failures = [var.briefs_queue]
 }
 
-run "briefs_max_receive_count_bounded" {
+run "briefs_max_receive_count_refuses_1001" {
   command = plan
   variables {
     briefs_queue = { create = true, max_receive_count = 1001 }
   }
   expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_refuses_0" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 0 }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_refuses_fraction" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1.5 }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_accepts_1" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1 }
+  }
+  assert {
+    condition     = jsondecode(aws_sqs_queue.briefs["briefs"].redrive_policy).maxReceiveCount == 1
+    error_message = "max_receive_count 1 is accepted and reaches the redrive policy."
+  }
+}
+
+run "briefs_max_receive_count_accepts_1000" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1000 }
+  }
+  assert {
+    condition     = jsondecode(aws_sqs_queue.briefs["briefs"].redrive_policy).maxReceiveCount == 1000
+    error_message = "max_receive_count 1000 is accepted and reaches the redrive policy."
+  }
 }
