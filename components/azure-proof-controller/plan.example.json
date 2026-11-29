@@ -12,8 +12,8 @@
   "minutes": 30,
   "receiverUid": 10001,
   "sharedGid": 10001,
-  "controlDir": "/run/control",
-  "leaseDir": "/run/lease",
+  "controlDir": "/ctl/socket",
+  "leaseDir": "/lease/socket",
   "accountCreatedAfter": "2026-01-01T00:00:00Z",
   "accountCreatedBefore": "2026-01-01T00:01:00Z",
   "nodePath": "/private/approved/node",
@@ -37,8 +37,11 @@
       "app": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
     },
     "initImageIds": {},
-    "syntheticSecretRefs": []
+    "syntheticSecretRefs": [],
+    "syntheticSecretVolumes": []
   },
   "receiverMaxMinutes": 60,
-  "deliveryPhase": "bootstrap"
+  "deliveryPhase": "bootstrap",
+  "controlMountPath": "/ctl",
+  "leaseMountPath": "/lease"
 }

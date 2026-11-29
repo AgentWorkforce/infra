@@ -13,6 +13,9 @@ const ARM = 'https://management.azure.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const SHA = /^[a-f0-9]{64}$/;
+const PURPOSES = ['synthetic-database','synthetic-jwt','synthetic-keyring','synthetic-internal-auth'];
+const CLOUD_REF = /(azure|aws|google|gcp|sas|broker|arm[-_]|account[-_]?key|access[-_]?key)/i;
+const inside = (child,parent) => child === parent || child.startsWith(parent+'/');
 export function check(ok) { if (!ok) throw new Error('delivery_refused'); }
 export function hash(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 export function canonical(v) {
@@ -53,11 +56,21 @@ export function validatePlan(p) {
     exactKeys(ref,['container','env','secretName','key','purpose']);
     check(NAME.test(ref.container) && ref.container !== p.kube.receiver && NAME.test(ref.secretName) && /^[A-Za-z0-9_.-]{1,253}$/.test(ref.key));
     check(/^[A-Z][A-Z0-9_]{0,127}$/.test(ref.env) && !/(AZURE|AWS|GOOGLE|GCP|SAS|BROKER|ARM_)/.test(ref.env));
-    check(['synthetic-database','synthetic-jwt','synthetic-keyring'].includes(ref.purpose));
+    check(!CLOUD_REF.test(ref.secretName+' '+ref.key) && PURPOSES.includes(ref.purpose));
+  }
+  check(Array.isArray(p.kube.syntheticSecretVolumes) && p.kube.syntheticSecretVolumes.length <= 128);
+  for (const ref of p.kube.syntheticSecretVolumes) {
+    exactKeys(ref,['container','volumeName','secretName','key','path','mountPath','purpose']);
+    check(NAME.test(ref.container) && ref.container !== p.kube.receiver && NAME.test(ref.volumeName) && NAME.test(ref.secretName));
+    check(/^[A-Za-z0-9_.-]{1,253}$/.test(ref.key) && /^[A-Za-z0-9_-]+$/.test(ref.path));
+    check(typeof ref.mountPath === 'string' && resolve(ref.mountPath) === ref.mountPath && ref.mountPath.startsWith('/'));
+    check(!CLOUD_REF.test([ref.volumeName,ref.secretName,ref.key,ref.path,ref.mountPath].join(' ')) && PURPOSES.includes(ref.purpose));
   }
   check(p.kube.initImageIds && Object.values(p.kube.initImageIds).every(v => /^sha256:[a-f0-9]{64}$/.test(v)));
   check(Object.keys(p.kube.imageIds).length >= 1 && Object.values(p.kube.imageIds).every(v => /^sha256:[a-f0-9]{64}$/.test(v)));
-  for (const v of [p.controlDir,p.leaseDir]) check(/^\/[a-zA-Z0-9_/-]+$/.test(v) && !v.includes('..') && v !== '/');
+  for (const v of [p.controlDir,p.leaseDir,p.controlMountPath,p.leaseMountPath]) check(/^\/[a-zA-Z0-9_/-]+$/.test(v) && resolve(v) === v && !v.includes('..') && v !== '/');
+  check(inside(p.controlDir,p.controlMountPath) && inside(p.leaseDir,p.leaseMountPath));
+  check(!inside(p.controlMountPath,p.leaseMountPath) && !inside(p.leaseMountPath,p.controlMountPath));
   check(p.controlDir !== p.leaseDir && Number.isInteger(p.receiverUid) && p.receiverUid > 0 && Number.isInteger(p.sharedGid) && p.sharedGid > 0);
   check(p.accountCreatedAfter && Number.isFinite(Date.parse(p.accountCreatedAfter)) && Number.isFinite(Date.parse(p.accountCreatedBefore)) && Date.parse(p.accountCreatedBefore) >= Date.parse(p.accountCreatedAfter));
   return p;
@@ -89,7 +102,7 @@ export function checkPod(p, pod) {
   const s = pod.spec;
   check(hash(canonical(s)) === p.kube.podSpecSha256 && s.automountServiceAccountToken === false);
   check(!s.hostPID && !s.hostIPC && !s.hostNetwork && !s.shareProcessNamespace && !s.ephemeralContainers?.length);
-  check(!s.volumes?.some(v => v.hostPath || v.secret || v.projected?.sources?.some(x => x.serviceAccountToken || x.secret)));
+  check(!s.volumes?.some(v => v.hostPath || v.projected?.sources?.some(x => x.serviceAccountToken || x.secret)));
   const cs = s.containers;
   const observedRefs = [];
   const approvedRefs = p.kube.syntheticSecretRefs.map(({purpose,...ref}) => ref);
@@ -104,8 +117,8 @@ export function checkPod(p, pod) {
   check(!receiver.envFrom && receiver.env?.length === 1 && receiver.env[0].name === 'POD_UID' && receiver.env[0].valueFrom?.fieldRef?.fieldPath === 'metadata.uid');
   const sc = receiver.securityContext;
   check(sc?.runAsUser === p.receiverUid && sc.runAsGroup === p.sharedGid && sc.runAsNonRoot === true && sc.readOnlyRootFilesystem === true && sc.allowPrivilegeEscalation === false && sc.capabilities?.drop?.includes('ALL'));
-  const control = receiver.volumeMounts?.find(v => v.mountPath === p.controlDir);
-  const lease = receiver.volumeMounts?.find(v => v.mountPath === p.leaseDir);
+  const control = receiver.volumeMounts?.find(v => v.mountPath === p.controlMountPath);
+  const lease = receiver.volumeMounts?.find(v => v.mountPath === p.leaseMountPath);
   check(control && lease && control.name !== lease.name && !control.subPath && !lease.subPath && !control.subPathExpr && !lease.subPathExpr);
   for (const mount of [control,lease]) check(s.volumes?.find(v => v.name === mount.name)?.emptyDir?.medium === 'Memory');
   for (const c of cs) {
@@ -113,11 +126,7 @@ export function checkPod(p, pod) {
     const status = pod.status?.containerStatuses?.find(x => x.name === c.name);
     check(imageDigest(status?.imageID) === p.kube.imageIds[c.name]);
     check(status?.state?.running || (p.deliveryPhase === 'bootstrap' && c !== receiver && status?.state?.waiting?.reason === 'CrashLoopBackOff'));
-    for (const env of c.env ?? []) if (env.valueFrom?.secretKeyRef) {
-      const ref = env.valueFrom.secretKeyRef;
-      check(ref.optional !== true && Object.keys(ref).every(k => ['name','key','optional'].includes(k)));
-      observedRefs.push({container:c.name,env:env.name,secretName:ref.name,key:ref.key});
-    }
+
     if (c === receiver || p.deliveryPhase === 'renewal') check(status.ready === true);
     if (c !== receiver) {
       check(c.securityContext?.runAsUser > 0 && c.securityContext.runAsUser !== p.receiverUid && c.securityContext.allowPrivilegeEscalation === false && c.securityContext.capabilities?.drop?.includes('ALL'));
@@ -125,7 +134,27 @@ export function checkPod(p, pod) {
       check(c.volumeMounts?.filter(v => v.name === lease.name).every(v => v.readOnly === true && !v.subPath && !v.subPathExpr));
     }
   }
+  const observedVolumes = [];
+  for (const c of [...cs,...initContainers]) {
+    check(!c.envFrom);
+    check(!c.env?.some(e => /^(AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)|AZURE_(STORAGE_KEY|CLIENT_SECRET|ACCESS_TOKEN)|ARM_ACCESS_TOKEN|GOOGLE_APPLICATION_CREDENTIALS|LOCKER_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|AZURE_ACCOUNT_KEY|AZURE_SAS_TOKEN))$/.test(e.name)));
+    for (const env of c.env ?? []) if (env.valueFrom?.secretKeyRef) {
+      check(c !== receiver); const ref = env.valueFrom.secretKeyRef;
+      check(ref.optional !== true && Object.keys(ref).every(k => ['name','key','optional'].includes(k)));
+      observedRefs.push({container:c.name,env:env.name,secretName:ref.name,key:ref.key});
+    }
+    for (const mount of c.volumeMounts ?? []) {
+      const secret = s.volumes?.find(v => v.name === mount.name)?.secret;
+      if (!secret) continue;
+      check(c !== receiver && mount.readOnly === true && !mount.subPath && !mount.subPathExpr);
+      check(secret.optional !== true && Array.isArray(secret.items) && secret.items.length > 0 && secret.items.length <= 32);
+      for (const item of secret.items) observedVolumes.push({container:c.name,volumeName:mount.name,secretName:secret.secretName,key:item.key,path:item.path,mountPath:mount.mountPath});
+    }
+  }
+  for (const volume of s.volumes ?? []) if (volume.secret) check(observedVolumes.some(ref => ref.volumeName === volume.name));
   check(canonical(observedRefs.map(canonical).sort()) === canonical(approvedRefs.map(canonical).sort()));
+  const approvedVolumes = p.kube.syntheticSecretVolumes.map(({purpose,...ref}) => ref);
+  check(canonical(observedVolumes.map(canonical).sort()) === canonical(approvedVolumes.map(canonical).sort()));
   check((s.initContainers ?? []).length === Object.keys(p.kube.initImageIds).length);
   for (const init of s.initContainers ?? []) {
     const status = pod.status?.initContainerStatuses?.find(x => x.name === init.name);

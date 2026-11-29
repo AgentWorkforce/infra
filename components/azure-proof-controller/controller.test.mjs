@@ -9,7 +9,7 @@ const digest = 'sha256:'+'a'.repeat(64);
 const now = Date.parse('2026-01-01T00:02:00Z');
 const clone = v => structuredClone(v);
 function fixture() {
-  const p = {schema:'azure-root-proof-delivery-v1',subscriptionId:uid(1),tenantId:uid(2),issuerOid:uid(3),account:'fakeproofaccount',container:'fake-container',resourceGroup:'fake-proof-rg',runId:'fake-run',workspaceId:'fake-workspace',permissions:'racwl',minutes:30,receiverMaxMinutes:60,deliveryPhase:'bootstrap',receiverUid:10001,sharedGid:10001,controlDir:'/run/control',leaseDir:'/run/lease',accountCreatedAfter:'2026-01-01T00:00:00Z',accountCreatedBefore:'2026-01-01T00:01:00Z',kubectlPath:'/fake/kubectl',kubectlSha256:'b'.repeat(64),nodePath:'/fake/node',nodeSha256:'c'.repeat(64),envelopePath:'/fake/envelope.ts',kube:{server:'https://fake.example.invalid/',caData:Buffer.from('fake-public-ca'.repeat(20)).toString('base64'),context:'fake-proof',namespace:'fake-namespace',pod:'fake-pod',receiver:'receiver',podUid:uid(4),namespaceUid:uid(5),clusterUid:uid(6),podSpecSha256:'d'.repeat(64),syntheticSecretRefs:[],initImageIds:{},imageIds:{receiver:digest,app:digest}}};
+  const p = {schema:'azure-root-proof-delivery-v1',subscriptionId:uid(1),tenantId:uid(2),issuerOid:uid(3),account:'fakeproofaccount',container:'fake-container',resourceGroup:'fake-proof-rg',runId:'fake-run',workspaceId:'fake-workspace',permissions:'racwl',minutes:30,receiverMaxMinutes:60,deliveryPhase:'bootstrap',receiverUid:10001,sharedGid:10001,controlDir:'/run/control',leaseDir:'/run/lease',controlMountPath:'/run/control',leaseMountPath:'/run/lease',accountCreatedAfter:'2026-01-01T00:00:00Z',accountCreatedBefore:'2026-01-01T00:01:00Z',kubectlPath:'/fake/kubectl',kubectlSha256:'b'.repeat(64),nodePath:'/fake/node',nodeSha256:'c'.repeat(64),envelopePath:'/fake/envelope.ts',kube:{server:'https://fake.example.invalid/',caData:Buffer.from('fake-public-ca'.repeat(20)).toString('base64'),context:'fake-proof',namespace:'fake-namespace',pod:'fake-pod',receiver:'receiver',podUid:uid(4),namespaceUid:uid(5),clusterUid:uid(6),podSpecSha256:'d'.repeat(64),syntheticSecretRefs:[],syntheticSecretVolumes:[],initImageIds:{},imageIds:{receiver:digest,app:digest}}};
   const sec = {runAsUser:10001,runAsGroup:10001,runAsNonRoot:true,readOnlyRootFilesystem:true,allowPrivilegeEscalation:false,capabilities:{drop:['ALL']}};
   const pod = {metadata:{name:p.kube.pod,namespace:p.kube.namespace,uid:p.kube.podUid,labels:{'agentrelay.com/proof-run':p.runId,'agentrelay.com/proof-workspace':p.workspaceId}},spec:{automountServiceAccountToken:false,containers:[{name:'receiver',image:'fake.invalid/receiver@'+digest,command:['node','/app/receiver.mjs'],args:['serve',p.controlDir,p.leaseDir,'$(POD_UID)',p.subscriptionId,p.account,p.container,p.permissions,String(p.receiverMaxMinutes)],env:[{name:'POD_UID',valueFrom:{fieldRef:{fieldPath:'metadata.uid'}}}],securityContext:sec,volumeMounts:[{name:'control',mountPath:p.controlDir},{name:'lease',mountPath:p.leaseDir}]},{name:'app',image:'fake.invalid/app@'+digest,securityContext:{...sec,runAsUser:10002},volumeMounts:[{name:'lease',mountPath:'/run/lease',readOnly:true}]}],volumes:[{name:'control',emptyDir:{medium:'Memory'}},{name:'lease',emptyDir:{medium:'Memory'}}]},status:{containerStatuses:['receiver','app'].map(name => ({name,ready:true,imageID:'containerd://'+digest,state:{running:{}}}))}};
   p.kube.podSpecSha256 = hash(canonical(pod.spec));
@@ -123,4 +123,22 @@ test('only exact operator-declared synthetic env refs allowed; cloud credential 
   assert.throws(()=>checkPod({...p,kube:{...p.kube,syntheticSecretRefs:[]}},pod));
   assert.throws(()=>validatePlan({...p,kube:{...p.kube,syntheticSecretRefs:[{...ref,env:'AZURE_STORAGE_KEY'}]}}));
   pod.spec.containers[1].env[0].valueFrom.secretKeyRef.name='foreign';p.kube.podSpecSha256=hash(canonical(pod.spec));assert.throws(()=>checkPod(p,pod));
+});
+
+test('actual private socket subdirectories bind distinct tmpfs mount roots with no alias',()=>{
+ const {p,pod}=fixture();p.controlMountPath='/ctl';p.leaseMountPath='/lease';p.controlDir='/ctl/socket';p.leaseDir='/lease/socket';const c=pod.spec.containers[0];c.volumeMounts[0].mountPath='/ctl';c.volumeMounts[1].mountPath='/lease';c.args[1]=p.controlDir;c.args[2]=p.leaseDir;p.kube.podSpecSha256=hash(canonical(pod.spec));validatePlan(p);checkPod(p,pod);
+ assert.throws(()=>validatePlan({...p,controlDir:'/ctl-not-owned/socket'}));
+ assert.throws(()=>validatePlan({...p,leaseMountPath:'/ctl/shared',leaseDir:'/ctl/shared/socket'}));
+});
+test('exact synthetic keyring volume allowed read-only to its consumer; receiver/cloud/unbounded/drift refs refused',()=>{
+ const {p,pod}=fixture();const ref={container:'app',volumeName:'summary-keys',secretName:'fake-app-secrets',key:'SUMMARY_MASTER_KEYS',path:'summary-master-keys',mountPath:'/run/app-secrets',purpose:'synthetic-keyring'};p.kube.syntheticSecretVolumes=[ref];pod.spec.volumes.push({name:ref.volumeName,secret:{secretName:ref.secretName,items:[{key:ref.key,path:ref.path}]}});pod.spec.containers[1].volumeMounts.push({name:ref.volumeName,mountPath:ref.mountPath,readOnly:true});p.kube.podSpecSha256=hash(canonical(pod.spec));validatePlan(p);checkPod(p,pod);
+ assert.throws(()=>checkPod({...p,kube:{...p.kube,syntheticSecretVolumes:[]}},pod));
+ assert.throws(()=>validatePlan({...p,kube:{...p.kube,syntheticSecretVolumes:[{...ref,key:'AZURE_STORAGE_KEY'}]}}));
+ pod.spec.containers[1].volumeMounts.at(-1).readOnly=false;p.kube.podSpecSha256=hash(canonical(pod.spec));assert.throws(()=>checkPod(p,pod));
+});
+
+test('inline cloud parent and SAS environment inputs are refused independently of admitted spec hash',()=>{
+ for(const name of ['AZURE_STORAGE_KEY','LOCKER_AZURE_ACCOUNT_KEY','LOCKER_AZURE_SAS_TOKEN','AWS_SECRET_ACCESS_KEY']) {
+  const {p,pod}=fixture();pod.spec.containers[1].env=[{name,value:'synthetic-rejected'}];p.kube.podSpecSha256=hash(canonical(pod.spec));assert.throws(()=>checkPod(p,pod));
+ }
 });
