@@ -137,6 +137,15 @@ def created(obj):
     return value
 
 
+CLUSTER_UID = r"(?:[a-f0-9]{24}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})"
+
+
+def cluster_uid(value):
+    require(isinstance(value, str) and re.fullmatch(CLUSTER_UID, value)
+            and value.replace("-", "").strip("0"), "invalid AKS resourceUID")
+    return value
+
+
 def matches_arm_id(value, target):
     """Compare a provider ID with the complete, locally constructed ASCII ARM path."""
     return isinstance(value, str) and value.isascii() and value.lower() == target.lower()
@@ -214,7 +223,7 @@ class Adapter:
         if obj is not None:
             props = obj["properties"]
             require(props["nodeResourceGroup"].casefold() == self.nodes.split("/")[-1].casefold(), "node group")
-            uid = str(UUID(props["resourceUID"]))
+            uid = cluster_uid(props["resourceUID"])
             result["cluster"] = dict(id=self.cluster, uid=uid, nodes=self.nodes, run=obj["tags"]["runId"])
             if result["parent"] and self.cluster in result["parent"]["inventory"]:
                 result["parent"]["inventory"][self.cluster] = uid
@@ -279,7 +288,7 @@ def record_cluster(store, plan, status, response, request_id):
             response["properties"]["nodeResourceGroup"].casefold() == nodes.split("/")[-1].casefold(),
             "unexpected cluster")
     store.put("cluster201", dict(cluster=cluster, operation=request_id,
-                                 uid=str(UUID(response["properties"]["resourceUID"])), nodes=nodes))
+                                 uid=cluster_uid(response["properties"]["resourceUID"]), nodes=nodes))
 
 
 def cluster_identity(store):
@@ -388,9 +397,10 @@ def partial_cleanup(adapter, plan, intent, receipt):
             backlink = props.get("nodeResourceGroup")
             if backlink is not None:
                 require(backlink.casefold() == n.split("/")[-1].casefold(), "foreign node group")
-            if props.get("resourceUID"):
-                uid = str(UUID(props["resourceUID"]))
-                original = optional("cluster201") or optional("cluster-get-identity")
+            original = optional("cluster201") or optional("cluster-get-identity")
+            require(original is None or props.get("resourceUID") is not None, "cluster UID unavailable")
+            if props.get("resourceUID") is not None:
+                uid = cluster_uid(props["resourceUID"])
                 require(original is None or original["uid"] == uid, "cluster replaced")
             if not backlink:
                 uid = None

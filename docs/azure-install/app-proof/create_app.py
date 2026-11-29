@@ -8,7 +8,6 @@ import os
 import re
 from pathlib import Path
 from datetime import datetime
-from uuid import UUID
 from email.utils import parsedate_to_datetime
 import subprocess
 import sys
@@ -19,7 +18,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_cleanup import (AKS, HOST, LIMIT, RG, subscription, Adapter, Arm, Plan, Store,
-                         record_cluster, record_node_birth, record_parent, require, matches_arm_id)
+                         CLUSTER_UID, cluster_uid, record_cluster, record_node_birth, record_parent, require, matches_arm_id)
 from bind_template import bind
 
 
@@ -68,7 +67,7 @@ def cluster_fields(response, expected_nodes):
     if not isinstance(props, dict):
         return {"nodeGroup": "<invalid>", "uid": "<invalid>", "createdAt": "<invalid>"}
     node = props.get("nodeResourceGroup")
-    uid = observed(props.get("resourceUID"), r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+    uid = observed(props.get("resourceUID"), CLUSTER_UID)
     system = response.get("systemData", {})
     birth = observed(system.get("createdAt"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+]00:00)") if isinstance(system, dict) else "<invalid>"
     return {"nodeGroup": expected_nodes if matches_arm_id(node, expected_nodes) else "<invalid>",
@@ -90,7 +89,7 @@ def check_cluster_readback(plan, intent, ack, prior, current, previous_uid):
     uid = fields["uid"]
     require(previous_uid is None or previous_uid == uid, "cluster UID changed")
     if uid is not None:
-        require(UUID(uid).int != 0, "empty cluster UID")
+        cluster_uid(uid)
     return fields
 
 

@@ -56,14 +56,14 @@ class WriterTest(unittest.TestCase):
         arm=self.transport([(201,headers,{"id":p,"tags":{"runId":self.plan.run}}),
                             (201,headers,cluster),(201,headers,{"id":op})])
         readback=dict(cluster,systemData={"createdAt":birth},
-                      properties=dict(props,resourceUID=self.user,provisioningState="Succeeded"))
+                      properties=dict(props,resourceUID="0123456789abcdef01234567",provisioningState="Succeeded"))
         self.arm.call.side_effect=[(404,{})]*4+[(200,readback),
             (200,{"id":n,"managedBy":c,"tags":{"runId":self.plan.run}}),
             (200,{"id":op,"properties":{"provisioningState":"Succeeded"}})]
         write_run(self.plan,self.user,self.store,arm,lambda:True)
         self.assertNotIn("cluster201",self.records)
         self.assertIsNone(self.records["ack-cluster-fields"]["uid"])
-        self.assertEqual(self.records["cluster-get-identity"]["uid"],self.user)
+        self.assertEqual(self.records["cluster-get-identity"]["uid"],readback["properties"]["resourceUID"])
         self.assertEqual(self.records["cluster-get-identity"]["source"],"GET")
         from create_app import check_cluster_readback
         for changed in (dict(readback,id=p),dict(readback,systemData={}),
@@ -72,7 +72,7 @@ class WriterTest(unittest.TestCase):
                         dict(readback,tags={"runId":"other"})):
             with self.assertRaises(ValueError):
                 check_cluster_readback(self.plan,intent,self.records["ack-headers-1"],
-                    self.records["ack-cluster-fields"],changed,self.user)
+                    self.records["ack-cluster-fields"],changed,readback["properties"]["resourceUID"])
 
     def test_guard_off_or_scope_collision(self):
         for armed in (False,True):

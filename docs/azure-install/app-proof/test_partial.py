@@ -34,6 +34,18 @@ class PartialTest(unittest.TestCase):
         return 202,{}
     def run_guard(self):
         partial_cleanup(self.a,self.plan,self.intent,self.receipt)
+    def test_opaque_uid_replacement(self):
+        uid = "0123456789abcdef01234567"
+        self.records["cluster201"] = {"uid": uid}
+        self.live[self.c] = dict(tags={"runId":self.plan.run}, properties={
+            "resourceUID": uid[:-1]+"8", "nodeResourceGroup":self.n.split("/")[-1]})
+        with self.assertRaisesRegex(ValueError, "cluster replaced"):
+            self.run_guard()
+        self.arm.call.assert_not_called()
+        self.live[self.c]["properties"]["resourceUID"] = uid
+        self.run_guard()
+        self.arm.call.assert_called_once()
+
     def test_parent_only(self):
         self.run_guard()
         self.arm.call.assert_called_once()
