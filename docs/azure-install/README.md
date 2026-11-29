@@ -543,9 +543,10 @@ Before you start:
   running. Do not apply this to an existing install: a MinIO-to-Blob migration
   is not part of this guide.
 - **Image.** The Azure Locker and the Azure runner need sessions-pipeline
-  `10d27ff4` or later in every component above. The first release that carries
-  it is agent-relay-2026.11.24, which pins a services image built from
-  `fefbc87c`. On an older release,
+  `10d27ff4` or later in every component above. The first release that pins
+  such an image is agent-relay-2026.11.21: 2026.11.21 through 2026.11.24 all
+  pin the same services image, built from `fefbc87c`
+  (`sha256:84495b4d…`). On an older release,
   pin every one of those images, not only `sessionAnalysis.image`.
 - **Endpoint.** Leave `endpoint` empty (the account's public endpoint) or set
   the same bare https origin (for example a sovereign cloud's blob endpoint) on
