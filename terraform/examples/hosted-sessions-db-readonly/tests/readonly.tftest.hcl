@@ -61,3 +61,11 @@ run "refuses_other_tables_and_bad_limits" {
   }
   expect_failures = [var.org_id_tables, var.connection_limit, var.statement_timeout_ms, var.role_name]
 }
+
+run "fixed_grants_cannot_be_overridden" {
+  command = plan
+  variables {
+    org_id_tables = ["ingest_buffer_admission", "ingest_uploads", "ingest_uploads"]
+  }
+  expect_failures = [var.org_id_tables]
+}

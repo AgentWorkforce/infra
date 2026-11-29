@@ -5,7 +5,7 @@ terraform {
   required_providers {
     postgresql = {
       source  = "cyrilgdn/postgresql"
-      version = ">= 1.25, < 2.0"
+      version = ">= 1.26, < 2.0" # password_wo / password_wo_version arrived in 1.26.0
     }
   }
 

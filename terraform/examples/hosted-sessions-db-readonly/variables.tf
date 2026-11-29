@@ -37,7 +37,7 @@ variable "connection_limit" {
 }
 
 variable "statement_timeout_ms" {
-  description = "statement_timeout for the role, so a check can never hold locks or load for long."
+  description = "Default statement_timeout for the role's sessions. A session can SET a different value, so it is a default guard, not a hard bound."
   type        = number
   default     = 30000
   validation {
@@ -47,11 +47,15 @@ variable "statement_timeout_ms" {
 }
 
 variable "org_id_tables" {
-  description = "sessions.* tables the admission gate scans (ingest_*, upload_*), on which the role may read only org_id (existence checks). Names only, from the pipeline's schema."
+  description = "sessions.* tables the admission gate scans (ingest_*, upload_*), on which the role may read only org_id (existence checks). Names only, from the pipeline's schema. The pattern admits any ingest_*/upload_* name, so the reviewed tfvars list is the actual scope."
   type        = list(string)
   default     = []
   validation {
     condition     = alltrue([for t in var.org_id_tables : can(regex("^(ingest|upload)_[a-z0-9_]+$", t))])
     error_message = "org_id_tables entries must be sessions ingest_* or upload_* table names."
+  }
+  validation {
+    condition     = length(setintersection(toset(var.org_id_tables), toset(["__96bulls_migrations", "session_index", "ingest_buffer_admission", "ingest_seed_source_epochs"]))) == 0 && length(distinct(var.org_id_tables)) == length(var.org_id_tables)
+    error_message = "org_id_tables must not repeat a table or name one with fixed grants (ingest_buffer_admission, ingest_seed_source_epochs, ...)."
   }
 }

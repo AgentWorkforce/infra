@@ -3,23 +3,26 @@
 # separate go, and its credential is issued through the applying job, never by hand or over Relay.
 #
 # Least privilege, from the consumer's stated reads (neon-exit-lead-2):
-# - column-level SELECT only, never whole tables: aggregates and existence checks need no row content;
-# - pg_read_all_stats, so pg_stat_activity shows other roles' sessions (drain and long-transaction checks);
+# - column-level SELECT only, never whole tables. It allows reading the granted columns' individual values (not only
+#   aggregates); the granted columns are org ids, timestamps, counts and migration names/hashes, never content;
+# - pg_read_all_stats, so pg_stat_activity shows other roles' sessions (drain and long-transaction checks). That
+#   includes other sessions' current SQL text, which can carry literal values: an accepted scope of this role;
 # - catalog views (pg_locks, pg_settings, pg_roles, pg_proc, pg_class, pg_stat_user_tables, ...) are readable by any
 #   role and need no grant; neither do to_regclass / to_regprocedure;
-# - no function EXECUTE grants, nothing writable, no CREATE, no TEMP.
+# - no function EXECUTE grants, nothing writable, no CREATE, no TEMP granted here. PUBLIC's defaults (database TEMP,
+#   routine EXECUTE) still apply to every role, so the hosted database must meet the README prerequisites, checked
+#   before apply; this root makes no cluster- or database-wide revocations itself.
 
 locals {
   schema = "sessions"
-  column_grants = merge(
-    {
-      "__96bulls_migrations"      = ["name", "sha256"]
-      "session_index"             = ["org_id", "created_at", "indexed_at"]
-      "ingest_buffer_admission"   = ["org_id", "count"]
-      "ingest_seed_source_epochs" = ["org_id"]
-    },
-    { for t in var.org_id_tables : t => ["org_id"] },
-  )
+  fixed_grants = {
+    "__96bulls_migrations"      = ["name", "sha256"]
+    "session_index"             = ["org_id", "created_at", "indexed_at"]
+    "ingest_buffer_admission"   = ["org_id", "count"]
+    "ingest_seed_source_epochs" = ["org_id"]
+  }
+  # The fixed grants win over the admission-gate list (validation refuses an overlap, this keeps it safe anyway).
+  column_grants = merge({ for t in var.org_id_tables : t => ["org_id"] }, local.fixed_grants)
 }
 
 resource "postgresql_role" "readonly" {
