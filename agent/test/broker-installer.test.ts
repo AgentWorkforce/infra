@@ -2,7 +2,7 @@
  * credentials, package hooks or a running host. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,6 +36,7 @@ test("shared install activates only verified source and dependencies without leg
     const source = lane.slice(start, end).replaceAll("/opt/", dir + "/opt/");
     for (const failure of ["fetch", "mismatch", "npm", "none"]) {
       const script = `set -euo pipefail
+umask 077
 broker_shared=true
 broker_engine_ref=${sharedRef}
 broker_ref=${legacyRef}
@@ -50,9 +51,15 @@ git() {
     *) return 1 ;;
   esac
 }
-npm() { [ "$FAILURE" != npm ]; }
+npm() {
+  [ "$FAILURE" != npm ] || return 1
+  mkdir -p node_modules/example/bin node_modules/example/lib
+  printf '#!/bin/sh\\nexit 0\\n' > node_modules/example/bin/run
+  chmod 700 node_modules/example/bin/run
+  printf '{}' > node_modules/example/lib/data.json
+}
 # Emulate root-only metadata operations while installing into the private fixture tree.
-chown() { return 0; }
+chown() { [ "$FAILURE" != repair ]; }
 install() {
   local args=()
   while [ "$#" -gt 0 ]; do
@@ -65,6 +72,29 @@ printf '%s' "$broker_install_ok"
 `;
       assert.equal(execFileSync("bash", ["--noprofile", "--norc", "-c", script], { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", FAILURE: failure, FIXTURE: fixture } }), failure === "none" ? "true" : "false");
       assert.equal(existsSync(join(dir, "opt", "layered-credential-broker", sharedRef, ".installed")), failure === "none");
+      if (failure === "none") {
+        const dest = join(dir, "opt", "layered-credential-broker", sharedRef);
+        const entries = (path: string): string[] => [path, ...(statSync(path).isDirectory() ? readdirSync(path).flatMap((name) => entries(join(path, name))) : [])];
+        const readable = () => {
+          for (const path of entries(dest)) {
+            const info = statSync(path);
+            assert.equal(info.mode & 0o022, 0, `${path}: source is never writable by broker/others`);
+            assert.equal(info.mode & 0o044, 0o044, `${path}: all source and dependencies are readable`);
+            if (info.isDirectory()) assert.equal(info.mode & 0o011, 0o011, `${path}: directories are traversable`);
+          }
+          assert.equal(statSync(join(dest, "node_modules/example/bin/run")).mode & 0o055, 0o055, "dependency executables keep read/execute access");
+        };
+        readable();
+        for (const path of entries(dest)) {
+          const info = statSync(path);
+          chmodSync(path, info.isDirectory() || (info.mode & 0o111) ? 0o700 : 0o600);
+        }
+        assert.equal(statSync(dest).mode & 0o077, 0, "simulate an earlier root-only cached installation");
+        const retry = (cause: string) => execFileSync("bash", ["--noprofile", "--norc", "-c", script], { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", FAILURE: cause, FIXTURE: fixture } });
+        assert.equal(retry("repair"), "false", "ownership repair failure cannot activate the cache");
+        assert.equal(retry("fetch"), "true", "a cached retry repairs access without fetching or silently falling back");
+        readable();
+      }
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

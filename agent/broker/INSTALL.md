@@ -11,6 +11,9 @@ selects the shared engine from the fixed layered-agents repository. Setup
 verifies the fetched commit, archives `src/broker` and the exact package
 manifests, installs the locked runtime dependencies without package hooks,
 and places root-owned code under `/opt/layered-credential-broker/<commit>`.
+Source and dependencies contain no runtime secrets. Setup grants read and
+traverse access without group/other write access, even under `umask 077`, and
+repairs those permissions before reusing a cached installation.
 Node 24 runs its TypeScript CLI directly. No branch, npm latest release or
 ambient checkout selects executable code. A malformed pin, fetch mismatch,
 missing source or failed dependency install disables the sudo entry and audit

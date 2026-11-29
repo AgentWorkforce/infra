@@ -141,7 +141,11 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
   }
   install_shared_broker() {
     local ref=$1 tmp dest="/opt/layered-credential-broker/$1"
-    [ -f "$dest/.installed" ] && [ -f "$dest/src/broker/cli.ts" ] && return 0
+    if [ -f "$dest/.installed" ] && [ -f "$dest/src/broker/cli.ts" ]; then
+      # Repair installations made under a restrictive umask before reuse.
+      chown -R root:root "$dest" && chmod -R a+rX,go-w "$dest" || return 1
+      return 0
+    fi
     tmp=$(mktemp -d)
     git -c init.defaultBranch=main init -q "$tmp/repo" || { rm -rf "$tmp"; return 1; }
     git -C "$tmp/repo" fetch -q --depth 1 https://github.com/AgentWorkforce/layered-agents.git "$ref" || { rm -rf "$tmp"; return 1; }
@@ -154,7 +158,7 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
     fi
     [ -f "$tmp/out/src/broker/cli.ts" ] || { rm -rf "$tmp"; return 1; }
     if ! { install -d -m 0755 -o root -g root /opt/layered-credential-broker &&
-      touch "$tmp/out/.installed" && chown -R root:root "$tmp/out" && chmod -R go-w "$tmp/out" &&
+      touch "$tmp/out/.installed" && chown -R root:root "$tmp/out" && chmod -R a+rX,go-w "$tmp/out" &&
       rm -rf "$dest" && mv -T "$tmp/out" "$dest"; }; then
       rm -rf "$tmp"; return 1
     fi
