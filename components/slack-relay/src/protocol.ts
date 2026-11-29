@@ -55,6 +55,8 @@ export function replyOf(data: Record<string, unknown> | undefined): ReplyData | 
 export interface RelayMessageLike {
   id: string;
   agentName?: string;
+  /** "agent", "human" or "system", when the engine says. */
+  agentType?: string;
   text?: string;
   metadata?: Record<string, unknown>;
   data?: Record<string, unknown>;

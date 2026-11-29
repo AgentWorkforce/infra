@@ -11,6 +11,15 @@ export function recoveryProof(secret: string, name: string): string {
   return createHmac("sha256", secret).update(`agent-relay-slack:${name}`).digest("hex");
 }
 
+/**
+ * A secret for one kind of identity, derived from the main one. Mirror people
+ * use their own, so a person whose handle matches the router's (or a thread
+ * agent's) name can't recover that identity: the proofs never match.
+ */
+export function scopedSecret(secret: string, scope: string): string {
+  return createHmac("sha256", secret).update(`agent-relay-slack-scope:${scope}`).digest("hex");
+}
+
 export function sha256Hex(v: string): string {
   return createHash("sha256").update(v).digest("hex");
 }
@@ -26,6 +35,8 @@ export async function connectAgent(opts: {
   name: string;
   persona: string;
   proofSecret: string;
+  /** Relay participant type (default "agent"); the Slack mirror registers people as "human". */
+  type?: "agent" | "human";
   log: (m: string) => void;
   /** With relaygate: register through the gate (its enrollment key picks the group) and talk to Relaycast through it. */
   gate?: RelaygateClient;
@@ -42,7 +53,7 @@ export async function connectAgent(opts: {
   try {
     const created = await relay.agents.register({
       name: opts.name,
-      type: "agent",
+      type: opts.type ?? "agent",
       persona: opts.persona,
       recoveryProofHash: sha256Hex(proof),
     } as Parameters<RelayCast["agents"]["register"]>[0]);
