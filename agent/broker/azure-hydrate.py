@@ -9,17 +9,49 @@ import datetime
 import grp
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
+import uuid
 
-PARAMETER = "/infra-ops/dev/azure-agentrelay-broker"
+CONFIG = "/etc/azure-operator/profile.json"
+IDENTITY_FIELDS = ("applicationObjectId", "clientId", "principalId", "tenantId", "subscriptionId")
+
+
+def read_config(path):
+    """Read a protected metadata-only profile; values never include credentials."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("operator config must be a root-owned regular file without group or world write access")
+        value = json.load(source)
+    fields = {"version", *IDENTITY_FIELDS, "awsAccountId", "awsRegion", "awsAdminRoleArn", "parameterName"}
+    if not isinstance(value, dict) or set(value) != fields or type(value.get("version")) is not int or value["version"] != 1:
+        raise RuntimeError("invalid operator config fields")
+    for key in IDENTITY_FIELDS:
+        if not isinstance(value[key], str) or str(uuid.UUID(value[key])) != value[key]:
+            raise RuntimeError("operator identity must be a canonical UUID")
+    account = value["awsAccountId"]
+    region = value["awsRegion"]
+    role = value["awsAdminRoleArn"]
+    parameter = value["parameterName"]
+    if not isinstance(account, str) or not re.fullmatch(r"[0-9]{12}", account):
+        raise RuntimeError("invalid AWS account")
+    if not isinstance(region, str) or not re.fullmatch(r"(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-[1-9][0-9]?", region):
+        raise RuntimeError("invalid AWS region")
+    if not isinstance(role, str) or not re.fullmatch(r"arn:aws:iam::" + account + r":role/(?:[A-Za-z0-9_+=,.@-]+/)*[A-Za-z0-9_+=,.@-]{1,64}", role) or len(role) > 650:
+        raise RuntimeError("admin role ARN must match the configured account")
+    if not isinstance(parameter, str) or not re.fullmatch(r"(?:/[A-Za-z0-9_.-]+)+", parameter) or len(parameter) > 1000 or parameter.lower().startswith(("/aws/", "/ssm/")):
+        raise RuntimeError("invalid SSM parameter name")
+    return value
+
+
 DESTINATION = "/run/agent-host/azure-agentrelay-broker.json"
 STATUS = "/run/agent-host/azure-agentrelay-status.json"
-REGION = "us-west-2"
-ACCOUNT = "500268966557"
-ROLE = "arn:aws:iam::500268966557:role/layered-agent-admin-infra-ops-dev"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -76,17 +108,22 @@ def main():
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+        config = read_config(CONFIG)
+        region = config["awsRegion"]
+        account = config["awsAccountId"]
+        parameter_name = config["parameterName"]
+        parameter_arn = f"arn:aws:ssm:{region}:{account}:parameter{parameter_name}"
         policy = {"Version": "2012-10-17", "Statement": [
-            {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{PARAMETER}"},
-            {"Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*", "Condition": {"StringEquals": {"kms:ViaService": f"ssm.{REGION}.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{PARAMETER}"}}},
+            {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": parameter_arn},
+            {"Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*", "Condition": {"StringEquals": {"kms:ViaService": f"ssm.{region}.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN": parameter_arn}}},
         ]}
         # Root uses instance metadata only, never an interactive user's profile.
-        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/root", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION, "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_PAGER": "", "AWS_MAX_ATTEMPTS": "2"}
-        assumed = run(["aws", "sts", "assume-role", "--role-arn", ROLE, "--role-session-name", "azure-broker-hydrate", "--duration-seconds", "900", "--policy", json.dumps(policy), "--output", "json"], env)["Credentials"]
+        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/root", "AWS_REGION": region, "AWS_DEFAULT_REGION": region, "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_PAGER": "", "AWS_MAX_ATTEMPTS": "2"}
+        assumed = run(["aws", "sts", "assume-role", "--role-arn", config["awsAdminRoleArn"], "--role-session-name", "azure-broker-hydrate", "--duration-seconds", "900", "--policy", json.dumps(policy), "--output", "json"], env)["Credentials"]
         env.update({"AWS_ACCESS_KEY_ID": assumed["AccessKeyId"], "AWS_SECRET_ACCESS_KEY": assumed["SecretAccessKey"], "AWS_SESSION_TOKEN": assumed["SessionToken"]})
-        parameter = run(["aws", "ssm", "get-parameter", "--region", REGION, "--name", PARAMETER, "--with-decryption", "--output", "json"], env)["Parameter"]
+        parameter = run(["aws", "ssm", "get-parameter", "--region", region, "--name", parameter_name, "--with-decryption", "--output", "json"], env)["Parameter"]
         value = json.loads(parameter["Value"])
-        expected = {"tenantId": "6969e79f-d754-45ac-b4e4-ae5366b16ccb", "clientId": "a544ef3e-421e-4cd9-981a-448552cef01f", "principalId": "b9ccd17e-1c9c-47ae-9eeb-9ffab313376d", "subscriptionId": "a5f39ad9-0259-4d39-b758-d95fbbdd3939"}
+        expected = {key: config[key] for key in ("tenantId", "clientId", "principalId", "subscriptionId")}
         if any(value.get(key) != exact for key, exact in expected.items()) or not isinstance(value.get("clientSecret"), str) or not 8 <= len(value["clientSecret"]) <= 4096:
             raise RuntimeError("wrong credential identity")
         expiry = datetime.datetime.fromisoformat(value["expiresAt"].replace("Z", "+00:00"))
@@ -96,7 +133,7 @@ def main():
         status["parameterVersion"] = parameter["Version"]
         gid = grp.getgrnam("credbroker").gr_gid
         parent = os.stat("/run/agent-host", follow_symlinks=False)
-        if parent.st_uid != 0 or parent.st_mode & 0o022:
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
             raise RuntimeError("unsafe runtime directory")
         # Parent subscription Owner credential is root-only. The broker user
         # receives a non-secret health snapshot, never the parent secret.
