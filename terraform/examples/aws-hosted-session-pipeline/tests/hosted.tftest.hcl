@@ -92,8 +92,8 @@ run "mirrors_the_old_stack" {
     error_message = "The hosted concurrency reaches the module."
   }
   assert {
-    condition     = length(aws_cloudwatch_log_metric_filter.read_outcome) == 0 && length(aws_cloudwatch_metric_alarm.read_outcome) == 0
-    error_message = "read_api_outcome_alarm unset plans no read outcome filter or alarm, so the import-only adoption plan is unchanged."
+    condition     = length(aws_cloudwatch_log_metric_filter.read_outcome) == 0 && length(aws_cloudwatch_metric_alarm.read_outcome) == 0 && length(aws_cloudwatch_log_metric_filter.read_init) == 0 && length(aws_cloudwatch_metric_alarm.read_init) == 0
+    error_message = "read_api_outcome_alarm unset plans no read outcome or init-failure filter or alarm, so the import-only adoption plan is unchanged."
   }
 }
 
