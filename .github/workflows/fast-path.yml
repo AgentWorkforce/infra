@@ -634,6 +634,38 @@ jobs:
     concurrency:
       group: fast-path-tag-${{ inputs.pr_number }}
       cancel-in-progress: false
+  lint-azure-postgres-classifier:
+    if: inputs.stage == 'charts'
+    needs:
+    - gate
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    services:
+      postgres:
+        image: postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_PASSWORD: disposable-ci-only
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.gate.outputs.sha }}
+    - name: Execute Azure legacy-layout classifier cases
+      shell: bash
+      env:
+        POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      run: |
+        set -euo pipefail
+        python3 scripts/selfhost/tests/azure-postgres-classifier-test.py |
+          docker exec -i "$POSTGRES_CONTAINER" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres |
+          tee "$RUNNER_TEMP/classifier-results"
+        # Each case emits its numbered receipt only after its assertion and rollback.
+        diff -u <(seq 1 24) <(sed -nE 's/^ok ([0-9]+) - .+$/\1/p' "$RUNNER_TEMP/classifier-results")
+    env:
+      HELM_VERSION: v4.3.1
+      KUBECONFORM_VERSION: v0.8.0
+      ESO_VERSION: v2.14.0
+    permissions:
+      contents: read
   lint-static:
     if: inputs.stage == 'charts'
     needs:
@@ -1030,6 +1062,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
+    - lint-azure-postgres-classifier
     - lint-static
     - lint-customer-release-gate
     - lint-agent-skill
