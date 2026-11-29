@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Mirror, MIRROR_SOURCE, type MirrorRelay, type PersonRelay } from "../src/mirror.ts";
 import { homeView, PAGE_SIZE } from "../src/mirror-home.ts";
 import { MirrorStore } from "../src/mirror-store.ts";
+import { ChannelDirectory } from "../src/slack.ts";
 import { handleCandidates, relayChannelForSlackName, relayHandleFor, relayToSlackText, slackNameForRelayChannel, slackToRelayText } from "../src/mirror-text.ts";
 
 // --- naming and text --------------------------------------------------------
@@ -465,6 +466,37 @@ test("relay messages are withheld from a mirror whose channel is no longer allow
   assert.deepEqual(s.slack.posts().map((p) => p.text), ["hello"]);
   await s.mirror.onAction({ ...action("mirror.remove", { value: "CMIR" }, "UG"), view: undefined, channel: { id: "CMIR" } });
   assert.equal(s.slack.calls.filter((c) => c.method === "chat.postEphemeral").length, 0);
+});
+
+test("a relay post waiting on a channel lookup is withheld when channel_shared arrives mid-lookup", async () => {
+  // Wired as main.ts wires it: a ChannelDirectory with the 15 s window, failing closed.
+  let shared = false;
+  let release!: () => void;
+  let hold: Promise<void> | null = null;
+  let lookups = 0;
+  const dir = new ChannelDirectory({
+    call: async () => {
+      lookups++;
+      const answer = shared; // what Slack says when the call is made
+      if (hold) await hold;
+      return { channel: { id: "CMIR", name: "relay-diag", is_shared: answer, is_ext_shared: answer } };
+    },
+  } as never);
+  const s = setup({ channelOk: (c) => dir.get(c, { maxAgeMs: 15_000 }).then((i) => !i.isShared, () => false) });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  dir.forget("CMIR"); // nothing saved: the post below has to ask Slack
+  hold = new Promise((r) => (release = r));
+  const post = s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lookups, 1, "the post is waiting on Slack's (pre-share) answer");
+  shared = true;
+  dir.forget("CMIR"); // channel_shared lands while the lookup is in flight
+  hold = null;
+  release();
+  assert.equal(await post, 0);
+  assert.equal(lookups, 2, "the invalidated lookup asked Slack again");
+  assert.deepEqual(s.slack.posts().map((p) => p.text), []);
 });
 
 test("a relay post queued for a stopped mirror is dropped even if the same mirror is set up again", async () => {

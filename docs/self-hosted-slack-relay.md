@@ -753,8 +753,9 @@ name, and can join in.
    private mirrors) and `users:read` (display names, and telling members from
    guests) and `users:read.email` (finding an agent's owner in Slack, for
    their photo on the agent's avatar), the events `app_home_opened`,
-   `member_joined_channel` and `channel_shared` (a mirror stops posting as soon
-   as its channel is shared outside the workspace), the Home tab, and
+   `member_joined_channel` and `channel_shared` (when Slack delivers it, the
+   router drops its saved answer, so the next post checks the channel again),
+   the Home tab, and
    interactivity. In HTTP mode interactivity goes to
    `https://<host>/slack/interactivity`, which the chart's ingress exposes
    when `mirror.enabled` is on.
@@ -852,6 +853,12 @@ Behind relaygate every mirror is read-only: people's relay identities would
 be registered outside the gate's enrollment. Set `mirror.readOnly: true` to
 make them read-only without relaygate. Channels shared outside the workspace
 are refused as mirrors when `slack.refuseSharedChannels` is on (the default).
+Before each post the router asks Slack whether the channel is shared, and it
+reuses an answer for up to 15 seconds; checks made at the same time share one
+call. A pending invitation already counts as shared. If `channel_shared`
+arrives late or not at all, posts can continue for up to 15 seconds after the
+other organization joins. That organization can read the channel's earlier
+history in any case.
 
 ### What it doesn't do yet
 
