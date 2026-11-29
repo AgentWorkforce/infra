@@ -45,7 +45,9 @@ profile. Review this standing grant before activating a profile.
 
 The WIF config is refreshed by the operator when its provider changes. There
 is no persistent token on the broker: gcloud's output is captured in memory
-and encrypted before delivery. Consumer token files expire in at most an hour
+and encrypted before delivery. Each invocation also uses a temporary gcloud
+configuration under `/run/gcp-cred-broker` (tmpfs), including its source-token
+cache, removed on success or failure. Consumer token files expire in at most an hour
 and should be deleted when the task ends. To disable new issuance, remove the
 profile from the root-owned policy; remove Token Creator from the target and
 the target's Viewer grant to dismantle the integration. Already minted access
@@ -76,7 +78,7 @@ The lead runs `aws-cred-broker gcp-request --message-id ID` and returns its JSON
 verbatim. Open the reply on the requester's own machine:
 
 ```sh
-node agent/broker/src/gcp-client.ts --name my-gcp-read \
+node agent/broker/src/gcp-client.ts --name my-gcp-read --max-minutes 30 \
   --project agent-relay-internal \
   --service-account agent-cred-reader@agent-relay-internal.iam.gserviceaccount.com \
   < reply.json

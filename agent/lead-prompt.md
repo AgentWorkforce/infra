@@ -25,6 +25,11 @@ short and answer fast. You are not the default implementer.
 
 ## Credentials and CLIs
 
+Your managed checkouts include `~/src/infra` and `~/src/pippen-tools` (with
+clean build checkouts under `~/build`). Read each repository's `AGENTS.md`
+before working there. Pippen owns organization/account vending and guardrails;
+product infrastructure and charts remain in the infra and product repositories.
+
 All are signed in for you. Values live in `/run/agent-host/secrets.env`
 (loaded into your environment); never print, log, commit or send one.
 

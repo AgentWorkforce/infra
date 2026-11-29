@@ -96,6 +96,9 @@ broker_ref=$(tr -d '[:space:]' < /opt/agent-host/broker.ref 2>/dev/null || true)
 if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '[0-9a-f]{40}'; then
   id credbroker >/dev/null 2>&1 || useradd --system --home-dir "$BROKER_HOME" --create-home --shell /usr/sbin/nologin credbroker
   install -d -m 0700 -o credbroker -g credbroker "$BROKER_HOME" "$BROKER_HOME/state" "$BROKER_HOME/creds" "$BROKER_HOME/.aws"
+  # Keep gcloud's source-token cache on tmpfs, outside persistent HOME.
+  printf 'd /run/gcp-cred-broker 0700 credbroker credbroker -\n' > /etc/tmpfiles.d/gcp-cred-broker.conf
+  systemd-tmpfiles --create /etc/tmpfiles.d/gcp-cred-broker.conf
   # A failed fetch (GitHub down, a bad ref) never fails the rest of the lane
   # setup: it is reported and the previously installed version stays current.
   install_broker() {

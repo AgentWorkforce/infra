@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { verifyAudit } from "../broker/src/audit.ts";
 import { newKeyPair, open } from "../broker/src/envelope.ts";
-import { readGcpPolicy, requestGcp, validateGcpPolicy, type GcpPolicy } from "../broker/src/gcp.ts";
+import { gcloudIssuer, readGcpPolicy, requestGcp, validateGcpPolicy, verifyGcpTokenIdentity, type GcpPolicy } from "../broker/src/gcp.ts";
 import { dmChannelId, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 
 const NOW = new Date("2026-11-29T06:00:00Z");
@@ -107,4 +107,28 @@ test("invalid mint expiration cannot deliver a token", async (t) => {
     assert.equal(reply.delivery, undefined);
     assert.equal(JSON.stringify(reply).includes(TOKEN), false);
   }
+});
+
+test("gcloud's source cache is temporary and removed after success and error", async (t) => {
+  const s = setup(); t.after(s.cleanup);
+  const previousPath = process.env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  const bin = join(s.stateDir, "bin"); mkdirSync(bin);
+  const runtime = join(s.stateDir, "runtime"); mkdirSync(runtime);
+  process.env.PATH = `${bin}:${previousPath}`;
+  const script = join(bin, "gcloud");
+  for (const fail of [false, true]) {
+    writeFileSync(script, `#!/bin/sh\nprintf 'source-cache' > "$CLOUDSDK_CONFIG/access_tokens.db"\n${fail ? "exit 1" : `printf '%s' '${TOKEN}'`}\n`, { mode: 0o755 });
+    const mint = gcloudIssuer("/fixed/workload-identity.json", runtime);
+    if (fail) await assert.rejects(mint(SA, 900));
+    else assert.equal((await mint(SA, 900)).accessToken, TOKEN);
+    assert.deepEqual(readdirSync(runtime), []);
+  }
+});
+
+test("the requester checks Google's actual expiry, not an untrusted envelope's claim", () => {
+  const expiration = "2026-11-29T06:30:00Z";
+  const good = { email: SA, expires_in: 1800, exp: NOW.getTime() / 1000 + 1800 };
+  verifyGcpTokenIdentity(good, SA, expiration, 30, NOW.getTime());
+  for (const identity of [{ ...good, email: "other@example.com" }, { ...good, expires_in: 3600 }, { ...good, exp: NOW.getTime() / 1000 + 3600 }, { ...good, expires_in: "invalid" }]) assert.throws(() => verifyGcpTokenIdentity(identity, SA, expiration, 30, NOW.getTime()));
 });

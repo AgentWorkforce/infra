@@ -4,7 +4,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendAudit } from "./audit.ts";
 import { isPublicKey, seal, type Envelope } from "./envelope.ts";
@@ -27,6 +27,12 @@ export interface GcpReply {
 }
 export interface GcpToken { accessToken: string; expiration: string }
 export type GcpIssuer = (serviceAccount: string, seconds: number) => Promise<GcpToken>;
+export function verifyGcpTokenIdentity(identity: { email?: unknown; expires_in?: unknown; exp?: unknown }, serviceAccount: string, expiration: string, maxMinutes: number, at = Date.now()): void {
+  const remaining = Date.parse(expiration) - at;
+  const actualSeconds = Number(identity.expires_in);
+  if (!Number.isInteger(maxMinutes) || maxMinutes < 15 || maxMinutes > 60 || !Number.isFinite(remaining) || remaining <= 0 || remaining > maxMinutes * 60_000 || identity.email !== serviceAccount || !Number.isFinite(actualSeconds) || actualSeconds <= 0 || actualSeconds > maxMinutes * 60 || actualSeconds * 1000 > remaining + 30_000) throw new Error("GCP token identity or actual expiry did not match the request");
+  if (identity.exp !== undefined && (!Number.isFinite(Number(identity.exp)) || Number(identity.exp) * 1000 > Date.parse(expiration) + 30_000)) throw new Error("GCP token actual expiry exceeds declared expiry");
+}
 const PROJECT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const PROFILE = /^[a-z][a-z0-9-]{2,63}$/;
 
@@ -54,19 +60,21 @@ export function readGcpPolicy(path: string): GcpPolicy {
  * exposed: either can contain credential material in an authentication error.
  * The fixed workload-identity config avoids relying on an interactive login.
  */
-export function gcloudIssuer(credentialFile: string): GcpIssuer {
-  return (serviceAccount, seconds) => new Promise((resolve, reject) => {
+export function gcloudIssuer(credentialFile: string, runtimeDir = "/run/gcp-cred-broker"): GcpIssuer {
+  return async (serviceAccount, seconds) => {
+    // Even an override caches source WIF tokens: isolate this cache in tmpfs.
+    const configDir = mkdtempSync(join(runtimeDir, "gcloud-"));
     const started = Date.now();
-    execFile("gcloud", ["auth", "print-access-token", `--impersonate-service-account=${serviceAccount}`, `--lifetime=${seconds}s`, "--quiet", "--verbosity=error"], {
+    try { return await new Promise<GcpToken>((resolve, reject) => execFile("gcloud", ["auth", "print-access-token", `--impersonate-service-account=${serviceAccount}`, `--lifetime=${seconds}s`, "--quiet", "--verbosity=error"], {
       timeout: 30_000, maxBuffer: 64 * 1024, killSignal: "SIGKILL",
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: credentialFile, CLOUDSDK_CORE_DISABLE_PROMPTS: "1", CLOUDSDK_CORE_LOG_HTTP: "false", CLOUDSDK_CORE_DISABLE_FILE_LOGGING: "1" },
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, CLOUDSDK_CONFIG: configDir, CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: credentialFile, CLOUDSDK_CORE_DISABLE_PROMPTS: "1", CLOUDSDK_CORE_LOG_HTTP: "false", CLOUDSDK_CORE_DISABLE_FILE_LOGGING: "1" },
     }, (error, stdout) => {
       const token = stdout.trim();
       if (error || !/^[A-Za-z0-9._~-]{20,16384}$/.test(token)) return reject(new Error("GCP token issuance failed; check host authentication and target IAM permissions"));
       // Conservative bound: the token was minted after the process began.
       resolve({ accessToken: token, expiration: new Date(started + seconds * 1000).toISOString() });
-    });
-  });
+    })); } finally { rmSync(configDir, { recursive: true, force: true }); }
+  };
 }
 
 export async function requestGcp(input: {

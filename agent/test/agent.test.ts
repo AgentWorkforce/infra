@@ -41,7 +41,7 @@ test("names, secrets and the admin role", () => {
   const gcp = agent.secrets.find((s) => s.envVar === "GCP_SA_KEY_PARAM")!;
   assert.equal(gcp.exportAs, undefined, "the GCP key is JSON: a file, never secrets.env");
   assert.equal(agent.input.awsAdmin, true);
-  assert.deepEqual(agent.input.repos, ["AgentWorkforce/infra"]);
+  assert.deepEqual(agent.input.repos, ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"]);
 });
 
 test("with an account id: the host may assume exactly its admin role and the credential broker's role, and the env file names both", async () => {
@@ -69,7 +69,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   // Root-owned, read-only code; the agent user may run exactly the broker as credbroker.
   assert.match(lane, /install -m 0644 -o root -g root "\$tmp\/out\/agent\/broker\/src\/"\*\.ts/);
   // Relay mode only: request and decide take a message id; no bare approve/refuse, no identity flags.
-  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit\\n'/);
+  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*\\n'/);
   // Audit shipping: a credbroker-only timer, the group Terraform grants, off whenever the sudo rule is.
   assert.match(lane, /^BROKER_AUDIT_LOG_GROUP=\/aws-cred-broker\/audit$/m);
   // The group's region, not the host's (the host runs in us-west-2; Terraform made the group in us-east-1).

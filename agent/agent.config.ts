@@ -56,7 +56,7 @@ export default defineLayeredAgent({
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
   ],
   relaySessions: { tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops` },
-  repos: ["AgentWorkforce/infra"],
+  repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
   // New issues in the infra repo wake the lead, which DMs khaliq-gant (Khaliq, 2026-11-14).
   issueWatch: { repos: ["AgentWorkforce/infra"], notify: "khaliq-gant" },
   relayDescription: "infra-ops layered lead: AWS, Cloudflare, GCP, PostHog and Azure operator for AgentWorkforce/infra",
