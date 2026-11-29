@@ -1,10 +1,47 @@
-# Neon CLI and read-only credential status
+# Neon read-only metadata gateway
 
-Neon management credential issuance is **unsupported**. The broker must not
+The gateway is implemented and tested with fake upstream adapters; it is
+**not activated**. It keeps the real Neon API key on the broker host and issues
+15–60 minute broker capability tokens for one project and profile, tied to the
+verified requester's immutable Relay agent id. These are not Neon API keys.
+The gateway enforces reads itself, so a broad parent key is never handed out.
+
+Native Neon management credential issuance remains **unsupported**. Do not
 return a Neon API key to an agent, regardless of a request's `readOnly` flag,
 delivery encryption, a project scope, or an operator's more powerful parent
 key. `src/neon.ts` exposes this availability decision without reading any
 credential. Installing a CLI does not authenticate it or enable issuance.
+
+## Exact gateway access
+
+The server binds only `127.0.0.1:8981`. It permits these GET requests under
+`/api/v2/projects/<exact-capability-project>`:
+
+- Project details (no suffix)
+- `/branches`
+- `/endpoints`
+- `/operations`
+- `/branches/<branch-id>/databases`
+
+Every other endpoint and method is refused. This includes role/password,
+connection-string/URI, credentials, organization and API-key endpoints.
+Queries, bodies, method-override headers, encoded paths, dot segments,
+backslashes and alternate hosts are refused before any upstream request.
+The upstream host is fixed to `https://console.neon.tech`, redirects are
+refused, calls time out, and responses are capped at 1 MiB and 100 list items.
+
+Responses contain only explicitly selected metadata fields: ids, names,
+state, timestamps and selected compute limits. SQL, connection strings,
+passwords, role details, nested settings, upstream errors and upstream
+headers are never forwarded. Returned objects must belong to the selected
+project or branch. Exact credential values are scrubbed even if echoed into
+a metadata field. Successful reads are audited before delivery. The signing
+key and native Neon API key never appear in capabilities or audit records.
+
+No HTTP route mints capabilities. `request-neon.ts` accepts only a verified
+Relay DM to layered-infra-ops, checks the configured workspace and profile,
+consumes the broker's shared replay receipt, and returns an encrypted envelope.
+It needs the signing key but never reads the native Neon key.
 
 ## Provider constraints
 
@@ -45,11 +82,107 @@ The helper installs CLI code only and runs version checks. It does not read
 Invoke it from the host's reviewed lane rollout; don't modify the broker's
 immutable installed code or its pinned revision in place.
 
-## Before activating any future issuance
+The pinned CLI's official source exposes a hidden `--api-host` option
+([CLI implementation](https://github.com/neondatabase/neon-pkgs/blob/main/packages/cli/src/index.ts)).
+Stock CLI compatibility with this intentionally narrow gateway is unqualified;
+commands can make extra requests that are refused. Use the dedicated
+`neon-read.ts` client below. It accepts named resources, never arbitrary API
+paths, URLs, methods, bodies or headers.
+
+## Activate only after review
+
+1. Choose exact Neon project ids and a dedicated upstream identity. Prefer
+   Collaborator with only per-project Viewer grants for defense in depth;
+   the gateway still enforces the same read boundary even if the parent key
+   has broader permissions. Do not create or distribute a project Editor key
+   as a purported read-only token.
+2. Install root-owned broker code at a reviewed revision through the existing
+   broker rollout lane. Add the `neon-request --message-id ID` route in the
+   broker CLI and its sudo wrapper, using `requestNeon` from `request-neon.ts`.
+   It must receive only the Relay message id, not caller-supplied identities.
+3. Create `/etc/neon-cred-broker`, root:credbroker 0750, and install
+   `neon-policy.example.json` as `policy.json`, root:credbroker 0640. Fill in
+   the actual broker Relay workspace id and exact project ids. Every verified
+   agent in this workspace can request a configured read profile. Removing
+   a profile or project and restarting the gateway stops its existing tokens.
+4. Load `/run/agent-host/neon-broker-api-key` and
+   `/run/agent-host/neon-broker-signing-key` through a reviewed runtime secret
+   loader, both root:credbroker 0640. The latter is exactly 32 cryptographically
+   random bytes encoded as canonical base64. Do not put a key in argv, Relay
+   or this repository. Both files are runtime-only; boot must reload them.
+   The issuer reads only the signing key, using `readNeonSigningKey`; the
+   gateway reads both using `readNeonProtectedFile`. Missing, symlinked,
+   non-root-owned, group-writable or world-readable files are refused.
+5. Create `/var/lib/neon-cred-broker`, credbroker:credbroker 0700. Start
+   `node agent/broker/src/neon-gateway-server.ts` as the credbroker user.
+   Keep its separate `gateway-audit.jsonl` single-writer; ship it using the
+   existing reviewed audit mechanism before production use.
+6. Prove an authorized read and rejected mutation against a synthetic or
+   approved target project, along with key custody, requester identity,
+   project scope, expiry and audit shipping. The tests use fake upstream
+   responses; they do not establish actual Neon authentication.
+
+No secret, project id, host service or remote ingress was installed by this
+change. Parent-key rotation replaces the runtime file atomically and restarts
+the gateway; revoke the previous key through Neon when no caller uses it.
+Signing-key rotation requires stopping issuance, replacing the runtime file,
+restarting the gateway, then resuming issuance. It invalidates all old tokens.
+Capabilities are stateless and have no individual revocation endpoint.
+
+Loopback is deliberate. Remote agents need a separately authorized secure
+tunnel to this listener; do not expose it on `0.0.0.0` or through public ingress
+without a reviewed deployment. `neon-read.ts --port` selects a local tunnel's
+port (default 8981) and cannot choose a remote host.
+
+## Request and read
+
+Make a one-time recipient key with the existing broker client:
+
+```sh
+node agent/broker/src/client.ts keygen --name my-neon-read
+```
+
+DM layered-infra-ops the following JSON alone:
+
+```json
+{
+  "provider": "neon",
+  "profile": "metadata-read",
+  "project": "exact-neon-project-id",
+  "purpose": "Read metadata for my assigned investigation",
+  "runTag": "my-neon-read",
+  "durationMinutes": 30,
+  "delivery": { "kind": "encrypted", "publicKey": "ONE_TIME_PUBLIC_KEY" }
+}
+```
+
+The lead runs `aws-cred-broker neon-request --message-id ID` after activation
+and returns its JSON verbatim. Open that reply on the requesting machine:
+
+```sh
+node agent/broker/src/neon-client.ts --name my-neon-read \
+  --project exact-neon-project-id --profile metadata-read < reply.json
+```
+
+The client writes a new 0600 capability file, deletes the one-time private key
+and prints only metadata and the path. Use that path with the dedicated client:
+
+```sh
+node agent/broker/src/neon-read.ts --capability-file /private/path/to/capability.json \
+  --project exact-neon-project-id --resource branches
+```
+
+Other resources are `project`, `endpoints`, `operations` and `databases`
+(`--branch br-…` is required for databases). The capability is checked by the
+gateway on every call. Delete it when the task ends; it stops working at its
+signed expiry even if the file remains.
+
+## Native credential requirement remains
 
 Verify both the effective provider permissions and hard expiry using a
 dedicated identity on exact projects. Keep parent credentials in the broker's
 protected runtime custody, never in a request body, log, argv or Relay
 message. Preserve Relay identity verification, replay checks, encrypted
 delivery and auditing. Until a provider contract satisfies both requirements,
-report Neon as CLI installed/authentication unconfigured/issuance unsupported.
+report native Neon key issuance as unsupported. The broker gateway is a
+separate credential system and must be reported as such.

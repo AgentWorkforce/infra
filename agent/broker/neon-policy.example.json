@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "workspaceId": "REPLACE_WITH_BROKER_RELAY_WORKSPACE_ID",
+  "profiles": {
+    "metadata-read": {
+      "projects": ["replace-with-exact-neon-project-id"],
+      "maxMinutes": 60
+    }
+  }
+}
