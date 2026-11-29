@@ -62,7 +62,8 @@ def main():
     cutoff = dt.datetime.now(dt.timezone.utc)
     audit = readfile(root, 'audit.jsonl')
     replay = readfile(root, 'used-messages.json')
-    claims = obj(readfile(root, 'run-tags.json'))
+    claim_bytes = readfile(root, 'run-tags.json')
+    claims = obj(claim_bytes)
     used = obj(replay)
     for ident, at in used.items():
         require(msg(ident) and timestamp(at) <= cutoff)
@@ -86,9 +87,12 @@ def main():
     pdir = os.open('pending', directory, dir_fd=root)
     files = os.listdir(pdir)
     fresh = pending_refs = 0
-    for filename in files:
+    pending_digest = hashlib.sha256()
+    for filename in sorted(files):
         require(re.fullmatch(r'cb-[0-9a-f]{12}\.json', filename))
-        p = obj(readfile(pdir, filename))
+        data = readfile(pdir, filename)
+        pending_digest.update(filename.encode() + hashlib.sha256(data).digest())
+        p = obj(data)
         require(p['requestId'] + '.json' == filename)
         age = (cutoff - timestamp(p['createdAt'])).total_seconds()
         require(age >= 0)
@@ -114,6 +118,8 @@ def main():
     require(policy == readfile(policy_dir, os.path.basename(policy_path)))
     require(os.path.samestat(os.fstat(lock), os.stat('.lock', dir_fd=root, follow_symlinks=False)))
     print(json.dumps(dict(cutoff=cutoff.isoformat(), approval_window_minutes=minutes,
+        policy_sha256=policy_hash, lock_identity=lock_identity,
+        claims_sha256=hashlib.sha256(claim_bytes).hexdigest(), pending_sha256=pending_digest.hexdigest(),
         pending=len(files), within_window=fresh, expired_pending=len(files)-fresh,
         claims_with_id=with_id, claims_without_id=len(claims)-with_id, delivered_flags=flags,
         pending_with_request_audit_reference=pending_refs, claims_with_candidate_request_reference=candidates,

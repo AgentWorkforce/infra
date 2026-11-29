@@ -1,0 +1,11 @@
+## Preserve-blocked review
+
+Run the updated preflight twice under the verified writer lock. Keep the first inventory privately with its independently recorded SHA-256. The older inventory lacks pending/claims digests and cannot establish an exact baseline. Use a fresh final inventory with writers quiesced through handoff. The check detects differences between snapshots; it cannot prevent writes after the lock is released.
+
+Supply the legacy allowlist and proposed AWS allowlist plus the digest independently reviewed by the entitlement custodian. That review must attest each new immutable identity and its ordinary capabilities, including any standing workspace-wide grant. Historical request references confer no new authority. Mapping a retained namespace requires separate original identity evidence. Other provider policies and runtime owner-delegate grant files are outside this check.
+
+    node preserve-check.mjs PINNED_SRC_BROKER BASELINE_JSON BASELINE_SHA256 FINAL_JSON LEGACY_POLICY PROPOSED_POLICY REVIEWED_PROPOSED_SHA256
+
+The two source modules must come from layered-agents commit 346b1fe834210004e299782577dba7e997889e83. The checker uses their actual AWS policy validators and compares all remaining policy fields to the legacy input. It deliberately rejects capability or scope changes. Exit 1 indicates invalid or changed evidence. Exit 2 remains inventory only.
+
+**Unresolved preservation behavior at that engine commit.** policy.ts runOwnershipProblem rejects a legacy name-only claim when the requester has an immutable ID, including the same routing name. A caller without an ID does not hit that protection. broker.ts checks ownership again before issue. Relay approval rejects a pending requester without an ID; for otherwise eligible human, delegated and owner-delegated approvals it checks expiry before issuance and can move the expired record to consumed. An authorized refusal can also move the record without checking expiry. Thus expiry blocks issuance but does not guarantee unchanged storage. Before activation, separately establish all reachable entry points enforce immutable IDs and prevent approval/refusal from consuming preserved records, or obtain a reviewed implementation enforcing those invariants. Leave records and pins untouched in the meantime.
