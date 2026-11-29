@@ -87,6 +87,74 @@ class AzureBlob(unittest.TestCase):
                 docs = self.render(files)
                 self.assertNotIn("LOCKER_AZURE", yaml.safe_dump_all(docs))
 
+    @staticmethod
+    def socket_values(prefix="96bulls"):
+        return {
+            "worker": {"secretKeys": {"lockerAzureAccountKey": ""},
+                       "locker": {"azure": {"auth": "sas-socket", "keyPrefix": prefix}},
+                       "components": {name: {"enabled": True} for name in ("bob-costas", "referee", "hoopdb-indexer")}},
+            "ingestEdge": {"keyRoot": prefix, "locker": {"azure": {"auth": "sas-socket"}, "existingSecret": "", "accountKeyKey": ""}},
+            "searchIndexer": {"keyPrefix": prefix, "locker": {"azure": {"auth": "sas-socket"}, "existingSecret": "", "accountKeyKey": ""}},
+        }
+
+    def test_socket_stage_workers_render_exactly_one_writer_prefix(self):
+        for prefix in ("96bulls", "different-writer-root"):
+            with self.subTest(prefix=prefix):
+                docs = self.azure(self.socket_values(prefix))
+                services = self.locker_env(docs)
+                self.assertEqual(services["session-ingest"]["INGEST_KEY_ROOT"], prefix)
+                for service in ("bob-costas", "referee", "hoopdb-indexer"):
+                    self.assertEqual(services[service]["PIPELINE_KEY_PREFIX"], prefix)
+                    self.assertEqual(services[service]["LOCKER_AZURE_AUTH"], "sas-socket")
+                    self.assertNotIn("LOCKER_AZURE_ACCOUNT_KEY", services[service])
+                    container = next(c for d in docs if d["kind"] == "Deployment"
+                                     for c in d["spec"]["template"]["spec"]["containers"]
+                                     if any(e.get("name") == "SERVICE" and e.get("value") == service for e in c.get("env", [])))
+                    self.assertEqual([e for e in container["env"] if e["name"] == "PIPELINE_KEY_PREFIX"],
+                                     [{"name": "PIPELINE_KEY_PREFIX", "value": prefix}])
+                self.assertNotIn("PIPELINE_KEY_PREFIX", services["hoopdb-migrate"])
+
+    def test_socket_stage_prefix_must_match_configured_writer_root(self):
+        values = self.socket_values("different-writer-root")
+        values["worker"]["locker"]["azure"]["keyPrefix"] = "96bulls"
+        self.azure(values, fail="locker.azure.keyPrefix must equal ingestEdge.keyRoot")
+
+    def test_socket_stage_prefix_matches_even_with_shared_key_writer(self):
+        values = self.socket_values("different-writer-root")
+        # Authentication is per role: the writer may use Shared Key while stages use SAS.
+        values["ingestEdge"]["locker"] = {"azure": {"auth": ""}}
+        services = self.locker_env(self.azure(values))
+        self.assertIn("secretKeyRef", services["session-ingest"]["LOCKER_AZURE_ACCOUNT_KEY"])
+        for service in ("bob-costas", "referee", "hoopdb-indexer"):
+            self.assertEqual(services[service]["PIPELINE_KEY_PREFIX"], "different-writer-root")
+        values["worker"]["locker"]["azure"]["keyPrefix"] = "96bulls"
+        self.azure(values, fail="locker.azure.keyPrefix must equal ingestEdge.keyRoot")
+
+    def test_socket_stage_prefix_refuses_invalid_and_indirect_values(self):
+        for prefix in ("", "root/org", " root", "Root", "x" * 64, True, 123, {"valueFrom": {"secretKeyRef": {"name": "fake", "key": "prefix"}}}):
+            with self.subTest(prefix=prefix):
+                values = self.socket_values()
+                values["worker"]["locker"]["azure"]["keyPrefix"] = prefix
+                self.azure(values, fail="locker.azure.keyPrefix must be a bare literal key root")
+
+    def test_socket_stage_prefix_cannot_be_duplicated_or_overridden(self):
+        for entry in ({"name": "PIPELINE_KEY_PREFIX", "value": "96bulls"},
+                      {"name": "PIPELINE_KEY_PREFIX", "value": "other-root"},
+                      {"name": "PIPELINE_KEY_PREFIX", "valueFrom": {"secretKeyRef": {"name": "fake", "key": "prefix"}}}):
+            for component in (None, "bob-costas", "referee", "hoopdb-indexer"):
+                with self.subTest(entry=entry, component=component):
+                    values = self.socket_values()
+                    if component is None:
+                        values["worker"]["extraEnv"] = [entry]
+                    else:
+                        values["worker"]["components"][component]["env"] = [entry]
+                    self.azure(values, fail="Azure SAS stage workers manage PIPELINE_KEY_PREFIX")
+
+    def test_default_s3_stage_prefix_env_stays_unset(self):
+        services = self.locker_env(self.render([CI / "default-values.yaml"]))
+        for service in ("bob-costas", "referee", "hoopdb-indexer"):
+            self.assertNotIn("PIPELINE_KEY_PREFIX", services[service])
+
     def test_refusals(self):
         peer = [{"ipBlock": {"cidr": "10.0.0.0/8"}}]
         for overrides, msg in [

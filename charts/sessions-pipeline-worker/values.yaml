@@ -96,6 +96,11 @@ locker:
   azure:
     # The storage account name (3-24 lowercase letters or digits).
     account: ""
+    # Empty uses Shared Key; sas-socket consumes an operator-delivered runtime lease.
+    auth: ""
+    # sas-socket stage workers: bare ingestEdge.keyRoot, without an org suffix.
+    # Keep this equal to the writer root; the umbrella refuses mismatches.
+    keyPrefix: 96bulls
   # Required in secret mode, e.g. http://minio:9000. In podIdentity mode,
   # leave empty to use the provider's native endpoint (S3: for locker.region).
   endpoint: ""

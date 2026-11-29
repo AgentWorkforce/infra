@@ -416,3 +416,14 @@ search. For index and search rows, `rearm-sweeper.ts` relies on the
 `ObjectRemoved:Delete` events of its version deletes reaching the indexer.
 Whether a self-host consumer receives those events depends on that install's
 bucket notifications. This chart does not configure them.
+
+### Azure SAS socket stage-worker key root
+
+For a qualified services image with Node Locker custom-stage handlers,
+`worker.locker.azure.auth: sas-socket` renders `PIPELINE_KEY_PREFIX` once on
+Bob Costas, Referee and the metadata indexer. `worker.locker.azure.keyPrefix`
+defaults to `96bulls` and must equal `ingestEdge.keyRoot`, the bare root without
+an org suffix. For a different writer root, set both values. Remove manual
+`PIPELINE_KEY_PREFIX` entries from `worker.extraEnv` or those components' `env`;
+the chart refuses duplicates and indirect values. Image defaults are unchanged.
+This does not add Azure support to brief, analysis, advisor or erase paths.
