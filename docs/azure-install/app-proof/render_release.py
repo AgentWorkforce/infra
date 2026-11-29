@@ -9,9 +9,19 @@ import sys
 import tempfile
 import yaml
 from render_pod import render
+from publisher import deployment as publisher_deployment
+
+RELAYCAST_INDEX = ("ghcr.io/agentworkforce/relaycast-self-host@sha256:"
+                  "33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d")
 
 LONG = {"Deployment","StatefulSet","DaemonSet"}
 JOBS = {"Job","CronJob"}
+# Exact profiles for the disposable SQL-ledger proof. Both indexers list
+# manifests during reconciliation. Bob conditionally creates encrypted summaries.
+ROLE_SAS = {
+    "read-api": "r", "status": "r", "metadata-index": "rl", "search-indexer": "rl",
+    "summary": "racw", "ingest-edge": "racwl", "publisher": "racwl",
+}
 REQUIRED = {"relaycast","read-api","ingest-edge","search-indexer","summary","status","metadata-index"}
 
 
@@ -54,14 +64,15 @@ def validate_blob_endpoints(env, account):
 
 def assemble(docs, contract):
     registry = contract["registry"]
-    def image(ref):
-        need(re.fullmatch(re.escape(registry)+r"\.azurecr\.io/[a-z0-9]+(?:[./_-][a-z0-9]+)*@sha256:[0-9a-f]{64}",ref),
+    def image(ref, *, postgres=False):
+        tag = r":17\.11" if postgres else ""
+        need(re.fullmatch(re.escape(registry)+r"\.azurecr\.io/[a-z0-9]+(?:[./_-][a-z0-9]+)*"+tag+r"@sha256:[0-9a-f]{64}",ref),
              "expected private child digest")
         return ref
     images = contract["images"]  # exact rendered reference -> approved linux/amd64 child
-    def resolve(ref):
+    def resolve(ref, *, postgres=False):
         need(ref in images,"image missing from private release inventory")
-        return image(images[ref])
+        return image(images[ref], postgres=postgres)
     labels = {}
     for field in ("run", "workspace"):
         value = contract[field]
@@ -74,6 +85,11 @@ def assemble(docs, contract):
         need(all(existing.get(k, v) == v for k, v in labels.items()), "proof label mismatch")
         existing.update(labels)
 
+    publisher = publisher_deployment(contract)
+    publisher_rule = {"role":"publisher", "sasContainer":"publisher", "permission":"racwl"}
+    need(contract["workloads"].get("Deployment/session-publication") == publisher_rule,
+         "publisher requires the exact scoped writer profile")
+    docs = [*docs, publisher]
     namespaces = [doc for doc in docs if doc["kind"] == "Namespace"]
     if not namespaces:
         namespace = dict(apiVersion="v1", kind="Namespace", metadata={"name": contract["namespace"]})
@@ -92,6 +108,10 @@ def assemble(docs, contract):
     workloads=set()
     roles=set()
     cnpg=0
+    database_image = None
+    ping_image = None
+    database_source = None
+    migration_wait_images = []
     for doc in docs:
         kind=doc["kind"]
         name=doc["metadata"]["name"]
@@ -141,13 +161,17 @@ def assemble(docs, contract):
             spec=doc["spec"]
             need(spec["instances"]==2 and spec["storage"]=={"storageClass":"proof-lrs","size":"32Gi"}
                  and not any(spec.get(k) for k in ("walStorage","tablespaces","managed","plugins")),"CNPG storage contract")
-            spec["imageName"]=resolve(spec["imageName"])
+            need(not spec.get("imageCatalogRef"), "proof requires explicit database image")
+            database_source = spec["imageName"]
+            database_image = resolve(database_source, postgres=True)
+            spec["imageName"] = database_image
         if kind not in LONG|JOBS|{"Pod"}:
             continue
         need(key in contract["workloads"] and key not in workloads,"unexpected workload")
         workloads.add(key)
         rule=contract["workloads"][key]
         role=rule["role"]
+        need((role=="publisher") == (doc is publisher),"ambiguous publisher workload")
         if kind in LONG:
             roles.add(role)
         need(doc["metadata"].get("namespace",contract["namespace"]) == contract["namespace"],
@@ -169,7 +193,29 @@ def assemble(docs, contract):
                 need(role=="relaycast" and claim_name==pvc,"unexpected mounted claim")
                 relay_claims.append(claim_name)
         for container in spec.get("initContainers",[])+spec["containers"]:
-            container["image"]=resolve(container["image"])
+            if kind == "Job" and name == "hoopdb-ping-test" and container is spec["containers"][0]:
+                need(container["name"] == "psql" and len(spec["containers"]) == 1
+                     and doc["metadata"].get("annotations", {}).get("helm.sh/hook") == "test",
+                     "unexpected database test hook")
+                ping_image = resolve(container["image"], postgres=True)
+                container["image"] = ping_image
+            elif (kind == "Job" and role == "migrate" and container["name"] == "wait-for-role"
+                  and doc["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "hoopdb-migrate"
+                  and [c["name"] for c in spec["containers"]] == ["migrate"]
+                  and any(container is init for init in spec.get("initContainers", []))):
+                source = container["image"]
+                container["image"] = resolve(source, postgres=True)
+                migration_wait_images.append((source, container["image"]))
+            elif container["image"] == RELAYCAST_INDEX:
+                need((kind, name, role, container["name"]) ==
+                     ("Deployment", "relaycast", "relaycast", "relaycast")
+                     and any(container is app for app in spec["containers"]),
+                     "public Relaycast index outside its application container")
+                selector = spec.setdefault("nodeSelector", {})
+                for label, value in (("kubernetes.io/os", "linux"), ("kubernetes.io/arch", "amd64")):
+                    need(selector.setdefault(label, value) == value, "incompatible Relaycast platform")
+            else:
+                container["image"]=resolve(container["image"])
         target=rule.get("sasContainer")
         if not target:
             need(role not in {"read-api","ingest-edge","search-indexer","summary","status","metadata-index"},
@@ -183,6 +229,10 @@ def assemble(docs, contract):
              "ambiguous storage credential source")
         validate_blob_endpoints(env, contract["account"])
         target_env={e["name"]:e.get("value") for e in env}
+        if role in {"ingest-edge","read-api","search-indexer","publisher"}:
+            need(app["image"] == resolve(contract["publisher"]["servicesImage"]), "services digest mismatch")
+        if role in {"read-api","search-indexer"}:
+            need(target_env.get("PIPELINE_KEY_PREFIX")=="96bulls","publication reader prefix mismatch")
         for k,v in {"LOCKER_PROVIDER":"azure","LOCKER_AZURE_ACCOUNT":contract["account"],
                     "LOCKER_BUCKET":contract["container"]}.items():
             need(target_env.get(k)==v,"storage namespace mismatch")
@@ -192,7 +242,8 @@ def assemble(docs, contract):
         rx, wiring=pod["containers"]
         need(contract.get("receiverResources")==rx["resources"],"unreviewed receiver capacity profile")
         permission=rule["permission"]
-        need(permission in {"r","rl","racw","racwl"},"unsupported SAS profile")
+        need(kind == "Deployment" and role in ROLE_SAS and permission == ROLE_SAS[role],
+             "incorrect SAS profile for workload role")
         rx["args"][-2]=permission
         # Native sidecar terminates with Job; initialized before main containers.
         rx["restartPolicy"]="Always"
@@ -224,8 +275,35 @@ def assemble(docs, contract):
         append_unique(app,"env",wiring["env"])
         append_unique(app,"volumeMounts",wiring["volumeMounts"])
         append_unique(spec,"volumes",pod["volumes"])
+        # These long-running services use Bun with a read-only root filesystem.
+        # Keep temporary files out of both the credential sockets and the image.
+        if kind == "Deployment" and role in {"publisher", "read-api", "ingest-edge",
+                                             "search-indexer", "summary", "status", "metadata-index"}:
+            need(app["image"] == resolve(contract["publisher"]["servicesImage"]),
+                 "services digest mismatch")
+            scratch = "/run/tmp"
+            for mount in app["volumeMounts"]:
+                path = mount["mountPath"].rstrip("/")
+                need(path != scratch and not scratch.startswith(path + "/")
+                     and not path.startswith(scratch + "/"), "overlapping Bun scratch mount")
+            for helper in spec.get("initContainers", []) + spec["containers"]:
+                need(all(m["name"] != "bun-scratch" for m in helper.get("volumeMounts", [])),
+                     "preexisting scratch mount")
+            # Three stage-worker templates explicitly set the previous /tmp default.
+            previous_tmp = {"name": "TMPDIR", "value": "/tmp"}
+            if role in {"metadata-index", "summary", "status"} and previous_tmp in app["env"]:
+                app["env"].remove(previous_tmp)
+            append_unique(spec, "volumes", [{"name": "bun-scratch",
+                          "emptyDir": {"medium": "Memory", "sizeLimit": "16Mi"}}])
+            append_unique(app, "volumeMounts", [{"name": "bun-scratch", "mountPath": scratch}])
+            append_unique(app, "env", [{"name": "HOME", "value": scratch},
+                          {"name": "TMPDIR", "value": scratch},
+                          {"name": "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "value": "0"}])
         append_unique(spec,"initContainers",[setup,rx])
     need("storage.k8s.io/v1/StorageClass/proof-lrs" in inventory and inventory==set(approved) and claims==[pvc] and relay_claims==[pvc],"incomplete storage or resource inventory")
+    need(all(pair == (database_source, database_image) for pair in migration_wait_images),
+         "migration init image differs from Cluster")
+    need(ping_image is None or ping_image == database_image, "database test image differs from Cluster")
     expected=REQUIRED|set(contract["extraRequiredRoles"])
     if contract["relayAuthEnabled"]:
         expected.add("relayauth")
