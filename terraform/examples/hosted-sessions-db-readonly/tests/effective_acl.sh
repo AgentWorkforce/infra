@@ -73,13 +73,19 @@ deny  "CREATE TEMP TABLE t (x int)"
 deny  "CREATE TABLE sessions.t (x int)"
 deny  "CREATE TABLE public.t (x int)"
 deny  "SELECT sessions.owner_capability()"
-# Membership: pg_read_all_stats only, and it is in effect (sees another role's session).
-m=$(ro "SELECT string_agg(r.rolname, ',' ORDER BY r.rolname) FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles u ON u.oid = a.member WHERE u.rolname = current_user")
-[ "$m" = pg_read_all_stats ] && echo "ok   membership: $m" || { echo "FAIL membership: $m"; fail=1; }
-docker exec -d -e PGPASSWORD=admin-test "$NAME" psql -h 127.0.0.1 -U postgres -d sessions_test -c "SELECT pg_sleep(20)"
-sleep 1
+# No memberships; other roles' SQL text stays hidden, yet the activity function shows their state and xmin.
+m=$(ro "SELECT count(*) FROM pg_auth_members a JOIN pg_roles u ON u.oid = a.member WHERE u.rolname = current_user")
+[ "$m" = 0 ] && echo "ok   no role memberships" || { echo "FAIL memberships: $m"; fail=1; }
+docker exec -d -e PGPASSWORD=admin-test "$NAME" psql -h 127.0.0.1 -U postgres -d sessions_test -c "BEGIN; SELECT txid_current(); SELECT pg_sleep(20);"
+sleep 2
 v=$(ro "SELECT count(*) FROM pg_stat_activity WHERE usename = 'postgres' AND query LIKE '%pg_sleep%'")
-[ "$v" -ge 1 ] 2>/dev/null && echo "ok   pg_stat_activity shows other roles' sessions and SQL text" || { echo "FAIL pg_stat_activity: $v"; fail=1; }
+[ "$v" = 0 ] && echo "ok   other roles' SQL text is hidden" || { echo "FAIL SQL text visible: $v"; fail=1; }
+v=$(ro "SELECT count(*) FROM sessions_readonly_ops.session_activity() WHERE usename = 'postgres' AND state = 'active' AND xact_start IS NOT NULL AND backend_xmin IS NOT NULL")
+[ "$v" -ge 1 ] 2>/dev/null && echo "ok   session_activity() shows other roles' state, xact_start and xmin" || { echo "FAIL session_activity: $v"; fail=1; }
+admin "CREATE ROLE other_login LOGIN PASSWORD 'other'"
+o=$(docker exec -i -e PGPASSWORD=other "$NAME" psql -h 127.0.0.1 -qAt -U other_login -d sessions_test -c "SELECT count(*) FROM sessions_readonly_ops.session_activity()" 2>&1 || true)
+grep -q "permission denied" <<<"$o" && echo "ok   denied to other roles (PUBLIC EXECUTE revoked)" || { echo "FAIL other role: $o"; fail=1; }
+i=$(ro "SHOW idle_in_transaction_session_timeout"); [ "$i" = 1min ] && echo "ok   idle_in_transaction_session_timeout $i" || { echo "FAIL idle timeout: $i"; fail=1; }
 s=$(ro "SHOW statement_timeout"); [ "$s" = 30s ] && echo "ok   statement_timeout default $s" || { echo "FAIL statement_timeout: $s"; fail=1; }
 # Negative control: with PostgreSQL's PUBLIC defaults back (the prerequisites unmet), the same role gains TEMP and
 # the owner's routine. This is why the README makes them a prerequisite, verified before apply.

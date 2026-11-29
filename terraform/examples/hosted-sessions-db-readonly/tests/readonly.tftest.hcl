@@ -13,12 +13,20 @@ run "least_privilege_defaults" {
     error_message = "A login role with no superuser, create, replication or RLS-bypass powers."
   }
   assert {
-    condition     = toset(postgresql_role.readonly.roles) == toset(["pg_read_all_stats"])
-    error_message = "The only membership is pg_read_all_stats (other roles' sessions in pg_stat_activity)."
+    condition     = length(postgresql_role.readonly.roles) == 0 && !postgresql_role.readonly.inherit
+    error_message = "No role memberships (no pg_read_all_stats: it would expose every role's SQL text)."
   }
   assert {
-    condition     = postgresql_role.readonly.connection_limit == 3 && postgresql_role.readonly.statement_timeout == 30000
-    error_message = "Connection and statement limits default to 3 and 30s."
+    condition     = postgresql_role.readonly.connection_limit == 3 && postgresql_role.readonly.statement_timeout == 30000 && postgresql_role.readonly.idle_in_transaction_session_timeout == 60000
+    error_message = "Connection, statement and idle-in-transaction limits default to 3, 30s and 60s."
+  }
+  assert {
+    condition     = postgresql_function.activity.security_definer && length(regexall("(?i)\\b(query|client_addr|client_hostname)\\b", postgresql_function.activity.body)) == 0 && length(regexall("(?i)\\b(query|client_addr)\\b", postgresql_function.activity.returns)) == 0
+    error_message = "The activity function is SECURITY DEFINER and never returns query text or client address."
+  }
+  assert {
+    condition     = length(postgresql_grant.activity_public_revoke.privileges) == 0 && postgresql_grant.activity_public_revoke.role == "public" && toset(postgresql_grant.activity_execute.privileges) == toset(["EXECUTE"]) && toset(postgresql_grant.ops_usage.privileges) == toset(["USAGE"])
+    error_message = "PUBLIC EXECUTE on the activity function is revoked; only the role gets EXECUTE and schema USAGE."
   }
   assert {
     condition     = toset(postgresql_grant.connect.privileges) == toset(["CONNECT"]) && toset(postgresql_grant.schema_usage.privileges) == toset(["USAGE"])
@@ -34,9 +42,10 @@ run "least_privilege_defaults" {
       toset(postgresql_grant.columns["session_index"].columns) == toset(["org_id", "created_at", "indexed_at"]) &&
       toset(postgresql_grant.columns["ingest_buffer_admission"].columns) == toset(["org_id", "count"]) &&
       toset(postgresql_grant.columns["ingest_seed_source_epochs"].columns) == toset(["org_id"]) &&
-      length(postgresql_grant.columns) == 4
+      length(postgresql_grant.columns) == 51 &&
+      alltrue([for k, g in postgresql_grant.columns : toset(g.columns) == toset(["org_id"]) if !contains(["__96bulls_migrations", "session_index", "ingest_buffer_admission"], k)])
     )
-    error_message = "The fixed grants are exactly the consumer's stated columns."
+    error_message = "The fixed grants are the consumer's stated columns; the 47 default admission-gate tables get org_id only."
   }
 }
 
