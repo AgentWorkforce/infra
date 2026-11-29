@@ -91,7 +91,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   assert.match(lane, /install -m 0600 -o credbroker -g credbroker "\$tok_tmp" "\$BROKER_HOME\/relay-observer-token"/);
   // Fail closed on a failed upgrade: unless current is exactly the pin, the sudo rule is removed
   // (an older broker that predates Relay verification is never reachable).
-  assert.match(lane, /readlink \/opt\/aws-cred-broker\/current 2>\/dev\/null\)" != "\/opt\/aws-cred-broker\/\$broker_ref" \]; then\n  rm -f \/etc\/sudoers\.d\/aws-cred-broker/);
+  assert.match(lane, /\[ "\$broker_install_ok" != true \] \|\| \[ "\$\(readlink \/opt\/aws-cred-broker\/current 2>\/dev\/null\)" != "\$broker_dest" \]/);
   const token = agent.secrets.find((s) => s.envVar === "RELAY_OBSERVER_TOKEN_PARAM")!;
   assert.ok(token, "the observer token is a lane secret");
   assert.equal(token.exportAs, undefined, "never exported to secrets.env");

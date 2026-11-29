@@ -76,10 +76,11 @@ if [ -n "${AWS_ADMIN_ROLE_ARN:-}" ]; then
 fi
 
 # The AWS credential broker (agent/broker, DESIGN.md), when credentialBroker
-# is on (the env file names CRED_BROKER_ROLE_ARN) and broker.ref pins a commit:
-#  - code: exactly that commit of AgentWorkforce/infra, fetched by git (which
-#    checks every object against the commit hash), installed root-owned and
-#    read-only under /opt/aws-cred-broker/<sha>, "current" pointing at it;
+# is on. A nonblank broker-engine.ref selects the shared layered-agents engine;
+# a blank pin preserves the legacy broker.ref install during migration:
+#  - code: an exact commit of the selected fixed repository, fetched by git
+#    and checked against its hash, installed root-owned and read-only;
+#    /opt/aws-cred-broker/current points at the selected immutable directory;
 #  - runs as the system user credbroker. Its home /var/lib/aws-cred-broker
 #    (0700) holds the state, the audit log, file deliveries and the only AWS
 #    profile for the broker role, so the agent user can't edit the
@@ -97,15 +98,29 @@ BROKER_HOME=/var/lib/aws-cred-broker
 # its region: var.region, not this host's region).
 BROKER_AUDIT_LOG_GROUP=/aws-cred-broker/audit
 BROKER_AUDIT_LOG_REGION=us-east-1
+broker_engine_ref=$(tr -d '[:space:]' < /opt/agent-host/broker-engine.ref 2>/dev/null || true)
 broker_ref=$(tr -d '[:space:]' < /opt/agent-host/broker.ref 2>/dev/null || true)
-if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '[0-9a-f]{40}'; then
+broker_dest="/opt/aws-cred-broker/$broker_ref"
+broker_cli="$broker_dest/src/cli.ts"
+broker_shared=false
+broker_pin_valid=false
+if [ -n "$broker_engine_ref" ]; then
+  broker_shared=true
+  broker_dest="/opt/layered-credential-broker/$broker_engine_ref"
+  broker_cli="$broker_dest/src/broker/cli.ts"
+  if printf '%s' "$broker_engine_ref" | grep -qxE '[0-9a-f]{40}'; then broker_pin_valid=true; fi
+elif printf '%s' "$broker_ref" | grep -qxE '[0-9a-f]{40}'; then
+  broker_pin_valid=true
+fi
+broker_install_ok=false
+if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
   id credbroker >/dev/null 2>&1 || useradd --system --home-dir "$BROKER_HOME" --create-home --shell /usr/sbin/nologin credbroker
   install -d -m 0700 -o credbroker -g credbroker "$BROKER_HOME" "$BROKER_HOME/state" "$BROKER_HOME/creds" "$BROKER_HOME/.aws"
   # Keep gcloud's source-token cache on tmpfs, outside persistent HOME.
   printf 'd /run/gcp-cred-broker 0700 credbroker credbroker -\n' > /etc/tmpfiles.d/gcp-cred-broker.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/gcp-cred-broker.conf
   # A failed fetch (GitHub down, a bad ref) never fails the rest of the lane
-  # setup: it is reported and the previously installed version stays current.
+  # setup: it is reported, and broker access is disabled below until success.
   install_broker() {
     local ref=$1 tmp dest="/opt/aws-cred-broker/$1"
     [ -f "$dest/src/cli.ts" ] && return 0
@@ -130,8 +145,35 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '
     done
     rm -rf "$tmp"
   }
-  if install_broker "$broker_ref"; then
-    ln -sfn "/opt/aws-cred-broker/$broker_ref" /opt/aws-cred-broker/current.new && mv -Tf /opt/aws-cred-broker/current.new /opt/aws-cred-broker/current
+  install_shared_broker() {
+    local ref=$1 tmp dest="/opt/layered-credential-broker/$1"
+    [ -f "$dest/.installed" ] && [ -f "$dest/src/broker/cli.ts" ] && return 0
+    tmp=$(mktemp -d)
+    git -c init.defaultBranch=main init -q "$tmp/repo" || { rm -rf "$tmp"; return 1; }
+    git -C "$tmp/repo" fetch -q --depth 1 https://github.com/AgentWorkforce/layered-agents.git "$ref" || { rm -rf "$tmp"; return 1; }
+    [ "$(git -C "$tmp/repo" rev-parse FETCH_HEAD)" = "$ref" ] || { rm -rf "$tmp"; return 1; }
+    mkdir -p "$tmp/out"
+    git -C "$tmp/repo" archive FETCH_HEAD src/broker package.json package-lock.json | tar -x -C "$tmp/out" || { rm -rf "$tmp"; return 1; }
+    # Install only the pinned runtime dependency closure; never execute package hooks.
+    if ! (cd "$tmp/out" && npm ci --omit=dev --omit=peer --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
+      rm -rf "$tmp"; return 1
+    fi
+    [ -f "$tmp/out/src/broker/cli.ts" ] || { rm -rf "$tmp"; return 1; }
+    if ! { install -d -m 0755 -o root -g root /opt/layered-credential-broker &&
+      touch "$tmp/out/.installed" && chown -R root:root "$tmp/out" && chmod -R go-w "$tmp/out" &&
+      rm -rf "$dest" && mv -T "$tmp/out" "$dest"; }; then
+      rm -rf "$tmp"; return 1
+    fi
+    rm -rf "$tmp"
+  }
+  if [ "$broker_shared" = true ]; then
+    if install_shared_broker "$broker_engine_ref"; then broker_install_ok=true; fi
+  elif install_broker "$broker_ref"; then
+    broker_install_ok=true
+  fi
+  if [ "$broker_install_ok" = true ]; then
+    install -d -m 0755 -o root -g root /opt/aws-cred-broker
+    ln -sfn "$broker_dest" /opt/aws-cred-broker/current.new && mv -Tf /opt/aws-cred-broker/current.new /opt/aws-cred-broker/current
   fi
 fi
 # Fail closed: the wrapper, the token and the sudo rule are installed only
@@ -139,12 +181,16 @@ fi
 # be installed (e.g. a fetch failed during an upgrade), an older broker that
 # predates Relay verification must not be reachable through the new
 # interface: the sudo rule is removed until a later lane setup succeeds.
-if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '[0-9a-f]{40}' \
-  && [ "$(readlink /opt/aws-cred-broker/current 2>/dev/null)" != "/opt/aws-cred-broker/$broker_ref" ]; then
+if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && { [ "$broker_install_ok" != true ] || [ "$(readlink /opt/aws-cred-broker/current 2>/dev/null)" != "$broker_dest" ]; }; then
   rm -f /etc/sudoers.d/aws-cred-broker
   systemctl disable --now aws-cred-broker-ship-audit.timer >/dev/null 2>&1 || true
-  echo "setup-lane: could not install the credential broker at $broker_ref; broker access is off until it installs" >&2
-elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '[0-9a-f]{40}'; then
+  echo "setup-lane: credential broker pin unavailable; broker access is off until it installs" >&2
+elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
+  if [ "$broker_shared" = true ]; then
+    install -d -m 0750 -o root -g credbroker /etc/layered-credential-broker
+    printf 'd /run/layered-credential-broker 0700 credbroker credbroker -\n' > /etc/tmpfiles.d/layered-credential-broker.conf
+    systemd-tmpfiles --create /etc/tmpfiles.d/layered-credential-broker.conf
+  fi
   # The observer token, from SSM straight into a credbroker-only file: never
   # printed, never on a command line, never in secrets.env. Refreshed on
   # every lane setup (boot and each hot update).
@@ -165,7 +211,13 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE
     printf 'export BROKER_STATE_DIR=%s/state BROKER_DELIVERY_DIR=%s/creds BROKER_AWS_PROFILE=aws-cred-broker\n' "$BROKER_HOME" "$BROKER_HOME"
     printf 'export BROKER_RELAY_TOKEN_FILE=%s/relay-observer-token BROKER_RELAY_API=https://cast.agentrelay.com BROKER_RELAY_NAME=%s\n' "$BROKER_HOME" "${RELAY_NAME:-layered-infra-ops}"
     printf 'export BROKER_AUDIT_LOG_GROUP=%s BROKER_AUDIT_LOG_REGION=%s BROKER_AUDIT_LOG_STREAM=%s\n' "$BROKER_AUDIT_LOG_GROUP" "$BROKER_AUDIT_LOG_REGION" "${RELAY_NAME:-layered-infra-ops}"
-    printf 'exec %s --experimental-strip-types --no-warnings /opt/aws-cred-broker/current/src/cli.ts "$@"\n' "$node_bin"
+    if [ "$broker_shared" = true ]; then
+      printf 'export BROKER_ALLOWLIST=/etc/layered-credential-broker/aws-allowlist.json BROKER_CONFIG_DIR=/etc/layered-credential-broker BROKER_RUNTIME_DIR=/run/layered-credential-broker\n'
+      printf 'export BROKER_GCP_CACHE_DIR=/run/layered-credential-broker/gcp-cache BROKER_AZURE_STATUS_FILE=/run/agent-host/azure-agentrelay-status.json\n'
+    else
+      printf 'export BROKER_ALLOWLIST=/opt/aws-cred-broker/current/allowlist.json\n'
+    fi
+    printf 'exec %q --experimental-strip-types --no-warnings %q "$@"\n' "$node_bin" "$broker_cli"
   } > /usr/local/libexec/aws-cred-broker.new
   install -m 0755 -o root -g root /usr/local/libexec/aws-cred-broker.new /usr/local/libexec/aws-cred-broker && rm -f /usr/local/libexec/aws-cred-broker.new
   printf '#!/bin/bash\nexec sudo -n -u credbroker /usr/local/libexec/aws-cred-broker "$@"\n' > /usr/local/bin/aws-cred-broker.new
