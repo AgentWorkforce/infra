@@ -14,11 +14,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ACCOUNT = /^[a-z0-9]{3,24}$/;
 const CONTAINER = /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const VERSION = "2023-11-03";
+const AGENT_ID = /^[0-9]{6,32}$/;
+const OPERATOR_CLIENT = "a544ef3e-421e-4cd9-981a-448552cef01f";
+const OPERATOR_PRINCIPAL = "b9ccd17e-1c9c-47ae-9eeb-9ffab313376d";
 export interface AzureCredential {
   tenantId: string; clientId: string; principalId: string; subscriptionId: string;
   clientSecret: string; expiresAt: string;
+  purpose?: "azure-operator" | "azure-blob";
+  blobScope?: { account: string; container: string };
 }
-export interface AzureProfile { account: string; container: string; permissions: "r" | "rl" | "racw" | "racwl"; maxMinutes: number }
+export interface AzureProfile { account: string; container: string; permissions: "r" | "rl" | "racw" | "racwl"; maxMinutes: number; requesterIds: string[] }
 export interface AzurePolicy { version: 1; workspaceId: string; subscriptionId: string; profiles: Record<string, AzureProfile> }
 export interface AzureSas { sasToken: string; expiration: string }
 export type AzureIssuer = (profile: AzureProfile, minutes: number) => Promise<AzureSas>;
@@ -37,7 +42,7 @@ export function validateAzurePolicy(value: unknown): asserts value is AzurePolic
   const p = value as AzurePolicy;
   if (!p || p.version !== 1 || typeof p.workspaceId !== "string" || !p.workspaceId || !UUID.test(p.subscriptionId) || !p.profiles || typeof p.profiles !== "object" || Array.isArray(p.profiles)) throw new Error("invalid Azure broker policy");
   for (const [name, profile] of Object.entries(p.profiles)) {
-    if (!/^[a-z][a-z0-9-]{2,63}$/.test(name) || !profile || !ACCOUNT.test(profile.account) || !CONTAINER.test(profile.container) || !["r", "rl", "racw", "racwl"].includes(profile.permissions) || !Number.isInteger(profile.maxMinutes) || profile.maxMinutes < 15 || profile.maxMinutes > 60) throw new Error("invalid Azure Blob profile");
+    if (!/^[a-z][a-z0-9-]{2,63}$/.test(name) || !profile || !ACCOUNT.test(profile.account) || !CONTAINER.test(profile.container) || !["r", "rl", "racw", "racwl"].includes(profile.permissions) || !Number.isInteger(profile.maxMinutes) || profile.maxMinutes < 15 || profile.maxMinutes > 60 || !Array.isArray(profile.requesterIds) || profile.requesterIds.some((id) => typeof id !== "string" || !AGENT_ID.test(id)) || new Set(profile.requesterIds).size !== profile.requesterIds.length) throw new Error("invalid Azure Blob profile");
   }
 }
 function protectedJson(path: string, secret: boolean): unknown {
@@ -47,6 +52,19 @@ function protectedJson(path: string, secret: boolean): unknown {
 }
 export function readAzurePolicy(path: string): AzurePolicy { const p = protectedJson(path, false); validateAzurePolicy(p); return p; }
 export function readAzureCredential(path: string): AzureCredential { const c = protectedJson(path, true); validateAzureCredential(c); return c; }
+export interface AzureStatus {
+  ready: true; tenantId: string; clientId: string; principalId: string; subscriptionId: string;
+  expiresAt: string; subscriptionState: "Enabled"; checkedAt: string; parameterVersion: number;
+}
+/** Broker-readable status is a root-generated, non-secret snapshot. Return
+ * only named fields, and refuse stale snapshots after the refresh interval.
+ */
+export function readAzureStatus(path: string, now = new Date()): AzureStatus {
+  const value = protectedJson(path, false) as AzureStatus;
+  const age = now.getTime() - Date.parse(value.checkedAt);
+  if (!value || value.ready !== true || ![value.tenantId, value.clientId, value.principalId, value.subscriptionId].every((id) => typeof id === "string" && UUID.test(id)) || value.clientId !== OPERATOR_CLIENT || value.principalId !== OPERATOR_PRINCIPAL || value.subscriptionState !== "Enabled" || !Number.isInteger(value.parameterVersion) || value.parameterVersion < 1 || !Number.isFinite(age) || age < -60_000 || age > 35 * 60_000 || !Number.isFinite(Date.parse(value.expiresAt)) || Date.parse(value.expiresAt) <= now.getTime()) throw new Error("Azure operator health snapshot is invalid, stale or expired");
+  return { ready: true, tenantId: value.tenantId, clientId: value.clientId, principalId: value.principalId, subscriptionId: value.subscriptionId, expiresAt: value.expiresAt, subscriptionState: "Enabled", checkedAt: value.checkedAt, parameterVersion: value.parameterVersion };
+}
 
 /** Read-only operational proof for the installed identity. OAuth stays in
  * memory; only fixed identity/expiry metadata and subscription state return.
@@ -97,6 +115,7 @@ export function azureBlobIssuer(credential: AzureCredential, fetchImpl: typeof f
   return async (profile, minutes) => {
     validateAzureCredential(credential, now());
     validateAzurePolicy({ version: 1, workspaceId: "validated", subscriptionId: credential.subscriptionId, profiles: { validated: profile } });
+    if (credential.purpose !== "azure-blob" || credential.clientId === OPERATOR_CLIENT || credential.principalId === OPERATOR_PRINCIPAL || credential.blobScope?.account !== profile.account || credential.blobScope?.container !== profile.container) throw new Error("Azure SAS requires a separate least-privileged Blob identity for this exact account and container; the parent operator identity is refused");
     if (!Number.isInteger(minutes) || minutes < 15 || minutes > profile.maxMinutes) throw new Error("invalid Azure token duration");
     const at = now();
     const start = new Date(at.getTime() - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -119,7 +138,7 @@ export async function requestAzure(input: { api: RelayApi; messageId: string; br
   const requestId = `azcb-${randomBytes(6).toString("hex")}`;
   return withLock(input.stateDir, async () => {
     const auditPath = join(input.stateDir, "audit.jsonl");
-    const audit = (kind: "requested" | "denied" | "issued" | "error", reasons: string[], metadata: Record<string, string> = {}, secrets: string[] = []) => appendAudit(auditPath, { kind, requestId, relayMessageId: input.messageId, reasons, ...metadata }, now(), secrets);
+    const audit = (kind: "requested" | "denied" | "issued" | "error", reasons: string[], metadata: { account?: string; roleArn?: string; sessionName?: string; runTag?: string; expiration?: string; requester?: { name: string; address: string; kind: string; agentId: string } } = {}, secrets: string[] = []) => appendAudit(auditPath, { kind, requestId, relayMessageId: input.messageId, reasons, ...metadata }, now(), secrets);
     let sas: string | undefined;
     try {
       validateAzurePolicy(input.policy);
@@ -135,11 +154,12 @@ export async function requestAzure(input: { api: RelayApi; messageId: string; br
       const req = requestFromText(verified.text) as Record<string, unknown>;
       if (Object.keys(req).some((key) => !["provider", "profile", "purpose", "runTag", "durationMinutes", "delivery"].includes(key)) || req.provider !== "azure" || typeof req.profile !== "string" || !Object.hasOwn(input.policy.profiles, req.profile)) throw new Error("unsupported Azure request");
       const profile = input.policy.profiles[req.profile]!;
+      if (!verified.principal.agentId || !AGENT_ID.test(verified.principal.agentId) || !profile.requesterIds.includes(verified.principal.agentId)) throw new Error("requester ID is not authorized for this Azure profile");
       if (typeof req.purpose !== "string" || req.purpose.length < 8 || req.purpose.length > 500 || typeof req.runTag !== "string" || !/^(?=.{3,40}$)[a-z0-9]+(-[a-z0-9]+)*$/.test(req.runTag)) throw new Error("invalid request metadata");
       if (typeof req.durationMinutes !== "number" || !Number.isInteger(req.durationMinutes) || req.durationMinutes < 15 || req.durationMinutes > profile.maxMinutes) throw new Error("invalid duration");
       const delivery = req.delivery as { kind?: unknown; publicKey?: unknown } | undefined;
       if (!delivery || delivery.kind !== "encrypted" || !isPublicKey(delivery.publicKey) || Object.keys(delivery).some((key) => !["kind", "publicKey"].includes(key))) throw new Error("invalid delivery");
-      const metadata = { account: input.policy.subscriptionId, roleArn: `https://${profile.account}.blob.core.windows.net/${profile.container}`, sessionName: verified.principal.name, runTag: req.runTag };
+      const metadata = { account: input.policy.subscriptionId, roleArn: `https://${profile.account}.blob.core.windows.net/${profile.container}`, sessionName: verified.principal.name, runTag: req.runTag, requester: { name: verified.principal.name, address: verified.principal.address, kind: verified.principal.kind, agentId: verified.principal.agentId } };
       audit("requested", [`azure Blob profile ${req.profile}`], metadata);
       const creds = await input.issue(profile, req.durationMinutes);
       sas = creds.sasToken;

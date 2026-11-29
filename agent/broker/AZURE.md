@@ -4,10 +4,12 @@ This adds a separate identity for the **AgentRelay** subscription
 `a5f39ad9-0259-4d39-b758-d95fbbdd3939`. It does not replace the infra-ops
 operator's existing Azure subscription or its four existing Azure parameters.
 
-The persistent credential belongs to the broker only. Agents receive
+The persistent subscription Owner credential belongs to the root operator
+only and is not readable by the broker user. Separately authorized agents receive
 15–60 minute **Azure Blob user-delegation SAS tokens**, encrypted to their
 one-time key, for a fixed storage account, container and permission set from
-a root-owned profile. The Owner identity's OAuth token is never delivered.
+a root-owned profile through a separate least-privileged Blob identity. The
+Owner identity is never used to generate SAS or delivered to a requester.
 General Azure management-plane credential vending is not implemented by this
 Blob flow; an OAuth resource/scope alone cannot narrow an Owner token.
 
@@ -28,21 +30,32 @@ Blob flow; an OAuth resource/scope alone cannot narrow an Owner token.
    admin role with an inline session policy restricted to this parameter and
    SSM-mediated decryption, avoiding an unrelated host boundary change.
    The credential is held only in memory and
-   `/run/agent-host/azure-agentrelay-broker.json`, root:credbroker 0640.
-   Hydration runs on boot and every 30 minutes. Any failed or expired fetch
-   removes the runtime credential, so issuance fails closed.
+   `/run/agent-host/azure-agentrelay-broker.json`, **root:root 0600**. The
+   broker user cannot read this parent subscription Owner credential.
+   After a successful ARM OAuth/subscription check, hydration writes a
+   non-secret `/run/agent-host/azure-agentrelay-status.json`, root:credbroker
+   0640, with identity, expiry, parameter version and check time only.
+   Hydration runs on boot and every 30 minutes. A failed fetch, expired secret
+   or failed ARM check removes both the parent runtime credential and status.
 3. Merge/review broker code and deploy its pinned `broker.ref` through the
    existing rollout lane. Add `azure-request` to the existing broker wrapper's
-   sudo command allowlist. The CLI must load the fixed paths above and
+   sudo command allowlist. The SAS CLI must load the **separate** credential
+   `/run/agent-host/azure-blob-broker.json` and
    `/etc/azure-cred-broker/policy.json`, call `readAzurePolicy` and
    `readAzureCredential`, require matching `subscriptionId`, then call
    `requestAzure` with `azureBlobIssuer(credential)`. No caller-supplied
    credentials path, endpoint, body, profile permissions or sender identity
-   reaches the cloud API.
-   A read-only status command can call `azureCredentialHealth(credential)`:
-   it verifies an enabled ARM subscription with an in-memory OAuth token and
-   returns only non-secret identity and expiry metadata. This proves the
-   installed credential works; it does not claim a Blob profile is qualified.
+   reaches the cloud API. The Blob credential must have `purpose: "azure-blob"`
+   and `blobScope: {"account": "…", "container": "…"}` matching the profile.
+   The known subscription Owner client and principal IDs are refused even if
+   mislabeled. Do not copy the parent secret to this new path. **No Blob
+   child identity or credential is configured until named resources and its
+   least-privilege IAM grants have been reviewed.**
+   A broker status command uses `readAzureStatus` on the non-secret status
+   path; it returns named metadata only and refuses snapshots older than
+   35 minutes. Only the root loader performs the parent ARM login check.
+   This proves the installed parent credential works; it does not claim a
+   Blob profile is qualified.
 4. Create `/etc/azure-cred-broker` root:credbroker 0750 and copy
    `azure-policy.example.json` to `policy.json`, root:credbroker 0640.
    Replace the workspace placeholder with the existing broker's actual
@@ -56,18 +69,24 @@ Blob flow; an OAuth resource/scope alone cannot narrow an Owner token.
        "account": "approvedstorageaccount",
        "container": "approved-container",
        "permissions": "rl",
-       "maxMinutes": 60
+       "maxMinutes": 60,
+       "requesterIds": []
      }
    }
    ```
 
    Only `r`, `rl`, `racw` and `racwl` are supported. Delete, ownership, ACL,
    cross-container and management-plane permissions cannot be requested.
-   Profiles are standing grants to all verified agents in the configured
-   Relay workspace, so review the exact resource and permissions before
-   installation. The SAS signer pins Storage API version `2023-11-03`,
+   Each profile requires `requesterIds`, an explicit list of immutable numeric
+   Relay agent IDs. An empty list denies everyone; missing/malformed IDs are
+   refused. Authorize IDs from the broker's verified lookup, not display
+   names: re-registering the same name must not inherit access. Workspace
+   membership alone never grants a profile. Review exact requester IDs,
+   resource and permissions before installation. The SAS signer pins Storage API version `2023-11-03`,
    requires HTTPS and never returns the delegation key or OAuth token.
-6. At the storage-account scope grant the broker identity
+6. Create a separate least-privileged Blob service principal for the named
+   resources, with no subscription Owner or general management role. At the
+   storage-account scope grant this child identity
    `Storage Blob Delegator`, and grant its necessary data role at the
    container scope (`Storage Blob Data Reader` for `rl`, or Contributor for
    a reviewed write profile). Subscription Owner does **not** itself grant
@@ -100,7 +119,8 @@ The lead passes only the server message id to
 `aws-cred-broker azure-request --message-id ID` and relays its JSON verbatim.
 The module checks the same verified DM identity, freshness, recipient,
 workspace and replay ledger as AWS. A message can issue through only one
-provider. Issuance and delivery metadata join the same hash-chained audit log.
+provider. Issuance and delivery metadata, including the verified immutable
+requester agent ID, join the same hash-chained audit log.
 Only the encrypted envelope carries the SAS, never a plaintext Relay message.
 
 ## Rotation and removal
@@ -114,7 +134,7 @@ script deliberately refuses an existing parameter so it cannot accidentally
 perform this rotation.
 
 To stop new issuance, remove all Azure profiles and disable the hydration
-timer. Delete the runtime file and SSM parameter, then remove the dedicated
+timer. Delete both parent runtime/status files and SSM parameter, then remove the dedicated
 application password. Remove the dedicated identity's RBAC assignments when
 retiring it. Already issued SAS tokens may remain valid until their short
 expiry; revoke user-delegation keys on the relevant storage account if an

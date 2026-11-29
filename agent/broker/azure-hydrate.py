@@ -11,12 +11,50 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 
 PARAMETER = "/infra-ops/dev/azure-agentrelay-broker"
 DESTINATION = "/run/agent-host/azure-agentrelay-broker.json"
+STATUS = "/run/agent-host/azure-agentrelay-status.json"
 REGION = "us-west-2"
 ACCOUNT = "500268966557"
 ROLE = "arn:aws:iam::500268966557:role/layered-agent-admin-infra-ops-dev"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def health(value):
+    opener = urllib.request.build_opener(NoRedirect)
+    data = urllib.parse.urlencode({"client_id": value["clientId"], "client_secret": value["clientSecret"], "grant_type": "client_credentials", "scope": "https://management.azure.com/.default"}).encode()
+    with opener.open(urllib.request.Request(f'https://login.microsoftonline.com/{value["tenantId"]}/oauth2/v2.0/token', data=data), timeout=15) as response:
+        token = json.load(response)["access_token"]
+    if not isinstance(token, str) or not 20 <= len(token) <= 32768:
+        raise RuntimeError("invalid OAuth response")
+    with opener.open(urllib.request.Request(f'https://management.azure.com/subscriptions/{value["subscriptionId"]}?api-version=2022-12-01', headers={"Authorization": "Bearer " + token}), timeout=15) as response:
+        subscription = json.load(response)
+    if subscription.get("subscriptionId") != value["subscriptionId"] or subscription.get("state") != "Enabled":
+        raise RuntimeError("wrong subscription")
+    return {"ready": True, "tenantId": value["tenantId"], "clientId": value["clientId"], "principalId": value["principalId"], "subscriptionId": value["subscriptionId"], "expiresAt": value["expiresAt"], "subscriptionState": "Enabled", "checkedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+
+
+def write_runtime(path, value, gid, mode):
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchown(fd, 0, gid)
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w") as output:
+            json.dump(value, output)
+        os.replace(path + ".new", path)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def run(args, env):
@@ -47,28 +85,20 @@ def main():
         expiry = datetime.datetime.fromisoformat(value["expiresAt"].replace("Z", "+00:00"))
         if expiry <= datetime.datetime.now(datetime.timezone.utc):
             raise RuntimeError("expired credential")
+        status = health(value)
+        status["parameterVersion"] = parameter["Version"]
         gid = grp.getgrnam("credbroker").gr_gid
         parent = os.stat("/run/agent-host", follow_symlinks=False)
         if parent.st_uid != 0 or parent.st_mode & 0o022:
             raise RuntimeError("unsafe runtime directory")
-        temporary = DESTINATION + ".new"
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
-        try:
-            os.fchown(fd, 0, gid)
-            os.fchmod(fd, 0o640)
-            with os.fdopen(fd, "w") as output:
-                json.dump(value, output)
-            os.replace(temporary, DESTINATION)
-        except BaseException:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
+        # Parent subscription Owner credential is root-only. The broker user
+        # receives a non-secret health snapshot, never the parent secret.
+        write_runtime(DESTINATION, value, 0, 0o600)
+        write_runtime(STATUS, status, gid, 0o640)
         print(json.dumps({"hydrated": True, "parameterVersion": parameter["Version"], "expiresAt": value["expiresAt"]}))
         return 0
     except Exception:
-        for path in (DESTINATION, DESTINATION + ".new"):
+        for path in (DESTINATION, DESTINATION + ".new", STATUS, STATUS + ".new"):
             try:
                 os.unlink(path)
             except FileNotFoundError:

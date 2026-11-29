@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { verifyAudit } from "../broker/src/audit.ts";
 import { newKeyPair, open } from "../broker/src/envelope.ts";
-import { azureBlobIssuer, azureCredentialHealth, readAzureCredential, readAzurePolicy, requestAzure, signContainerSas, validateAzurePolicy, type AzureCredential, type AzurePolicy, type DelegationKey } from "../broker/src/azure.ts";
+import { azureBlobIssuer, azureCredentialHealth, readAzureCredential, readAzurePolicy, readAzureStatus, requestAzure, signContainerSas, validateAzurePolicy, type AzureCredential, type AzurePolicy, type DelegationKey } from "../broker/src/azure.ts";
 import { dmChannelId, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 
 const NOW = new Date("2026-11-29T06:00:00Z");
 const SECRET = "fake-long-lived-secret-never-printed";
 const SAS = "fake-short-lived-sas-never-printed";
-const policy: AzurePolicy = { version: 1, workspaceId: "workspace1", subscriptionId: "a5f39ad9-0259-4d39-b758-d95fbbdd3939", profiles: { "azure-read": { account: "brokerfixture", container: "run-container", permissions: "rl", maxMinutes: 60 } } };
-const credential: AzureCredential = { tenantId: "22222222-2222-2222-2222-222222222222", clientId: "33333333-3333-3333-3333-333333333333", principalId: "11111111-1111-1111-1111-111111111111", subscriptionId: policy.subscriptionId, clientSecret: SECRET, expiresAt: "2027-11-29T06:00:00Z" };
+const policy: AzurePolicy = { version: 1, workspaceId: "workspace1", subscriptionId: "a5f39ad9-0259-4d39-b758-d95fbbdd3939", profiles: { "azure-read": { account: "brokerfixture", container: "run-container", permissions: "rl", maxMinutes: 60, requesterIds: ["1000002"] } } };
+const credential: AzureCredential = { tenantId: "22222222-2222-2222-2222-222222222222", clientId: "33333333-3333-3333-3333-333333333333", principalId: "11111111-1111-1111-1111-111111111111", subscriptionId: policy.subscriptionId, clientSecret: SECRET, expiresAt: "2027-11-29T06:00:00Z", purpose: "azure-blob", blobScope: { account: "brokerfixture", container: "run-container" } };
 const delegation: DelegationKey = { signedOid: credential.principalId, signedTid: credential.tenantId, signedStart: "2026-11-29T05:55:00Z", signedExpiry: "2026-11-29T06:30:00Z", signedService: "b", signedVersion: "2023-11-03", value: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" };
 
 function setup() {
@@ -22,11 +22,11 @@ function setup() {
   const messages = new Map<string, RelayMessage>();
   const api: RelayApi = {
     message: async (id) => messages.get(id),
-    agentByName: async (name) => name === "broker" ? { id: "b1", name, type: "agent", workspaceId: "workspace1" } : name === "requester" ? { id: "a1", name, type: "agent", workspaceId: "workspace1" } : undefined,
+    agentByName: async (name) => name === "broker" ? { id: "1000003", name, type: "agent", workspaceId: "workspace1" } : name === "requester" ? { id: "1000002", name, type: "agent", workspaceId: "workspace1" } : undefined,
   };
   let calls = 0;
   const input = { api, messageId: "1000001", brokerName: "broker", stateDir, policy, now: () => NOW, issue: async () => { calls++; return { sasToken: SAS, expiration: "2026-11-29T06:30:00Z" }; } };
-  const set = (body: unknown = req, changes: Partial<RelayMessage> = {}) => messages.set(input.messageId, { id: input.messageId, agentId: "a1", agentName: "requester", channelId: dmChannelId("workspace1", "a1", "b1"), createdAt: NOW.toISOString(), text: JSON.stringify(body), ...changes });
+  const set = (body: unknown = req, changes: Partial<RelayMessage> = {}) => messages.set(input.messageId, { id: input.messageId, agentId: "1000002", agentName: "requester", channelId: dmChannelId("workspace1", "1000002", "1000003"), createdAt: NOW.toISOString(), text: JSON.stringify(body), ...changes });
   set();
   return { stateDir, req, input, key, set, calls: () => calls, cleanup: () => rmSync(stateDir, { recursive: true, force: true }) };
 }
@@ -43,6 +43,8 @@ test("Azure issues encrypted SAS only, writes audit without secrets and consumes
   assert.equal(doc.container, "run-container");
   assert.equal(readFileSync(join(s.stateDir, "audit.jsonl"), "utf8").includes(SAS), false);
   assert.deepEqual(verifyAudit(join(s.stateDir, "audit.jsonl")), []);
+  const issuedAudit = readFileSync(join(s.stateDir, "audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((line) => line.kind === "issued");
+  assert.equal(issuedAudit.requester.agentId, "1000002");
   assert.equal((await requestAzure(s.input)).outcome, "denied");
   assert.equal(s.calls(), 1);
 });
@@ -74,9 +76,40 @@ test("Azure profiles cannot be widened with request fields, delivery or duration
 });
 
 test("Azure policy rejects endpoints and permissions outside the supported fixed Blob surface", () => {
-  for (const changes of [{ account: "evil.example.com" }, { container: "../other" }, { permissions: "racwdl" }, { maxMinutes: 61 }]) {
+  for (const changes of [{ account: "evil.example.com" }, { container: "../other" }, { permissions: "racwdl" }, { maxMinutes: 61 }, { requesterIds: undefined }, { requesterIds: ["requester"] }, { requesterIds: ["1000002", "1000002"] }]) {
     assert.throws(() => validateAzurePolicy({ ...policy, profiles: { "azure-read": { ...policy.profiles["azure-read"], ...changes } } }));
   }
+});
+
+test("Azure per-profile stable requester IDs deny unknown, re-registered and absent identities", async (t) => {
+  const denied = setup(); t.after(denied.cleanup);
+  const empty = { ...policy, profiles: { "azure-read": { ...policy.profiles["azure-read"]!, requesterIds: [] } } };
+  assert.equal((await requestAzure({ ...denied.input, policy: empty })).outcome, "denied");
+  assert.equal(denied.calls(), 0);
+  for (const id of ["1000004", "", undefined]) {
+    const s = setup(); t.after(s.cleanup);
+    const senderId = id as string;
+    s.set(s.req, { agentId: senderId, channelId: dmChannelId("workspace1", senderId, "1000003") });
+    const originalLookup = s.input.api.agentByName;
+    s.input.api.agentByName = async (name) => name === "requester" ? { id: senderId, name, type: "agent", workspaceId: "workspace1" } : originalLookup(name);
+    assert.equal((await requestAzure(s.input)).outcome, "denied");
+    assert.equal(s.calls(), 0);
+  }
+});
+
+test("Azure SAS refuses the parent Owner identity and a Blob identity for another resource", async () => {
+  let calls = 0;
+  const fetchImpl: typeof fetch = async () => { calls++; throw new Error("must not reach OAuth"); };
+  const profile = policy.profiles["azure-read"]!;
+  for (const changed of [
+    { purpose: undefined },
+    { clientId: "a544ef3e-421e-4cd9-981a-448552cef01f" },
+    { principalId: "b9ccd17e-1c9c-47ae-9eeb-9ffab313376d" },
+    { blobScope: { account: "otheraccount", container: "run-container" } },
+  ]) {
+    await assert.rejects(azureBlobIssuer({ ...credential, ...changed }, fetchImpl, () => NOW)(profile, 30));
+  }
+  assert.equal(calls, 0);
 });
 
 test("Azure rejects writable and symlinked protected files and world-readable secrets", (t) => {
@@ -89,6 +122,22 @@ test("Azure rejects writable and symlinked protected files and world-readable se
   const secret = join(s.stateDir, "secret.json");
   writeFileSync(secret, JSON.stringify(credential)); chmodSync(secret, 0o644);
   assert.throws(() => readAzureCredential(secret));
+});
+
+test("Azure broker status reads a fresh non-secret root snapshot only", (t) => {
+  const s = setup(); t.after(s.cleanup);
+  const file = join(s.stateDir, "status.json");
+  const status = { ready: true, tenantId: credential.tenantId, clientId: "a544ef3e-421e-4cd9-981a-448552cef01f", principalId: "b9ccd17e-1c9c-47ae-9eeb-9ffab313376d", subscriptionId: credential.subscriptionId, expiresAt: credential.expiresAt, subscriptionState: "Enabled", parameterVersion: 1, checkedAt: NOW.toISOString(), clientSecret: SECRET };
+  const save = (value: unknown) => { writeFileSync(file, JSON.stringify(value)); chmodSync(file, 0o640); };
+  save(status);
+  if (process.getuid?.() === 0) {
+    assert.equal(readAzureStatus(file, NOW).ready, true);
+    assert.equal(JSON.stringify(readAzureStatus(file, NOW)).includes(SECRET), false);
+    save({ ...status, checkedAt: "2026-11-29T05:24:00Z" });
+    assert.throws(() => readAzureStatus(file, NOW));
+    save({ ...status, expiresAt: "2026-11-29T05:24:00Z" });
+    assert.throws(() => readAzureStatus(file, NOW));
+  } else assert.throws(() => readAzureStatus(file, NOW));
 });
 
 test("Azure cloud errors and invalid issued lifetimes never leak credentials", async (t) => {

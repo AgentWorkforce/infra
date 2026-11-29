@@ -1,4 +1,5 @@
 {
+  "$comment": "Dormant until a separate least-privileged Blob child credential and named resources are configured. Each profile requires requesterIds: immutable numeric Relay agent IDs; an empty list denies everyone. The root-only parent Owner credential is never a Blob source.",
   "version": 1,
   "workspaceId": "REPLACE_WITH_THE_BROKERS_RELAY_WORKSPACE_ID",
   "subscriptionId": "a5f39ad9-0259-4d39-b758-d95fbbdd3939",
