@@ -1,5 +1,7 @@
 # Supabase read-only credential support
 
+The reusable protocol and tests live in [layered-agents](https://github.com/AgentWorkforce/layered-agents/blob/main/docs/credential-broker.md). This directory owns deployment configuration.
+
 Status: issuer adapter and CLI installer prepared; **not activated**. No
 Supabase project, OAuth app or credential is configured on layered-infra-ops,
 and this change does not create or issue a live credential.
@@ -18,7 +20,7 @@ use an explicitly scoped token instead. A database-password connection is
 outside the Management token's permissions. See [Personal access
 tokens](https://supabase.com/docs/guides/platform/personal-access-tokens).
 
-For automated short-lived issuance, `src/supabase.ts` uses the Management
+For automated short-lived issuance, the shared engine’s `supabaseReadonlyIssuer` uses the Management
 OAuth refresh grant. Its initial profile accepts **only `projects:read`**,
 and the provider's response must name exactly one configured project in
 `project_refs`. It refuses null/all-project grants, extra scopes, secret-read

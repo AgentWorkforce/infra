@@ -1,5 +1,7 @@
 # Neon read-only metadata gateway
 
+The reusable protocol and tests live in [layered-agents](https://github.com/AgentWorkforce/layered-agents/blob/main/docs/credential-broker.md). This directory owns deployment configuration.
+
 The gateway is implemented and tested with fake upstream adapters; it is
 **not activated**. It keeps the real Neon API key on the broker host and issues
 15–60 minute broker capability tokens for one project and profile, tied to the
@@ -9,7 +11,7 @@ The gateway enforces reads itself, so a broad parent key is never handed out.
 Native Neon management credential issuance remains **unsupported**. Do not
 return a Neon API key to an agent, regardless of a request's `readOnly` flag,
 delivery encryption, a project scope, or an operator's more powerful parent
-key. `src/neon.ts` exposes this availability decision without reading any
+key. the shared engine’s Neon support descriptor exposes this availability decision without reading any
 credential. Installing a CLI does not authenticate it or enable issuance.
 
 ## Exact gateway access
@@ -45,7 +47,7 @@ token, raw request path, headers or body is written into those refusal events.
 The signing
 key and native Neon API key never appear in capabilities or audit records.
 
-No HTTP route mints capabilities. `request-neon.ts` accepts only a verified
+No HTTP route mints capabilities. the shared engine’s `requestNeon` accepts only a verified
 Relay DM to layered-infra-ops, checks the configured workspace and profile,
 consumes the broker's shared replay receipt, and returns an encrypted envelope.
 It needs the signing key but never reads the native Neon key.
@@ -93,7 +95,7 @@ The pinned CLI's official source exposes a hidden `--api-host` option
 ([CLI implementation](https://github.com/neondatabase/neon-pkgs/blob/main/packages/cli/src/index.ts)).
 Stock CLI compatibility with this intentionally narrow gateway is unqualified;
 commands can make extra requests that are refused. Use the dedicated
-`neon-read.ts` client below. It accepts named resources, never arbitrary API
+`layered-neon-read` client below. It accepts named resources, never arbitrary API
 paths, URLs, methods, bodies or headers.
 
 ## Activate only after review
@@ -103,12 +105,11 @@ paths, URLs, methods, bodies or headers.
    the gateway still enforces the same read boundary even if the parent key
    has broader permissions. Do not create or distribute a project Editor key
    as a purported read-only token.
-2. Install root-owned broker code at a reviewed revision through the existing
-   broker rollout lane. Add the `neon-request --message-id ID` route in the
-   broker CLI and its sudo wrapper, using `requestNeon` from `request-neon.ts`.
-   It must receive only the Relay message id, not caller-supplied identities.
-3. Create `/etc/neon-cred-broker`, root:credbroker 0750, and install
-   `neon-policy.example.json` as `policy.json`, root:credbroker 0640. Fill in
+2. Install the shared layered broker at a reviewed immutable
+   `broker-engine.ref`. Its `neon-request` route accepts only a verified Relay
+   message id through the deployment wrapper.
+3. Create `/etc/layered-credential-broker`, root:credbroker 0750, and install
+   `neon-policy.example.json` as `neon-policy.json`, root:credbroker 0640. Fill in
    the actual broker Relay workspace id and exact project ids. Each profile
    also requires `requesterIds`, an explicit list of immutable Relay agent ids
    allowed to use it. A profile's name is a selector, not an entitlement;
@@ -119,16 +120,16 @@ paths, URLs, methods, bodies or headers.
    a display name. Re-registering the same name with a new id grants no access.
    Removing a requester, profile or project and restarting the gateway stops
    its existing tokens as well as new issuance.
-4. Load `/run/agent-host/neon-broker-api-key` and
-   `/run/agent-host/neon-broker-signing-key` through a reviewed runtime secret
+4. Load `/run/layered-credential-broker/neon-api-key` and
+   `/run/layered-credential-broker/neon-signing-key` through a reviewed runtime secret
    loader, both root:credbroker 0640. The latter is exactly 32 cryptographically
    random bytes encoded as canonical base64. Do not put a key in argv, Relay
    or this repository. Both files are runtime-only; boot must reload them.
    The issuer reads only the signing key, using `readNeonSigningKey`; the
    gateway reads both using `readNeonProtectedFile`. Missing, symlinked,
    non-root-owned, group-writable or world-readable files are refused.
-5. Create `/var/lib/neon-cred-broker`, credbroker:credbroker 0700. Start
-   `node agent/broker/src/neon-gateway-server.ts` as the credbroker user.
+5. Create `the configured broker state directory`, credbroker:credbroker 0700. Start
+   `layered-neon-gateway` as the credbroker user.
    Keep its separate `gateway-audit.jsonl` single-writer; ship it using the
    existing reviewed audit mechanism before production use.
 6. Prove an authorized read and rejected mutation against a synthetic or
@@ -145,7 +146,7 @@ Capabilities are stateless and have no individual revocation endpoint.
 
 Loopback is deliberate. Remote agents need a separately authorized secure
 tunnel to this listener; do not expose it on `0.0.0.0` or through public ingress
-without a reviewed deployment. `neon-read.ts --port` selects a local tunnel's
+without a reviewed deployment. `layered-neon-read --port` selects a local tunnel's
 port (default 8981) and cannot choose a remote host.
 
 ## Request and read
@@ -153,7 +154,7 @@ port (default 8981) and cannot choose a remote host.
 Make a one-time recipient key with the existing broker client:
 
 ```sh
-node agent/broker/src/client.ts keygen --name my-neon-read
+layered-broker-client keygen --name my-neon-read
 ```
 
 DM layered-infra-ops the following JSON alone:
@@ -174,7 +175,7 @@ The lead runs `aws-cred-broker neon-request --message-id ID` after activation
 and returns its JSON verbatim. Open that reply on the requesting machine:
 
 ```sh
-node agent/broker/src/neon-client.ts --name my-neon-read \
+layered-broker-neon-client --name my-neon-read \
   --project exact-neon-project-id --profile metadata-read < reply.json
 ```
 
@@ -182,7 +183,7 @@ The client writes a new 0600 capability file, deletes the one-time private key
 and prints only metadata and the path. Use that path with the dedicated client:
 
 ```sh
-node agent/broker/src/neon-read.ts --capability-file /private/path/to/capability.json \
+layered-neon-read --capability-file /private/path/to/capability.json \
   --project exact-neon-project-id --resource branches
 ```
 

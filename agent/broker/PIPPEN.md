@@ -4,8 +4,8 @@ A **Pippen lease account** is not a native broker target. A configured profile
 may appear in the operator-private inventory, but its account must remain
 absent from the native AWS broker allowlist.
 A direct request is denied before STS and never falls back to another role or
-account. `src/pippen.ts` reports the explicit `pippen-lease` route and its
-unconfigured caller/lease binding; it does not pretend to issue credentials.
+account. The operator inventory must report this as a lease route requiring an
+authenticated caller binding; it must not report native issuance readiness.
 
 ## Why a persistent target is wrong
 

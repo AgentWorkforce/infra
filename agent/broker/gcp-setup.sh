@@ -2,9 +2,14 @@
 # Run plan first. apply is an explicitly authorized GCP IAM operation.
 # Fixed initial profile: read-only project access, no service-account keys.
 set -euo pipefail
-project=agent-relay-internal
-target=agent-cred-reader@$project.iam.gserviceaccount.com
-operator=infra-ops-agent@$project.iam.gserviceaccount.com
+project=${GCP_BROKER_PROJECT:?Set the reviewed target project}
+reader=${GCP_BROKER_READER_ID:-agent-cred-reader}
+operator=${GCP_BROKER_OPERATOR_SERVICE_ACCOUNT:?Set the existing operator service account}
+[[ "$project" =~ ^[a-z][a-z0-9-]{4,61}[a-z0-9]$ ]] || exit 2
+[[ "$reader" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || exit 2
+[[ "$operator" =~ ^[a-z][a-z0-9-]+@[a-z][a-z0-9-]+\.iam\.gserviceaccount\.com$ ]] || exit 2
+target=$reader@$project.iam.gserviceaccount.com
+[[ "$target" != "$operator" ]] || exit 2
 case "${1:-plan}" in
   plan)
     printf '%s\n' "Create $target (no key)." \
@@ -15,7 +20,7 @@ case "${1:-plan}" in
   apply)
     gcloud services enable iamcredentials.googleapis.com --project="$project" --quiet
     if ! gcloud iam service-accounts describe "$target" --project="$project" >/dev/null; then
-      gcloud iam service-accounts create agent-cred-reader --project="$project" --display-name='Agent credential broker: internal project reader' --quiet
+      gcloud iam service-accounts create "$reader" --project="$project" --display-name='Agent credential broker: project reader' --quiet
     fi
     gcloud projects add-iam-policy-binding "$project" --member="serviceAccount:$target" --role=roles/viewer --condition=None --quiet >/dev/null
     gcloud iam service-accounts add-iam-policy-binding "$target" --project="$project" --member="serviceAccount:$operator" --role=roles/iam.serviceAccountTokenCreator --condition=None --quiet >/dev/null

@@ -3,12 +3,17 @@
   "workspaceId": "REPLACE_WITH_BROKER_RELAY_WORKSPACE_ID",
   "profiles": {
     "metadata-read": {
-      "projects": ["divine-snow-84812652", "noisy-bonus-74952523"],
+      "projects": [
+        "example-cloud-project",
+        "example-brain-project"
+      ],
       "requesterIds": [],
       "maxMinutes": 60
     },
     "skip-metadata-read": {
-      "projects": ["late-frog-95274253"],
+      "projects": [
+        "example-skip-project"
+      ],
       "requesterIds": [],
       "maxMinutes": 60
     }

@@ -47,13 +47,13 @@ says so; report it to the requester instead of working around it.
 
 ## AWS credential broker
 
-GCP requests (`"provider": "gcp"`) use the separate fixed-profile flow in
+After a reviewed shared-engine rollout, GCP requests (`"provider": "gcp"`) use the separate fixed-profile flow in
 `agent/broker/GCP.md`: pass only the verified DM's message id to
 `aws-cred-broker gcp-request --message-id ID`, and relay its JSON verbatim.
 Do not mint with your operator identity yourself or fall back to AWS. Missing
 GCP host policy means this feature is not activated; report that refusal.
 
-Azure requests (`"provider": "azure"`) use `agent/broker/AZURE.md` and
+After that rollout, Azure requests (`"provider": "azure"`) use `agent/broker/AZURE.md` and
 `aws-cred-broker azure-request --message-id ID`. Only fixed Blob container
 profiles are supported. Never send the Azure parent credential or its Owner
 OAuth token to another agent. `aws-cred-broker service-status` reports the
