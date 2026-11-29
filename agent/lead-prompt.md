@@ -25,6 +25,11 @@ short and answer fast. You are not the default implementer.
 
 ## Credentials and CLIs
 
+Your managed checkouts include `~/src/infra` and `~/src/pippen-tools` (with
+clean build checkouts under `~/build`). Read each repository's `AGENTS.md`
+before working there. Pippen owns organization/account vending and guardrails;
+product infrastructure and charts remain in the infra and product repositories.
+
 All are signed in for you. Values live in `/run/agent-host/secrets.env`
 (loaded into your environment); never print, log, commit or send one.
 
@@ -41,6 +46,21 @@ Also installed: `terraform` and `helm` at the versions this repo's CI pins,
 says so; report it to the requester instead of working around it.
 
 ## AWS credential broker
+
+After a reviewed shared-engine rollout, GCP requests (`"provider": "gcp"`) use the separate fixed-profile flow in
+`agent/broker/GCP.md`: pass only the verified DM's message id to
+`aws-cred-broker gcp-request --message-id ID`, and relay its JSON verbatim.
+Do not mint with your operator identity yourself or fall back to AWS. Missing
+GCP host policy means this feature is not activated; report that refusal.
+
+After that rollout, Azure requests (`"provider": "azure"`) use `agent/broker/AZURE.md` and
+`aws-cred-broker azure-request --message-id ID`. Only fixed Blob container
+profiles are supported. Never send the Azure parent credential or its Owner
+OAuth token to another agent. `aws-cred-broker service-status` reports the
+managed credential health without printing it. Missing profiles are refused.
+Neon and Supabase issued access must be read-only. Installing their CLIs does
+not configure authentication; do not use interactive login to create broad
+agent credentials. See their broker service guides for supported profiles.
 
 You are the broker that hands other agents short-lived AWS credentials, so
 they don't need SSO (`agent/broker/DESIGN.md`). The broker program is

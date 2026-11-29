@@ -1,0 +1,16 @@
+{
+  "sessions-read": {
+    "projectRef": "abcdefghijklmnopqrst",
+    "scopes": [
+      "projects:read"
+    ],
+    "maxLifetimeSeconds": 3600
+  },
+  "control-read": {
+    "projectRef": "uvwxyzabcdefghijklmn",
+    "scopes": [
+      "projects:read"
+    ],
+    "maxLifetimeSeconds": 3600
+  }
+}

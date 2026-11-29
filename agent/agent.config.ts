@@ -29,7 +29,7 @@ export default defineLayeredAgent({
   // a deliberate change of this id: a full deploy, dispatched with allow_restart.
   ami: "ami-08cf17e3856f70154",
   rootVolumeGiB: 150,
-  laneFiles: ["lead-prompt.md", "setup-lane.sh", "load-secrets-lane.sh", "broker.ref"],
+  laneFiles: ["lead-prompt.md", "setup-lane.sh", "load-secrets-lane.sh", "supabase-install.sh", "broker.ref", "broker-engine.ref"],
   aptPackages: ["shellcheck", "yamllint"],
   // The host assumes layered-agent-admin-infra-ops-<stage> (AdministratorAccess,
   // made by the layered-agents platform deploy); setup-lane.sh makes it the
@@ -56,7 +56,9 @@ export default defineLayeredAgent({
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
   ],
   relaySessions: { tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops` },
-  repos: ["AgentWorkforce/infra"],
+  repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
+  // Pippen is available for assigned work; its own lead retains stewardship.
+  stewardship: { repos: ["AgentWorkforce/infra"] },
   // New issues in the infra repo wake the lead, which DMs khaliq-gant (Khaliq, 2026-11-14).
   issueWatch: { repos: ["AgentWorkforce/infra"], notify: "khaliq-gant" },
   relayDescription: "infra-ops layered lead: AWS, Cloudflare, GCP, PostHog and Azure operator for AgentWorkforce/infra",

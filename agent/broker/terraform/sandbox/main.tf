@@ -31,18 +31,29 @@ provider "aws" {
 }
 
 locals {
+  accounts = jsondecode(file("${path.module}/../../allowlist.json")).accounts
   # Approval-tier sessions in the broker's own account (the agent hosts'):
   # every one needs Khaliq's approval. The infra-ops host already has
   # administrator access here, so this adds no new reach (DESIGN.md).
   agent_hosts_elevated_role_arn = "arn:aws:iam::${var.broker_account_id}:role/agent-broker-elevated"
   scoped_role_name              = "agent-broker-sandbox-scoped"
   scoped_role_arn               = "arn:aws:iam::${var.sandbox_account_id}:role/${local.scoped_role_name}"
-  # The read-only prod-cluster role (created by ../prod). Read from the
-  # allowlist by label, so the broker's target and the allowlist cannot differ.
-  prod_read_role_arn = one([for a in values(jsondecode(file("${path.module}/../../allowlist.json")).accounts) : a.roles.elevated if a.label == "agentrelay-prod"])
+  # These accounts are explicitly owned by this root's original vend policy.
+  # Read their exact role fields by existing unique labels, never collect all accounts/roles from the
+  # allowlist: profile-accounts owns the separate tooling/management grant.
+  prod_read_role_arn = one([for a in values(local.accounts) : a.roles.elevated if a.label == "agentrelay-prod"])
   # The read-only session-pipeline role in the sessions account (created by
-  # ../sessions, which the owner applies himself). Same rule: by label.
-  sessions_read_role_arn = one([for a in values(jsondecode(file("${path.module}/../../allowlist.json")).accounts) : a.roles.elevated if a.label == "sessions-prod"])
+  # ../sessions, which the owner applies himself).
+  sessions_read_role_arn = one([for a in values(local.accounts) : a.roles.elevated if a.label == "sessions-prod"])
+  # A future target in one of these accounts (for example an explicit prod
+  # profile) must be added here deliberately in its own reviewed change.
+  root_target_role_arns = [
+    local.scoped_role_arn,
+    local.agent_hosts_elevated_role_arn,
+    var.dev_read_role_arn,
+    local.prod_read_role_arn,
+    local.sessions_read_role_arn,
+  ]
 }
 
 # The dev account's read-only role is created by that account's owner, by hand
@@ -54,7 +65,7 @@ module "broker_role" {
 
   account_id             = var.broker_account_id
   trusted_principal_arns = [var.broker_host_role_arn]
-  target_role_arns       = [local.scoped_role_arn, local.agent_hosts_elevated_role_arn, var.dev_read_role_arn, local.prod_read_role_arn, local.sessions_read_role_arn]
+  target_role_arns       = local.root_target_role_arns
   audit_log_group_arn    = module.audit_log.arn
 }
 
