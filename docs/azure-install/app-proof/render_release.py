@@ -1,0 +1,270 @@
+"""Offline Helm release assembler. Output YAML only after the entire pack validates."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import yaml
+from render_pod import render
+
+LONG = {"Deployment","StatefulSet","DaemonSet"}
+JOBS = {"Job","CronJob"}
+REQUIRED = {"relaycast","read-api","ingest-edge","search-indexer","summary","status","metadata-index"}
+
+
+def need(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def checked(base, entry):
+    path = (base / entry["file"]).resolve(strict=True)
+    need(path.is_relative_to(base) and path.is_file(), "input outside release packet")
+    data = path.read_bytes()
+    need(hashlib.sha256(data).hexdigest()==entry["sha256"], "release input digest mismatch")
+    return data
+
+
+def append_unique(target, field, rows):
+    seq = target.setdefault(field,[])
+    names = {row["name"] for row in seq}
+    need(not names.intersection(row["name"] for row in rows), "ambiguous receiver wiring")
+    seq.extend(rows)
+
+
+def validate_blob_endpoints(env, account):
+    need(isinstance(account, str) and re.fullmatch(r"[a-z0-9]{3,24}", account),
+         "invalid planned storage account")
+    canonical = f"https://{account}.blob.core.windows.net"
+    seen = set()
+    for entry in env:
+        name = entry["name"]
+        need(name not in seen, "duplicate consumer environment name")
+        seen.add(name)
+        if "ENDPOINT" in name and any(part in name for part in
+                ("LOCKER", "AZURE", "BLOB", "STORAGE", "PIPELINE_RAW")):
+            # Comparing the exact wire spelling also rejects parser normalization
+            # of ports, escapes, empty query/fragment suffixes and whitespace.
+            need(set(entry) == {"name", "value"} and entry["value"] == canonical,
+                 "expected literal planned public Azure Blob endpoint")
+
+
+def assemble(docs, contract):
+    registry = contract["registry"]
+    def image(ref):
+        need(re.fullmatch(re.escape(registry)+r"\.azurecr\.io/[a-z0-9]+(?:[./_-][a-z0-9]+)*@sha256:[0-9a-f]{64}",ref),
+             "expected private child digest")
+        return ref
+    images = contract["images"]  # exact rendered reference -> approved linux/amd64 child
+    def resolve(ref):
+        need(ref in images,"image missing from private release inventory")
+        return image(images[ref])
+    labels = {}
+    for field in ("run", "workspace"):
+        value = contract[field]
+        need(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?", value),
+             "invalid proof label")
+        labels["agentrelay.com/proof-" + field] = value
+
+    def bind_labels(metadata):
+        existing = metadata.setdefault("labels", {})
+        need(all(existing.get(k, v) == v for k, v in labels.items()), "proof label mismatch")
+        existing.update(labels)
+
+    namespaces = [doc for doc in docs if doc["kind"] == "Namespace"]
+    if not namespaces:
+        namespace = dict(apiVersion="v1", kind="Namespace", metadata={"name": contract["namespace"]})
+        docs.insert(0, namespace)
+        namespaces = [namespace]
+    need(len(namespaces) == 1 and namespaces[0]["metadata"]["name"] == contract["namespace"],
+         "unexpected proof namespace")
+    bind_labels(namespaces[0]["metadata"])
+    # Root reviews these hashes independently of the chart/value archive hashes.
+    approved = contract["nonWorkloadDigests"]
+    inventory = set()
+    pvc = contract["relaycastClaim"]
+    claims = []
+    relay_claims = []
+    seen=set()
+    workloads=set()
+    roles=set()
+    cnpg=0
+    for doc in docs:
+        kind=doc["kind"]
+        name=doc["metadata"]["name"]
+        if kind in LONG|JOBS|{"Pod","Namespace"}:
+            expected_api="apps/v1" if kind in LONG else "batch/v1" if kind in JOBS else "v1"
+            need(doc["apiVersion"]==expected_api,"unexpected workload or namespace API")
+        key=kind+"/"+name
+        ident=(doc["apiVersion"],doc["metadata"].get("namespace",contract["namespace"]),key)
+        need(ident not in seen,"duplicate object")
+        seen.add(ident)
+        if kind not in LONG|JOBS|{"Pod","Namespace"}:
+            api = doc["apiVersion"]
+            admitted = {"v1":{"Service","PersistentVolumeClaim","ConfigMap","ServiceAccount","Secret"},
+                        "storage.k8s.io/v1":{"StorageClass"},
+                        "postgresql.cnpg.io/v1":{"Cluster"},
+                        "networking.k8s.io/v1":{"NetworkPolicy"},
+                        "policy/v1":{"PodDisruptionBudget"}}
+            need(kind in admitted.get(api,set()),"unsupported non-workload resource")
+            record = api+"/"+key
+            raw = json.dumps(doc,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+            need(record not in inventory and approved.get(record)==hashlib.sha256(raw).hexdigest(),
+                 "unreviewed non-workload resource")
+            inventory.add(record)
+            if kind!="StorageClass":
+                need(doc["metadata"].get("namespace",contract["namespace"])==contract["namespace"],
+                     "foreign resource namespace")
+                doc["metadata"]["namespace"]=contract["namespace"]
+            if kind=="Service":
+                service=doc["spec"]
+                need(service.get("type","ClusterIP")=="ClusterIP" and not service.get("externalIPs")
+                     and not any(k in service for k in ("loadBalancerIP","loadBalancerClass","externalName"))
+                     and not any("nodePort" in port for port in service.get("ports",[])),
+                     "service exceeds internal network profile")
+            if kind=="PersistentVolumeClaim":
+                claim=doc["spec"]
+                need(name==pvc and claim==dict(storageClassName="proof-lrs",accessModes=["ReadWriteOnce"],
+                     resources={"requests":{"storage":"32Gi"}}),"unexpected data disk")
+                claims.append(name)
+            if kind=="StorageClass":
+                reference=yaml.safe_load(Path(__file__).with_name("storage-class.yaml").read_text())
+                need(name=="proof-lrs" and all(doc.get(k)==v for k,v in reference.items() if k!="metadata"),
+                     "unexpected storage class")
+        if kind=="Secret":
+            need(not doc.get("data") and not doc.get("stringData"),"secret payload in release")
+        if kind=="Cluster" and doc["apiVersion"].startswith("postgresql.cnpg.io/"):
+            cnpg+=1
+            spec=doc["spec"]
+            need(spec["instances"]==2 and spec["storage"]=={"storageClass":"proof-lrs","size":"32Gi"}
+                 and not any(spec.get(k) for k in ("walStorage","tablespaces","managed","plugins")),"CNPG storage contract")
+            spec["imageName"]=resolve(spec["imageName"])
+        if kind not in LONG|JOBS|{"Pod"}:
+            continue
+        need(key in contract["workloads"] and key not in workloads,"unexpected workload")
+        workloads.add(key)
+        rule=contract["workloads"][key]
+        role=rule["role"]
+        if kind in LONG:
+            roles.add(role)
+        need(doc["metadata"].get("namespace",contract["namespace"]) == contract["namespace"],
+             "workload outside proof namespace")
+        doc["metadata"]["namespace"] = contract["namespace"]
+        spec=doc["spec"]
+        if kind=="CronJob":
+            spec=spec["jobTemplate"]["spec"]
+        if kind!="Pod":
+            bind_labels(spec["template"].setdefault("metadata", {}))
+            spec=spec["template"]["spec"]
+        else:
+            bind_labels(doc["metadata"])
+        need(not doc["spec"].get("volumeClaimTemplates"),"unbudgeted claim template")
+        for volume in spec.get("volumes",[]):
+            need(not any(k in volume for k in ("ephemeral","azureDisk","csi")),"unbudgeted volume")
+            if "persistentVolumeClaim" in volume:
+                claim_name=volume["persistentVolumeClaim"]["claimName"]
+                need(role=="relaycast" and claim_name==pvc,"unexpected mounted claim")
+                relay_claims.append(claim_name)
+        for container in spec.get("initContainers",[])+spec["containers"]:
+            container["image"]=resolve(container["image"])
+        target=rule.get("sasContainer")
+        if not target:
+            need(role not in {"read-api","ingest-edge","search-indexer","summary","status","metadata-index"},
+                 "required native worker lacks receiver")
+            continue
+        app,=[c for c in spec["containers"] if c["name"]==target]
+        env=app.get("env",[])
+        # Require candidate chart support; do not translate an account-key release.
+        key_selector = re.compile(r"(?:^|_)(?:ACCOUNT_KEY|STORAGE_KEY|ACCESS_KEY_ID|SECRET_ACCESS_KEY)(?:_FILE)?$")
+        need(not app.get("envFrom") and not any(key_selector.search(e["name"]) for e in env),
+             "ambiguous storage credential source")
+        validate_blob_endpoints(env, contract["account"])
+        target_env={e["name"]:e.get("value") for e in env}
+        for k,v in {"LOCKER_PROVIDER":"azure","LOCKER_AZURE_ACCOUNT":contract["account"],
+                    "LOCKER_BUCKET":contract["container"]}.items():
+            need(target_env.get(k)==v,"storage namespace mismatch")
+        pod=render(registry,app["image"],image(contract["receiver"]),contract["account"],
+                   contract["container"],contract["subscription"])["spec"]
+        setup=pod["initContainers"][0]
+        rx, wiring=pod["containers"]
+        need(contract.get("receiverResources")==rx["resources"],"unreviewed receiver capacity profile")
+        permission=rule["permission"]
+        need(permission in {"r","rl","racw","racwl"},"unsupported SAS profile")
+        rx["args"][-2]=permission
+        # Native sidecar terminates with Job; initialized before main containers.
+        rx["restartPolicy"]="Always"
+        need(not spec.get("hostPID") and not spec.get("hostIPC") and not spec.get("hostNetwork"),
+             "host namespace overlap")
+        need(not spec.get("shareProcessNamespace") and not spec.get("ephemeralContainers")
+             and not any("hostPath" in v for v in spec.get("volumes", [])), "unsafe pod isolation")
+        for existing in spec.get("initContainers", []) + spec["containers"]:
+            security = existing.get("securityContext", {})
+            uid = security.get("runAsUser", spec.get("securityContext", {}).get("runAsUser"))
+            need(existing["name"] not in {"receiver", "socket-directories"}
+                 and not security.get("privileged")
+                 and not security.get("capabilities", {}).get("add")
+                 and security.get("procMount", "Default") == "Default"
+                 and (existing is app or (isinstance(uid, int) and uid > 0 and uid != 2201
+                      and security.get("allowPrivilegeEscalation") is False))
+                 and not any(m["name"] in {"ctl", "lease"} or m["mountPath"] in {"/ctl", "/lease"}
+                             for m in existing.get("volumeMounts", [])), "unverified socket isolation")
+        spec["automountServiceAccountToken"]=False
+        need(not any("serviceAccountToken" in s for v in spec.get("volumes",[])
+                     for s in v.get("projected",{}).get("sources",[])), "projected service account token")
+        ctx=spec.setdefault("securityContext",{})
+        need(ctx.get("fsGroup",2300)==2300,"socket group mismatch")
+        ctx["fsGroup"]=2300
+        appctx=app.setdefault("securityContext",{})
+        need(appctx.get("runAsUser",2202)==2202 and appctx.get("runAsGroup",2300)==2300,
+             "incompatible app identity")
+        appctx.update(wiring["securityContext"])
+        append_unique(app,"env",wiring["env"])
+        append_unique(app,"volumeMounts",wiring["volumeMounts"])
+        append_unique(spec,"volumes",pod["volumes"])
+        append_unique(spec,"initContainers",[setup,rx])
+    need("storage.k8s.io/v1/StorageClass/proof-lrs" in inventory and inventory==set(approved) and claims==[pvc] and relay_claims==[pvc],"incomplete storage or resource inventory")
+    expected=REQUIRED|set(contract["extraRequiredRoles"])
+    if contract["relayAuthEnabled"]:
+        expected.add("relayauth")
+    need(("relayauth" in roles)==contract["relayAuthEnabled"],"RelayAuth scope mismatch")
+    need(workloads==set(contract["workloads"]) and expected<=roles and cnpg==1,"incomplete release inventory")
+    return docs
+
+
+def run(config):
+    base=config.resolve().parent
+    contract=json.loads(config.read_text())
+    checked(base,contract["migrationLedger"])
+    docs=[]
+    with tempfile.TemporaryDirectory() as tmp:
+        for i,release in enumerate(contract["releases"]):
+            archive=Path(tmp)/f"chart-{i}.tgz"
+            archive.write_bytes(checked(base,release["chart"]))
+            need(re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,51}[a-z0-9])?",release["name"]),
+                 "invalid Helm release name")
+            cmd=["helm","template",release["name"],str(archive),"--namespace",contract["namespace"],
+                 "--kube-version","1.35.9"]
+            for j,value in enumerate(release["values"]):
+                file=Path(tmp)/f"values-{i}-{j}.yaml"
+                file.write_bytes(checked(base,value))
+                cmd.extend(["-f",str(file)])
+            result=subprocess.run(cmd,capture_output=True,timeout=120)
+            if result.returncode:
+                # Helm can include complete values or rendered manifests in errors.
+                message=result.stderr.lower()
+                category=next((label for marker,label in (
+                    (b"dependencies","chart dependency"),(b"schema","values schema"),
+                    (b"yaml","YAML decoding"),(b"template","chart template"))
+                    if marker in message),"Helm execution")
+                raise ValueError(f"release {release['name']} failed ({category}, exit {result.returncode})")
+            docs.extend(obj for obj in yaml.safe_load_all(result.stdout) if obj)
+    return assemble(docs,contract)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("contract",type=Path)
+    print(yaml.safe_dump_all(run(parser.parse_args().contract),sort_keys=False))
