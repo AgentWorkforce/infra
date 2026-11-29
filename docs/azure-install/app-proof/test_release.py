@@ -1,0 +1,147 @@
+from copy import deepcopy
+import unittest
+from render_release import assemble, REQUIRED, run
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
+import json
+import subprocess
+import yaml
+
+class FullRender(unittest.TestCase):
+    def setUp(self):
+        digest="testacr.azurecr.io/proof@sha256:"+"b"*64
+        self.contract=dict(registry="testacr",namespace="proof",run="run1",workspace="ws1",workloads={},relayAuthEnabled=False,
+                           extraRequiredRoles=[],images={"fixture":digest},receiver=digest,
+                           account="testaccount",container="proof",subscription="00000000-0000-4000-8000-000000000001")
+        self.contract["receiverResources"]={"requests":{"cpu":"25m","memory":"64Mi"},
+                                           "limits":{"cpu":"250m","memory":"128Mi"}}
+        self.docs=[]
+        for role in sorted(REQUIRED):
+            rule={"role":role}
+            container=dict(name="app",image="fixture")
+            if role!="relaycast":
+                rule.update(sasContainer="app",permission="r")
+                container["env"]=[dict(name=k,value=v) for k,v in
+                                  [("LOCKER_PROVIDER","azure"),("LOCKER_AZURE_ACCOUNT","testaccount"),("LOCKER_BUCKET","proof")]]
+            self.contract["workloads"]["Deployment/"+role]=rule
+            self.docs.append(dict(apiVersion="apps/v1",kind="Deployment",metadata={"name":role},
+                                  spec={"template":{"spec":{"containers":[container]}}}))
+        self.docs.append(dict(apiVersion="postgresql.cnpg.io/v1",kind="Cluster",metadata={"name":"hoopdb"},
+                              spec=dict(instances=2,storage={"storageClass":"proof-lrs","size":"32Gi"},imageName="fixture")))
+        pvc="relaycast-data"
+        self.contract["relaycastClaim"]=pvc
+        self.docs.append(yaml.safe_load(Path(__file__).with_name("storage-class.yaml").read_text()))
+        self.docs.append(dict(apiVersion="v1",kind="PersistentVolumeClaim",metadata={"name":pvc},
+                              spec=dict(storageClassName="proof-lrs",accessModes=["ReadWriteOnce"],
+                                        resources={"requests":{"storage":"32Gi"}})))
+        relay=next(d for d in self.docs if d["metadata"]["name"]=="relaycast")
+        relay["spec"]["template"]["spec"]["volumes"]=[dict(name="data",persistentVolumeClaim={"claimName":pvc})]
+        self.rehash()
+
+    def rehash(self):
+        self.contract["nonWorkloadDigests"]={
+            d["apiVersion"]+"/"+d["kind"]+"/"+d["metadata"]["name"]:
+            hashlib.sha256(json.dumps(d,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+            for d in self.docs if d["kind"]!="Deployment"}
+
+    def test_external_service_and_oversize_disk(self):
+        svc=dict(apiVersion="v1",kind="Service",metadata={"name":"unexpected"},spec={"type":"LoadBalancer"})
+        with self.assertRaisesRegex(ValueError,"unreviewed"): assemble(deepcopy(self.docs+[svc]),self.contract)
+        self.docs.append(svc)
+        self.rehash()
+        with self.assertRaisesRegex(ValueError,"network profile"): assemble(deepcopy(self.docs),self.contract)
+        self.docs.pop()
+        self.docs[-1]["spec"].update(storageClassName="managed-csi",resources={"requests":{"storage":"1Ti"}})
+        self.rehash()
+        with self.assertRaisesRegex(ValueError,"data disk"): assemble(deepcopy(self.docs),self.contract)
+
+    def test_complete(self):
+        output=assemble(self.docs,self.contract)
+        sockets=[d["spec"]["template"]["spec"] for d in output if d["kind"]=="Deployment" and d["metadata"]["name"]!="relaycast"]
+        self.assertTrue(all(s["initContainers"][-1]["restartPolicy"]=="Always" for s in sockets))
+        labels={"agentrelay.com/proof-run":"run1","agentrelay.com/proof-workspace":"ws1"}
+        self.assertEqual(output[0]["metadata"]["labels"],labels)
+        for d in output:
+            if d["kind"]=="Deployment":
+                self.assertEqual(d["spec"]["template"]["metadata"]["labels"],labels)
+        for spec in sockets:
+            init,rx=spec["initContainers"]
+            self.assertNotIn("restartPolicy",init)
+            self.assertEqual(init["image"],self.contract["receiver"])
+            self.assertFalse(spec["automountServiceAccountToken"])
+            self.assertEqual(rx["args"],["serve","/ctl/socket","/lease/socket","$(POD_UID)",
+                             self.contract["subscription"],"testaccount","proof","r","60"])
+            self.assertEqual(rx["env"],[{"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}])
+            self.assertNotIn("envFrom",rx)
+            self.assertEqual(rx["resources"],self.contract["receiverResources"])
+            self.assertEqual(spec["containers"][0]["volumeMounts"],[dict(name="lease",mountPath="/lease",readOnly=True)])
+            self.assertNotEqual(rx["securityContext"]["runAsUser"],spec["containers"][0]["securityContext"]["runAsUser"])
+            self.assertEqual({v["name"] for v in spec["volumes"] if v["emptyDir"]["medium"]=="Memory"},{"lease","ctl"})
+
+    def test_foreign_namespace_or_receiver_uid_refused(self):
+        docs=deepcopy(self.docs)
+        docs[0]["metadata"]["namespace"]="foreign"
+        with self.assertRaisesRegex(ValueError,"outside proof namespace"): assemble(docs,self.contract)
+        self.docs[0]["spec"]["template"]["spec"]["containers"].append(dict(
+            name="extra",image="fixture",securityContext={"runAsUser":2201}))
+        with self.assertRaisesRegex(ValueError,"socket isolation"): assemble(self.docs,self.contract)
+
+    def test_blob_endpoint_contract(self):
+        canonical="https://testaccount.blob.core.windows.net"
+        for name in ("LOCKER_ENDPOINT","PIPELINE_RAW_AZURE_ENDPOINT","SESSION_ANALYSIS_AZURE_ENDPOINT",
+                     "AZURE_STORAGE_BLOB_ENDPOINT"):
+            def inputs(*entries):
+                docs=deepcopy(self.docs)
+                workload=next(d for d in docs if d["metadata"]["name"]=="read-api")
+                workload["spec"]["template"]["spec"]["containers"][0]["env"].extend(entries)
+                return docs
+            literal={"name":name,"value":canonical}
+            with self.subTest(name=name):
+                assemble(inputs(literal), self.contract)
+                for value in ("https://unrelated.invalid",canonical+"/",canonical+":443",
+                              canonical+"?",canonical+"#","https://user@"+canonical[8:],
+                              canonical.replace("https:", "http:"),canonical+" ", "$(BLOB_ORIGIN)", ""):
+                    with self.assertRaisesRegex(ValueError,"planned public Azure Blob endpoint"):
+                        assemble(inputs({"name":name,"value":value}),self.contract)
+                with self.assertRaisesRegex(ValueError,"planned public Azure Blob endpoint"):
+                    assemble(inputs({"name":name,"valueFrom":{"configMapKeyRef":{"name":"cfg","key":"origin"}}}),self.contract)
+                with self.assertRaisesRegex(ValueError,"duplicate"):
+                    assemble(inputs(literal,literal),self.contract)
+
+    def test_old_key_file_and_mount(self):
+        app=self.docs[0]["spec"]["template"]["spec"]["containers"][0]
+        app["env"].append(dict(name="SESSION_ANALYSIS_AZURE_ACCOUNT_KEY_FILE",value="/legacy/key"))
+        app["volumeMounts"]=[dict(name="old-key",mountPath="/legacy",readOnly=True)]
+        self.docs[0]["spec"]["template"]["spec"]["volumes"]=[dict(name="old-key",secret={"secretName":"fixture"})]
+        with self.assertRaisesRegex(ValueError,"ambiguous storage credential"): assemble(self.docs,self.contract)
+
+    def test_missing_workload_or_image(self):
+        with self.assertRaises(ValueError): assemble(deepcopy(self.docs[1:]),self.contract)
+        self.contract["images"].clear()
+        with self.assertRaises(ValueError): assemble(self.docs,self.contract)
+
+    def test_locked_helm_archive(self):
+        with TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            chart=base/"synthetic"
+            (chart/"templates").mkdir(parents=True)
+            (chart/"Chart.yaml").write_text("apiVersion: v2\nname: synthetic\nversion: 0.1.0\n")
+            (chart/"templates"/"all.yaml").write_text(yaml.safe_dump_all(self.docs))
+            subprocess.run(["helm","package",str(chart),"-d",tmp],check=True,capture_output=True)
+            ledger=base/"migration-ledger"
+            ledger.write_text("synthetic")
+            def ref(path):
+                return {"file":path.name,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
+            self.contract.update(migrationLedger=ref(ledger),releases=[dict(name="proof",values=[],
+                                 chart=ref(base/"synthetic-0.1.0.tgz"))])
+            config=base/"contract.json"
+            config.write_text(json.dumps(self.contract))
+            self.assertEqual(len(run(config)),len(self.docs)+1)
+            from unittest.mock import patch
+            failed=subprocess.CompletedProcess([],1,b"",b"template failure: sensitive-fixture")
+            with patch("render_release.subprocess.run",return_value=failed):
+                with self.assertRaises(ValueError) as caught: run(config)
+                self.assertEqual(str(caught.exception),"release proof failed (chart template, exit 1)")
+            ledger.write_text("changed")
+            with self.assertRaisesRegex(ValueError,"digest mismatch"): run(config)
