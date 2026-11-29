@@ -26,9 +26,15 @@ gets **no table privileges and no `USAGE` on `sessions`**. It gets only:
 | `session_index_summary()` | live-row estimate (`pg_stat_user_tables`), distinct orgs, distinct org/workspace pairs |
 | `session_activity()` | `pg_stat_activity` for **this database only**: pid, user, application, backend type, state, times, wait event, `backend_xid`/`backend_xmin`. **Never** query text or client address |
 
+What the role can learn: aggregate counts, ledger names and hashes, and per-backend session metadata for this
+database. `orgs_admitted` is by design a **membership check**: a caller can test up to 500 guessed org ids per call
+for admission. It returns counts, never ids, and it's the consumer's stated check.
+
 How the functions are hardened:
-- Every function first pins `search_path` to `pg_catalog, pg_temp`. That's `set_config` as the first statement,
-  because the provider can't set `proconfig`.
+- Every function first saves the caller's `search_path`, pins `pg_catalog, pg_temp`, and restores the caller's
+  path before returning. `set_config(..., true)` is transaction-local, so without the restore the pin would leak
+  into the caller's next statement; the provider can't set a function `SET` clause. Privileged lookups run only
+  after the pin.
 - Every name in the bodies is schema-qualified, and the functions take no caller-built SQL.
 - The 47 gate tables are compiled into static SQL from validated identifiers.
 - A table-reading function **raises an error instead of returning a count** if its owner can't see past RLS.
@@ -66,7 +72,13 @@ boundary above holds only if the hosted database already has:
    (`hoopdb_sessions_function_boundary_supabase.sql`) being installed. The applying job should assert this zero
    count before granting:
    `SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'sessions' AND has_function_privilege('public', p.oid, 'EXECUTE')`,
-   which must return no rows. That checks existing routines only. Future routines are covered only by each
+   which must return no rows. That checks existing routines only.
+   3a. **The function owner itself** (the applying principal) needs the same creator-wide default revoke:
+   `ALTER DEFAULT PRIVILEGES FOR ROLE <applying principal> REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`. The root
+   grants the role schema `USAGE` only after revoking PUBLIC and granting `EXECUTE`. But a later replacement, or
+   a failed apply with `USAGE` already in place, could expose a newly created ops function without this revoke.
+   This root doesn't set it, because it would change the owner's defaults everywhere; verify it in
+   `pg_default_acl` before apply. Future routines are covered only by each
    creator's default privileges, and only the creator-wide form
    (`ALTER DEFAULT PRIVILEGES FOR ROLE <creator> REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`, **without** `IN SCHEMA`)
    removes PostgreSQL's built-in PUBLIC `EXECUTE`. Verify it for every role that creates routines in `sessions`:

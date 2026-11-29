@@ -33,6 +33,10 @@ run "least_privilege_defaults" {
     error_message = "Every check is SECURITY DEFINER plpgsql that pins search_path to pg_catalog, pg_temp first."
   }
   assert {
+    condition     = alltrue([for f in postgresql_function.check : length(regexall("set_config\\('search_path', caller_path, true\\)", f.body)) == 1])
+    error_message = "Every check restores the caller's search_path before returning."
+  }
+  assert {
     condition     = alltrue([for k, f in postgresql_function.check : k == "session_activity" || length(regexall("_assert_owner_reads", f.body)) == 1])
     error_message = "Every table-reading check refuses (raises) when its owner cannot see past RLS."
   }
@@ -77,6 +81,14 @@ run "fixed_tables_cannot_be_gate_tables" {
   command = plan
   variables {
     org_id_tables = ["ingest_seed_source_epochs", "ingest_batches", "ingest_batches"]
+  }
+  expect_failures = [var.org_id_tables]
+}
+
+run "empty_gate_inventory_refused" {
+  command = plan
+  variables {
+    org_id_tables = []
   }
   expect_failures = [var.org_id_tables]
 }

@@ -22,6 +22,8 @@ CREATE ROLE app_owner NOLOGIN;
 -- The applying principal: not a superuser; BYPASSRLS, stats visibility, CREATEROLE, CREATE on the database.
 CREATE ROLE applier LOGIN PASSWORD 'applier-test' CREATEROLE BYPASSRLS IN ROLE pg_read_all_stats;
 GRANT CREATE ON DATABASE sessions_test TO applier;
+-- Prerequisite 3a: the function owner's creator-wide default revoke (covers replacements and partial applies).
+ALTER DEFAULT PRIVILEGES FOR ROLE applier REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 CREATE SCHEMA sessions AUTHORIZATION app_owner;
 SET ROLE app_owner;
 CREATE TABLE sessions.__96bulls_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz DEFAULT now());
@@ -105,6 +107,14 @@ grep -q "ERROR:  42501" <<<"$o" && echo "ok   denied 42501 to an outsider with s
 # Every check function pins search_path in its body and runs as definer; none is callable by PUBLIC.
 eq "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '$O' AND (NOT p.prosecdef OR position('set_config(''search_path'', ''pg_catalog, pg_temp'', true)' IN p.prosrc) = 0)" "0"
 eq "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '$O' AND has_function_privilege('public', p.oid, 'EXECUTE')" "0"
+# Prerequisite 3a in effect: a function the owner creates later in ops is not PUBLIC-executable at birth.
+docker exec -i -e PGPASSWORD=applier-test "$NAME" psql -h 127.0.0.1 -qAt -U applier -d sessions_test -c "CREATE FUNCTION $O.later() RETURNS int LANGUAGE sql AS 'SELECT 1'" >/dev/null
+eq "SELECT has_function_privilege('public', '$O.later()', 'EXECUTE')" "f"
+# The newly created app routine is denied by its own ACL too (not only by missing schema USAGE).
+a=$(su "SELECT has_function_privilege('sessions_readonly', 'sessions.created_after_default()', 'EXECUTE')")
+[ "$a" = f ] && echo "ok   the new app routine's own ACL denies the role" || { echo "FAIL app routine ACL: $a"; fail=1; }
+# The pin never leaks: the caller's search_path is the same after a call, inside one transaction.
+eq "BEGIN; SET LOCAL search_path = public; SELECT FROM $O.buffer_admission_summary(); SHOW search_path; COMMIT" "public"
 eq "SHOW statement_timeout" "30s"
 eq "SHOW idle_in_transaction_session_timeout" "1min"
 # Fail loudly: without RLS bypass the owner would see zero rows; the function must refuse, not report "clear".

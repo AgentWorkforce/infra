@@ -106,6 +106,10 @@ variable "org_id_tables" {
     error_message = "org_id_tables entries must be sessions ingest_* or upload_* table names."
   }
   validation {
+    condition     = length(var.org_id_tables) > 0
+    error_message = "org_id_tables must list at least one admission-gate table."
+  }
+  validation {
     condition     = length(setintersection(toset(var.org_id_tables), toset(["session_index", "ingest_buffer_admission", "ingest_seed_source_epochs"]))) == 0 && length(distinct(var.org_id_tables)) == length(var.org_id_tables)
     error_message = "org_id_tables must not repeat a table or name session_index, ingest_buffer_admission or ingest_seed_source_epochs (read separately)."
   }
