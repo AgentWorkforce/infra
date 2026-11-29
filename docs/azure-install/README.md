@@ -635,7 +635,13 @@ block through the agent-relay chart on top of this guide's values.
 ## Upgrades: dedicated owner and legacy temporary credentials
 
 Fresh installs use `hoopdb_owner`, which has neither `SUPERUSER` nor
-`CREATEROLE`, for every migration and bootstrap Job. Ownership transfer for
+`CREATEROLE`, for every migration and bootstrap Job. The restricted
+`session_directory_search_worker` role created by the pinned CNPG initdb is
+accepted as a fresh baseline only while its attributes and single global
+timeout match exactly and it has no password, memberships, ownership or
+object grants. An existing `sessions` schema, migration/runtime role, or any
+drift from that baseline keeps the legacy-install classification.
+Ownership transfer for
 older `hoop`-owned installs is a follow-up under #480. On those installs the
 upgrade first copies the administrator URL to `hoopdb-admin-jobs`. The two old
 keys remain until Helm, every affected Job and all Deployments succeed, so the
