@@ -135,3 +135,36 @@ class WriterTest(unittest.TestCase):
                         self.assertEqual((ack["outgoingRequest"],ack["requestEcho"],ack["providerRequest"]),
                                          (rid,None,provider_id))
                         if index<2: self.assertIn(("parent201","cluster201")[index],self.records)
+
+    def test_missing_echo_refuses_unreliable_provider_evidence(self):
+        from email.message import Message
+        from create_app import check_ack
+
+        intent = self.records["create-intent"]
+        now = intent["started"]
+        provider = "00000000-0000-4000-8000-000000000006"
+        request = ("x-ms-request-id", provider)
+        correlation = ("x-ms-correlation-request-id", provider)
+        cases = [
+            (now - 1, [request], "PUT_DATE_INVALID"),
+            (now + 61, [request], "PUT_DATE_INVALID"),
+            (now, [request, request], "PUT_PROVIDER_ID"),
+            (now, [correlation, correlation], "PUT_PROVIDER_ID"),
+            (now, [request, (correlation[0], "invalid")], "PUT_PROVIDER_ID"),
+            (now, [correlation, (request[0], "invalid")], "PUT_PROVIDER_ID"),
+        ]
+        for index, (path, version, body) in enumerate(bodies(self.plan, self.user)):
+            rid = (intent["parentRequest"], intent["operation"], self.user)[index]
+            response = {"id":path, "tags":{"runId":self.plan.run},
+                        "properties":{"resourceUID":self.user,"nodeResourceGroup":"mc-"+self.plan.run}}
+            for stamp, ids, code in cases:
+                with self.subTest(index=index, stamp=stamp, ids=ids):
+                    headers = Message()
+                    headers["Date"] = formatdate(stamp, usegmt=True)
+                    for key, value in ids:
+                        headers[key] = value
+                    arm = self.transport([(201, headers, response)])
+                    with patch("create_app.time.time", return_value=now), self.assertRaisesRegex(AckFailure, code):
+                        check_ack(self.store, self.plan, arm, index, path, version, body, rid)
+                    self.assertNotIn("parent201", self.records)
+                    self.assertNotIn("cluster201", self.records)
