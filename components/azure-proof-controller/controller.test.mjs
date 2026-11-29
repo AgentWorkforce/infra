@@ -59,10 +59,22 @@ test('delegation key parser rejects duplicate, injected, wrong identity or widen
   const {p}=fixture(), s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z'; const good=xml(p,s,e); parseKey(good,p,s,e);
   for (const bad of [good.replace('</UserDelegationKey>','<Value>duplicate</Value></UserDelegationKey>'),good+'<evil/>','<!DOCTYPE evil>'+good,good.replace('<SignedOid>','<SignedOid>&xx;'),xml(p,s,e,{SignedOid:uid(8)}),xml(p,s,e,{SignedExpiry:'2026-01-01T01:32:00Z'}),xml(p,s,e,{SignedVersion:'2025-01-05'}),xml(p,s,e,{Value:'not-base64'})]) assert.throws(()=>parseKey(bad,p,s,e));
 });
+test('delegation key parser accepts exactly one initial Azure XML BOM',()=>{
+  const {p}=fixture(),s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z',good=xml(p,s,e);
+  for(const body of [good,'<?xml version="1.0" encoding="utf-8"?>'+good])assert.deepEqual(parseKey('\uFEFF'+body,p,s,e),parseKey(body,p,s,e));
+});
+test('delegation key parser rejects double or interior BOMs and never trims arbitrary content',()=>{
+  const {p}=fixture(),s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z',good=xml(p,s,e);
+  for(const bad of ['\uFEFF\uFEFF'+good,good.replace('</SignedOid>','</SignedOid>\uFEFF'),good.replace('<Value>','<Value>\uFEFF'),' '+good,'\uFEFF '+good,good+'\uFEFF'])assert.throws(()=>parseKey(bad,p,s,e));
+});
+test('initial BOM preserves complete field, identity, expiry and XML refusal checks',()=>{
+  const {p}=fixture(),s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z',good=xml(p,s,e);
+  for(const bad of [good.replace('<UserDelegationKey>','<UserDelegationKey xmlns="urn:fake">'),good.replace('<SignedOid>','<SignedOid>&amp;'),xml(p,s,e,{Unknown:'fake'}),xml(p,s,e,{SignedOid:uid(8)}),xml(p,s,e,{SignedExpiry:'2026-01-01T01:32:00Z'}),xml(p,s,e,{Value:'not-base64'})])assert.throws(()=>parseKey('\uFEFF'+bad,p,s,e));
+});
 async function flow(mutate={}) {
   const f=fixture(), events=[],control=[],calls=[]; let captured;
   const kube={verify:async()=>{events.push('verify'); if(mutate.podChange&&events.filter(x=>x==='verify').length===2)throw Error('changed');},control:async frame=>{control.push(frame); events.push(frame.op); if(frame.op==='prepare')return {uid:f.p.kube.podUid,publicKey:'fixturePublic',...(mutate.oldReceiver?{}:{deadline:frame.deadline})}; if(frame.op==='bind')return {bound:!mutate.bindRefused}; return {accepted:true};}};
-  const request=async (url,method,bearer,body)=>{calls.push({url,method}); assert.ok(bearer===f.input.armBearer||bearer===f.input.storageBearer); if(method==='GET') { const data=url.includes('/containers/')?f.container:url.includes('/storageAccounts/')?f.account:f.group; return {status:mutate.armStatus??200,body:JSON.stringify(data)}; } assert.match(url,/^https:\/\/fakeproofaccount\.blob\.core\.windows\.net\/\?restype=service&comp=userdelegationkey$/); const [,s,e]=body.match(/<Start>([^<]+)<\/Start><Expiry>([^<]+)<\/Expiry>/); return {status:mutate.keyStatus??200,body:xml(f.p,s,e,mutate.keyFields)}; };
+  const request=async (url,method,bearer,body)=>{calls.push({url,method}); assert.ok(bearer===f.input.armBearer||bearer===f.input.storageBearer); if(method==='GET') { const data=url.includes('/containers/')?f.container:url.includes('/storageAccounts/')?f.account:f.group; return {status:mutate.armStatus??200,body:JSON.stringify(data)}; } assert.match(url,/^https:\/\/fakeproofaccount\.blob\.core\.windows\.net\/\?restype=service&comp=userdelegationkey$/); const [,s,e]=body.match(/<Start>([^<]+)<\/Start><Expiry>([^<]+)<\/Expiry>/); return {status:mutate.keyStatus??200,body:(mutate.keyBom?'\uFEFF':'')+xml(f.p,s,e,mutate.keyFields)}; };
   const envelope={isPublicKey:v=>v==='fixturePublic',seal:(plaintext,publicKey,id)=>{captured=JSON.parse(plaintext); return {synthetic:true};}};
   const receipt=await deliver(f.p,f.input,{now:()=>now,kube,request,envelope,signer:{signContainerSas:()=> 'synthetic-sas-not-a-live-signature'}});
   return {receipt,events,control,calls,captured,...f};
@@ -73,6 +85,7 @@ test('Root-direct uses actual owned ARM200 and Storage200, binds challenge, encr
   const output=JSON.stringify(r.receipt); assert.ok(!output.includes('sasToken')&&!output.includes('Bearer')&&!output.includes('syntheticSignature'));
   assert.equal(r.control[2].requestId,r.control[1].requestId);
 });
+test('Root-direct delivery accepts one BOM without changing request or receiver sequencing',async()=>{const r=await flow({keyBom:true});assert.equal(r.receipt.accepted,true);assert.equal(r.calls.length,4);assert.deepEqual(r.events,['verify','prepare','verify','bind','verify','deliver','verify']);});
 for (const [label,mutation] of Object.entries({ARM403:{armStatus:403},Storage403:{keyStatus:403},WrongIssuer:{keyFields:{SignedOid:uid(8)}},PodChanged:{podChange:true},BindRefused:{bindRefused:true},OldReceiver:{oldReceiver:true}})) test(`delivery refuses ${label}`,async()=>{await assert.rejects(flow(mutation));});
 test('kubectl receives kubeconfig only through reopenable anonymous descriptor, control envelope through stdin',async()=>{
   // Real local process/FD test with synthetic tokens, no Kubernetes/cloud endpoint.
