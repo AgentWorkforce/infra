@@ -17,7 +17,7 @@ Helm chart, or optionally on `modules/aws/functions` or `modules/gcp/functions`.
 | Three alarms | live names and descriptions, actions disabled |
 | Pipeline secret container and its policy | the value is set out of band and never read here |
 | Execution role, inline policies and attachments | imported as-is; every field comes from tfvars |
-| Session read API outcome alarm (new, **off by default**) | `read_api_outcome_alarm`: two log metric filters on the read API's log group and one actionless metric-math alarm; see below |
+| Session read API outcome alarm (new, **off by default**) | `read_api_outcome_alarm`: three log metric filters on the read API's log group, one actionless metric-math alarm and one actionless init-failure alarm; see below |
 | Transcripts bucket notification, bucket policy and KMS key policy | the pipeline's own statements are rendered here; every other statement (other stacks, TLS and encryption denies, the **ingest-edge cross-account grants**) comes verbatim from tfvars |
 
 **One module.** The queues, the event source mapping and the reconcile and brief rules come from
@@ -46,10 +46,13 @@ This counts the outcome instead:
 - `<function>-outcome` fires when `IF(FILL(requests, 0) >= min, 100 * FILL(unavailable, 0) / requests, 0)` is
   greater than the threshold over one window (defaults 50%, 30 minutes, at least 20 requests). Missing data is not
   breaching. It has **no action**: there is no approved destination, so it exposes ALARM state only.
+- `<function>-init-failed` (filter on the handler's own `read api init failed` line) fires at one or more in the same
+  window. A failed init answers 503 before the request middleware, so no `session read` line exists and the outcome
+  ratio cannot see it; Lambda `Errors` does not count it either. No action, like the outcome alarm.
 - Only the Lambda's replay traffic: dashboard and MCP reads served by the session read Worker need their own signal.
 
 `read_api_outcome_alarm = null` (the default) plans nothing, so the import-only adoption plan is unchanged. Setting it
-plans three creates, which the zero-diff gate refuses in both modes today: enabling it needs its own reviewed gate
+plans five creates (three filters, two alarms), which the zero-diff gate refuses in both modes today: enabling it needs its own reviewed gate
 change and plan after adoption, and is never part of an import. `tests/hosted.tftest.hcl` pins the rendered strings;
 `tests/test_read_outcome_alarm.py` evaluates those exact strings locally (a filter subset and a metric-math subset,
 not CloudWatch).
@@ -180,7 +183,7 @@ checks its GitHub environment (see the bootstrap README).
 | optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
 | other\_notifications | Every other live notification on the transcripts bucket, verbatim (for example the upload-inbox queue). aws\_s3\_bucket\_notification owns the bucket's WHOLE notification configuration, so anything live that is missing here would be removed (the gate refuses that plan). | ```object({ queues = optional(list(object({ id = string queue_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) lambda_functions = optional(list(object({ id = string lambda_function_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) topics = optional(list(object({ id = string topic_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) eventbridge = optional(bool, false) })``` | `{}` | no |
 | queue\_max\_message\_size | MaximumMessageSize (bytes) of the events queue and DLQ, as live. | `number` | `null` | no |
-| read\_api\_outcome\_alarm | The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at 518696c5): two log metric filters on the read API function's log group and one metric-math alarm on the share of replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503. null (the default) plans nothing, so the import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. The alarm has no action (no approved destination): it exposes ALARM state only. function\_name is the live read API function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least 20 replay requests in it. | ```object({ function_name = string threshold_percent = optional(number, 50) window_minutes = optional(number, 30) min_requests = optional(number, 20) })``` | `null` | no |
+| read\_api\_outcome\_alarm | The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at 518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures ("read api init failed", which the share cannot see). null (the default) plans nothing, so the import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither alarm has an action (no approved destination): they expose ALARM state only. function\_name is the live read API function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least 20 replay requests in it. | ```object({ function_name = string threshold_percent = optional(number, 50) window_minutes = optional(number, 30) min_requests = optional(number, 20) })``` | `null` | no |
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
 | resource\_tags | Extra tags per resource, merged over tags, exactly as live (for example the old stack's per-resource id tags). Keys: queue, dlq, event\_source\_mapping, reconcile\_rule, brief\_rule, alarm\_dlq\_not\_empty, alarm\_backlog\_age, alarm\_errors, secret, schedule\_<key>. Private: lives in the tfvars. | `map(map(string))` | `{}` | no |
 | secret\_description | The secret's description, as live. | `string` | `"96bulls session pipeline: Supabase HoopDb URL and ClickHouse ingest credentials (JSON)"` | no |
