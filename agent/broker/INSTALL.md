@@ -61,3 +61,19 @@ and configuration under the existing owner rollout gates, keep the retained
 state, and qualify encrypted issuance, denied writes, expiry and audit before
 reporting a provider operational. No host update or cloud mutation is part of
 this adapter change.
+
+
+Azure operator hydration remains an explicit infrastructure installation from
+`agent/broker/azure-hydrate.py`, `.service` and `.timer`, as described in
+[AZURE.md](AZURE.md). Neither broker pin fetches, installs or upgrades those
+root-only assets. They are deliberately omitted from EC2 bootstrap to retain
+its 16 KiB size limit. Broker setup leaves an existing operator helper, timer
+and runtime credential unchanged.
+
+A replacement host needs the separately installed helper and units, the
+protected `/etc/azure-operator/profile.json`, and the explicitly authorized
+hydration procedure before Azure operator readiness can be established.
+Do not substitute the broker's Blob-only credential for that operator profile,
+or copy the Owner secret into broker custody. Missing private configuration or
+health proof remains fail closed. A source checkout or engine pin alone does
+not establish Azure readiness or perform operator credential onboarding.

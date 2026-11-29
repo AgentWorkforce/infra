@@ -73,6 +73,7 @@ test("shared wrapper supplies protected inputs and keeps custody and state expli
   assert.match(lane, /https:\/\/github\.com\/AgentWorkforce\/layered-agents\.git "\$ref"/);
   assert.match(lane, /npm ci --omit=dev --omit=peer --ignore-scripts/);
   assert.match(lane, /BROKER_ALLOWLIST=\/etc\/layered-credential-broker\/aws-allowlist\.json BROKER_CONFIG_DIR=\/etc\/layered-credential-broker BROKER_RUNTIME_DIR=\/run\/layered-credential-broker/);
+  assert.match(lane, /d \/run\/layered-credential-broker\/gcp-cache 0700 credbroker credbroker -/);
   assert.match(lane, /BROKER_GCP_CACHE_DIR=\/run\/layered-credential-broker\/gcp-cache/);
   assert.match(lane, /BROKER_AZURE_STATUS_FILE=\/run\/agent-host\/azure-agentrelay-status\.json/);
   assert.match(lane, /BROKER_HOME=\/var\/lib\/aws-cred-broker/);
@@ -97,4 +98,13 @@ test("protected identity expectations reject symlinks, non-root owners and writa
       assert.equal(execFileSync("bash", ["--noprofile", "--norc", "-eu", "-c", script], { encoding: "utf8", env: { ...process.env, BASH_ENV: "/dev/null", OWNER: owner!, MODE: mode!, TARGET: path! } }), expected);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test("Azure operator deployment stays an explicit infrastructure procedure", () => {
+  assert.doesNotMatch(lane, /azure-hydrate\.(?:py|service|timer)/, "neither shared nor legacy broker pins select the root-only helper");
+  const config = readFileSync(new URL("../agent.config.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(config, /azure-hydrate\.(?:py|service|timer)/, "operator assets do not inflate EC2 bootstrap");
+  const guide = readFileSync(new URL("../broker/INSTALL.md", import.meta.url), "utf8");
+  assert.match(guide, /replacement host needs the separately installed helper/);
 });

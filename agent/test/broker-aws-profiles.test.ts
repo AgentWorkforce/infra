@@ -14,9 +14,9 @@ const policy = JSON.parse(read("../broker/terraform/profile-accounts/tests/fixtu
 test("public profile examples use synthetic accounts and exclude lease issuance from native policy", () => {
   assert.deepEqual(profiles, { broker: "100000000001", tooling: "100000000002", management: "100000000003", jobs: "100000000004", production: "100000000005", lease: "100000000006" });
   for (const account of Object.values(profiles)) assert.match(account, /^10000000000[1-8]$/);
-  for (const name of ["broker", "tooling", "management", "jobs", "production"]) assert.ok(policy.accounts[profiles[name]!], name);
+  for (const name of ["broker", "tooling", "management", "jobs", "production"] as const) assert.ok(policy.accounts[profiles[name]!], name);
   assert.equal(policy.accounts[profiles.lease!], undefined, "a lease account has no native target or fallback");
-  for (const name of ["tooling", "management"]) {
+  for (const name of ["tooling", "management"] as const) {
     assert.equal(policy.accounts[profiles[name]!]!.tier, "prod");
     assert.equal(policy.accounts[profiles[name]!]!.roles.elevated, `arn:aws:iam::${profiles[name]}:role/agent-broker-profile-read`);
   }

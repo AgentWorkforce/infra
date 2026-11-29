@@ -137,12 +137,6 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
       rm -rf "$tmp" "$dest.new"
       return 1
     fi
-    # Optional assets keep old exact broker pins installable during rollout.
-    for asset in azure-hydrate.py azure-hydrate.service azure-hydrate.timer; do
-      if [ -f "$tmp/out/agent/broker/$asset" ]; then
-        install -m 0644 -o root -g root "$tmp/out/agent/broker/$asset" "$dest/$asset"
-      fi
-    done
     rm -rf "$tmp"
   }
   install_shared_broker() {
@@ -188,7 +182,7 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && { [ "$broker_install_ok" != true ] || [
 elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
   if [ "$broker_shared" = true ]; then
     install -d -m 0750 -o root -g credbroker /etc/layered-credential-broker
-    printf 'd /run/layered-credential-broker 0700 credbroker credbroker -\n' > /etc/tmpfiles.d/layered-credential-broker.conf
+    printf 'd /run/layered-credential-broker 0700 credbroker credbroker -\nd /run/layered-credential-broker/gcp-cache 0700 credbroker credbroker -\n' > /etc/tmpfiles.d/layered-credential-broker.conf
     systemd-tmpfiles --create /etc/tmpfiles.d/layered-credential-broker.conf
   fi
   # The observer token, from SSM straight into a credbroker-only file: never
@@ -228,13 +222,8 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
     install -m 0440 -o root -g root /etc/sudoers.d/aws-cred-broker.new /etc/sudoers.d/aws-cred-broker
   fi
   rm -f /etc/sudoers.d/aws-cred-broker.new
-  if [ -f "/opt/aws-cred-broker/$broker_ref/azure-hydrate.py" ]; then
-    install -m 0755 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.py" /usr/local/libexec/azure-broker-hydrate.py
-    install -m 0644 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.service" /etc/systemd/system/azure-broker-hydrate.service
-    install -m 0644 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.timer" /etc/systemd/system/azure-broker-hydrate.timer
-    systemctl daemon-reload
-    systemctl enable --now azure-broker-hydrate.timer >/dev/null 2>&1
-  fi
+  # Azure operator hydration is installed explicitly by infrastructure operators
+  # (broker/AZURE.md). Neither broker pin selects or upgrades that root-only helper.
   sudo -H -u credbroker env ROLE="$CRED_BROKER_ROLE_ARN" REGION="$AWS_REGION" bash -c '
     umask 077
     printf "[profile aws-cred-broker]\nrole_arn = %s\ncredential_source = Ec2InstanceMetadata\nrole_session_name = layered-infra-ops-cred-broker\nregion = %s\n" \
