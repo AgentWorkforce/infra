@@ -1,8 +1,8 @@
-// Proof workload only. Node >=22 with TypeScript stripping.
+// Proof workload only. Node 24 with built-in TypeScript stripping.
 import http from 'node:http';
 import { chmodSync, lstatSync, statfsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { newKeyPair, open } from '../../agent/broker/src/envelope.ts';
+import { newKeyPair, open } from './envelope.ts';
 
 function check(condition) {
   if (!condition) throw new Error('refused');

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
-import {seal} from '../../agent/broker/src/envelope.ts';
+import {seal} from './envelope.ts';
 
 test('private stdin, scope refusal, atomic renewal, expiry and cold restart', async t => {
   const base = mkdtempSync('/dev/shm/sas-fixture-');

@@ -1,6 +1,6 @@
 # Azure proof lease receiver (review candidate)
 
-Use Linux and Node 22.13+ with the repo's `agent/broker/src/envelope.ts`. The receiver needs no Kubernetes client, kubeconfig, projected service-account token or cloud management identity. The deployment and the application's SAS socket provider are separate work. Pipeline/Builder owns shared env, Locker and S2c.
+Use Linux and Node 24 with the staged canonical envelope module. The receiver needs no Kubernetes client, kubeconfig, projected service-account token or cloud management identity. The deployment and the application's SAS socket provider are separate work. Pipeline/Builder owns shared env, Locker and S2c.
 
 ## Pod contract
 
@@ -23,4 +23,4 @@ Qualify exact signed operations at Azure before enabling any consumer. Built-in 
 
 ## Offline check
 
-Run `node --test components/azure-proof-receiver/receiver.test.mjs` from repo root. The integration test uses synthetic markers and /dev/shm, starts real receiver and helper processes, rotates leases, waits for expiry, kills and restarts the daemon, and checks replay refusal and cold recovery. It inspects the dedicated tmpfs directories and captured receiver/helper output. Kubernetes stream audit settings, node swap/core policy, registry/image provenance, container UID isolation, controller behavior and actual workload renewal remain cluster proof items.
+Root supplies the unmodified file `src/broker/envelope.ts` from `AgentWorkforce/layered-agents@346b1fe834210004e299782577dba7e997889e83`. From this component directory, run `node stage.mjs /path/to/verified-input/envelope.ts /path/to/new-stage`, then `node --test /path/to/new-stage/receiver.test.mjs` on Node 24. Staging hashes the exact bytes it writes, rejects a missing or mismatched input, and requires a new output directory. The expected SHA-256 is `5464ef5920743b3c02b31152cbe7ed44e2f3963d9c3758f7db603fe0f1367d6f`. For the private image copy only the staged receiver.mjs and envelope.ts together under /app. This build step requires no registry login or network access. The integration test uses synthetic markers and /dev/shm, starts real receiver and helper processes, rotates leases, waits for expiry, kills and restarts the daemon, and checks replay refusal and cold recovery. It inspects the dedicated tmpfs directories and captured receiver/helper output. Kubernetes stream audit settings, node swap/core policy, registry/image provenance, container UID isolation, controller behavior and actual workload renewal remain cluster proof items.
