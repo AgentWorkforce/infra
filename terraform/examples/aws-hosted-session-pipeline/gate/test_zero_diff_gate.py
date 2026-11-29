@@ -1,0 +1,114 @@
+import unittest
+
+from zero_diff_gate import check, parse_allow, parse_expect
+
+ESM = "aws_lambda_event_source_mapping.events"
+
+
+def rc(address, actions, before=None, after=None, importing=False, after_unknown=None):
+    change = {"actions": actions, "before": before, "after": after, "after_unknown": after_unknown or {}}
+    if importing:
+        change["importing"] = {"id": "x"}
+    return {"address": address, "change": change}
+
+
+def esm(n):
+    return {"batch_size": 10, "scaling_config": [{"maximum_concurrency": n}]}
+
+
+ALLOW = [parse_allow(f"{ESM}:scaling_config.0.maximum_concurrency=20->25")]
+
+
+def plan(*changes, **top):
+    return {"complete": True, "errored": False, "applyable": True, "resource_changes": list(changes), **top}
+
+
+class Gate(unittest.TestCase):
+    def test_imports_only_pass(self):
+        self.assertEqual(check(plan(rc("aws_sqs_queue.events", ["no-op"], importing=True)), []), [])
+
+    def test_approved_concurrency_change_passes(self):
+        self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25), importing=True)), ALLOW), [])
+
+    def test_other_attribute_on_same_resource_refused(self):
+        after = esm(25)
+        after["batch_size"] = 5
+        self.assertTrue(any("beyond" in p for p in check(plan(rc(ESM, ["update"], esm(20), after)), ALLOW)))
+
+    def test_wrong_values_refused(self):
+        self.assertTrue(check(plan(rc(ESM, ["update"], esm(4), esm(25))), ALLOW))
+
+    def test_any_other_update_refused(self):
+        self.assertTrue(check(plan(rc("aws_sqs_queue.events", ["update"], {"v": 1820}, {"v": 1800})), []))
+
+    def test_create_and_replace_refused(self):
+        for actions in (["create"], ["delete"], ["delete", "create"], ["create", "delete"]):
+            self.assertTrue(check(plan(rc("aws_iam_role.pipeline", actions)), []))
+
+    def test_approved_change_missing_refused(self):
+        self.assertTrue(any("not in the plan" in p for p in check(plan(rc(ESM, ["no-op"], esm(25), esm(25))), ALLOW)))
+
+    def test_incomplete_plan_refused_even_with_allowed_change(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25)), complete=False)
+        self.assertTrue(any("not complete" in x for x in check(p, ALLOW)))
+
+    def test_missing_complete_field_refused(self):
+        p = plan(rc("aws_sqs_queue.events", ["no-op"]))
+        del p["complete"]
+        self.assertTrue(check(p, []))
+
+    def test_errored_and_unapplyable_refused(self):
+        self.assertTrue(check(plan(errored=True), []))
+        self.assertTrue(check(plan(applyable=False), []))
+
+    def test_unknown_after_value_on_allowed_resource_refused(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25), after_unknown={"tags_all": True}))
+        self.assertTrue(any("unknown" in x for x in check(p, ALLOW)))
+
+    def test_nested_unknown_refused(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25), after_unknown={"scaling_config": [{"maximum_concurrency": True}]}))
+        self.assertTrue(check(p, ALLOW))
+
+    def test_unrelated_change_next_to_allowed_one_refused(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25)), rc("aws_kms_key_policy.transcripts", ["update"], {"policy": "a"}, {"policy": "b"}))
+        self.assertTrue(any("aws_kms_key_policy.transcripts" in x for x in check(p, ALLOW)))
+
+    def test_import_only_passes_noop_imports(self):
+        self.assertEqual(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], import_only=True), [])
+
+    def test_import_only_refuses_cap_change_even_if_allowed(self):
+        p = plan(rc(ESM, ["update"], esm(20), esm(25), importing=True))
+        self.assertTrue(check(p, [], import_only=True))
+        self.assertTrue(any("--import-only" in x for x in check(p, ALLOW, import_only=True)))
+
+    def test_import_only_refuses_visibility_timeout_change(self):
+        q = rc("module.pipeline.aws_sqs_queue.events", ["update"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 330}, importing=True)
+        self.assertTrue(check(plan(q), [], import_only=True))
+
+    def test_import_only_refuses_a_plan_without_imports(self):
+        self.assertTrue(any("not an import" in x for x in check(plan(rc(ESM, ["no-op"], esm(20), esm(20))), [], import_only=True)))
+        self.assertTrue(any("imports nothing" in x for x in check(plan(), [], import_only=True)))
+
+    def test_import_only_refuses_noop_that_is_not_an_import(self):
+        p = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True), rc("aws_sqs_queue_policy.events", ["no-op"], {}, {}))
+        self.assertTrue(any("not an import" in x for x in check(p, [], import_only=True)))
+
+    def test_import_only_expectations(self):
+        q = "module.pipeline.aws_sqs_queue.events"
+        exp = [parse_expect(f"{q}:visibility_timeout_seconds=1800"), parse_expect(f"{ESM}:scaling_config.0.maximum_concurrency=20")]
+        good = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}, importing=True))
+        self.assertEqual(check(good, [], import_only=True, expects=exp), [])
+        wrong = plan(rc(ESM, ["no-op"], esm(25), esm(25), importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}, importing=True))
+        self.assertTrue(any("expected live value" in x for x in check(wrong, [], import_only=True, expects=exp)))
+        missing = plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True))
+        self.assertTrue(any("expected import is not in the plan" in x for x in check(missing, [], import_only=True, expects=exp)))
+
+    def test_expect_without_import_only_refused(self):
+        self.assertTrue(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], expects=[parse_expect(f"{ESM}:batch_size=10")]))
+
+    def test_deferred_data_read_refused(self):
+        self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
+
+
+if __name__ == "__main__":
+    unittest.main()

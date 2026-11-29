@@ -40,7 +40,7 @@ software or AKS resources and does not extend this guide's qualification.
 | AWS (EKS guide) | Azure (this guide) | Why |
 |---|---|---|
 | RDS + `rds-setup.sh` (`databaseMode: rds`) | In-cluster CloudNativePG, the pinned `deps/cnpg-cluster-values.yaml`, + `postgres-setup.sh` (`databaseMode: selfhosted`) | The services image has `rds`, `cloudsql` and `selfhosted` database modes. Azure Database for PostgreSQL fits none: its admin role is neither `rds_superuser` nor `cloudsqlsuperuser`, and it is not a superuser. |
-| S3 through EKS Pod Identity | The chart's bundled MinIO (`session-object-storage`) on an Azure disk, static keys from a Secret | The services speak S3 or GCS. There is no Azure Blob Locker provider. |
+| S3 through EKS Pod Identity | The chart's bundled MinIO (`session-object-storage`) on an Azure disk, static keys from a Secret | Fully supported today. Native Azure Blob (Shared Key) is a preview in [step 13b](#13b-native-azure-blob-for-session-objects-preview): the services refuse Azure in the summary, status and metadata-index workers, so that install runs without them. |
 | OpenSearch (SigV4) | PostgreSQL search (`search.backend: postgres`), as on GKE | The OpenSearch writer signs with AWS credentials. |
 | ALB + ACM | Traefik + cert-manager (Let's Encrypt HTTP-01) | Same hosts, paths and edge denials. |
 | Route 53 or your DNS | Optional: an Azure public IP DNS label per host (`<label>.<region>.cloudapp.azure.com`) | No DNS zone is needed. |
@@ -506,6 +506,131 @@ the model API in `sessionAnalysis.modelEgress`. With static keys no workload
 identity rule is needed.
 
 **Done when:** the rollout finishes with `run: true` and the pod stays Ready.
+
+### 13b. Native Azure Blob for session objects (preview)
+
+The charts can put the Locker (session objects) on native Azure Blob Storage
+instead of the bundled MinIO. The ingest edge, the search indexer, the read
+API, the worker's session analysis and coordination-advisor then read and
+write one container with the storage account's Shared Key, with no S3
+settings. This is preview: no live Blob write and read has been run from this
+guide yet, and the services do not support every component on Azure (below).
+
+What the services support on Azure, checked against sessions-pipeline
+`fefbc87c` (the agent-relay-2026.11.24 image):
+
+| Component | On Azure Blob |
+|---|---|
+| ingest edge (`SERVICE=session-ingest`) | yes, with `ledger: sql` and one replica. The S3 ledger, the S3 tenant limit, `uploadDirect`, the re-arm sweeper and the operator session erase are S3-only, so the chart refuses them |
+| search indexer (`session-pipeline-consumer`) | yes |
+| read API | yes, configured through `extraEnv`, as today |
+| worker: session analysis, coordination-advisor | yes |
+| worker: summary (`bob-costas`), status (`referee`), metadata index (`hoopdb-indexer`), `session-brief` | **no**: they refuse `LOCKER_PROVIDER=azure` at startup (`src/shared/env.ts` vendorBindings). The chart requires them off, so this install has no session summaries, status or metadata index |
+| `alleyoop` (session-ingest-api) | **no**, for the same reason. This guide already turns it off |
+
+The chart rejects these values at render time, before anything reaches the
+cluster: a component the services refuse, an S3-only option, or a reader
+(worker, search indexer, read API) on a different account, container or
+endpoint than the ingest edge. An empty endpoint means the account's public
+endpoint.
+
+Before you start:
+
+- **New installs only.** This switches every reader to the new container.
+  Nothing here copies the existing MinIO objects into Blob, and the session
+  pointers in HoopDb still name the old store. On an install that already has
+  session history, those transcripts would stop opening even with MinIO still
+  running. Do not apply this to an existing install: a MinIO-to-Blob migration
+  is not part of this guide.
+- **Image.** The Azure Locker and the Azure runner need sessions-pipeline
+  `10d27ff4` or later in every component above. agent-relay-2026.11.24 pins a
+  services image built from `fefbc87c`, which has them. On an older release,
+  pin every one of those images, not only `sessionAnalysis.image`.
+- **Storage account.** Turn on blob versioning on the account, and create the
+  container outside the chart (`lockerInit.enabled: false`). The session
+  analysis runner proves versioning at startup with a probe write and erase
+  (`blob_container_missing`, `blob_not_versioned`, `blob_auth_refused`). The
+  sweeper's strict erase also needs permanent delete if soft delete is on.
+- **Key.** Add the account key to the existing `sessions-pipeline-locker`
+  Secret under `azure-account-key`. If you only have a connection string, the
+  key is its `AccountKey=` part. The charts take the Secret name and key only.
+  Entra workload identity and SAS are not supported yet.
+
+Values under `sessions-pipeline` (placeholders). Lists such as
+`sessionReadApi.extraEnv` replace the whole list, so this block repeats the
+read API's other settings from `values.yaml`:
+
+```yaml
+sessions-pipeline:
+  alleyoop:
+    deployment: { enabled: false }
+  ingestEdge:
+    ledger: sql
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__     # the container (3-63 lowercase letters, digits, single hyphens)
+      endpoint: ""                       # required: clears the guide's MinIO endpoint; empty is https://<account>.blob.core.windows.net
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+      existingSecret: sessions-pipeline-locker
+      accountKeyKey: azure-account-key
+  searchIndexer:
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__
+      endpoint: ""
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+      existingSecret: sessions-pipeline-locker
+      accountKeyKey: azure-account-key
+  sessionReadApi:
+    extraEnv:
+      - { name: LOCKER_PROVIDER, value: azure }
+      - { name: LOCKER_BUCKET, value: __SESSIONS_CONTAINER__ }
+      - { name: LOCKER_AZURE_ACCOUNT, value: __STORAGE_ACCOUNT__ }
+      - name: LOCKER_AZURE_ACCOUNT_KEY
+        valueFrom: { secretKeyRef: { name: sessions-pipeline-locker, key: azure-account-key } }
+      - { name: PIPELINE_ORG_FROM_PREFIX, value: "true" }
+      - { name: PIPELINE_KEY_PREFIX, value: 96bulls }
+      - { name: READ_API_CANONICAL_PIN_LAGGING_POINTER, value: "true" }
+      - { name: READ_API_TIMING_ASSUME_NO_TURNS, value: "true" }
+      - { name: READ_API_BRIEF_TITLES_WORKSPACES, value: "*" }
+      - { name: READ_API_SESSION_QUERY, value: "true" }
+      - { name: READ_API_CANONICAL_SCOPE_BYTES, value: "64MiB" }
+  worker:
+    lockerInit: { enabled: false }
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__
+      endpoint: ""
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+    secretKeys:
+      lockerAzureAccountKey: azure-account-key
+    components:                          # the services refuse Azure in these workers
+      bob-costas: { enabled: false }
+      referee: { enabled: false }
+      hoopdb-indexer: { enabled: false }
+      session-brief: { enabled: false }
+    sessionAnalysis:                     # optional; as step 13, without the S3 settings
+      enabled: true
+      run: false
+      keyPrefix: 96bulls
+      # bucket, bucketRegion, s3Credentials, s3KeysSecret, s3Endpoint,
+      # allowInClusterHttp and s3VersioningCheck stay unset on Azure;
+      # decisionRecords cannot be "true".
+      modelKeySecret: { name: agent-relay-llm, key: OPENAI_API_KEY }
+      databaseSecret: { name: session-analysis-db, key: url }
+      postgresTls: { profile: custom-ca, caConfigMap: postgres-ca, caKey: ca.crt, sha256: __POSTGRES_CA_SHA256__ }
+```
+
+The bundled MinIO can stay installed (nothing reads it), or be turned off
+once nothing on the install still uses it. Roll out session analysis as in
+step 13: dormant first, then `run: true`. With the worker NetworkPolicy on,
+`objectStorage.to` must reach the account's blob endpoint on 443. No
+workload identity rule is needed.
+`ci/sessions-pipeline-worker-advisor-analysis/test_chart.py` renders this
+block through the agent-relay chart on top of this guide's values.
 
 ## Upgrades: dedicated owner and legacy temporary credentials
 

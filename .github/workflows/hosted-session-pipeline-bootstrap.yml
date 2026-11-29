@@ -1,0 +1,118 @@
+# The bootstrap root (terraform/examples/aws-hosted-session-pipeline-ci) from CI: plan, then apply the exact saved plan,
+# gated by gate/policy_diff_gate.py (only approved statements added to or removed from the CI role policies).
+# #owner-decisions 252481389935652864: after the one hand-run bootstrap, every change to that root goes through here.
+#
+# PUBLIC repository: the log and summary show addresses, actions, digests and the gate verdict only.
+#
+# Environments (created by the bootstrap operator), each with AWS_REGION, STATE_BUCKET, STATE_KEY (the bootstrap key),
+# STATE_KMS_KEY_ARN, TFVARS_PARAMETER (the bootstrap tfvars) and GATE_ALLOW ('ADDRESS:+SID@SHA256' specs):
+#   hosted-session-pipeline-bootstrap-plan : BOOTSTRAP_PLAN_ROLE_ARN (reads and plans; never writes state or a policy);
+#     deployment branch main.
+#   hosted-session-pipeline-bootstrap      : BOOTSTRAP_ROLE_ARN (applies an approved plan); deployment branch main,
+#     required reviewer Khaliq.
+name: hosted-session-pipeline-bootstrap
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [plan, apply]
+        default: plan
+      plan_run_id:
+        description: "apply: the plan run id from the plan summary (<run>-<attempt>)"
+        type: string
+        default: ""
+      plan_sha256:
+        description: "apply: the plan SHA-256 from the plan summary"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-session-pipeline-bootstrap-state
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: 1.16.7
+
+jobs:
+  plan:
+    if: inputs.mode == 'plan' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: hosted-session-pipeline-bootstrap-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_KEY: ${{ vars.STATE_KEY }}
+      STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
+      TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
+      GATE_ALLOW: ${{ vars.GATE_ALLOW }}
+      CI_ENVIRONMENT: hosted-session-pipeline-bootstrap-plan
+      GH_TOKEN: ${{ github.token }}
+      CI_TARGET: bootstrap
+      IMPORT_ONLY: "false"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Check environment protections (before any AWS credentials)
+        run: scripts/hosted/session-pipeline-ci.sh check-environment plan
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.BOOTSTRAP_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Plan and gate
+        run: scripts/hosted/session-pipeline-ci.sh plan "$RUNNER_TEMP/bootstrap" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Summary
+        if: always()
+        run: test -f "$RUNNER_TEMP/bootstrap/summary.md" && cat "$RUNNER_TEMP/bootstrap/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+  apply:
+    if: inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: hosted-session-pipeline-bootstrap
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      STATE_BUCKET: ${{ vars.STATE_BUCKET }}
+      STATE_KEY: ${{ vars.STATE_KEY }}
+      STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
+      TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
+      GATE_ALLOW: ${{ vars.GATE_ALLOW }}
+      CI_REQUIRED_REVIEWER: khaliqgant
+      CI_ENVIRONMENT: hosted-session-pipeline-bootstrap
+      GH_TOKEN: ${{ github.token }}
+      CI_TARGET: bootstrap
+      IMPORT_ONLY: "false"
+      PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Check environment protections (before any AWS credentials)
+        run: scripts/hosted/session-pipeline-ci.sh check-environment apply
+      - uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
+        with:
+          role-to-assume: ${{ vars.BOOTSTRAP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Apply the approved plan
+        run: scripts/hosted/session-pipeline-ci.sh apply "$RUNNER_TEMP/bootstrap" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$PLAN_RUN_ID" "$PLAN_SHA256"
+      - name: Summary
+        if: always()
+        run: test -f "$RUNNER_TEMP/bootstrap/summary.md" && cat "$RUNNER_TEMP/bootstrap/summary.md" >> "$GITHUB_STEP_SUMMARY" || true

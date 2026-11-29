@@ -7,3 +7,9 @@ __pycache__/
 *.pyc
 .eks-proof/
 .kind/
+
+# Terraform override files (a local backend for a hand run must never reach a CI root)
+*_override.tf
+*_override.tf.json
+override.tf
+override.tf.json
