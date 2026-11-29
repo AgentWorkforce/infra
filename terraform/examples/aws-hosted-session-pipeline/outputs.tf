@@ -20,3 +20,8 @@ output "function_environment_summary" {
     skip_current = module.function_environment.skip_current
   } : null
 }
+
+output "briefs_queue_url" {
+  description = "Push-summary queue URL (SESSION_BRIEF_QUEUE_URL), or null."
+  value       = var.briefs_queue.create ? aws_sqs_queue.briefs["briefs"].id : null
+}

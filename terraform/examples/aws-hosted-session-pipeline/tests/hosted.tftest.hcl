@@ -91,6 +91,10 @@ run "mirrors_the_old_stack" {
     condition     = output.event_source_mapping_max_concurrency == 25
     error_message = "The hosted concurrency reaches the module."
   }
+  assert {
+    condition     = length(aws_cloudwatch_log_metric_filter.read_outcome) == 0 && length(aws_cloudwatch_metric_alarm.read_outcome) == 0
+    error_message = "read_api_outcome_alarm unset plans no read outcome filter or alarm, so the import-only adoption plan is unchanged."
+  }
 }
 
 run "optional_schedule_group" {
@@ -215,4 +219,261 @@ run "adoption_inputs_validated" {
   }
 
   expect_failures = [var.resource_tags, var.queue_max_message_size]
+}
+
+# --- Session read API outcome alarm. The exact strings below are evaluated by tests/test_read_outcome_alarm.py
+# (filter semantics over the read API's real line shapes, and the metric math at low volume). ---
+
+run "read_outcome_alarm_defaults" {
+  command = apply
+  variables {
+    read_api_outcome_alarm = { function_name = "96bulls-test-session-read-api" }
+  }
+  assert {
+    condition     = toset(keys(aws_cloudwatch_log_metric_filter.read_outcome)) == toset(["requests", "unavailable"])
+    error_message = "Two filters: every replay request, and the ones answered 501/503."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.read_outcome["requests"].log_group_name == "/aws/lambda/96bulls-test-session-read-api" && aws_cloudwatch_log_metric_filter.read_outcome["unavailable"].log_group_name == "/aws/lambda/96bulls-test-session-read-api"
+    error_message = "Both filters read the read API function's own log group."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.read_outcome["requests"].pattern == "{ $.message = \"session read\" && $.route = \"/v1/sessions/:sessionId/events\" && $.duration_ms >= 0 }"
+    error_message = "The request filter counts each replay request line once (duration_ms only on the per-request line)."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.read_outcome["unavailable"].pattern == "{ $.message = \"session read\" && $.route = \"/v1/sessions/:sessionId/events\" && $.duration_ms >= 0 && ($.status = 501 || $.status = 503) }"
+    error_message = "The unavailable filter is the request filter narrowed to 501/503."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.read_init[0].pattern == "{ $.message = \"read api init failed\" }"
+    error_message = "The init-failure filter matches the handler's own line, which the request filters never see."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.read_init[0].alarm_name == "96bulls-test-session-read-api-init-failed" &&
+      aws_cloudwatch_metric_alarm.read_init[0].metric_name == "ReadInitFailed" &&
+      aws_cloudwatch_metric_alarm.read_init[0].comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.read_init[0].threshold == 1 &&
+      aws_cloudwatch_metric_alarm.read_init[0].period == 1800 &&
+      aws_cloudwatch_metric_alarm.read_init[0].actions_enabled == false &&
+      aws_cloudwatch_metric_alarm.read_init[0].treat_missing_data == "notBreaching"
+    )
+    error_message = "One failed init in the window raises the init alarm; it has no action."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.read_outcome["requests"].name == "96bulls-test-session-read-api-replay-requests" &&
+      aws_cloudwatch_log_metric_filter.read_outcome["unavailable"].name == "96bulls-test-session-read-api-replay-unavailable"
+    )
+    error_message = "Filter names follow the ported stack."
+  }
+  assert {
+    condition = alltrue([for k, m in { requests = "ReplayRequests", unavailable = "ReplayUnavailable" } : (
+      one(aws_cloudwatch_log_metric_filter.read_outcome[k].metric_transformation).name == m &&
+      one(aws_cloudwatch_log_metric_filter.read_outcome[k].metric_transformation).namespace == "96bulls-test/session-read-api" &&
+      one(aws_cloudwatch_log_metric_filter.read_outcome[k].metric_transformation).value == "1" &&
+      one(aws_cloudwatch_log_metric_filter.read_outcome[k].metric_transformation).default_value == "0"
+    )])
+    error_message = "Each filter counts 1 per matching line into the stage's namespace, 0 otherwise."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.read_outcome[0].alarm_name == "96bulls-test-session-read-api-outcome" &&
+      aws_cloudwatch_metric_alarm.read_outcome[0].threshold == 50 &&
+      aws_cloudwatch_metric_alarm.read_outcome[0].comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.read_outcome[0].evaluation_periods == 1 &&
+      aws_cloudwatch_metric_alarm.read_outcome[0].datapoints_to_alarm == 1 &&
+      aws_cloudwatch_metric_alarm.read_outcome[0].treat_missing_data == "notBreaching"
+    )
+    error_message = "More than 50% in one window breaches; a window with no data never does."
+  }
+  assert {
+    condition = (
+      { for q in aws_cloudwatch_metric_alarm.read_outcome[0].metric_query : q.id => q.expression if q.return_data }
+      == { unavailable_pct = "IF(FILL(requests, 0) >= 20, 100 * FILL(unavailable, 0) / requests, 0)" }
+    )
+    error_message = "Exactly one returned series: the 501/503 share, 0 below 20 replay requests."
+  }
+  assert {
+    condition = (
+      { for q in aws_cloudwatch_metric_alarm.read_outcome[0].metric_query : q.id => [one(q.metric).metric_name, one(q.metric).namespace, one(q.metric).period, one(q.metric).stat] if !q.return_data }
+      == { requests = ["ReplayRequests", "96bulls-test/session-read-api", 1800, "Sum"], unavailable = ["ReplayUnavailable", "96bulls-test/session-read-api", 1800, "Sum"] }
+    )
+    error_message = "The two inputs are the filters' sums over one 30-minute window."
+  }
+  assert {
+    condition = (
+      !aws_cloudwatch_metric_alarm.read_outcome[0].actions_enabled &&
+      length(coalesce(aws_cloudwatch_metric_alarm.read_outcome[0].alarm_actions, [])) == 0 &&
+      length(coalesce(aws_cloudwatch_metric_alarm.read_outcome[0].ok_actions, [])) == 0 &&
+      length(coalesce(aws_cloudwatch_metric_alarm.read_outcome[0].insufficient_data_actions, [])) == 0
+    )
+    error_message = "No alarm action of any kind: ALARM state only."
+  }
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.read_outcome[0].alarm_description, "No alarm action: ALARM state only.")
+    error_message = "The description says the alarm notifies nobody."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.read_outcome[0].metric_name == null && aws_cloudwatch_metric_alarm.read_outcome[0].namespace == null && aws_cloudwatch_metric_alarm.read_outcome[0].statistic == null
+    error_message = "A metric-math alarm sets no single-metric fields."
+  }
+}
+
+run "read_outcome_alarm_configured" {
+  command = apply
+  variables {
+    read_api_outcome_alarm = { function_name = "96bulls-test-session-read-api", threshold_percent = 25, window_minutes = 60, min_requests = 100 }
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.read_outcome[0].threshold == 25 &&
+      { for q in aws_cloudwatch_metric_alarm.read_outcome[0].metric_query : q.id => q.expression if q.return_data } == { unavailable_pct = "IF(FILL(requests, 0) >= 100, 100 * FILL(unavailable, 0) / requests, 0)" } &&
+      alltrue([for q in aws_cloudwatch_metric_alarm.read_outcome[0].metric_query : one(q.metric).period == 3600 if !q.return_data])
+    )
+    error_message = "Threshold, minimum volume and window are each configurable."
+  }
+  assert {
+    condition     = strcontains(aws_cloudwatch_metric_alarm.read_outcome[0].alarm_description, "more than 25% of session replay requests (GET /v1/sessions/:sessionId/events) answered 501/503 over 60 minutes (at least 100 requests)")
+    error_message = "The description states the configured rule."
+  }
+}
+
+run "read_outcome_alarm_refuses_bad_threshold" {
+  command = plan
+  variables {
+    read_api_outcome_alarm = { function_name = "96bulls-test-session-read-api", threshold_percent = 100 }
+  }
+  expect_failures = [var.read_api_outcome_alarm]
+}
+
+run "read_outcome_alarm_refuses_bad_window" {
+  command = plan
+  variables {
+    read_api_outcome_alarm = { function_name = "96bulls-test-session-read-api", window_minutes = 30.5 }
+  }
+  expect_failures = [var.read_api_outcome_alarm]
+}
+
+run "read_outcome_alarm_refuses_bad_minimum" {
+  command = plan
+  variables {
+    read_api_outcome_alarm = { function_name = "96bulls-test-session-read-api", min_requests = 0 }
+  }
+  expect_failures = [var.read_api_outcome_alarm]
+}
+
+run "read_outcome_alarm_refuses_bad_function_name" {
+  command = plan
+  variables {
+    read_api_outcome_alarm = { function_name = "arn:aws:lambda:us-east-1:111111111111:function:x" }
+  }
+  expect_failures = [var.read_api_outcome_alarm]
+}
+
+run "briefs_off_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_sqs_queue.briefs) == 0 && length(aws_lambda_event_source_mapping.briefs) == 0
+    error_message = "Nothing push-summary is planned unless briefs_queue.create."
+  }
+}
+
+run "briefs_created_disabled_same_target" {
+  command = apply
+  variables {
+    briefs_queue = { create = true }
+  }
+  assert {
+    condition     = !aws_lambda_event_source_mapping.briefs["briefs"].enabled && aws_sqs_queue.briefs["briefs"].delay_seconds == 0 && one(aws_lambda_event_source_mapping.briefs["briefs"].scaling_config).maximum_concurrency == 2
+    error_message = "The briefs mapping is created disabled, with no queue delay."
+  }
+  assert {
+    condition     = aws_lambda_event_source_mapping.briefs["briefs"].function_name == module.pipeline.function_arn
+    error_message = "Every mapping on the pipeline function targets the same function value as session-events."
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_sqs_queue_policy.briefs["briefs"].policy).Statement : s.Sid] == ["DenyInsecureTransport", "SessionPipelineProducesAndConsumes"]
+    error_message = "TLS only; the pipeline role produces and consumes through the queue policy (no IAM change)."
+  }
+}
+
+run "briefs_enable_needs_create" {
+  command = plan
+  variables { briefs_queue = { esm_enabled = true } }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_ingest_writer_send_only" {
+  command = apply
+  variables {
+    briefs_queue = { create = true, producer_principal_arns = ["arn:aws:iam::111111111111:user/srv-writer"] }
+  }
+  assert {
+    condition     = one([for st in jsondecode(aws_sqs_queue_policy.briefs["briefs"].policy).Statement : st.Action if st.Sid == "IngestWriterSendsHints"]) == "sqs:SendMessage"
+    error_message = "The ingest writer may only send hints."
+  }
+}
+
+run "briefs_producer_wildcard_refused" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, producer_principal_arns = ["*"] }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_producer_root_refused" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, producer_principal_arns = ["arn:aws:iam::111111111111:root"] }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_refuses_1001" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1001 }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_refuses_0" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 0 }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_refuses_fraction" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1.5 }
+  }
+  expect_failures = [var.briefs_queue]
+}
+
+run "briefs_max_receive_count_accepts_1" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1 }
+  }
+  assert {
+    condition     = jsondecode(aws_sqs_queue.briefs["briefs"].redrive_policy).maxReceiveCount == 1
+    error_message = "max_receive_count 1 is accepted and reaches the redrive policy."
+  }
+}
+
+run "briefs_max_receive_count_accepts_1000" {
+  command = plan
+  variables {
+    briefs_queue = { create = true, max_receive_count = 1000 }
+  }
+  assert {
+    condition     = jsondecode(aws_sqs_queue.briefs["briefs"].redrive_policy).maxReceiveCount == 1000
+    error_message = "max_receive_count 1000 is accepted and reaches the redrive policy."
+  }
 }

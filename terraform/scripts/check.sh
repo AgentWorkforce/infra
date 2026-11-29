@@ -49,7 +49,9 @@ if want test && have python3; then
   run python3 -m unittest discover -s "$ROOT/modules/aws/relay-chief-slots/tests" -p 'test_*.py'
   run python3 -m unittest discover -s "$ROOT/examples/aws-hosted-session-pipeline/gate" -p 'test_*.py'
   run python3 -m unittest discover -s "$ROOT/examples/aws-hosted-session-pipeline-ci/gate" -p 'test_*.py'
+  run python3 -m unittest discover -s "$ROOT/examples/aws-hosted-session-pipeline/tests" -p 'test_*.py'
   run bash "$ROOT/../scripts/hosted/tests/smoke.sh"
+  if have docker; then run bash "$ROOT/examples/hosted-sessions-db-readonly/tests/effective_acl.sh" "$TF_BIN"; fi
 fi
 
 for d in "${dirs[@]}"; do

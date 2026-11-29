@@ -198,6 +198,44 @@ variable "optional_schedules" {
   }
 }
 
+# --- Session read API outcome alarm (new: off by default, outside the import-only adoption) ---
+
+variable "read_api_outcome_alarm" {
+  description = <<-EOT
+    The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at
+    518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of
+    replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures
+    ("read api init failed", which the share cannot see). null (the default) plans nothing, so the
+    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither
+    alarm has an action (no approved destination): they expose ALARM state only. function_name is the live read API
+    function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least
+    20 replay requests in it.
+  EOT
+  type = object({
+    function_name     = string
+    threshold_percent = optional(number, 50)
+    window_minutes    = optional(number, 30)
+    min_requests      = optional(number, 20)
+  })
+  default = null
+  validation {
+    condition     = var.read_api_outcome_alarm == null || can(regex("^[A-Za-z0-9_-]{1,64}$", var.read_api_outcome_alarm.function_name))
+    error_message = "read_api_outcome_alarm.function_name must be a Lambda function name (1-64 letters, digits, hyphens or underscores)."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.threshold_percent >= 1 && var.read_api_outcome_alarm.threshold_percent <= 99, false)
+    error_message = "read_api_outcome_alarm.threshold_percent must be a number from 1 to 99."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.window_minutes >= 5 && var.read_api_outcome_alarm.window_minutes <= 360 && floor(var.read_api_outcome_alarm.window_minutes) == var.read_api_outcome_alarm.window_minutes, false)
+    error_message = "read_api_outcome_alarm.window_minutes must be an integer from 5 to 360."
+  }
+  validation {
+    condition     = var.read_api_outcome_alarm == null || try(var.read_api_outcome_alarm.min_requests >= 1 && var.read_api_outcome_alarm.min_requests <= 1000000 && floor(var.read_api_outcome_alarm.min_requests) == var.read_api_outcome_alarm.min_requests, false)
+    error_message = "read_api_outcome_alarm.min_requests must be an integer from 1 to 1000000."
+  }
+}
+
 # --- Secret ---
 
 variable "secret_name" {
@@ -282,4 +320,36 @@ variable "event_source_metrics" {
   description = "Event source mapping metrics_config, as live (for example [\"EventCount\"])."
   type        = list(string)
   default     = []
+}
+
+variable "briefs_queue" {
+  description = "Push-summary queue. create plans the queue, DLQ, policy, alarm and a DISABLED mapping; esm_enabled turns consumption on (production enablement, held)."
+  type = object({
+    create            = optional(bool, false)
+    esm_enabled       = optional(bool, false)
+    max_concurrency   = optional(number, 2)
+    batch_size        = optional(number, 10)
+    max_receive_count = optional(number, 8)
+    # The contract's producer is the ingest writer: it sends the hint right after the authoritative manifest CAS.
+    # Its sending identities (for example the srv-writer IAM principal) come from the private tfvars. Empty: only the
+    # pipeline role (recovery sweep) can send. Send-only, TLS-only.
+    producer_principal_arns = optional(list(string), [])
+  })
+  default = {}
+  validation {
+    condition     = var.briefs_queue.max_concurrency >= 2 && var.briefs_queue.max_concurrency <= 1000 && var.briefs_queue.batch_size >= 1 && var.briefs_queue.batch_size <= 10
+    error_message = "briefs_queue: max_concurrency 2-1000, batch_size 1-10."
+  }
+  validation {
+    condition     = !var.briefs_queue.esm_enabled || var.briefs_queue.create
+    error_message = "briefs_queue.esm_enabled needs create."
+  }
+  validation {
+    condition     = alltrue([for a in var.briefs_queue.producer_principal_arns : can(regex("^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)(/[A-Za-z0-9+=,.@_-]+)+$", a))])
+    error_message = "briefs_queue.producer_principal_arns: exact IAM role or user ARNs only (no wildcard, account root or service principal)."
+  }
+  validation {
+    condition     = var.briefs_queue.max_receive_count >= 1 && var.briefs_queue.max_receive_count <= 1000 && floor(var.briefs_queue.max_receive_count) == var.briefs_queue.max_receive_count
+    error_message = "briefs_queue.max_receive_count must be a whole number from 1 to 1000 (SQS's redrive range)."
+  }
 }

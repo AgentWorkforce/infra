@@ -17,6 +17,7 @@ Helm chart, or optionally on `modules/aws/functions` or `modules/gcp/functions`.
 | Three alarms | live names and descriptions, actions disabled |
 | Pipeline secret container and its policy | the value is set out of band and never read here |
 | Execution role, inline policies and attachments | imported as-is; every field comes from tfvars |
+| Session read API outcome alarm (new, **off by default**) | `read_api_outcome_alarm`: three log metric filters on the read API's log group, one actionless metric-math alarm and one actionless init-failure alarm; see below |
 | Transcripts bucket notification, bucket policy and KMS key policy | the pipeline's own statements are rendered here; every other statement (other stacks, TLS and encryption denies, the **ingest-edge cross-account grants**) comes verbatim from tfvars |
 
 **One module.** The queues, the event source mapping and the reconcile and brief rules come from
@@ -32,6 +33,29 @@ and the gate refuses that plan.
 
 Not yet: the function itself (phase 2, once the pipeline publishes a pinned artifact for Terraform to deploy),
 the upload-inbox stack, the Cloudflare ingest Worker and the rest of `stacks/aws`.
+
+## Session read API outcome alarm (off by default)
+
+Ported from relayhistory-pipeline `stacks/aws/session-read-api.ts` (518696c5), where it never landed. The read API
+answered almost every replay request 501 `session_partial` for weeks with zero Lambda errors, so nothing alarmed.
+This counts the outcome instead:
+
+- `<function>-replay-requests` counts the read API's per-request "session read" line on GET
+  `/v1/sessions/:sessionId/events` (`duration_ms >= 0` skips the handlers' reason lines, so each request counts once);
+  `<function>-replay-unavailable` is the same line with status 501 or 503. Namespace `<name_prefix>/session-read-api`.
+- `<function>-outcome` fires when `IF(FILL(requests, 0) >= min, 100 * FILL(unavailable, 0) / requests, 0)` is
+  greater than the threshold over one window (defaults 50%, 30 minutes, at least 20 requests). Missing data is not
+  breaching. It has **no action**: there is no approved destination, so it exposes ALARM state only.
+- `<function>-init-failed` (filter on the handler's own `read api init failed` line) fires at one or more in the same
+  window. A failed init answers 503 before the request middleware, so no `session read` line exists and the outcome
+  ratio cannot see it; Lambda `Errors` does not count it either. No action, like the outcome alarm.
+- Only the Lambda's replay traffic: dashboard and MCP reads served by the session read Worker need their own signal.
+
+`read_api_outcome_alarm = null` (the default) plans nothing, so the import-only adoption plan is unchanged. Setting it
+plans five creates (three filters, two alarms), which the zero-diff gate refuses in both modes today: enabling it needs its own reviewed gate
+change and plan after adoption, and is never part of an import. `tests/hosted.tftest.hcl` pins the rendered strings;
+`tests/test_read_outcome_alarm.py` evaluates those exact strings locally (a filter subset and a metric-math subset,
+not CloudWatch).
 
 ## First run: import, then apply only an approved plan
 
@@ -141,19 +165,29 @@ checks its GitHub environment (see the bootstrap README).
 | [aws_cloudwatch_event_rule.schedule](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_rule) | resource |
 | [aws_cloudwatch_event_target.schedule](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_target) | resource |
 | [aws_cloudwatch_log_group.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
+| [aws_cloudwatch_log_metric_filter.read_init](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_metric_filter) | resource |
+| [aws_cloudwatch_log_metric_filter.read_outcome](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_metric_filter) | resource |
 | [aws_cloudwatch_metric_alarm.backlog_age](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
+| [aws_cloudwatch_metric_alarm.briefs_dlq](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
 | [aws_cloudwatch_metric_alarm.dlq_not_empty](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
 | [aws_cloudwatch_metric_alarm.errors](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
+| [aws_cloudwatch_metric_alarm.read_init](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
+| [aws_cloudwatch_metric_alarm.read_outcome](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
 | [aws_iam_role.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role_policy.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy_attachment.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_kms_key_policy.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key_policy) | resource |
+| [aws_lambda_event_source_mapping.briefs](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_event_source_mapping) | resource |
 | [aws_lambda_function.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
 | [aws_lambda_permission.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_permission) | resource |
 | [aws_s3_bucket_notification.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_notification) | resource |
 | [aws_s3_bucket_policy.transcripts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3_bucket_policy) | resource |
 | [aws_secretsmanager_secret.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret) | resource |
 | [aws_secretsmanager_secret_policy.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/secretsmanager_secret_policy) | resource |
+| [aws_sqs_queue.briefs](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue) | resource |
+| [aws_sqs_queue.briefs_dlq](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue) | resource |
+| [aws_sqs_queue_policy.briefs](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
+| [aws_sqs_queue_policy.briefs_dlq](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
 | [aws_sqs_queue_policy.dlq](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
 | [aws_sqs_queue_policy.events](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sqs_queue_policy) | resource |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
@@ -175,6 +209,7 @@ checks its GitHub environment (see the bootstrap README).
 | secret\_name | The pipeline secret container's name. Its value is set out of band and never managed here. | `string` | n/a | yes |
 | analysis\_results | Analysis jobs (lane F1): the role may write, version-list and erase analysis results, and get data keys for them. | `bool` | `false` | no |
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
+| briefs\_queue | Push-summary queue. create plans the queue, DLQ, policy, alarm and a DISABLED mapping; esm\_enabled turns consumption on (production enablement, held). | ```object({ create = optional(bool, false) esm_enabled = optional(bool, false) max_concurrency = optional(number, 2) batch_size = optional(number, 10) max_receive_count = optional(number, 8) # The contract's producer is the ingest writer: it sends the hint right after the authoritative manifest CAS. # Its sending identities (for example the srv-writer IAM principal) come from the private tfvars. Empty: only the # pipeline role (recovery sweep) can send. Send-only, TLS-only. producer_principal_arns = optional(list(string), []) })``` | `{}` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
 | event\_source\_metrics | Event source mapping metrics\_config, as live (for example ["EventCount"]). | `list(string)` | `[]` | no |
 | function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket). | `map(string)` | `{}` | no |
@@ -189,6 +224,7 @@ checks its GitHub environment (see the bootstrap README).
 | optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
 | other\_notifications | Every other live notification on the transcripts bucket, verbatim (for example the upload-inbox queue). aws\_s3\_bucket\_notification owns the bucket's WHOLE notification configuration, so anything live that is missing here would be removed (the gate refuses that plan). | ```object({ queues = optional(list(object({ id = string queue_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) lambda_functions = optional(list(object({ id = string lambda_function_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) topics = optional(list(object({ id = string topic_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) eventbridge = optional(bool, false) })``` | `{}` | no |
 | queue\_max\_message\_size | MaximumMessageSize (bytes) of the events queue and DLQ, as live. | `number` | `null` | no |
+| read\_api\_outcome\_alarm | The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at 518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures ("read api init failed", which the share cannot see). null (the default) plans nothing, so the import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither alarm has an action (no approved destination): they expose ALARM state only. function\_name is the live read API function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least 20 replay requests in it. | ```object({ function_name = string threshold_percent = optional(number, 50) window_minutes = optional(number, 30) min_requests = optional(number, 20) })``` | `null` | no |
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
 | resource\_tags | Extra tags per resource, merged over tags, exactly as live (for example the old stack's per-resource id tags). Keys: queue, dlq, event\_source\_mapping, reconcile\_rule, brief\_rule, alarm\_dlq\_not\_empty, alarm\_backlog\_age, alarm\_errors, secret, schedule\_<key>. Private: lives in the tfvars. | `map(map(string))` | `{}` | no |
 | search\_index\_skip\_current\_enabled | Render SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED = "true" (absent when false). Off until separately approved; needs SEARCH\_INDEX\_ENABLED = "1" and manage\_function\_environment. | `bool` | `false` | no |
@@ -200,6 +236,7 @@ checks its GitHub environment (see the bootstrap README).
 
 | Name | Description |
 | ---- | ----------- |
+| briefs\_queue\_url | Push-summary queue URL (SESSION\_BRIEF\_QUEUE\_URL), or null. |
 | event\_source\_mapping\_max\_concurrency | The mapping's MaximumConcurrency as planned. |
 | function\_environment\_summary | Non-identifying summary of the managed function environment (null when not managed): variable count and whether skipCurrent is on. |
 | optional\_schedules | Optional schedule rule names and states (reconcile and brief live in the module). |

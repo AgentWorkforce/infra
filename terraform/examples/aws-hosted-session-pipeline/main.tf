@@ -217,6 +217,121 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
   tags                = merge(var.tags, lookup(var.resource_tags, "alarm_errors", {}))
 }
 
+# --- Session read API outcome alarm (new; off unless read_api_outcome_alarm is set) ---
+#
+# Ported from relayhistory-pipeline stacks/aws/session-read-api.ts (518696c5). The read API writes one raw JSON line
+# per request after the handler ("session read" with route = Hono's routePath, numeric status and duration_ms;
+# src/session-read-api/app.ts, the "*" middleware). Handler reason lines carry no duration_ms, so `duration_ms >= 0`
+# counts each request once. Only the replay route is counted: the rest of /v1 (directory, search, flag-disabled 501s)
+# would dilute the share. tests/test_read_outcome_alarm.py evaluates these exact strings.
+
+locals {
+  read_outcome      = var.read_api_outcome_alarm
+  read_outcome_on   = local.read_outcome != null
+  read_replay_route = "/v1/sessions/:sessionId/events"
+  read_metric_ns    = "${var.name_prefix}/session-read-api"
+  read_request_line = "$.message = \"session read\" && $.route = \"${local.read_replay_route}\" && $.duration_ms >= 0"
+  read_requests_pat = "{ ${local.read_request_line} }"
+  read_unavail_pat  = "{ ${local.read_request_line} && ($.status = 501 || $.status = 503) }"
+  # A failed init (secret unreadable, ...) answers 503 before the "*" middleware runs, so no "session read" line is
+  # written and the ratio above cannot see it. Its own line (lambda.ts createReadApiLambdaHandler) gets its own alarm.
+  read_init_pat      = "{ $.message = \"read api init failed\" }"
+  read_outcome_expr  = local.read_outcome_on ? "IF(FILL(requests, 0) >= ${local.read_outcome.min_requests}, 100 * FILL(unavailable, 0) / requests, 0)" : null
+  read_outcome_group = local.read_outcome_on ? "/aws/lambda/${local.read_outcome.function_name}" : null
+  read_outcome_metrics = {
+    requests    = { filter = "replay-requests", pattern = local.read_requests_pat, metric = "ReplayRequests" }
+    unavailable = { filter = "replay-unavailable", pattern = local.read_unavail_pat, metric = "ReplayUnavailable" }
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "read_outcome" {
+  for_each       = local.read_outcome_on ? local.read_outcome_metrics : {}
+  name           = "${local.read_outcome.function_name}-${each.value.filter}"
+  log_group_name = local.read_outcome_group
+  pattern        = each.value.pattern
+
+  metric_transformation {
+    name          = each.value.metric
+    namespace     = local.read_metric_ns
+    value         = "1"
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "read_outcome" {
+  #checkov:skip=CKV_AWS_319:No approved alarm destination exists; the alarm exposes ALARM state only, like the other hosted alarms. Wiring an action is a separate reviewed change.
+  count               = local.read_outcome_on ? 1 : 0
+  alarm_name          = "${local.read_outcome.function_name}-outcome"
+  alarm_description   = "Session read API: more than ${local.read_outcome.threshold_percent}% of session replay requests (GET ${local.read_replay_route}) answered 501/503 over ${local.read_outcome.window_minutes} minutes (at least ${local.read_outcome.min_requests} requests); the function is not failing, but Cloud falls back to relayhistory on those reads. Check the \"session read\" log lines' reason. No alarm action: ALARM state only."
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = local.read_outcome.threshold_percent
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = false
+  tags                = var.tags
+
+  dynamic "metric_query" {
+    for_each = local.read_outcome_metrics
+    content {
+      id          = metric_query.key
+      return_data = false
+      metric {
+        namespace   = local.read_metric_ns
+        metric_name = metric_query.value.metric
+        period      = local.read_outcome.window_minutes * 60
+        stat        = "Sum"
+      }
+    }
+  }
+
+  metric_query {
+    id          = "unavailable_pct"
+    expression  = local.read_outcome_expr
+    label       = "501/503 share of session replay requests (%)"
+    return_data = true
+  }
+
+  # The filters create the metrics the alarm reads.
+  depends_on = [aws_cloudwatch_log_metric_filter.read_outcome]
+}
+
+resource "aws_cloudwatch_log_metric_filter" "read_init" {
+  count          = local.read_outcome_on ? 1 : 0
+  name           = "${local.read_outcome.function_name}-init-failed"
+  log_group_name = local.read_outcome_group
+  pattern        = local.read_init_pat
+
+  metric_transformation {
+    name          = "ReadInitFailed"
+    namespace     = local.read_metric_ns
+    value         = "1"
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "read_init" {
+  #checkov:skip=CKV_AWS_319:No approved alarm destination exists; the alarm exposes ALARM state only, like the other hosted alarms. Wiring an action is a separate reviewed change.
+  count               = local.read_outcome_on ? 1 : 0
+  alarm_name          = "${local.read_outcome.function_name}-init-failed"
+  alarm_description   = "Session read API: initialization failed at least once in ${local.read_outcome.window_minutes} minutes (\"read api init failed\"); every request in that state is answered 503 backend_unavailable without a \"session read\" line, so the outcome alarm cannot see it, and Lambda Errors does not count it. No alarm action: ALARM state only."
+  namespace           = local.read_metric_ns
+  metric_name         = "ReadInitFailed"
+  statistic           = "Sum"
+  period              = local.read_outcome.window_minutes * 60
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  treat_missing_data  = "notBreaching"
+  actions_enabled     = false
+  tags                = var.tags
+
+  depends_on = [aws_cloudwatch_log_metric_filter.read_init]
+}
+
 # --- Secret container (value set out of band, never read here) ---
 
 resource "aws_secretsmanager_secret" "pipeline" {
