@@ -282,10 +282,17 @@ def record_cluster(store, plan, status, response, request_id):
                                  uid=str(UUID(response["properties"]["resourceUID"])), nodes=nodes))
 
 
+def cluster_identity(store):
+    try:
+        return store.read("cluster201")
+    except FileNotFoundError:
+        return store.read("cluster-get-identity")
+
+
 def record_node_birth(store, plan, response):
     """Root ingests the original AKS-created group readback during creation."""
     _, cluster, nodes = plan.paths()
-    store.read("cluster201")
+    cluster_identity(store)
     same_id(response["id"], nodes)
     same_id(response["managedBy"], cluster)
     require((response.get("tags") or {}).get("runId", plan.run) == plan.run, "wrong node tag")
@@ -309,7 +316,7 @@ def record_inventory(store, plan, group, planned_ids, operation_resources):
         require(isinstance(birth, str) and bool(birth), "missing resource birth")
         if rid.casefold() == cluster.casefold():
             key = cluster
-            birth = store.read("cluster201")["uid"]
+            birth = cluster_identity(store)["uid"]
         require(key not in expected, "duplicate creator receipt")
         expected[key] = birth
     require({i.casefold() for i in planned_ids} == {i.casefold() for i in expected},
@@ -383,7 +390,7 @@ def partial_cleanup(adapter, plan, intent, receipt):
                 require(backlink.casefold() == n.split("/")[-1].casefold(), "foreign node group")
             if props.get("resourceUID"):
                 uid = str(UUID(props["resourceUID"]))
-                original = optional("cluster201")
+                original = optional("cluster201") or optional("cluster-get-identity")
                 require(original is None or original["uid"] == uid, "cluster replaced")
             if not backlink:
                 uid = None
@@ -475,7 +482,7 @@ def main():
         intent = store.read("create-intent")
         parent = store.read("parent201")
         if args.mode == "seal":
-            cluster = store.read("cluster201")
+            cluster = cluster_identity(store)
             view = adapter.read(plan)
             require(view["parent"]["birth"] == parent["birth"] and
                     view["cluster"]["uid"] == cluster["uid"], "birth mismatch")
