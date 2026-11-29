@@ -201,6 +201,9 @@ export function checkArm(p, group, account, container) {
 }
 export function parseKey(xml, p, start, expiry) {
   check(typeof xml === 'string' && Buffer.byteLength(xml) < 16384 && !/[&!]/.test(xml));
+  // Azure may prefix UTF-8 XML with one BOM; all remaining content stays strict.
+  if (xml.startsWith('\uFEFF')) xml = xml.slice(1);
+  check(!xml.includes('\uFEFF'));
   const inner = xml.match(/^(?:<\?xml[^?]*\?>\s*)?<UserDelegationKey>\s*([\s\S]*?)\s*<\/UserDelegationKey>\s*$/)?.[1];
   check(inner !== undefined);
   const out = {}; let consumed = '';

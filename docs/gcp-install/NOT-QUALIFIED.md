@@ -115,14 +115,20 @@ that release was not installed on GKE.
    relayhistory-pipeline `efdd4bb2`, which needs a new
    `bulls96_legacy_export_privacy` role. On an install made with this guide,
    step 13 (`cloud-sql-setup.sh post`) has already turned
-   `bulls96_session_ingest` and `bulls96_read_api` into logins. On Cloud SQL
-   for PostgreSQL 16 and later, re-running `cloudsql_migration_roles.sql`
-   then refuses those two logins (SQLSTATE `55000`) before it creates any
-   missing role. The standalone `legacy_export_privacy_roles.sql` can't create
+   `bulls96_session_ingest` and `bulls96_read_api` into logins. Re-running
+   `cloudsql_migration_roles.sql` then refuses those two logins (SQLSTATE
+   `55000`) before it creates any missing role. The standalone `legacy_export_privacy_roles.sql` can't create
    the role as the non-superuser Cloud SQL admin either, and resetting the
    logins to get past the check is not a supported workaround. No supported
    upgrade sequence exists
    yet (infra issue 578). Until one is published and tested on an upgrade
-   fixture, stay on your current release and contact Agent Relay. A fresh
-   install of 2026.11.18 or later is not affected: step 8 creates every role
-   on an empty instance before step 13 turns the two logins on.
+   fixture, stay on your current release and contact Agent Relay.
+
+   What this is based on: a review of the Pipeline SQL at relayhistory-pipeline
+   `60980e0e` for Cloud SQL for PostgreSQL 16 and later, and an upgrade
+   fixture on plain PostgreSQL 16 (infra #620). Neither ran on a Cloud SQL
+   instance, so how the Cloud SQL administrator behaves is not verified.
+   The fixture also saw a non-superuser administrator refused (SQLSTATE
+   `42501`) on step 13's login change on plain PostgreSQL 16; whether that
+   happens on Cloud SQL is also not verified. This item is about upgrades
+   and changes nothing in the fresh-install steps.

@@ -164,8 +164,9 @@ sessions-pipeline:
       # legacy_export_privacy_roles.sql needs more than the non-superuser
       # Cloud SQL admin. Don't reset the logins to get past the check. No
       # supported sequence exists yet (infra issue 578); stay on your current
-      # image and contact Agent Relay. A fresh install, where step 8 runs this
-      # file on an empty instance before step 13, is not affected. On a
+      # image and contact Agent Relay. Based on a Pipeline source review and a
+      # plain PostgreSQL 16 fixture, not a Cloud SQL run (NOT-QUALIFIED.md
+      # item 12). The fresh-install steps are unchanged. On a
       # populated database, any upgrade that does run migration 058000 needs
       # its indexes prebuilt or worker.migrations.allowBlockingIndexBuild set
       # once. Before its

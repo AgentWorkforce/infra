@@ -2575,20 +2575,33 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.96
+    - id: agent-relay-0.7.97
       status: unreleased
       current: true
-      charts: { agent-relay: 0.7.96, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      charts: { agent-relay: 0.7.97, relay-control: 0.4.27, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
-        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.69, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.12, relaygate: 0.1.13 }
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.69, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
       images:
         relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
         relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
         sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
-      notes: 'Carries 0.7.95. Docs only: the values-gcp.yaml services-image note no longer tells a database that last ran an image older than efdd4bb2 to re-run cloudsql_migration_roles.sql once bulls96_session_ingest and bulls96_read_api are logins (it refuses them with SQLSTATE 55000); that upgrade has no supported sequence yet (issue 578). Rendered output is unchanged apart from the chart version.'
+      notes: 'Carries 0.7.96. Docs only: the values-gcp.yaml services-image note no longer tells a database that last ran an image older than efdd4bb2 to re-run cloudsql_migration_roles.sql once bulls96_session_ingest and bulls96_read_api are logins (Pipeline source review: it refuses them with SQLSTATE 55000); that upgrade has no supported sequence yet (issue 578). Rendered output is unchanged apart from the chart version.'
+    - id: agent-relay-0.7.96
+      status: planned
+      charts: { agent-relay: 0.7.96, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.69, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.95 and slack-relay 0.3.13: the opt-in Slack channel mirror (slack-relay mirror.enabled), still default-off (components.slackRelay). Default renders differ only in the helm.sh/chart labels.'
     - id: agent-relay-0.7.95
       status: planned
       charts: { agent-relay: 0.7.95, relay-control: 0.4.27, relay-webapp: 0.2.8 }
@@ -4727,9 +4740,16 @@ compatibility:
       images:
         relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest_required: true }
       notes: First registered chart, rendered only; default-off in the agent-relay umbrella (components.relaygate). Build 1 of the server (registration, mode check, /v1/check, classifier, audit); the Relaycast/Sessions proxy follows. Ships no default digest.
-    - id: slack-relay-0.3.12
+    - id: slack-relay-0.3.13
       status: unreleased
       current: true
+      charts: { slack-relay: 0.3.13 }
+      app_versions: { slack-relay: 0.1.0 }
+      images:
+        slack-relay: { repository: ghcr.io/agentworkforce/slack-relay, digest_required: true }
+      notes: 'Carries 0.3.12. Opt-in channel mirror (mirror.enabled, MIRROR_ENABLED): a relay channel shown in a Slack channel as it happens, each agent posting under its own name, relay threads as Slack threads. People in the Slack channel reply as their own relay participants (type human, recovered from the identity secret on restart), so @mentions route both ways; guests are read-only. Set up from the app''s Home tab (create `#<mirror.channelPrefix>-<name>`, mirror into an existing channel, read-only, stop) or by inviting the app to `#relay-<name>`; mirror.admins limits who may change mirrors. Agents post with their harness''s logo as the avatar (every Agent Relay harness; bundled in the image) and, when their owner is known, as "agent · owner" with an owner line carrying the owner''s Slack photo; mirror.avatars.publicUrl (default `https://<ingress.host>` in http mode) serves logos and owner-badged avatars at /mirror/, and mirror.avatars.owners with secrets.mirrorEnrollmentKey reads relay-control members to find owners in Slack by email. Behind relaygate every mirror is read-only. With mirror.enabled and http mode the ingress also exposes /slack/interactivity and /mirror/. Needs the manifest from render-manifest.py --mirror (bot scopes chat:write.customize, channels:manage, channels:join, groups:write, users:read, users:read.email; events app_home_opened, channel_shared, member_joined_channel; Home tab; interactivity) and a slack-relay image built from this revision or later. Default renders are unchanged apart from the chart version. Default-off in the agent-relay umbrella; ships no default digest.'
+    - id: slack-relay-0.3.12
+      status: planned
       charts: { slack-relay: 0.3.12 }
       app_versions: { slack-relay: 0.1.0 }
       images:
@@ -9091,10 +9111,30 @@ entries:
       - "charts/slack-relay/values.yaml:89-104"
       - "charts/slack-relay/templates/router.yaml:65-82"
 
+  - id: opt.slack-relay.mirror
+    kind: option
+    title: Slack channel mirror
+    description: 'mirror.enabled shows relay channels in Slack channels as they happen, each agent posting under its own name, and sends replies there to the relay as each person''s own human participant, so @mentions route both ways. Mirrors are set up from the app''s Home tab or by inviting the app to `#<mirror.channelPrefix>-<name>`; mirror.admins limits who may change them (empty means any full member, never guests). mirror.readOnly makes every mirror read-only, as relaygate always does. mirror.backfill is how many recent relay messages a new mirror starts with. Needs the manifest from render-manifest.py --mirror. Agents post with their harness''s logo as the avatar and, when their owner is known, "agent · owner" as the name and the owner''s Slack photo: mirror.avatars.publicUrl (default `https://<ingress.host>` in http mode) is where Slack fetches logos and badges from the router''s /mirror/ path, mirror.avatars.logoBaseUrl hosts logos elsewhere, and mirror.avatars.owners (relayControlUrl, orgId, secrets.mirrorEnrollmentKey) reads the organization''s members to find owners by email in Slack.'
+    chart: slack-relay
+    values: [mirror.enabled, mirror.channelPrefix, mirror.admins, mirror.readOnly, mirror.backfill, mirror.avatars.publicUrl, mirror.avatars.logoBaseUrl, mirror.avatars.badges, mirror.avatars.owners.relayControlUrl, mirror.avatars.owners.orgId, secrets.mirrorEnrollmentKey]
+    env: [MIRROR_ENABLED, MIRROR_CHANNEL_PREFIX, MIRROR_ADMINS, MIRROR_READ_ONLY, MIRROR_BACKFILL, MIRROR_PUBLIC_URL, MIRROR_LOGO_BASE_URL, MIRROR_AVATAR_BADGES, MIRROR_RELAY_CONTROL_URL, MIRROR_ORG_ID, MIRROR_ENROLLMENT_KEY]
+    profiles: [slack-relay]
+    status: shipped
+    provided_by: operator
+    default: "off"
+    choices:
+      - { value: "off" }
+      - { value: read-write }
+      - { value: read-only }
+    verify: 'with mirror.enabled, the app''s Home tab lists the relay channels; Create `#relay-<name>` makes the channel and a relay message in `<name>` appears there under the agent''s name'
+    sources:
+      - "charts/slack-relay/values.yaml:110-155"
+      - "charts/slack-relay/templates/router.yaml:81-112"
+
   - id: opt.slack-relay.orchestrator
     kind: option
     title: Slack relay orchestrator and routing
-    description: Each Slack thread gets its own agent. router.orchestrator claude (default model claude-fable-5-2, needs the Anthropic key) decides only whether a new thread goes to a pinned agent in router.knownAgents; deterministic makes no model call. router.allowAgentReuse lets it hand a thread to an agent that already owns others; router.idleReleaseMinutes marks agents released in the ledger.
+    description: 'Each Slack thread gets its own agent. router.orchestrator claude (default model claude-fable-5-2, needs the Anthropic key) decides only whether a new thread goes to a pinned agent in router.knownAgents; deterministic makes no model call. router.allowAgentReuse lets it hand a thread to an agent that already owns others; router.idleReleaseMinutes marks agents released in the ledger.'
     chart: slack-relay
     values: [router.orchestrator, router.orchestratorModel, router.agentPrefix, router.allowAgentReuse, router.knownAgents, router.idleReleaseMinutes, router.resources]
     env: [ORCHESTRATOR, ORCHESTRATOR_MODEL, AGENT_PREFIX, ALLOW_AGENT_REUSE, KNOWN_AGENTS_JSON, IDLE_RELEASE_MINUTES]

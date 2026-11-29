@@ -1140,8 +1140,9 @@ timeouts (`LOGIN NOINHERIT`; 5 s statement, 2 s lock and 10 s
 idle-in-transaction timeouts for ingest; a 2 s statement timeout and read-only
 transactions for the read API). That path is what this guide covers.
 **Upgrading an install that ran step 13 on agent-relay-2026.11.17 or earlier
-to 2026.11.18 or later is not supported yet** (NOT-QUALIFIED.md item 12).
-Stay on your current release and contact Agent Relay.
+to 2026.11.18 or later is not supported yet** (NOT-QUALIFIED.md item 12,
+which also says what has and hasn't been verified on Cloud SQL). Stay on your
+current release and contact Agent Relay.
 
 ## Set `trustedProxies` to 2 (installs made from an earlier copy of this guide)
 
