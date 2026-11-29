@@ -134,6 +134,42 @@ class FullRender(unittest.TestCase):
         self.assertEqual(spec["volumes"][0]["secret"]["items"],[dict(key="database-url",path="database-url")])
         self.assertFalse(any("GC" in k or "ACCOUNT_KEY" in k for k in env))
 
+    def test_assembled_publisher_filesystem_access(self):
+        publisher = next(doc for doc in assemble(self.docs, self.contract)
+                         if doc["metadata"]["name"] == "session-publication")
+        pod = publisher["spec"]["template"]["spec"]
+        app, = pod["containers"]
+        setup, receiver = pod["initContainers"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["securityContext"]["fsGroup"], 2300)
+        self.assertEqual(pod["securityContext"]["seccompProfile"]["type"], "RuntimeDefault")
+        for container, uid in ((app, 2202), (receiver, 2201), (setup, 2201)):
+            security = container["securityContext"]
+            self.assertEqual((security["runAsUser"], security["runAsGroup"]), (uid, 2300))
+            self.assertTrue(security["runAsNonRoot"])
+            self.assertTrue(security["readOnlyRootFilesystem"])
+            self.assertFalse(security["allowPrivilegeEscalation"])
+            self.assertEqual(security["capabilities"], {"drop": ["ALL"]})
+
+        mounts = {mount["name"]: mount for mount in app["volumeMounts"]}
+        self.assertEqual(set(mounts), {"publisher-db", "publisher-ca", "lease"})
+        self.assertEqual(mounts["lease"], dict(name="lease", mountPath="/lease", readOnly=True))
+        self.assertEqual(mounts["publisher-db"], dict(name="publisher-db",
+                         mountPath="/run/publisher-db", readOnly=True))
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        self.assertEqual(volumes["publisher-db"]["secret"], {
+            "secretName": "agent-relay-ingest-edge-runtime", "defaultMode": 0o440,
+            "items": [{"key": "database-url", "path": "database-url"}],
+        })
+        for name in ("ctl", "lease"):
+            self.assertEqual(volumes[name], {"name": name,
+                             "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}})
+        for helper in (setup, receiver):
+            self.assertEqual(helper["volumeMounts"], [
+                {"name": "ctl", "mountPath": "/ctl"},
+                {"name": "lease", "mountPath": "/lease"},
+            ])
+
     def test_publisher_input_refusals(self):
         for edit in ("permission","generation","override","prefix"):
             with self.subTest(edit=edit):
