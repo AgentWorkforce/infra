@@ -476,3 +476,43 @@ test("ChannelDirectory: answers age out, forget() drops one at once, and an in-f
   const flappy = new ChannelDirectory({ call: async () => (forgets++ < 5 && flappy.forget("C2"), { channel: { id: "C2", is_shared: false, is_ext_shared: false } }) } as never);
   await assert.rejects(flappy.get("C2"));
 });
+
+test("ChannelDirectory: simultaneous lookups of one channel share a Slack call, and a share mid-call reaches all of them", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let shared = false;
+  let calls = 0;
+  let release!: () => void;
+  let hold: Promise<void> | null = new Promise((r) => (release = r));
+  const web = {
+    call: async () => {
+      calls++;
+      const answer = shared;
+      if (hold) await hold;
+      return { channel: { id: "C1", name: "relay-diag", is_shared: answer, is_ext_shared: answer } };
+    },
+  };
+  const dir = new ChannelDirectory(web as never);
+  // A burst (like the backfill) makes one call, not one per post.
+  const burst = Array.from({ length: 21 }, () => dir.get("C1", { now: 0, maxAgeMs: 15_000 }));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(calls, 1);
+  // channel_shared lands while they wait: every waiter gets the answer from after it.
+  shared = true;
+  dir.forget("C1");
+  const late = dir.get("C1", { now: 1, maxAgeMs: 15_000 }); // joins the same lookup
+  hold = null;
+  release();
+  for (const info of await Promise.all([...burst, late])) assert.equal(info.isShared, true);
+  assert.equal(calls, 2, "one call, plus one re-ask after the share");
+  // Other channels aren't merged together, and a failed lookup isn't kept for later callers.
+  let fail = true;
+  const flaky = new ChannelDirectory({
+    call: async (_m: string, a: { channel: string }) => {
+      if (fail) throw new Error("ratelimited");
+      return { channel: { id: a.channel, is_shared: false, is_ext_shared: false } };
+    },
+  } as never);
+  await assert.rejects(flaky.get("C2"));
+  fail = false;
+  assert.equal((await flaky.get("C2")).isShared, false);
+});

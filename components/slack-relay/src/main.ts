@@ -117,7 +117,7 @@ async function runRouter(): Promise<void> {
   const directory = new ChannelDirectory(slack);
   // A mirror never lands in a channel shared outside the workspace (fail closed when Slack can't say).
   // It asks before every post, trusting an answer for 15 seconds at most (about four conversations.info
-  // calls a minute per busy mirror); channel_shared drops the answer sooner. A pending share already
+  // calls a minute per busy mirror, and checks made at once share one call); channel_shared drops the answer sooner. A pending share already
   // counts as shared, so the channel is refused before the other organization accepts and can read it.
   const mirrorChannelOk = async (id: string): Promise<boolean> => {
     if (!refuseShared) return true;

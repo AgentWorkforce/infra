@@ -138,10 +138,21 @@ export class ChannelDirectory {
   constructor(web: SlackWeb) {
     this.#web = web;
   }
+  /** Lookups waiting on Slack, so simultaneous checks of one channel share a single call. */
+  readonly #inflight = new Map<string, Promise<ChannelInfo>>();
   async get(id: string, opts: { now?: number; maxAgeMs?: number } = {}): Promise<ChannelInfo> {
     const now = opts.now ?? Date.now();
     const hit = this.#cache.get(id);
     if (hit && now - hit.at < (opts.maxAgeMs ?? 60_000)) return hit.info;
+    // Joining is safe even across a forget(): the shared lookup re-asks Slack if the channel was forgotten while it waited.
+    let pending = this.#inflight.get(id);
+    if (!pending) {
+      pending = this.#lookup(id, now).finally(() => this.#inflight.delete(id));
+      this.#inflight.set(id, pending);
+    }
+    return pending;
+  }
+  async #lookup(id: string, now: number): Promise<ChannelInfo> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const epoch = this.#epoch.get(id) ?? 0;
       const r = await this.#web.call("conversations.info", { channel: id });
