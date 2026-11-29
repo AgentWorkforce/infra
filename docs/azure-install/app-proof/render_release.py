@@ -64,14 +64,15 @@ def validate_blob_endpoints(env, account):
 
 def assemble(docs, contract):
     registry = contract["registry"]
-    def image(ref):
-        need(re.fullmatch(re.escape(registry)+r"\.azurecr\.io/[a-z0-9]+(?:[./_-][a-z0-9]+)*@sha256:[0-9a-f]{64}",ref),
+    def image(ref, *, postgres=False):
+        tag = r":17\.11" if postgres else ""
+        need(re.fullmatch(re.escape(registry)+r"\.azurecr\.io/[a-z0-9]+(?:[./_-][a-z0-9]+)*"+tag+r"@sha256:[0-9a-f]{64}",ref),
              "expected private child digest")
         return ref
     images = contract["images"]  # exact rendered reference -> approved linux/amd64 child
-    def resolve(ref):
+    def resolve(ref, *, postgres=False):
         need(ref in images,"image missing from private release inventory")
-        return image(images[ref])
+        return image(images[ref], postgres=postgres)
     labels = {}
     for field in ("run", "workspace"):
         value = contract[field]
@@ -107,6 +108,8 @@ def assemble(docs, contract):
     workloads=set()
     roles=set()
     cnpg=0
+    database_image = None
+    ping_image = None
     for doc in docs:
         kind=doc["kind"]
         name=doc["metadata"]["name"]
@@ -156,7 +159,9 @@ def assemble(docs, contract):
             spec=doc["spec"]
             need(spec["instances"]==2 and spec["storage"]=={"storageClass":"proof-lrs","size":"32Gi"}
                  and not any(spec.get(k) for k in ("walStorage","tablespaces","managed","plugins")),"CNPG storage contract")
-            spec["imageName"]=resolve(spec["imageName"])
+            need(not spec.get("imageCatalogRef"), "proof requires explicit database image")
+            database_image = resolve(spec["imageName"], postgres=True)
+            spec["imageName"] = database_image
         if kind not in LONG|JOBS|{"Pod"}:
             continue
         need(key in contract["workloads"] and key not in workloads,"unexpected workload")
@@ -185,7 +190,13 @@ def assemble(docs, contract):
                 need(role=="relaycast" and claim_name==pvc,"unexpected mounted claim")
                 relay_claims.append(claim_name)
         for container in spec.get("initContainers",[])+spec["containers"]:
-            if container["image"] == RELAYCAST_INDEX:
+            if kind == "Job" and name == "hoopdb-ping-test" and container is spec["containers"][0]:
+                need(container["name"] == "psql" and len(spec["containers"]) == 1
+                     and doc["metadata"].get("annotations", {}).get("helm.sh/hook") == "test",
+                     "unexpected database test hook")
+                ping_image = resolve(container["image"], postgres=True)
+                container["image"] = ping_image
+            elif container["image"] == RELAYCAST_INDEX:
                 need((kind, name, role, container["name"]) ==
                      ("Deployment", "relaycast", "relaycast", "relaycast")
                      and any(container is app for app in spec["containers"]),
@@ -280,6 +291,7 @@ def assemble(docs, contract):
                           {"name": "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "value": "0"}])
         append_unique(spec,"initContainers",[setup,rx])
     need("storage.k8s.io/v1/StorageClass/proof-lrs" in inventory and inventory==set(approved) and claims==[pvc] and relay_claims==[pvc],"incomplete storage or resource inventory")
+    need(ping_image is None or ping_image == database_image, "database test image differs from Cluster")
     expected=REQUIRED|set(contract["extraRequiredRoles"])
     if contract["relayAuthEnabled"]:
         expected.add("relayauth")

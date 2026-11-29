@@ -29,7 +29,8 @@ class FullRender(unittest.TestCase):
             self.docs.append(dict(apiVersion="apps/v1",kind="Deployment",metadata={"name":role},
                                   spec={"template":{"spec":{"containers":[container]}}}))
         self.docs.append(dict(apiVersion="postgresql.cnpg.io/v1",kind="Cluster",metadata={"name":"hoopdb"},
-                              spec=dict(instances=2,storage={"storageClass":"proof-lrs","size":"32Gi"},imageName="fixture")))
+                              spec=dict(instances=2,storage={"storageClass":"proof-lrs","size":"32Gi"},imageName="pg-fixture")))
+        self.contract["images"]["pg-fixture"] = "testacr.azurecr.io/proof/postgres:17.11@sha256:" + "c"*64
         pvc="relaycast-data"
         self.contract["relaycastClaim"]=pvc
         self.docs.append(yaml.safe_load(Path(__file__).with_name("storage-class.yaml").read_text()))
@@ -267,6 +268,28 @@ class FullRender(unittest.TestCase):
                 workload["spec"]["template"]["spec"]["containers"][0]["image"] = "other-service"
                 with self.assertRaisesRegex(ValueError, "services digest mismatch"):
                     assemble(docs, self.contract)
+
+    def test_database_and_hook_require_the_same_versioned_digest(self):
+        image = self.contract["images"]["pg-fixture"]
+        hook = dict(apiVersion="batch/v1", kind="Job", metadata={"name":"hoopdb-ping-test",
+                    "annotations":{"helm.sh/hook":"test"}}, spec={"template":{"spec":{
+                    "containers":[{"name":"psql","image":"ping-fixture"}]}}})
+        self.contract["workloads"]["Job/hoopdb-ping-test"] = {"role":"psql"}
+        self.contract["images"]["ping-fixture"] = image
+        docs = [hook] + self.docs
+        result = assemble(deepcopy(docs), self.contract)
+        cluster = next(d for d in result if d["kind"] == "Cluster")
+        job = next(d for d in result if d["kind"] == "Job")
+        self.assertEqual(cluster["spec"]["imageName"], image)
+        self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["image"], image)
+        for wrong in (image.split("@")[0], image.replace(":17.11", ""), image.replace(":17.11", ":16.11"),
+                      image.replace(":17.11", ":17.12"), image.replace(":17.11", ":17.11:17"),
+                      image.replace("testacr.", "otheracr."), image[:-1], image[:-1] + "a"):
+            with self.subTest(wrong=wrong):
+                contract = deepcopy(self.contract)
+                contract["images"]["pg-fixture"] = wrong
+                with self.assertRaises(ValueError):
+                    assemble(deepcopy(docs), contract)
 
     def test_missing_workload_or_image(self):
         with self.assertRaises(ValueError): assemble(deepcopy(self.docs[1:]),self.contract)
