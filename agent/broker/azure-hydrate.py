@@ -69,6 +69,13 @@ def main():
         print("azure-hydrate: root is required", file=sys.stderr)
         return 1
     try:
+        # Revoke the previous proof before any cloud call. A forced process
+        # termination cannot leave an old ready status or parent credential.
+        for path in (STATUS, STATUS + ".new", DESTINATION, DESTINATION + ".new"):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
         policy = {"Version": "2012-10-17", "Statement": [
             {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{PARAMETER}"},
             {"Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*", "Condition": {"StringEquals": {"kms:ViaService": f"ssm.{REGION}.amazonaws.com", "kms:EncryptionContext:PARAMETER_ARN": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{PARAMETER}"}}},
