@@ -203,11 +203,11 @@ variable "optional_schedules" {
 variable "read_api_outcome_alarm" {
   description = <<-EOT
     The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at
-    518696c5): log metric filters on the read API function's log group, a metric-math alarm on the share of replay
-    requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and an alarm on handled init failures (503 before
-    any request line, invisible to the ratio and to Lambda Errors). null (the default) plans nothing, so the
-    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. The
-    alarms have no action (no approved destination): they expose ALARM state only. function_name is the live read API
+    518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of
+    replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures
+    ("read api init failed", which the share cannot see). null (the default) plans nothing, so the
+    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither
+    alarm has an action (no approved destination): they expose ALARM state only. function_name is the live read API
     function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least
     20 replay requests in it.
   EOT
@@ -318,5 +318,9 @@ variable "briefs_queue" {
   validation {
     condition     = alltrue([for a in var.briefs_queue.producer_principal_arns : can(regex("^arn:aws(-[a-z]+)*:iam::[0-9]{12}:(role|user)(/[A-Za-z0-9+=,.@_-]+)+$", a))])
     error_message = "briefs_queue.producer_principal_arns: exact IAM role or user ARNs only (no wildcard, account root or service principal)."
+  }
+  validation {
+    condition     = var.briefs_queue.max_receive_count >= 1 && var.briefs_queue.max_receive_count <= 1000 && floor(var.briefs_queue.max_receive_count) == var.briefs_queue.max_receive_count
+    error_message = "briefs_queue.max_receive_count must be a whole number from 1 to 1000 (SQS's redrive range)."
   }
 }
