@@ -137,8 +137,13 @@ def created(obj):
     return value
 
 
+def matches_arm_id(value, target):
+    """Compare a provider ID with the complete, locally constructed ASCII ARM path."""
+    return isinstance(value, str) and value.isascii() and value.lower() == target.lower()
+
+
 def same_id(value, target):
-    require(isinstance(value, str) and value.casefold() == target.casefold(), "unexpected ARM id")
+    require(matches_arm_id(value, target), "unexpected ARM id")
 
 
 class Adapter:

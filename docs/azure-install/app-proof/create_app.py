@@ -17,7 +17,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_cleanup import (AKS, HOST, LIMIT, RG, subscription, Adapter, Arm, Plan, Store,
-                         record_cluster, record_node_birth, record_parent, require, same_id)
+                         record_cluster, record_node_birth, record_parent, require, matches_arm_id)
 from bind_template import bind
 
 
@@ -84,7 +84,7 @@ def check_ack(store, plan, arm, index, path, version, body, rid):
         tags = response.get("tags")
         run = tags.get("runId") if isinstance(tags, dict) else None
         safe_id = None if resource is None else "<unexpected>"
-        if isinstance(resource,str) and resource.lower() == path.lower():
+        if matches_arm_id(resource, path):
             safe_id = resource
         store.put("ack-body-"+slot, dict(resourceId=safe_id, runTag=observed(run,r"araz[0-9]{10}[a-f0-9]{4}")))
         if status not in ((201,) if index < 2 else (200,201,202)):

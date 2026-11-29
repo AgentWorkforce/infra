@@ -136,6 +136,28 @@ class WriterTest(unittest.TestCase):
                                          (rid,None,provider_id))
                         if index<2: self.assertIn(("parent201","cluster201")[index],self.records)
 
+    def test_cluster_provider_path_spelling(self):
+        from app_cleanup import same_id
+        from create_app import check_ack
+        path, version, body = bodies(self.plan, self.user)[1]
+        response_id = path.replace("/resourceGroups/", "/resourcegroups/")
+        self.assertNotEqual(path, response_id)
+        for invalid in (path + "/", path + "?v=1", path + "#fragment", path + "/child",
+                        path.replace("/providers/", "//providers/"),
+                        path.replace("/providers/", "/%70roviders/"),
+                        path.replace("managedClusters", "managedCluſters"),
+                        path.replace(self.plan.run, "foreign")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                same_id(invalid, path)
+        response = {"id": response_id, "tags": {"runId": self.plan.run},
+                    "properties": {"resourceUID": self.user, "nodeResourceGroup": "mc-"+self.plan.run}}
+        arm = self.transport([(201, {"Date": formatdate(usegmt=True),
+                                     "x-ms-request-id": self.user}, response)])
+        check_ack(self.store, self.plan, arm, 1, path, version, body,
+                  self.records["create-intent"]["operation"])
+        self.assertEqual(self.records["ack-body-1"]["resourceId"], response_id)
+        self.assertEqual(self.records["cluster201"]["cluster"], path)
+
     def test_missing_echo_refuses_unreliable_provider_evidence(self):
         from email.message import Message
         from create_app import check_ack
