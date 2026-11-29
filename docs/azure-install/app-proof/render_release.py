@@ -238,13 +238,23 @@ def assemble(docs, contract):
         need(not any("serviceAccountToken" in s for v in spec.get("volumes",[])
                      for s in v.get("projected",{}).get("sources",[])), "projected service account token")
         ctx=spec.setdefault("securityContext",{})
-        need(ctx.get("fsGroup",2300)==2300,"socket group mismatch")
+        groups = {2300}
+        if target_env.get("LOCKER_AZURE_AUTH") == "sas-socket":
+            # The supported charts start with the nonroot application group 1000.
+            groups.add(1000)
+        need(ctx.get("fsGroup", 2300) in groups, "socket group mismatch")
         ctx["fsGroup"]=2300
         appctx=app.setdefault("securityContext",{})
         need(appctx.get("runAsUser",2202)==2202 and appctx.get("runAsGroup",2300)==2300,
              "incompatible app identity")
         appctx.update(wiring["securityContext"])
-        append_unique(app,"env",wiring["env"])
+        socket_names = {entry["name"] for entry in wiring["env"]}
+        selected = [entry for entry in env if entry["name"] in socket_names]
+        if selected:
+            need(sorted(selected, key=lambda e: e["name"]) == sorted(wiring["env"], key=lambda e: e["name"]),
+                 "unexpected socket authentication or path")
+        else:
+            append_unique(app,"env",wiring["env"])
         append_unique(app,"volumeMounts",wiring["volumeMounts"])
         append_unique(spec,"volumes",pod["volumes"])
         append_unique(spec,"initContainers",[setup,rx])
