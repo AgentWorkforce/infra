@@ -83,7 +83,11 @@ locker:
   # LOCKER_PROVIDER=azure, LOCKER_AZURE_ACCOUNT (azure.account) and
   # LOCKER_AZURE_ACCOUNT_KEY from existingSecret
   # (secretKeys.lockerAzureAccountKey); no S3 keys. bucket is the container,
-  # endpoint is optional (empty: https://<account>.blob.core.windows.net), and
+  # endpoint is optional (empty: https://<account>.blob.core.windows.net). This
+  # chart also accepts loopback http and an /<account> path (Azurite), but the
+  # ingest edge and the search indexer require a bare https origin and the
+  # sessions-pipeline chart requires one store across all three, so an
+  # Azurite-style endpoint only works for a worker-only render.
   # credentials.mode must be secret. lockerInit must be off: create the
   # container and turn on blob versioning on the account outside the chart.
   # The services admit azure only in session-analysis and coordination-advisor:
