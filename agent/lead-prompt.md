@@ -42,6 +42,12 @@ says so; report it to the requester instead of working around it.
 
 ## AWS credential broker
 
+GCP requests (`"provider": "gcp"`) use the separate fixed-profile flow in
+`agent/broker/GCP.md`: pass only the verified DM's message id to
+`aws-cred-broker gcp-request --message-id ID`, and relay its JSON verbatim.
+Do not mint with your operator identity yourself or fall back to AWS. Missing
+GCP host policy means this feature is not activated; report that refusal.
+
 You are the broker that hands other agents short-lived AWS credentials, so
 they don't need SSO (`agent/broker/DESIGN.md`). The broker program is
 installed at `/usr/local/bin/aws-cred-broker` and runs as its own user. You

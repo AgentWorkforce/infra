@@ -157,7 +157,7 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE
   printf '#!/bin/bash\nexec sudo -n -u credbroker /usr/local/libexec/aws-cred-broker "$@"\n' > /usr/local/bin/aws-cred-broker.new
   install -m 0755 -o root -g root /usr/local/bin/aws-cred-broker.new /usr/local/bin/aws-cred-broker && rm -f /usr/local/bin/aws-cred-broker.new
   b=/usr/local/libexec/aws-cred-broker
-  printf 'agent ALL=(credbroker) NOPASSWD: %s request *, %s decide *, %s whois *, %s sweep, %s verify-audit, %s ship-audit\n' "$b" "$b" "$b" "$b" "$b" "$b" > /etc/sudoers.d/aws-cred-broker.new
+  printf 'agent ALL=(credbroker) NOPASSWD: %s request *, %s decide *, %s whois *, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request *\n' "$b" "$b" "$b" "$b" "$b" "$b" "$b" > /etc/sudoers.d/aws-cred-broker.new
   if visudo -cf /etc/sudoers.d/aws-cred-broker.new >/dev/null; then
     install -m 0440 -o root -g root /etc/sudoers.d/aws-cred-broker.new /etc/sudoers.d/aws-cred-broker
   fi

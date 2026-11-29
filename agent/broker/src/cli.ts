@@ -45,6 +45,7 @@ import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
 import { relaycastApi, RelayVerificationError, whois } from "./relay.ts";
 import { awsCliLogs, shipAudit, shipDir, type ShipResult } from "./ship.ts";
 import { awsCliSts } from "./sts.ts";
+import { gcloudIssuer, readGcpPolicy, requestGcp } from "./gcp.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -142,7 +143,14 @@ else if (cmd === "verify-audit") {
   if (!existsSync(tokenFile)) fail("relay mode: the Relay token file is missing, so the sender can't be verified; nothing was done");
   const api = relaycastApi(process.env.BROKER_RELAY_API ?? "https://cast.agentrelay.com", readFileSync(tokenFile, "utf8").trim());
   const brokerName = process.env.BROKER_RELAY_NAME ?? "layered-infra-ops";
-  if (cmd === "request") out = await broker.requestViaRelay(api, messageId, brokerName);
+  if (cmd === "gcp-request") {
+    try {
+      out = await requestGcp({ api, messageId, brokerName, stateDir,
+        policy: readGcpPolicy("/etc/gcp-cred-broker/policy.json"),
+        issue: gcloudIssuer("/etc/gcp-cred-broker/workload-identity.json") });
+    } catch { fail("GCP broker unavailable: root-owned policy and workload identity must be installed"); }
+  }
+  else if (cmd === "request") out = await broker.requestViaRelay(api, messageId, brokerName);
   else if (cmd === "decide") out = await broker.decideViaRelay(api, messageId, brokerName);
   else fail(`relay mode: ${cmd ?? "(none)"} is not a command; use request, decide, whois, owner-delegates, sweep, verify-audit or ship-audit`);
 } else if (cmd === "whois") fail("whois needs relay mode (BROKER_RELAY_TOKEN_FILE)");

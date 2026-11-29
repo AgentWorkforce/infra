@@ -55,7 +55,7 @@ export interface AuditLine extends AuditEvent {
 
 const GENESIS = "0".repeat(64);
 /** Credential field names, as any JSON key. */
-const CREDENTIAL_KEY = /"(secret_?access_?key|session_?token|aws_secret_access_key|aws_session_token)"\s*:/i;
+const CREDENTIAL_KEY = /"(secret_?access_?key|session_?token|aws_secret_access_key|aws_session_token|access_?token|refresh_?token|private_?key)"\s*:/i;
 
 function lineHash(prev: string, body: Omit<AuditLine, "hash">): string {
   return createHash("sha256").update(prev).update("\n").update(JSON.stringify(body)).digest("hex");
