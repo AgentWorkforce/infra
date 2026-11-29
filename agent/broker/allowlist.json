@@ -167,17 +167,6 @@
       "roles": {
         "elevated": "arn:aws:iam::904260146565:role/agent-broker-profile-read"
       }
-    },
-    "380254366376": {
-      "label": "aa-sbx",
-      "tier": "prod",
-      "regions": [
-        "us-east-1",
-        "us-west-2"
-      ],
-      "roles": {
-        "elevated": "arn:aws:iam::380254366376:role/agent-broker-profile-read"
-      }
     }
   },
   "neverIssue": [

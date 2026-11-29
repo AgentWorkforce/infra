@@ -1,23 +1,53 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Broker } from "../broker/src/broker.ts";
+import { defaultDeliverer } from "../broker/src/deliver.ts";
+import { pippenLeaseSupport } from "../broker/src/pippen.ts";
 import { checkWorkspaceAuto, decide, type Allowlist, type CredentialRequest, type Principal } from "../broker/src/policy.ts";
 
 const list = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
 const profiles = JSON.parse(readFileSync(new URL("../broker/aws-profiles.json", import.meta.url), "utf8")) as Record<string, string>;
 const requester: Principal = { name: "profile-test", address: "profile-test@node", kind: "agent", agentId: "profile-agent-id", workspaceId: list.workspaceAuto!.workspaceId };
-const added = ["pippen-tooling", "pippen-mgmt", "aa-sbx"];
+const added = ["pippen-tooling", "pippen-mgmt"];
 
 function request(account: string): CredentialRequest {
   return { account, purpose: "Read regional inventory for the assigned investigation", actions: ["ec2:DescribeRegions"], durationMinutes: 30, runTag: "profile-test", scope: "account", regions: ["us-west-2"], delivery: { kind: "file" } };
 }
 
-test("every configured local profile has an explicit account and target role", () => {
+test("every configured local profile is inventoried with an explicit native or Pippen route", () => {
   assert.deepEqual(profiles, { "sessions-dev": "500268966557", "pippen-tooling": "537987988201", "pippen-mgmt": "904260146565", "sessions-prod": "941433935742", "agentrelay-prod": "786098391924", "aa-sbx": "380254366376" });
-  for (const account of Object.values(profiles)) {
+  for (const [profile, account] of Object.entries(profiles)) {
+    if (profile === "aa-sbx") {
+      assert.equal(pippenLeaseSupport.account, account);
+      assert.equal(pippenLeaseSupport.route, "pippen-lease");
+      assert.equal(pippenLeaseSupport.nativeBrokerFallback, false);
+      assert.equal(list.accounts[account], undefined);
+      continue;
+    }
     assert.ok(list.accounts[account], account);
     assert.match(list.accounts[account]!.roles.elevated!, new RegExp(`^arn:aws:iam::${account}:role/agent-broker-`));
   }
+});
+
+test("Pippen lease account cannot reach native STS or use another profile as fallback", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "pippen-route-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  let minted = 0;
+  const broker = new Broker({
+    allowlist: list, stateDir,
+    sts: { assumeRole: async () => { minted++; throw new Error("must never mint"); } },
+    deliverer: defaultDeliverer(join(stateDir, "deliveries")),
+  });
+  for (const profile of [undefined, "pippen-tooling", "edge-dns"]) {
+    const reply = await broker.request({ ...request(profiles["aa-sbx"]!), ...(profile ? { profile } : {}) }, requester);
+    assert.equal(reply.outcome, "denied");
+    assert.equal(reply.delivery, undefined);
+  }
+  assert.equal(minted, 0);
+  assert.ok(!(list.workspaceAuto?.capabilities ?? []).some((capability) => capability.accounts.includes(profiles["aa-sbx"]!)));
 });
 
 test("new profiles always require approval and never inherit sandbox or workspace auto grants", () => {

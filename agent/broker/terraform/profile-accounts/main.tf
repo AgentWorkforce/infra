@@ -1,4 +1,4 @@
-# Add the missing account targets without changing any existing target role,
+# Add the missing non-lease account targets without changing any existing target role,
 # the broker's original vend policy, or another root's state. These roles add
 # read-only reach, deliberately not PowerUser/administrator access. The
 # operator's SSO profiles provision IAM only; runtime uses broker AssumeRole.
@@ -10,7 +10,7 @@ locals {
   role_name       = "agent-broker-profile-read"
   allowed_regions = ["us-east-1", "us-west-2"]
   additional_targets = [
-    for profile in ["pippen-tooling", "pippen-mgmt", "aa-sbx", "sessions-prod"] :
+    for profile in ["pippen-tooling", "pippen-mgmt", "sessions-prod"] :
     local.accounts[local.profiles[profile]].roles.elevated
   ]
   source_policy = {
@@ -45,13 +45,6 @@ provider "aws" {
   allowed_account_ids = [local.profiles["pippen-mgmt"]]
 }
 
-provider "aws" {
-  alias               = "automation"
-  region              = "us-west-2"
-  profile             = var.automation_profile
-  allowed_account_ids = [local.profiles["aa-sbx"]]
-}
-
 module "tooling_read" {
   source          = "../modules/elevated-role"
   providers       = { aws = aws.tooling }
@@ -70,14 +63,8 @@ module "management_read" {
   base_policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
-module "automation_read" {
-  source          = "../modules/elevated-role"
-  providers       = { aws = aws.automation }
-  name            = local.role_name
-  broker_role_arn = local.broker_role_arn
-  allowed_regions = local.allowed_regions
-  base_policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
-}
+# aa-sbx is a Pippen lease account. No permanent target role is created
+# here: Pippen owns its session role, boundary and sweep lifecycle.
 
 # Separate policy: the sandbox root owns vend-agent-sessions. In particular,
 # do not overwrite a newer policy or undo another broker rollout's targets.

@@ -13,7 +13,6 @@ output "trust_policies" {
   value = {
     pippen-tooling = module.tooling_read.trust_policy
     pippen-mgmt    = module.management_read.trust_policy
-    aa-sbx         = module.automation_read.trust_policy
   }
 }
 
@@ -22,6 +21,5 @@ output "ceilings" {
   value = {
     pippen-tooling = module.tooling_read.ceiling_by_sid
     pippen-mgmt    = module.management_read.ceiling_by_sid
-    aa-sbx         = module.automation_read.ceiling_by_sid
   }
 }

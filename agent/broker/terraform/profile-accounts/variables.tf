@@ -15,9 +15,3 @@ variable "management_profile" {
   type        = string
   default     = "pippen-mgmt"
 }
-
-variable "automation_profile" {
-  description = "Provisioning-only CLI profile for automation sandbox account 380254366376."
-  type        = string
-  default     = "aa-sbx"
-}
