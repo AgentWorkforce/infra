@@ -49,15 +49,20 @@ test('private stdin, scope refusal, atomic renewal, expiry and cold restart', as
     return {op:'deliver',uid,publicKey,requestId,envelope};
   }
   await start();
-  const first=delivery('synthetic-private-first',4000);
+  const first=delivery('synthetic-private-first',8000);
   submit({...first,uid:'another-pod'},false);
   submit({...first,requestId:'other'},false);
   submit(first); submit(first,false);
-  assert.match((await get())[1].sas,/synthetic-private-first/);
+  const original = await get();
+  assert.equal(original[0],200);
+  assert.match(original[1].sas,/synthetic-private-first/);
   for(const override of [{account:'otheracct'},{container:'other'},{permissions:'racwl'}]) {
     submit(delivery('synthetic-private-rejected',5000,override),false);
+    assert.deepEqual(await get(), original);
   }
-  const second=delivery('synthetic-private-renewal',4800);
+  submit(delivery('synthetic-private-earlier',1000),false);
+  assert.deepEqual(await get(), original);
+  const second=delivery('synthetic-private-renewal',10000);
   submit(second);
   const renewed=(await get())[1];
   assert.match(renewed.sas,/synthetic-private-renewal/);
