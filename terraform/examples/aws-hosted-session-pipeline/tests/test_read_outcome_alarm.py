@@ -170,6 +170,31 @@ def reason_line(route, status, reason):
             "correlation_id": "c"}
 
 
+def init_failed_line():
+    # relayhistory-pipeline src/session-read-api/lambda.ts createReadApiLambdaHandler: log.error before any route runs.
+    return {"ts": "2026-11-28T00:00:00.000Z", "level": "error", "service": "96bulls-session-read-api", "deployment": "stage",
+            "deployment_id": "stage", "message": "read api init failed", "error_code": "Error"}
+
+
+def pinned_init():
+    m = re.search(r'aws_cloudwatch_log_metric_filter\.read_init\[0\]\.pattern == "((?:[^"\\]|\\.)*)"', read_tftest())
+    if not m:
+        raise AssertionError("no pinned init-failure pattern")
+    return m.group(1).replace('\\"', '"')
+
+
+class InitFailure(unittest.TestCase):
+    def test_init_failures_are_counted_only_by_their_own_filter(self):
+        req, unavail, _ = pinned()
+        init = matcher(pinned_init())
+        line = init_failed_line()
+        self.assertTrue(init(line))
+        self.assertFalse(matcher(req)(line))
+        self.assertFalse(matcher(unavail)(line))
+        for other in (request_line(REPLAY, 503), reason_line(REPLAY, 503, "clickhouse_error")):
+            self.assertFalse(init(other))
+
+
 class Filters(unittest.TestCase):
     def setUp(self):
         req, unavail, _ = pinned()
