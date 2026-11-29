@@ -208,6 +208,16 @@ class FullRender(unittest.TestCase):
                     reader["spec"]["template"]["spec"]["containers"][0]["env"][-1]["value"]="foreign"
                 with self.assertRaises(ValueError): assemble(docs,c)
 
+    def test_native_services_refuse_another_approved_image(self):
+        self.contract["images"]["other-service"] = "testacr.azurecr.io/proof@sha256:" + "c" * 64
+        for role in ("ingest-edge", "read-api", "search-indexer"):
+            with self.subTest(role=role):
+                docs = deepcopy(self.docs)
+                workload = next(doc for doc in docs if doc["metadata"]["name"] == role)
+                workload["spec"]["template"]["spec"]["containers"][0]["image"] = "other-service"
+                with self.assertRaisesRegex(ValueError, "services digest mismatch"):
+                    assemble(docs, self.contract)
+
     def test_missing_workload_or_image(self):
         with self.assertRaises(ValueError): assemble(deepcopy(self.docs[1:]),self.contract)
         self.contract["images"].clear()
