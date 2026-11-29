@@ -305,6 +305,17 @@ nativeBrief:
   model: gpt-5.6-luna
   sweepSeconds: 60
   batch: 1
+  # Push-based briefs (T130 producer contract v1, sha256 f01914a6...). A committed manifest append and the
+  # session end arm the session's wakeup row (sessions.session_brief_wakeups); this worker polls and leases due
+  # rows. maxDelaySeconds is the FIRST-brief due budget from the oldest uncovered append, not a guarantee that no
+  # append waits longer: refresh throttling and this worker's poll cadence and backlog can exceed it. idleSeconds
+  # keeps the refresh idle trigger. sweepSeconds above is the poll and recovery cadence (default 60); the contract's
+  # 300 s recovery value is a hosted setting, so set sweepSeconds explicitly if you want it here.
+  # SESSION_BRIEF_ENABLED stays the activation control. Off: today's sweep-only behaviour.
+  push:
+    enabled: false
+    maxDelaySeconds: 8
+    idleSeconds: 600
   # Daily model-call caps per UTC day. They bound model spend: each brief is
   # one model call billed to openaiSecret's key. globalDailyCap counts every
   # brief across the whole install; sessionDailyCap counts re-briefs of one
