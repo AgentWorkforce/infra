@@ -202,6 +202,22 @@ run "read_outcome_alarm_defaults" {
     error_message = "The unavailable filter is the request filter narrowed to 501/503."
   }
   assert {
+    condition     = aws_cloudwatch_log_metric_filter.read_init[0].pattern == "{ $.message = \"read api init failed\" }"
+    error_message = "The init-failure filter matches the handler's own line, which the request filters never see."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.read_init[0].alarm_name == "96bulls-test-session-read-api-init-failed" &&
+      aws_cloudwatch_metric_alarm.read_init[0].metric_name == "ReadInitFailed" &&
+      aws_cloudwatch_metric_alarm.read_init[0].comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.read_init[0].threshold == 1 &&
+      aws_cloudwatch_metric_alarm.read_init[0].period == 1800 &&
+      aws_cloudwatch_metric_alarm.read_init[0].actions_enabled == false &&
+      aws_cloudwatch_metric_alarm.read_init[0].treat_missing_data == "notBreaching"
+    )
+    error_message = "One failed init in the window raises the init alarm; it has no action."
+  }
+  assert {
     condition = (
       aws_cloudwatch_log_metric_filter.read_outcome["requests"].name == "96bulls-test-session-read-api-replay-requests" &&
       aws_cloudwatch_log_metric_filter.read_outcome["unavailable"].name == "96bulls-test-session-read-api-replay-unavailable"

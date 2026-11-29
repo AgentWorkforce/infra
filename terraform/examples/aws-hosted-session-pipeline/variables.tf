@@ -203,10 +203,11 @@ variable "optional_schedules" {
 variable "read_api_outcome_alarm" {
   description = <<-EOT
     The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at
-    518696c5): two log metric filters on the read API function's log group and one metric-math alarm on the share of
-    replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503. null (the default) plans nothing, so the
-    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. The
-    alarm has no action (no approved destination): it exposes ALARM state only. function_name is the live read API
+    518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of
+    replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures
+    ("read api init failed", which the share cannot see). null (the default) plans nothing, so the
+    import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither
+    alarm has an action (no approved destination): they expose ALARM state only. function_name is the live read API
     function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least
     20 replay requests in it.
   EOT
