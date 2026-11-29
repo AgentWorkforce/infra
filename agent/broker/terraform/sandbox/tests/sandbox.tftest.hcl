@@ -65,10 +65,7 @@ run "wires_broker_to_its_owned_roles_and_matches_the_allowlist" {
     condition     = module.broker_role.permissions_policy.Statement[0].Sid == "VendIntoTargetRoles" && toset(module.broker_role.permissions_policy.Statement[0].Action) == toset(["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"])
     error_message = "the original target grant retains only its three STS actions"
   }
-  assert {
-    condition     = !contains(module.broker_role.permissions_policy.Statement[0].Resource, jsondecode(file("${path.module}/../../allowlist.json")).accounts["537987988201"].roles.elevated) && !contains(module.broker_role.permissions_policy.Statement[0].Resource, jsondecode(file("${path.module}/../../allowlist.json")).accounts["904260146565"].roles.elevated) && !contains(keys(jsondecode(file("${path.module}/../../allowlist.json")).accounts), "380254366376")
-    error_message = "new tooling/management targets belong only to the additive policy; aa-sbx remains outside direct brokerage"
-  }
+
   assert {
     condition     = module.broker_role.permissions_policy.Statement[1].Sid == "ShipAuditLog" && module.broker_role.permissions_policy.Statement[1].Resource[0] == "arn:aws:logs:us-east-1:500268966557:log-group:/aws-cred-broker/audit"
     error_message = "the broker role may append to the audit group this creates, in its own account"

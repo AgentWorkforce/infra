@@ -8,10 +8,19 @@ mock_provider "aws" {
   alias = "management"
 }
 
+variables {
+  profile_inventory_path = "../../aws-profiles.example.json"
+  allowlist_path         = "tests/fixtures/allowlist.json"
+  broker_profile         = "broker"
+  tooling_profile        = "tooling"
+  management_profile     = "management"
+  sessions_profile       = "jobs"
+}
+
 run "all_configured_profiles_are_inventoried_and_native_targets_are_exact" {
   command = plan
   assert {
-    condition     = output.profiles == { sessions-dev = "500268966557", pippen-tooling = "537987988201", pippen-mgmt = "904260146565", sessions-prod = "941433935742", agentrelay-prod = "786098391924", aa-sbx = "380254366376" }
+    condition     = output.profiles == { broker = "100000000001", tooling = "100000000002", management = "100000000003", jobs = "100000000004", production = "100000000005", lease = "100000000006" }
     error_message = "Pin every configured profile to its account; no ambient profile can change a target."
   }
   assert {
@@ -19,15 +28,15 @@ run "all_configured_profiles_are_inventoried_and_native_targets_are_exact" {
       Sid    = "VendConfiguredProfileSessions", Effect = "Allow",
       Action = ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
       Resource = [
-        "arn:aws:iam::537987988201:role/agent-broker-profile-read",
-        "arn:aws:iam::904260146565:role/agent-broker-profile-read",
-        "arn:aws:iam::941433935742:role/agent-broker-sessions-read",
+        "arn:aws:iam::100000000002:role/agent-broker-profile-read",
+        "arn:aws:iam::100000000003:role/agent-broker-profile-read",
+        "arn:aws:iam::100000000004:role/agent-broker-sessions-read",
       ]
     }]
     error_message = "Only the two missing native targets and the existing sessions-read target; no wildcard or administrator role."
   }
   assert {
-    condition     = length(output.source_policy.Statement) == 1 && length(output.source_policy.Statement[0].Resource) == 3 && !contains(keys(jsondecode(file("${path.module}/../../allowlist.json")).accounts), "380254366376")
+    condition     = length(output.source_policy.Statement) == 1 && length(output.source_policy.Statement[0].Resource) == 3 && !contains(keys(jsondecode(file(var.allowlist_path)).accounts), "100000000006")
     error_message = "the separate additive source policy has exactly three targets and no direct Pippen lease target"
   }
 }
@@ -35,11 +44,11 @@ run "all_configured_profiles_are_inventoried_and_native_targets_are_exact" {
 run "new_roles_trust_only_the_broker_and_require_traceable_sessions" {
   command = plan
   assert {
-    condition     = length(output.trust_policies) == 2 && !contains(keys(output.trust_policies), "aa-sbx")
+    condition     = length(output.trust_policies) == 2 && !contains(keys(output.trust_policies), "lease")
     error_message = "Only tooling and management create persistent targets; the Pippen lease account has none."
   }
   assert {
-    condition     = alltrue(flatten([for p in values(output.trust_policies) : [for s in p.Statement : s.Principal.AWS == "arn:aws:iam::500268966557:role/agent-cred-broker"]]))
+    condition     = alltrue(flatten([for p in values(output.trust_policies) : [for s in p.Statement : s.Principal.AWS == "arn:aws:iam::100000000001:role/agent-cred-broker"]]))
     error_message = "No SSO identity, human, account root or arbitrary agent may assume a target directly."
   }
   assert {

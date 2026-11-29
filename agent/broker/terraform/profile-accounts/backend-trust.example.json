@@ -1,0 +1,11 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ExactAuthorizedStateOperator",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::100000000001:role/example-state-operator"},
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}

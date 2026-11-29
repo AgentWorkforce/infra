@@ -1,8 +1,8 @@
-# Pippen lease credentials (`aa-sbx`)
+# Pippen lease credential route
 
-`aa-sbx` identifies account `380254366376`; it is a **Pippen lease account**,
-not a native broker target. All six local profiles remain in
-`aws-profiles.json`, but this account is absent from the AWS broker allowlist.
+A **Pippen lease account** is not a native broker target. A configured profile
+may appear in the operator-private inventory, but its account must remain
+absent from the native AWS broker allowlist.
 A direct request is denied before STS and never falls back to another role or
 account. `src/pippen.ts` reports the explicit `pippen-lease` route and its
 unconfigured caller/lease binding; it does not pretend to issue credentials.
@@ -35,7 +35,7 @@ node bin/pippen.js sandbox exec <authenticated-caller-agent> --duration 900 -- \
 ```
 
 The status must identify the caller's own lease and the expected account. If
-it names a different account, refuse the `aa-sbx` request rather than changing
+it names a different account, refuse the lease-account request rather than changing
 the agent id or borrowing another caller's lease. Do not create a lease merely
 to probe credentials; acquiring a sandbox is a separately authorized cloud
 operation. `sandbox exec` touches the lease and uses a refreshing
@@ -62,8 +62,8 @@ Relay agent name as `agent_id` does not establish authority.
    exactly one keyless credential source: workload web identity, container
    credentials, or Roles Anywhere. Static keys and saved profiles are refused.
    The dev `PIPPEN_TOKEN` bearer mode is not an activation workaround.
-3. Live status proving the exact caller, active lease/session UUID and account
-   `380254366376`. Request duration is 900–3600 seconds and cannot exceed the
+3. Live status proving the exact caller, active lease/session UUID and the
+   requested private account id. Duration is 900–3600 seconds and cannot exceed the
    remaining lease. Preserve Pippen's session UUID SourceIdentity, boundary,
    cost rules and cleanup ownership.
 4. A reviewed broker adapter using existing Relay message verification,
