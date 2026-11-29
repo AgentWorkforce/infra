@@ -20,7 +20,6 @@ locals {
   rls_check = "PERFORM ${local.ops}._assert_owner_reads(%s);"
   # The admission-gate union (org_id from each gate table), generated from validated identifiers: static SQL.
   gate_union = join(" UNION ", [for t in local.gate : "SELECT g.org_id FROM sessions.${t} AS g"])
-  gate_array = join(", ", [for t in local.gate : "'sessions.${t}'::pg_catalog.regclass"])
   all_tables = concat(["sessions.session_index", "sessions.ingest_buffer_admission", "sessions.ingest_seed_source_epochs"], [for t in local.gate : "sessions.${t}"])
   all_array  = join(", ", [for t in local.all_tables : "'${t}'::pg_catalog.regclass"])
 
