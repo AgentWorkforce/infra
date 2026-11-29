@@ -102,9 +102,16 @@ paths, URLs, methods, bodies or headers.
    It must receive only the Relay message id, not caller-supplied identities.
 3. Create `/etc/neon-cred-broker`, root:credbroker 0750, and install
    `neon-policy.example.json` as `policy.json`, root:credbroker 0640. Fill in
-   the actual broker Relay workspace id and exact project ids. Every verified
-   agent in this workspace can request a configured read profile. Removing
-   a profile or project and restarting the gateway stops its existing tokens.
+   the actual broker Relay workspace id and exact project ids. Each profile
+   also requires `requesterIds`, an explicit list of immutable Relay agent ids
+   allowed to use it. A profile's name is a selector, not an entitlement;
+   workspace membership alone grants no profile. The examples use empty lists,
+   which validly deny everyone until an operator pins verified requester ids.
+   Missing or malformed requester lists make the policy invalid. Resolve each
+   id through the broker's verified `whois` lookup before adding it; never pin
+   a display name. Re-registering the same name with a new id grants no access.
+   Removing a requester, profile or project and restarting the gateway stops
+   its existing tokens as well as new issuance.
 4. Load `/run/agent-host/neon-broker-api-key` and
    `/run/agent-host/neon-broker-signing-key` through a reviewed runtime secret
    loader, both root:credbroker 0640. The latter is exactly 32 cryptographically

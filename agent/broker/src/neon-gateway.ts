@@ -13,7 +13,7 @@ const MAX_UPSTREAM_BYTES = 1 << 20;
 export interface NeonGatewayPolicy {
   version: 1;
   workspaceId: string;
-  profiles: Record<string, { projects: string[]; maxMinutes: number }>;
+  profiles: Record<string, { projects: string[]; requesterIds: string[]; maxMinutes: number }>;
 }
 export interface NeonCapability {
   v: 1; aud: typeof NEON_AUDIENCE; jti: string;
@@ -29,6 +29,9 @@ export function validateNeonGatewayPolicy(value: unknown): asserts value is Neon
   if (!p || p.version !== 1 || typeof p.workspaceId !== "string" || !p.workspaceId || typeof p.profiles !== "object" || !p.profiles || Array.isArray(p.profiles)) throw new Error("invalid Neon gateway policy");
   for (const [name, profile] of Object.entries(p.profiles)) {
     if (!PROFILE.test(name) || !profile || !Number.isInteger(profile.maxMinutes) || profile.maxMinutes < 15 || profile.maxMinutes > 60 || !Array.isArray(profile.projects) || !profile.projects.length || profile.projects.length > 100 || profile.projects.some((project) => typeof project !== "string" || !ID.test(project)) || new Set(profile.projects).size !== profile.projects.length) throw new Error("invalid Neon gateway profile");
+    // A profile name is only a selector. Entitlement must name the immutable
+    // agent ids verified by Relay; an empty list deliberately grants nobody.
+    if (!Array.isArray(profile.requesterIds) || profile.requesterIds.length > 1000 || profile.requesterIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) || new Set(profile.requesterIds).size !== profile.requesterIds.length) throw new Error("invalid Neon profile requester ids");
   }
 }
 
@@ -62,7 +65,7 @@ export function mintNeonCapability(policy: NeonGatewayPolicy, key: Buffer, input
   validateNeonGatewayPolicy(policy);
   if (input.workspaceId !== policy.workspaceId || typeof input.requesterId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.requesterId) || !Object.hasOwn(policy.profiles, input.profile)) throw new Error("Neon capability denied");
   const profile = policy.profiles[input.profile]!;
-  if (!profile.projects.includes(input.project) || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 15 || input.durationMinutes > profile.maxMinutes) throw new Error("Neon capability denied");
+  if (!profile.requesterIds.includes(input.requesterId) || !profile.projects.includes(input.project) || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 15 || input.durationMinutes > profile.maxMinutes) throw new Error("Neon capability denied");
   const iat = Math.floor(now.getTime() / 1000);
   if (!Number.isFinite(iat)) throw new Error("invalid clock");
   const claims: NeonCapability = { v: 1, aud: NEON_AUDIENCE, jti: randomBytes(16).toString("hex"), project: input.project, profile: input.profile, requesterId: input.requesterId, workspaceId: input.workspaceId, iat, exp: iat + input.durationMinutes * 60 };
@@ -83,7 +86,7 @@ export function verifyNeonCapability(token: string, key: Buffer, policy: NeonGat
   const clock = Math.floor(now.getTime() / 1000);
   if (!claims || Object.keys(claims).sort().join(",") !== "aud,exp,iat,jti,profile,project,requesterId,v,workspaceId" || claims.v !== 1 || claims.aud !== NEON_AUDIENCE || claims.workspaceId !== policy.workspaceId || !/^[a-f0-9]{32}$/.test(claims.jti) || typeof claims.requesterId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.requesterId) || !Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || !Number.isFinite(clock) || claims.iat > clock + 30 || claims.exp <= clock || claims.exp - claims.iat < 900 || claims.exp - claims.iat > 3600 || typeof claims.profile !== "string" || !Object.hasOwn(policy.profiles, claims.profile)) throw new Error("Neon capability denied");
   const profile = policy.profiles[claims.profile]!;
-  if (!profile.projects.includes(claims.project) || claims.exp - claims.iat > profile.maxMinutes * 60) throw new Error("Neon capability denied");
+  if (!profile.requesterIds.includes(claims.requesterId) || !profile.projects.includes(claims.project) || claims.exp - claims.iat > profile.maxMinutes * 60) throw new Error("Neon capability denied");
   return claims;
 }
 

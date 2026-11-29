@@ -4,10 +4,12 @@
   "profiles": {
     "metadata-read": {
       "projects": ["divine-snow-84812652", "noisy-bonus-74952523"],
+      "requesterIds": [],
       "maxMinutes": 60
     },
     "skip-metadata-read": {
       "projects": ["late-frog-95274253"],
+      "requesterIds": [],
       "maxMinutes": 60
     }
   }

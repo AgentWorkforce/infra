@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { verifyAudit } from "../broker/src/audit.ts";
 import { newKeyPair, open, seal } from "../broker/src/envelope.ts";
-import { curateNeonMetadata, mintNeonCapability, neonGatewayHandler, neonReadRoute, readNeonProtectedFile, readNeonSigningKey, signNeonCapability, verifyNeonCapability, type NeonGatewayPolicy } from "../broker/src/neon-gateway.ts";
+import { curateNeonMetadata, mintNeonCapability, neonGatewayHandler, neonReadRoute, readNeonProtectedFile, readNeonSigningKey, signNeonCapability, validateNeonGatewayPolicy, verifyNeonCapability, type NeonGatewayPolicy } from "../broker/src/neon-gateway.ts";
 import { dmChannelId, type RelayApi } from "../broker/src/relay.ts";
 import { requestNeon } from "../broker/src/request-neon.ts";
 
@@ -17,7 +17,7 @@ const NOW = new Date("2026-11-29T06:00:00Z");
 const KEY = randomBytes(32);
 const PARENT = "napi_fake-private-parent-that-must-never-be-forwarded-to-consumer";
 const PROJECT = "safe-project-123";
-const policy: NeonGatewayPolicy = { version: 1, workspaceId: "workspace1", profiles: { "metadata-read": { projects: [PROJECT], maxMinutes: 60 } } };
+const policy: NeonGatewayPolicy = { version: 1, workspaceId: "workspace1", profiles: { "metadata-read": { projects: [PROJECT], requesterIds: ["agent1"], maxMinutes: 60 } } };
 const input = { profile: "metadata-read", project: PROJECT, requesterId: "agent1", workspaceId: "workspace1", durationMinutes: 30 };
 const mint = () => mintNeonCapability(policy, KEY, input, NOW);
 const exec = promisify(execFile);
@@ -42,13 +42,38 @@ test("Neon capability is limited to one project, requester, profile and 15–60 
   const { token, claims } = mint();
   assert.equal(verifyNeonCapability(token, KEY, policy, NOW).requesterId, "agent1");
   assert.equal(claims.exp - claims.iat, 1800);
-  for (const changes of [{ project: "other-project-123" }, { workspaceId: "different" }, { profile: "admin" }, { durationMinutes: 14 }, { durationMinutes: 61 }, { durationMinutes: 30.1 }]) assert.throws(() => mintNeonCapability(policy, KEY, { ...input, ...changes }, NOW));
+  for (const changes of [{ project: "other-project-123" }, { workspaceId: "different" }, { requesterId: "agent2" }, { profile: "admin" }, { durationMinutes: 14 }, { durationMinutes: 61 }, { durationMinutes: 30.1 }]) assert.throws(() => mintNeonCapability(policy, KEY, { ...input, ...changes }, NOW));
   assert.throws(() => verifyNeonCapability(token, randomBytes(32), policy, NOW));
   assert.throws(() => verifyNeonCapability(token, KEY, policy, new Date(NOW.getTime() + 1800_000)));
   assert.throws(() => verifyNeonCapability(token, KEY, { ...policy, profiles: {} }, NOW));
   assert.throws(() => verifyNeonCapability(token.slice(0, -1) + (token.endsWith("a") ? "b" : "a"), KEY, policy, NOW));
   assert.throws(() => verifyNeonCapability(signNeonCapability({ ...claims, exp: claims.iat + 3601 }, KEY), KEY, policy, NOW));
   assert.throws(() => verifyNeonCapability(signNeonCapability({ ...claims, iat: claims.iat + 1000, exp: claims.exp + 1000 }, KEY), KEY, policy, NOW));
+});
+
+test("Neon profile requester lists are mandatory and empty lists revoke existing capabilities", () => {
+  for (const requesterIds of [undefined, null, "agent1", [""], ["*"], ["agent1", "agent1"], [42]]) {
+    assert.throws(() => validateNeonGatewayPolicy({ ...policy, profiles: { "metadata-read": { projects: [PROJECT], maxMinutes: 60, requesterIds } } }));
+  }
+  const denyAll: NeonGatewayPolicy = { ...policy, profiles: { "metadata-read": { ...policy.profiles["metadata-read"]!, requesterIds: [] } } };
+  assert.doesNotThrow(() => validateNeonGatewayPolicy(denyAll));
+  assert.throws(() => mintNeonCapability(denyAll, KEY, input, NOW));
+  assert.throws(() => verifyNeonCapability(mint().token, KEY, denyAll, NOW));
+  const changedRequester: NeonGatewayPolicy = { ...policy, profiles: { "metadata-read": { ...policy.profiles["metadata-read"]!, requesterIds: ["agent2"] } } };
+  assert.throws(() => verifyNeonCapability(mint().token, KEY, changedRequester, NOW));
+});
+
+test("Relay agent re-registered under the same name has no Neon profile entitlement", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "neon-entitlement-test-")); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const key = newKeyPair();
+  const body = { provider: "neon", profile: "metadata-read", project: PROJECT, purpose: "Read metadata for my investigation", runTag: "neon-read-test", durationMinutes: 30, delivery: { kind: "encrypted", publicKey: key.publicKey } };
+  // The name and workspace are unchanged; only the server-resolved agent id
+  // has changed since the operator pinned agent1 in the profile.
+  const api: RelayApi = { message: async (id) => ({ id, agentId: "agent2", agentName: "requester", channelId: dmChannelId("workspace1", "agent2", "broker1"), createdAt: NOW.toISOString(), text: JSON.stringify(body) }), agentByName: async (name) => ({ id: name === "broker" ? "broker1" : "agent2", name, type: "agent", workspaceId: "workspace1" }) };
+  const reply = await requestNeon({ api, messageId: "1000002", brokerName: "broker", stateDir: root, policy, signingKey: KEY, now: () => NOW });
+  assert.equal(reply.outcome, "denied");
+  assert.equal(reply.delivery, undefined);
+  assert.equal(readFileSync(join(root, "audit.jsonl"), "utf8").includes('"kind":"issued"'), false);
 });
 
 test("runtime credentials refuse symlinks, writable/world-readable files and malformed signing keys", (t) => {
