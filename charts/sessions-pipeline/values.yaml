@@ -401,10 +401,7 @@ searchIndexer:
   locker:
     # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
     # Blob, Shared Key from existingSecret[accountKeyKey], credentials.mode
-    # secret; needs sessions-pipeline 10d27ff4 or later, first in release
-    # agent-relay-2026.11.24). With azure, endpoint is empty or a bare https
-    # origin only (no loopback http, no /<account> path), so an Azurite-style
-    # endpoint cannot be shared with the ingest edge and the worker.
+    # secret, endpoint empty or https; needs sessions-pipeline 10d27ff4 or later).
     provider: s3
     bucket: ""
     region: us-east-1
@@ -729,11 +726,7 @@ ingestEdge:
     # Blob with the account Shared Key from existingSecret[accountKeyKey];
     # bucket is the container; endpoint empty = https://<account>.blob.core.windows.net;
     # credentials.mode secret; ledger sql only; no uploadDirect, re-arm sweeper or
-    # operator session erase; needs sessions-pipeline 10d27ff4 or later, first in
-    # release agent-relay-2026.11.24). With azure, endpoint is empty or a bare
-    # https origin only (no loopback http, no /<account> path); the search
-    # indexer requires the same, and every reader must use the ingest edge's
-    # account, container and effective endpoint.
+    # operator session erase; needs sessions-pipeline 10d27ff4 or later).
     provider: s3
     bucket: ""
     endpoint: ""
