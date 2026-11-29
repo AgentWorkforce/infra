@@ -473,7 +473,16 @@ SQL
   baseline_check "$INGEST"; baseline_check "$READER"; probe_ingest; probe_reader
 }
 
-case_final() { baseline_check "$INGEST"; baseline_check "$READER"; probe_ingest; probe_reader; privacy_absent; }
+# Without an upgrade sequence the privacy role must still be absent; after a
+# supported sequence it must still exist (case_positive_upgrade checked its shape).
+case_final() {
+  baseline_check "$INGEST"; baseline_check "$READER"; probe_ingest; probe_reader
+  if [[ -n "${UPGRADE_SEQUENCE:-}" ]]; then
+    if privacy_absent; then echo "$PRIVACY is absent after the upgrade"; return 1; fi
+  else
+    privacy_absent || { echo "$PRIVACY appeared"; return 1; }
+  fi
+}
 
 # --- run ------------------------------------------------------------------------
 log "cases"
@@ -508,7 +517,7 @@ if [[ -n "${UPGRADE_SEQUENCE:-}" ]]; then
 else
   record "$POSITIVE" pending "$PENDING_REASON"
 fi
-run_case "final: both baselines and probes still hold after every case; $PRIVACY still absent" case_final
+run_case "final: both baselines and probes still hold after every case; $PRIVACY $( [[ -n "${UPGRADE_SEQUENCE:-}" ]] && echo present || echo 'still absent' )" case_final
 
 # --- no password material in any artifact or server log ------------------------
 docker logs "$PG_CONTAINER" >"$SECRETS/server.log" 2>&1 || true
