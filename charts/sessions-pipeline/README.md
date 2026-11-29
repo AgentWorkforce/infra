@@ -425,5 +425,9 @@ Bob Costas, Referee and the metadata indexer. `worker.locker.azure.keyPrefix`
 defaults to `96bulls` and must equal `ingestEdge.keyRoot`, the bare root without
 an org suffix. For a different writer root, set both values. Remove manual
 `PIPELINE_KEY_PREFIX` entries from `worker.extraEnv` or those components' `env`;
-the chart refuses duplicates and indirect values. Image defaults are unchanged.
+the chart refuses duplicates and indirect values. In SAS socket mode,
+`worker.secretKeys.lockerAzureAccountKey` must be empty, and
+`worker.sessionAnalysis.enabled`, `worker.components.coordination-advisor.enabled`
+and `worker.components.session-brief.enabled` must be false. The three stage
+workers can be enabled. Image defaults are unchanged.
 This does not add Azure support to brief, analysis, advisor or erase paths.
