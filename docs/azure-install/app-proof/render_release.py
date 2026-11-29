@@ -258,6 +258,13 @@ def assemble(docs, contract):
                 path = mount["mountPath"].rstrip("/")
                 need(path != scratch and not scratch.startswith(path + "/")
                      and not path.startswith(scratch + "/"), "overlapping Bun scratch mount")
+            for helper in spec.get("initContainers", []) + spec["containers"]:
+                need(all(m["name"] != "bun-scratch" for m in helper.get("volumeMounts", [])),
+                     "preexisting scratch mount")
+            # Three stage-worker templates explicitly set the previous /tmp default.
+            previous_tmp = {"name": "TMPDIR", "value": "/tmp"}
+            if role in {"metadata-index", "summary", "status"} and previous_tmp in app["env"]:
+                app["env"].remove(previous_tmp)
             append_unique(spec, "volumes", [{"name": "bun-scratch",
                           "emptyDir": {"medium": "Memory", "sizeLimit": "16Mi"}}])
             append_unique(app, "volumeMounts", [{"name": "bun-scratch", "mountPath": scratch}])
