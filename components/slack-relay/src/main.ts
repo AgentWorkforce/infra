@@ -344,7 +344,7 @@ function channelMirror(o: {
       leave: (name) => o.agent.channels.leave(name),
     },
     subscribe: (channels, onMessage) => o.agent.subscribe(channels, onMessage),
-    messages: (ch, opts) => o.agent.messages(ch, opts) as Promise<Array<{ id: string; agentName?: string; text?: string; createdAt?: string }>>,
+    messages: (ch, opts) => o.agent.messages(ch, opts) as Promise<Array<{ id: string; agentName?: string; text?: string; createdAt?: string; data?: Record<string, unknown> }>>,
   };
   const gate = o.gate;
   const store = new MirrorStore(o.ledger.db);

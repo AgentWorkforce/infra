@@ -29,7 +29,7 @@ export interface MirrorRelay {
     leave(name: string): Promise<unknown>;
   };
   subscribe(channels: string[], onMessage: (raw: unknown) => void): { unsubscribe(): void };
-  messages(channel: string, opts?: { limit?: number }): Promise<Array<{ id: string; agentName?: string; text?: string; createdAt?: string }>>;
+  messages(channel: string, opts?: { limit?: number }): Promise<Array<{ id: string; agentName?: string; text?: string; createdAt?: string; data?: Record<string, unknown> }>>;
 }
 
 /** A Slack person's relay client: they send and reply as themselves. */
@@ -81,6 +81,8 @@ export interface MirrorOptions {
   /** How each relay participant looks in Slack (mirror-avatar.ts); without it, a name and an emoji. */
   looks?: { look(name: string, type?: string): Promise<AgentLook> };
   log?: (m: string) => void;
+  /** First wait before a mirror that couldn't subscribe at start tries again (doubles, up to 5 minutes). */
+  activateRetryMs?: number;
 }
 
 type Optional = "egress" | "channelOk" | "looks";
@@ -105,8 +107,10 @@ export class Mirror {
    * earlier mirror is dropped even if the same mapping is set up again.
    */
   readonly #generation = new Map<string, number>();
-  /** Relay messages a setup's backfill showed, per mirror generation: the live posts queued behind setup skip them. */
-  readonly #backfilled = new Map<string, { generation: number; ids: Set<string> }>();
+  /** Live relay messages waiting in a Slack channel's queue (by message id): a setup's backfill leaves them to the live path. */
+  readonly #queuedLive = new Map<string, Map<string, number>>();
+  /** Retries for mirrors that couldn't subscribe at start, by relay channel. */
+  readonly #retries = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(opts: MirrorOptions) {
     this.#o = {
@@ -116,6 +120,7 @@ export class Mirror {
       allowWrites: true,
       hiddenChannels: new Set(),
       log: () => {},
+      activateRetryMs: 30_000,
       ...opts,
     };
   }
@@ -124,7 +129,21 @@ export class Mirror {
   async start(): Promise<void> {
     for (const m of this.#o.store.list()) {
       if (m.status !== "active") continue;
-      await this.#activate(m.relayChannel).catch((err) => this.#o.log(`mirror ${m.relayChannel}: not active (${(err as Error).message})`));
+      await this.#activateOrRetry(m.relayChannel, this.#o.activateRetryMs);
+    }
+  }
+
+  /** Subscribes a saved mirror's relay channel; if the relay can't be reached yet, tries again later instead of staying silent. */
+  async #activateOrRetry(relayChannel: string, wait: number): Promise<void> {
+    this.#retries.delete(relayChannel);
+    if (!this.#o.store.allByRelay(relayChannel).some((m) => m.status === "active")) return; // stopped meanwhile
+    try {
+      await this.#activate(relayChannel);
+    } catch (err) {
+      this.#o.log(`mirror ${relayChannel}: not active (${(err as Error).message}); trying again in ${Math.round(wait / 1000)}s`);
+      const timer = setTimeout(() => void this.#activateOrRetry(relayChannel, Math.min(wait * 2, 5 * 60_000)), wait);
+      timer.unref?.();
+      this.#retries.set(relayChannel, timer);
     }
   }
 
@@ -132,6 +151,8 @@ export class Mirror {
   stop(): void {
     for (const sub of this.#subs.values()) sub.unsubscribe();
     this.#subs.clear();
+    for (const t of this.#retries.values()) clearTimeout(t);
+    this.#retries.clear();
   }
 
   /** True when a Slack channel is mirrored: its messages belong to the mirror, not the thread router. */
@@ -150,12 +171,26 @@ export class Mirror {
     let posted = 0;
     const generations = mirrors.map((m) => this.#gen(m.team, m.slackChannel));
     for (const [i, m] of mirrors.entries()) {
-      const ok = await this.#serial(m.slackChannel, () => {
-        // Re-read inside the queue: the mirror may have stopped, moved or been set up again while this waited.
-        const now = this.#current(m.team, m.slackChannel, m.relayChannel, generations[i]!);
-        return now ? this.#postRelayMessage(now, { ...msg, agentName: msg.agentName!, text: msg.text! }, ev.parentId) : Promise.resolve(false);
-      });
-      if (ok) posted++;
+      const key = `${m.team}/${m.slackChannel}`;
+      const queued = this.#queuedLive.get(key) ?? new Map<string, number>();
+      this.#queuedLive.set(key, queued);
+      queued.set(msg.id, (queued.get(msg.id) ?? 0) + 1);
+      try {
+        const ok = await this.#serial(m.slackChannel, () => {
+          // Re-read inside the queue: the mirror may have stopped, moved or been set up again while this waited.
+          const now = this.#current(m.team, m.slackChannel, m.relayChannel, generations[i]!);
+          return now ? this.#postRelayMessage(now, { ...msg, agentName: msg.agentName!, text: msg.text! }, ev.parentId) : Promise.resolve(false);
+        });
+        if (ok) posted++;
+      } catch (err) {
+        // One Slack channel failing (not_in_channel, say) doesn't keep the message from the others.
+        this.#o.log(`mirror relay ${msg.id} -> slack ${m.slackChannel} failed: ${(err as Error).message}`);
+      } finally {
+        const left = (queued.get(msg.id) ?? 1) - 1;
+        if (left > 0) queued.set(msg.id, left);
+        else queued.delete(msg.id);
+        if (!queued.size) this.#queuedLive.delete(key);
+      }
     }
     return posted;
   }
@@ -185,7 +220,8 @@ export class Mirror {
       if (!this.#o.allowWrites || now.mode === "ro") {
         return this.#notice(team, channel, user, "This channel mirrors an Agent Relay channel read-only: your message was not sent to the agents.");
       }
-      const who = await this.#user(user);
+      // Asked fresh, not from the name cache: a member who became a guest must not keep writing.
+      const who = await this.#user(user, { fresh: true });
       if (!who || who.isBot || who.deleted) return;
       if (who.isGuest) return this.#notice(team, channel, user, "Guests can read this mirror but can't send messages to the agents.");
       const person = await this.#person(team, who);
@@ -227,7 +263,7 @@ export class Mirror {
       {
         text: `Mirror the Agent Relay channel ${relayChannel} here?`,
         blocks: [
-          { type: "section", text: { type: "mrkdwn", text: `This channel's name matches the Agent Relay channel *${relayChannel}*. Mirror it here? Everyone in this channel will see the agents' conversation and can reply to them.` } },
+          { type: "section", text: { type: "mrkdwn", text: `This channel's name matches the Agent Relay channel *${relayChannel}*. Mirror it here? ${this.#o.allowWrites ? "Everyone in this channel will see the agents' conversation, and full members can reply to them." : "Everyone in this channel will see the agents' conversation (read-only: replies don't reach the agents)."}` } },
           { type: "actions", elements: [{ type: "button", style: "primary", action_id: "mirror.enable", value: relayChannel, text: { type: "plain_text", text: "Start mirroring" } }] },
         ],
       },
@@ -294,7 +330,7 @@ export class Mirror {
   /** Mirror admins, or (with none configured) any full member of the workspace. */
   async canManage(user: string): Promise<boolean> {
     if (this.#o.admins.size > 0) return this.#o.admins.has(user);
-    const who = await this.#user(user);
+    const who = await this.#user(user, { fresh: true });
     return Boolean(who && !who.isBot && !who.isGuest && !who.deleted);
   }
 
@@ -423,7 +459,9 @@ export class Mirror {
       try {
         await this.#activate(relayChannel);
         const how = m.mode === "rw" ? "Replies here go to the agents, and you can @mention them." : "It's read-only: messages here don't reach the agents.";
-        await this.#post({ team, channel }, { text: `<@${user}> started mirroring the Agent Relay channel *${relayChannel}* here. ${how}` });
+        const announced = await this.#post({ team, channel }, { text: `<@${user}> started mirroring the Agent Relay channel *${relayChannel}* here. ${how}` });
+        // Withheld (shared outside the workspace since the check above, or a retry refused): not a mirror.
+        if (!announced) throw new Error(`<#${channel}> can't take mirror posts (shared outside this workspace, or not allowed)`);
         await this.#backfill(m);
       } catch (err) {
         // Not left half set up: a mirror that can't post or subscribe is removed again, and
@@ -469,25 +507,21 @@ export class Mirror {
 
   async #backfill(m: MirrorRow): Promise<void> {
     if (this.#o.backfill <= 0) return;
+    // Messages already waiting in the live queue are left to it: posted once, as threads that later replies can find.
+    const live = this.#queuedLive.get(`${m.team}/${m.slackChannel}`);
     const msgs = (await this.#o.relay.messages(m.relayChannel, { limit: this.#o.backfill }).catch(() => []))
-      .filter((x) => x.text && x.agentName)
+      .filter((x) => x.text && x.agentName && !this.#fromMirror(x.agentName, x.data) && !live?.has(x.id))
       .sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));
     if (!msgs.length) return;
     const head = await this.#post({ team: m.team, channel: m.slackChannel }, { text: `Recent messages in *${m.relayChannel}* (${msgs.length}), before this mirror started:` });
     if (!head) return;
-    // The live subscription is already running: a message in both is shown here only (#postRelayMessage checks).
-    const shown = { generation: this.#gen(m.team, m.slackChannel), ids: new Set<string>() };
-    this.#backfilled.set(`${m.team}/${m.slackChannel}`, shown);
     for (const x of msgs) {
-      const ts = await this.#post({ team: m.team, channel: m.slackChannel, threadTs: head }, { text: fitSlack(`*${x.agentName}*: ${relayToSlackText(x.text!, this.#slackNames(m.team))}`) });
-      if (ts) shown.ids.add(x.id);
+      await this.#post({ team: m.team, channel: m.slackChannel, threadTs: head }, { text: fitSlack(`*${x.agentName}*: ${relayToSlackText(x.text!, this.#slackNames(m.team))}`) });
     }
   }
 
   async #postRelayMessage(m: MirrorRow, msg: { id: string; agentName: string; text: string; agentType?: string }, parentId?: string): Promise<boolean> {
     if (this.#o.store.slackTsFor(m.team, m.slackChannel, msg.id)) return false; // already posted
-    const shown = this.#backfilled.get(`${m.team}/${m.slackChannel}`);
-    if (shown && shown.generation === this.#gen(m.team, m.slackChannel) && shown.ids.has(msg.id)) return false; // shown by the setup's backfill
     const threadTs = parentId ? this.#o.store.slackTsFor(m.team, m.slackChannel, parentId) ?? undefined : undefined;
     const text = fitSlack(relayToSlackText(msg.text, this.#slackNames(m.team)));
     const look = this.#o.looks
@@ -527,7 +561,14 @@ export class Mirror {
       this.#o.log(`mirror post to ${ref.channel} withheld (shared outside the workspace, or not allowed)`);
       return null;
     }
-    if (this.#o.egress) await this.#o.egress({ team: ref.team, channel: ref.channel, thread_ts: ref.threadTs ?? "" }, body.text);
+    if (this.#o.egress) {
+      await this.#o.egress({ team: ref.team, channel: ref.channel, thread_ts: ref.threadTs ?? "" }, body.text);
+      // The gate can take a while: the channel may have been shared meanwhile.
+      if (!(await this.#channelAllowed(ref.channel))) {
+        this.#o.log(`mirror post to ${ref.channel} withheld after relaygate (shared outside the workspace, or not allowed)`);
+        return null;
+      }
+    }
     let r: Record<string, unknown>;
     try {
       r = await this.#o.slack.call(
@@ -659,9 +700,10 @@ export class Mirror {
     this.#joined.add(key);
   }
 
-  async #user(id: string): Promise<SlackUser | null> {
+  /** A Slack user. The cached answer (10 minutes) is for names; `fresh` asks Slack, for anything that authorizes. */
+  async #user(id: string, opts: { fresh?: boolean } = {}): Promise<SlackUser | null> {
     const hit = this.#users.get(id);
-    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.user;
+    if (!opts.fresh && hit && Date.now() - hit.at < 10 * 60_000) return hit.user;
     const r = await this.#o.slack.call("users.info", { user: id }).catch((err) => {
       this.#o.log(`mirror users.info ${id}: ${(err as Error).message}`);
       return null;

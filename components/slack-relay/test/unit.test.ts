@@ -528,8 +528,22 @@ test("SlackWeb.call asks beforeRetry after a 429 wait and gives up without resen
   }) as typeof fetch;
   try {
     const web = new SlackWeb("xoxb-test", "http://slack.invalid/api");
+    // The channel is allowed until the 429 wait ends, then refused: only a check made after the wait refuses.
+    const { mock } = await import("node:test");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let allowed = true;
+    let asked = 0;
     statuses = [429];
-    await assert.rejects(web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => false }), (e: { code?: string }) => e.code === RETRY_WITHHELD);
+    const call = web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => (asked++, allowed) });
+    const settled = call.then(() => "sent", (e: { code?: string }) => e.code);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(sent, 1);
+    assert.equal(asked, 0, "not asked before the wait");
+    allowed = false; // shared during the wait
+    mock.timers.tick(1000);
+    mock.timers.reset();
+    assert.equal(await settled, RETRY_WITHHELD);
+    assert.equal(asked, 1);
     assert.equal(sent, 1, "not resent");
     sent = 0;
     statuses = [429];
@@ -538,4 +552,35 @@ test("SlackWeb.call asks beforeRetry after a 429 wait and gives up without resen
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("ChannelDirectory: an answer that arrives after maxAgeMs is asked again, and rejected if late twice", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let clock = 0;
+  let lag = 20_000; // how long Slack takes to answer (a rate-limit wait, say)
+  let shared = false;
+  let calls = 0;
+  const dir = new ChannelDirectory(
+    {
+      call: async () => {
+        calls++;
+        const answer = shared; // sampled when the request is made
+        clock += lag;
+        return { channel: { id: "C1", is_shared: answer, is_ext_shared: answer } };
+      },
+    } as never,
+    { clock: () => clock },
+  );
+  // Sampled "not shared", but delivered 20 s later; the channel was shared meanwhile (no channel_shared yet).
+  const first = dir.get("C1", { maxAgeMs: 15_000 }).then((i) => i.isShared);
+  shared = true;
+  lag = 100;
+  assert.equal(await first, true, "the late answer isn't used: Slack is asked again");
+  assert.equal(calls, 2);
+  // Late both times: rejected, so the mirror check fails closed.
+  lag = 20_000;
+  shared = false;
+  clock += 60_000;
+  await assert.rejects(dir.get("C1", { maxAgeMs: 15_000 }), /after 15000ms twice/);
+  assert.equal(calls, 4);
 });

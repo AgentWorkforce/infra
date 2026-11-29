@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Mirror, MIRROR_SOURCE, type MirrorRelay, type PersonRelay } from "../src/mirror.ts";
+import { Mirror, MIRROR_SOURCE, type MirrorOptions, type MirrorRelay, type PersonRelay } from "../src/mirror.ts";
 import { homeView, PAGE_SIZE } from "../src/mirror-home.ts";
 import { MirrorStore } from "../src/mirror-store.ts";
 import { ChannelDirectory } from "../src/slack.ts";
@@ -116,7 +116,7 @@ function fakePeople(taken: string[] = []) {
   return { sent, connected, connectPerson };
 }
 
-function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: string[]; admins?: string[]; allowWrites?: boolean; channelOk?: (c: string) => Promise<boolean> } = {}) {
+function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: string[]; admins?: string[]; allowWrites?: boolean; channelOk?: (c: string) => Promise<boolean>; extra?: Partial<MirrorOptions> } = {}) {
   const store = new MirrorStore(new DatabaseSync(":memory:"));
   const slack = fakeSlack(opts.users ?? { U1: person("Sam"), U2: person("Ann"), UG: person("Gus", { is_restricted: true }) });
   const r = fakeRelay();
@@ -132,6 +132,7 @@ function setup(opts: { users?: Record<string, Record<string, unknown>>; taken?: 
     allowWrites: opts.allowWrites ?? true,
     hiddenChannels: new Set(["slack"]),
     channelOk: opts.channelOk,
+    ...opts.extra,
   });
   return { store, slack, mirror, people, ...r };
 }
@@ -579,7 +580,9 @@ test("a stop waits for setup and its backfill to finish, then nothing more is po
   await Promise.all([begin, stop]);
   const texts = s.slack.posts().map((p) => String(p.text));
   const stopped = texts.findIndex((t) => t.includes("no longer mirrors"));
-  assert.ok(stopped > texts.findIndex((t) => t.includes("second")), "the backfill finished before the stop");
+  const backfilled = texts.findIndex((t) => t.includes("second"));
+  assert.ok(backfilled >= 0, "setup posted its backfill");
+  assert.ok(stopped > backfilled, "the backfill finished before the stop");
   assert.equal(stopped, texts.length - 1, "nothing was posted after the stop");
 });
 
@@ -630,8 +633,13 @@ test("a Slack person never gets the router's relay name", async () => {
   s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
   await s.mirror.start();
   await s.mirror.fromSlack("T1", slackMsg("U1", "80.1", "hi"));
-  assert.notEqual(s.people.connected[0]?.name, "slack-router");
-  assert.equal(s.people.sent[0]?.as, s.people.connected[0]?.name);
+  assert.equal(s.people.connected.length, 1, "the person still connects");
+  const handle = s.people.connected[0]!.name;
+  assert.notEqual(handle, "slack-router");
+  assert.equal(handle, "slack-router-slack", "the next handle in line");
+  assert.equal(s.people.sent.length, 1, "and their message is sent");
+  assert.equal(s.people.sent[0]!.as, handle);
+  assert.equal(s.people.sent[0]!.text, "hi");
 });
 
 test("a read-only install can't open a mirror for replies", async () => {
@@ -689,4 +697,151 @@ test("a rate-limited post re-checks the channel before it is resent, and is with
   };
   assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never), 0);
   assert.deepEqual(s.slack.posts(), []);
+});
+
+const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+
+test("a saved mirror that couldn't subscribe at start tries again, and posts once the relay is back", async () => {
+  const s = setup({ extra: { activateRetryMs: 20 } });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  let down = true;
+  const join = s.relay.channels.join;
+  s.relay.channels.join = async (name) => {
+    if (down) throw Object.assign(new Error("relay unavailable"), { status: 503 });
+    return join(name);
+  };
+  await s.mirror.start();
+  assert.equal(s.handlers.has("diag"), false, "not subscribed while the relay is down");
+  down = false;
+  await tick(60);
+  assert.equal(s.handlers.has("diag"), true, "subscribed on the retry");
+  s.handlers.get("diag")!(relayEvent("message.created", "m1", "db-agent", "back"));
+  await tick();
+  assert.deepEqual(s.slack.posts().map((p) => p.text), ["back"]);
+  s.mirror.stop();
+});
+
+test("a stopped router stops retrying mirrors that couldn't subscribe", async () => {
+  const s = setup({ extra: { activateRetryMs: 10 } });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  let joins = 0;
+  s.relay.channels.join = async () => {
+    joins++;
+    throw Object.assign(new Error("relay unavailable"), { status: 503 });
+  };
+  await s.mirror.start();
+  s.mirror.stop();
+  await tick(50);
+  assert.equal(joins, 1);
+});
+
+test("one Slack channel failing doesn't keep a relay message from the other mirrors", async () => {
+  const s = setup();
+  s.store.upsert({ team: "T1", slackChannel: "CBAD", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  s.store.upsert({ team: "T2", slackChannel: "CGOOD", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  const call = s.slack.call.bind(s.slack);
+  s.slack.call = async (method, body, ...rest) => {
+    if (method === "chat.postMessage" && body.channel === "CBAD") throw Object.assign(new Error("not_in_channel"), { code: "not_in_channel" });
+    return call(method, body, ...rest);
+  };
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "hello") as never), 1);
+  assert.deepEqual(s.slack.posts().map((p) => p.channel), ["CGOOD"]);
+});
+
+test("the join offer on a read-only install doesn't promise replies", async () => {
+  for (const allowWrites of [false, true]) {
+    const s = setup({ allowWrites });
+    await s.mirror.onBotJoined("T1", "CJOIN");
+    const offer = JSON.stringify(s.slack.posts().at(-1));
+    if (allowWrites) assert.ok(offer.includes("full members can reply"), offer);
+    else {
+      assert.ok(offer.includes("read-only"), offer);
+      assert.ok(!offer.includes("can reply"), offer);
+    }
+  }
+});
+
+test("setup rolls back when Slack won't take its announcement (the channel is refused by then)", async () => {
+  // A new channel skips the up-front check; the announcement's check refuses it.
+  const s = setup({ channelOk: async () => false });
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  assert.deepEqual(s.store.list("T1"), [], "no mirror left behind");
+  assert.deepEqual(s.left, ["diag"], "the relay channel is left again");
+  assert.deepEqual(s.slack.posts(), []);
+  const home = JSON.stringify(s.slack.calls.filter((c) => c.method === "views.publish").at(-1)!.body);
+  assert.ok(home.includes("can't take mirror posts"), home);
+});
+
+test("backfill skips messages the mirror sent for Slack people and the router's own", async () => {
+  const s = setup();
+  s.store.savePerson({ team: "T1", slackUser: "U1", relayName: "sam", displayName: "Sam" });
+  s.relay.messages = async () => [
+    { id: "a", agentName: "db-agent", text: "from an agent", createdAt: "1" },
+    { id: "b", agentName: "sam", text: "from Sam in Slack", createdAt: "2" },
+    { id: "c", agentName: "someone", text: "tagged", createdAt: "3", data: { source: MIRROR_SOURCE } },
+    { id: "d", agentName: "slack-router", text: "router", createdAt: "4" },
+  ];
+  await s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  const texts = s.slack.posts().map((p) => String(p.text));
+  assert.ok(texts.some((t) => t.includes("(1), before this mirror started")), texts.join(" | "));
+  assert.ok(texts.some((t) => t.includes("from an agent")));
+  for (const t of ["from Sam in Slack", "tagged", "router"]) assert.ok(!texts.some((x) => x.includes(t)), t);
+});
+
+test("a message both live and in setup history is posted live, so later replies thread under it", async () => {
+  const s = setup();
+  const call = s.slack.call.bind(s.slack);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let held = false;
+  s.slack.call = async (method, body, ...rest) => {
+    if (method === "chat.postMessage" && !held && String(body.text).includes("started mirroring")) {
+      held = true;
+      await gate;
+    }
+    return call(method, body, ...rest);
+  };
+  const begin = s.mirror.onAction(action("mirror.create", { value: "diag" }));
+  await tick();
+  s.handlers.get("diag")!(relayEvent("message.created", "old2", "db-agent", "second"));
+  release();
+  await begin;
+  await tick();
+  await s.mirror.fromRelay(relayEvent("thread.reply", "r1", "web-agent", "reply to second", { parentId: "old2" }) as never);
+  const posts = s.slack.posts();
+  const root = posts.find((p) => p.text === "second" && p.thread_ts === undefined);
+  assert.ok(root, "posted live, top-level");
+  const reply = posts.find((p) => p.text === "reply to second")!;
+  const channel = s.store.list("T1")[0]!.slackChannel;
+  assert.equal(reply.thread_ts, s.store.slackTsFor("T1", channel, "old2"));
+  assert.ok(reply.thread_ts, "threads under the live post");
+  assert.equal(posts.filter((p) => String(p.text).includes("second") && p.text !== "reply to second").length, 1, "and the backfill left it out");
+});
+
+test("a post is withheld when the channel is shared while relaygate is deciding", async () => {
+  let ok = true;
+  const s = setup({
+    channelOk: async () => ok,
+    extra: {
+      egress: async () => {
+        ok = false; // channel_shared while the gate decides
+      },
+    },
+  });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  assert.equal(await s.mirror.fromRelay(relayEvent("message.created", "m1", "db-agent", "secret") as never), 0);
+  assert.deepEqual(s.slack.posts(), []);
+});
+
+test("a member who became a guest can't keep replying from the name cache", async () => {
+  const users: Record<string, Record<string, unknown>> = { U1: person("Sam") };
+  const s = setup({ users });
+  s.store.upsert({ team: "T1", slackChannel: "CMIR", relayChannel: "diag", mode: "rw", createdBy: "U1" });
+  await s.mirror.start();
+  await s.mirror.fromSlack("T1", slackMsg("U1", "90.1", "as a member"));
+  users.U1 = person("Sam", { is_restricted: true }); // made a guest a minute later
+  await s.mirror.fromSlack("T1", slackMsg("U1", "90.2", "as a guest"));
+  assert.deepEqual(s.people.sent.map((x) => x.text), ["as a member"]);
 });

@@ -299,8 +299,12 @@ for chart in "${charts[@]}"; do
         render "$chart" "$v" | yq 'select(.kind == "ConfigMap") | .data | keys | sort | join(",")' | grep -qx 'github-app.mts,repo-list.mts,repo-sync.sh' \
           || err "$chart: the repo-sync ConfigMap must carry repo-sync.sh, repo-list.mts and github-app.mts"
         # mirror: off renders nothing of it; on renders its env and (http mode) the interactivity path.
-        ! grep -q 'MIRROR_\|/slack/interactivity' <<<"$(render "$chart" charts/slack-relay/ci/http-values.yaml)" \
-          || err "$chart: mirror off must render no MIRROR_ env or interactivity path"
+        if mirror_off_out=$(render "$chart" charts/slack-relay/ci/http-values.yaml) && [ -n "$mirror_off_out" ]; then
+          ! grep -q 'MIRROR_\|/slack/interactivity' <<<"$mirror_off_out" \
+            || err "$chart: mirror off must render no MIRROR_ env or interactivity path"
+        else
+          err "$chart: mirror off render failed"
+        fi
         mirror_out=$(render "$chart" charts/slack-relay/ci/mirror-values.yaml) || { err "$chart: mirror render failed"; continue; }
         [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "router") | .env[] | select(.name == "MIRROR_ENABLED" or .name == "MIRROR_ADMINS") | .name + "=" + .value' <<<"$mirror_out")" = $'MIRROR_ENABLED=true\nMIRROR_ADMINS=U0ADMIN1,U0ADMIN2' ] \
           || err "$chart: mirror on must render MIRROR_ENABLED and MIRROR_ADMINS on the router"

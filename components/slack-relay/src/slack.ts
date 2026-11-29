@@ -132,34 +132,51 @@ export function channelInfoOf(c: Record<string, unknown>): ChannelInfo {
  */
 export class ChannelDirectory {
   readonly #web: SlackWeb;
+  readonly #clock: () => number;
   readonly #cache = new Map<string, { info: ChannelInfo; at: number }>();
   /** Bumped by forget(): a lookup started before it is answered but not cached. */
   readonly #epoch = new Map<string, number>();
-  constructor(web: SlackWeb) {
-    this.#web = web;
-  }
   /** Lookups waiting on Slack, so simultaneous checks of one channel share a single call. */
-  readonly #inflight = new Map<string, Promise<ChannelInfo>>();
-  async get(id: string, opts: { now?: number; maxAgeMs?: number } = {}): Promise<ChannelInfo> {
-    const now = opts.now ?? Date.now();
-    const hit = this.#cache.get(id);
-    if (hit && now - hit.at < (opts.maxAgeMs ?? 60_000)) return hit.info;
-    // Joining is safe even across a forget(): the shared lookup re-asks Slack if the channel was forgotten while it waited.
-    let pending = this.#inflight.get(id);
-    if (!pending) {
-      pending = this.#lookup(id, now).finally(() => this.#inflight.delete(id));
-      this.#inflight.set(id, pending);
-    }
-    return pending;
+  readonly #inflight = new Map<string, Promise<{ info: ChannelInfo; sampledAt: number }>>();
+  constructor(web: SlackWeb, opts: { clock?: () => number } = {}) {
+    this.#web = web;
+    this.#clock = opts.clock ?? Date.now;
   }
-  async #lookup(id: string, now: number): Promise<ChannelInfo> {
+  /**
+   * A channel's info, from the cache when younger than `maxAgeMs` (default 60 s). An answer from Slack
+   * is never older than that either: one that took longer to arrive (a rate-limit wait, say) is asked
+   * again once, and rejected if the second is late too, so callers fail closed.
+   */
+  async get(id: string, opts: { now?: number; maxAgeMs?: number } = {}): Promise<ChannelInfo> {
+    const now = opts.now ?? this.#clock();
+    const maxAge = opts.maxAgeMs ?? 60_000;
+    const hit = this.#cache.get(id);
+    if (hit && now - hit.at < maxAge) return hit.info;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Joining is safe even across a forget(): the shared lookup re-asks Slack if the channel was forgotten while it waited.
+      // A second attempt starts its own lookup: the one in flight may be the late one.
+      let pending = attempt === 0 ? this.#inflight.get(id) : undefined;
+      if (!pending) {
+        const started: Promise<{ info: ChannelInfo; sampledAt: number }> = this.#lookup(id, now).finally(() => {
+          if (this.#inflight.get(id) === started) this.#inflight.delete(id);
+        });
+        pending = started;
+        this.#inflight.set(id, started);
+      }
+      const r = await pending;
+      if (this.#clock() - r.sampledAt <= maxAge) return r.info;
+    }
+    throw new Error(`channel ${id}: Slack's answer arrived after ${maxAge}ms twice`);
+  }
+  async #lookup(id: string, now: number): Promise<{ info: ChannelInfo; sampledAt: number }> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const epoch = this.#epoch.get(id) ?? 0;
+      const sampledAt = this.#clock();
       const r = await this.#web.call("conversations.info", { channel: id });
       if ((this.#epoch.get(id) ?? 0) !== epoch) continue; // forgotten mid-lookup: this answer may predate the share
       const info = channelInfoOf(r.channel as Record<string, unknown>);
       this.#cache.set(id, { info, at: now });
-      return info;
+      return { info, sampledAt };
     }
     throw new Error(`channel ${id} changed during every lookup`);
   }
