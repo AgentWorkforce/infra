@@ -56,13 +56,52 @@ command arguments or logs.
 3. The script appends one application password with a one-year expiry,
    verifies OAuth login and subscription access, and saves the JSON directly
    to the configured SSM SecureString. It never clears existing credentials,
-   overwrites the destination or prints a secret. A failed verification or
-   save removes only the newly appended password. Record the printed
-   non-secret key ID and expiry for rotation/removal.
+   overwrites the destination or prints a secret. Every create attempt has
+   a cryptographically random display name assigned before the Graph POST.
+   Record the printed non-secret display name, key ID and expiry for recovery,
+   rotation and removal.
 
 The SSM save uses a private temporary input file rather than a secret in argv.
 Cloud command output is captured. Error messages are sanitized even when the
 provider response or authentication error contains a credential.
+
+## Ambiguous cloud results and recovery
+
+A failed command does not prove that its cloud mutation failed. Do not retry
+or overwrite a destination while `recoveryRequired` is true.
+
+- If Graph creates a password but its response is lost or invalid, rollback
+  uses the application's credential metadata and matches the attempt's full,
+  exact random display name. It removes only those matching key IDs; unrelated
+  names and prefix matches are preserved. Password content is not fetched or
+  recoverable through the [credential metadata command](https://learn.microsoft.com/en-us/cli/azure/ad/app/credential).
+  A failed/empty metadata read or failed removal records the identifying name
+  and any known key IDs for operator reconciliation rather than claiming that
+  all new credentials were removed.
+- If SSM's put result is lost or invalid, the script privately reads the exact
+  configured SecureString with decryption. Name, ARN, type and version must
+  match the destination, and the complete stored credential must match the
+  new key ID, identity tuple, expiry and secret. A confirmed match preserves
+  the password and returns success with `recovered: true`; it does not append
+  another password or repeat the put. The [GetParameter API](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_GetParameter.html)
+  provides this readback; its value and error output never appear in a receipt.
+- An existing different credential cannot be overwritten by this script's
+  no-overwrite put, so that confirmed mismatch permits rollback of only the
+  new password. The existing parameter is never deleted or changed. If the
+  stored value references the new key but differs in other fields, it requires
+  operator recovery instead of deleting a potentially stored key.
+- A timeout, denied read, missing parameter, malformed readback or mismatched
+  destination leaves the put outcome **unknown**. A not-found read alone does
+  not rule out a still-pending put. The failure receipt reports `saved: null`,
+  `parameterCommitState: "unknown"` and `recoveryRequired: true`, preserves
+  the new password, and names the exact attempt/key IDs for recovery.
+
+For an unresolved result, reconcile the exact parameter and credential metadata
+in an authorized operator session. If the matching credential is stored, verify
+health before keeping it; if it is conclusively unused, remove only its exact
+key IDs. Do not clear the application's other credentials, automatically retry
+the initial apply, or overwrite a parameter to resolve uncertainty. A failure
+before any put is attempted can roll back its new password normally.
 
 ## Runtime hydration
 

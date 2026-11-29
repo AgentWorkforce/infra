@@ -166,15 +166,21 @@ class HydrationTest(unittest.TestCase):
 
 
 class ProvisioningTest(unittest.TestCase):
-    def apply(self, failure=None, exists=False, wrong_identity=False):
+    def apply(self, failure=None, exists=False, wrong_identity=False, recovery="not-found", metadata_failure=False, metadata_empty=False):
         calls = []
         saved_inputs = []
+        operation = {}
         def cloud(args):
             calls.append(args)
             if args[:3] == ["aws", "sts", "get-caller-identity"]:
                 return {"Account": CONFIG["awsAccountId"]}
             if args[:3] == ["az", "account", "show"]:
                 return {"id": CONFIG["subscriptionId"], "tenantId": CONFIG["tenantId"]}
+            if args[:5] == ["az", "ad", "app", "credential", "list"]:
+                if metadata_failure:
+                    raise RuntimeError(SECRET)
+                return [{"keyId": "77777777-7777-4777-8777-777777777777", "displayName": "unrelated-existing-key"},
+                        {"keyId": "88888888-8888-4888-8888-888888888888", "displayName": operation["name"] + "-not-exact"}] + ([] if metadata_empty else [{"keyId": KEY, "displayName": operation["name"]}])
             if args[:3] == ["az", "ad", "app"]:
                 return {"id": CONFIG["applicationObjectId"], "appId": "bad-client" if wrong_identity else CONFIG["clientId"]}
             if args[:3] == ["az", "ad", "sp"]:
@@ -182,40 +188,80 @@ class ProvisioningTest(unittest.TestCase):
             if args[:3] == ["az", "rest", "--method"]:
                 url = args[args.index("--url") + 1]
                 if url.endswith("/addPassword"):
-                    return {"keyId": KEY, "secretText": SECRET, "endDateTime": "2099-11-29T06:23:40Z"}
+                    body = json.loads(args[args.index("--body") + 1])["passwordCredential"]
+                    operation.update({"name": body["displayName"], "expiry": body["endDateTime"]})
+                    if failure == "create-timeout":
+                        raise TimeoutError(SECRET)
+                    if failure == "create-response":
+                        return {"displayName": operation["name"]}
+                    return {"keyId": KEY, "secretText": SECRET, "endDateTime": operation["expiry"]}
                 if url.endswith("/removePassword"):
+                    if failure == "remove-timeout":
+                        raise TimeoutError(SECRET)
                     return None
             if args[:3] == ["aws", "ssm", "put-parameter"]:
                 path = args[args.index("--cli-input-json") + 1].removeprefix("file://")
                 saved_inputs.append({"doc": json.loads(Path(path).read_text()), "mode": stat.S_IMODE(os.stat(path).st_mode)})
+                operation["credential"] = json.loads(saved_inputs[-1]["doc"]["Value"])
                 if failure == "save":
-                    raise RuntimeError(SECRET)
+                    raise TimeoutError(SECRET)
+                if failure == "save-response":
+                    return {}
                 return {"Version": 1}
             raise AssertionError("unexpected mocked cloud command")
+        def private_read(args, **unused):
+            if args[:3] == ["aws", "ssm", "describe-parameters"]:
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({"Parameters": [{"Name": CONFIG["parameterName"]}] if exists else []}))
+            if args[:3] != ["aws", "ssm", "get-parameter"]:
+                raise AssertionError("unexpected mocked private read")
+            if recovery == "timeout":
+                raise TimeoutError(SECRET)
+            if recovery == "not-found":
+                return types.SimpleNamespace(returncode=254, stdout="", stderr="An error occurred (ParameterNotFound) when calling the GetParameter operation: " + SECRET)
+            if recovery == "malformed":
+                return types.SimpleNamespace(returncode=0, stdout=SECRET, stderr="")
+            stored = operation["credential"].copy()
+            if recovery == "mismatch":
+                stored.update({"credentialKeyId": "99999999-9999-4999-8999-999999999999", "clientId": "99999999-9999-4999-8999-999999999999"})
+            if recovery == "same-key-mismatch":
+                stored["clientSecret"] = "different-fake-secret"
+            parameter = {"Name": CONFIG["parameterName"], "ARN": "arn:aws:ssm:us-east-1:123456789012:parameter/example/dev/azure-operator", "Type": "SecureString", "Version": 1, "Value": json.dumps(stored)}
+            if recovery == "wrong-arn":
+                parameter["ARN"] = "arn:aws:ssm:us-east-1:999999999999:parameter/example/dev/azure-operator"
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps({"Parameter": parameter}), stderr="")
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = ["azure-provision.py", "apply", "--config", "/fake/operator-profile.json", "--aws-profile", "fake-admin"]
-        with mock.patch.object(provision.sys, "argv", argv), mock.patch.object(provision, "read_config", return_value=CONFIG) as read, mock.patch.object(provision, "run", side_effect=cloud), mock.patch.object(provision.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout=json.dumps({"Parameters": [{"Name": CONFIG["parameterName"]}] if exists else []}))) as describe, mock.patch.object(provision.urllib.request, "build_opener", return_value=opener()), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        arm = opener()
+        if failure == "remove-timeout":
+            arm.open.side_effect = TimeoutError(SECRET)
+        with mock.patch.object(provision.sys, "argv", argv), mock.patch.object(provision, "read_config", return_value=CONFIG) as read, mock.patch.object(provision, "run", side_effect=cloud), mock.patch.object(provision.subprocess, "run", side_effect=private_read) as private_cloud, mock.patch.object(provision.urllib.request, "build_opener", return_value=arm), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             result = provision.main()
         read.assert_called_once_with("/fake/operator-profile.json")
         self.assertNotIn(SECRET, stdout.getvalue() + stderr.getvalue() + json.dumps(calls))
         self.assertNotIn(TOKEN, stdout.getvalue() + stderr.getvalue() + json.dumps(calls))
-        return result, calls, saved_inputs, describe, stdout.getvalue(), stderr.getvalue()
+        return result, calls, saved_inputs, private_cloud, stdout.getvalue(), stderr.getvalue()
+
+    def removed_ids(self, calls):
+        return [json.loads(args[args.index("--body") + 1])["keyId"] for args in calls if any(str(arg).endswith("/removePassword") for arg in args)]
 
     def test_append_one_year_save_is_private_and_never_overwrites(self):
-        result, calls, saves, describe, output, _ = self.apply()
+        result, calls, saves, private_cloud, output, _ = self.apply()
         self.assertEqual(result, 0)
         self.assertEqual(json.loads(output)["parameter"], CONFIG["parameterName"])
+        self.assertFalse(json.loads(output)["recovered"])
         self.assertEqual(saves[0]["mode"], 0o600)
         self.assertEqual(saves[0]["doc"]["Type"], "SecureString")
         self.assertNotIn("Overwrite", saves[0]["doc"])
         self.assertEqual(json.loads(saves[0]["doc"]["Value"])["clientSecret"], SECRET)
         created = next(args for args in calls if any(str(arg).endswith("/addPassword") for arg in args))
         body = json.loads(created[created.index("--body") + 1])["passwordCredential"]
+        self.assertRegex(body["displayName"], r"^agentrelay-broker-[0-9a-f]{32}$")
+        self.assertEqual(json.loads(output)["credentialDisplayName"], body["displayName"])
         expiry = datetime.datetime.fromisoformat(body["endDateTime"].replace("Z", "+00:00"))
         remaining = (expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
         self.assertTrue(365 * 86400 - 10 < remaining <= 365 * 86400)
-        self.assertFalse(any(any(str(arg).endswith("/removePassword") for arg in args) for args in calls))
-        self.assertIn("fake-admin", describe.call_args.args[0])
+        self.assertEqual(self.removed_ids(calls), [])
+        self.assertIn("fake-admin", private_cloud.call_args.args[0])
 
     def test_existing_destination_or_mismatched_application_creates_nothing(self):
         for options in ({"exists": True}, {"wrong_identity": True}):
@@ -224,13 +270,78 @@ class ProvisioningTest(unittest.TestCase):
                 self.assertEqual(result, 1); self.assertEqual(saves, [])
                 self.assertFalse(any(any(str(arg).endswith("/addPassword") for arg in args) for args in calls))
 
-    def test_failed_save_removes_only_the_new_password_and_sanitizes_error(self):
-        result, calls, _, _, _, error = self.apply(failure="save")
+    def test_ambiguous_graph_create_removes_only_exact_display_name_metadata_match(self):
+        for failure in ("create-timeout", "create-response"):
+            with self.subTest(failure=failure):
+                result, calls, saves, private_cloud, _, error = self.apply(failure=failure)
+                receipt = json.loads(error)
+                self.assertEqual(result, 1); self.assertEqual(saves, [])
+                self.assertEqual(self.removed_ids(calls), [KEY])
+                self.assertTrue(receipt["newCredentialRemoved"])
+                self.assertFalse(receipt["recoveryRequired"])
+                self.assertEqual(receipt["credentialKeyIds"], [KEY])
+                self.assertRegex(receipt["credentialDisplayName"], r"^agentrelay-broker-[0-9a-f]{32}$")
+                metadata = next(args for args in calls if args[:5] == ["az", "ad", "app", "credential", "list"])
+                self.assertEqual(metadata[metadata.index("--query") + 1], "[].{keyId:keyId,displayName:displayName}")
+                self.assertNotIn("secretText", json.dumps(metadata))
+                self.assertEqual(private_cloud.call_count, 1, "no SSM save or recovery was attempted")
+
+    def test_unresolved_graph_create_records_unique_name_for_operator_recovery(self):
+        for options in ({"metadata_failure": True}, {"metadata_empty": True}):
+            with self.subTest(options=options):
+                result, calls, _, _, _, error = self.apply(failure="create-timeout", **options)
+                receipt = json.loads(error)
+                self.assertEqual(result, 1); self.assertFalse(receipt["saved"])
+                self.assertEqual(self.removed_ids(calls), [])
+                self.assertTrue(receipt["recoveryRequired"])
+                self.assertRegex(receipt["credentialDisplayName"], r"^agentrelay-broker-[0-9a-f]{32}$")
+
+    def test_ambiguous_save_recovers_exact_stored_credential_without_rollback_or_repeating_put(self):
+        for failure in ("save", "save-response"):
+            with self.subTest(failure=failure):
+                result, calls, saves, private_cloud, output, error = self.apply(failure=failure, recovery="match")
+                self.assertEqual(result, 0); self.assertEqual(error, "")
+                receipt = json.loads(output)
+                self.assertTrue(receipt["saved"]); self.assertTrue(receipt["recovered"])
+                self.assertEqual(receipt["credentialKeyId"], KEY)
+                self.assertEqual(len(saves), 1)
+                self.assertEqual(self.removed_ids(calls), [])
+                self.assertEqual(private_cloud.call_args.args[0][:3], ["aws", "ssm", "get-parameter"])
+                self.assertIn("--with-decryption", private_cloud.call_args.args[0])
+
+    def test_different_stored_credential_confirms_rollback_is_safe_without_touching_parameter(self):
+        result, calls, saves, private_cloud, _, error = self.apply(failure="save", recovery="mismatch")
+        receipt = json.loads(error)
+        self.assertEqual(result, 1); self.assertEqual(len(saves), 1)
+        self.assertEqual(receipt["parameterCommitState"], "different-credential")
+        self.assertFalse(receipt["saved"]); self.assertTrue(receipt["newCredentialRemoved"])
+        self.assertFalse(receipt["recoveryRequired"])
+        self.assertEqual(self.removed_ids(calls), [KEY])
+        self.assertFalse(any("delete-parameter" in call.args[0] for call in private_cloud.call_args_list))
+
+    def test_unknown_save_commit_preserves_new_key_and_requires_operator_recovery(self):
+        for recovery in ("timeout", "not-found", "malformed", "wrong-arn", "same-key-mismatch"):
+            with self.subTest(recovery=recovery):
+                result, calls, _, _, output, error = self.apply(failure="save", recovery=recovery)
+                receipt = json.loads(error)
+                self.assertEqual(result, 1); self.assertEqual(output, "")
+                self.assertIsNone(receipt["saved"])
+                self.assertEqual(receipt["parameterCommitState"], "unknown")
+                self.assertTrue(receipt["recoveryRequired"])
+                self.assertEqual(receipt["credentialKeyId"], KEY)
+                self.assertFalse(receipt["newCredentialRemoved"])
+                self.assertEqual(self.removed_ids(calls), [])
+
+    def test_failed_rollback_records_exact_key_and_name_without_claiming_cleanup(self):
+        result, calls, _, _, _, error = self.apply(failure="remove-timeout")
+        receipt = json.loads(error)
         self.assertEqual(result, 1)
-        removal = [args for args in calls if any(str(arg).endswith("/removePassword") for arg in args)]
-        self.assertEqual(len(removal), 1)
-        self.assertEqual(json.loads(removal[0][removal[0].index("--body") + 1]), {"keyId": KEY})
-        self.assertTrue(json.loads(error)["newCredentialRemoved"])
+        self.assertEqual(self.removed_ids(calls), [KEY])
+        self.assertEqual(receipt["credentialKeyIds"], [KEY])
+        self.assertEqual(receipt["removedCredentialKeyIds"], [])
+        self.assertFalse(receipt["newCredentialRemoved"])
+        self.assertTrue(receipt["recoveryRequired"])
+        self.assertRegex(receipt["credentialDisplayName"], r"^agentrelay-broker-[0-9a-f]{32}$")
 
     def test_plan_uses_config_without_cloud_calls(self):
         output = io.StringIO()
