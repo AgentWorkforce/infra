@@ -153,3 +153,23 @@ test('actual bridge abort is bounded by remaining handoff budget',async()=>{
  try{const path=dir+'/wait';fs.writeFileSync(path,'#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n');fs.chmodSync(path,0o700);const {p,input}=fixture();p.kubectlPath=path;p.kubectlSha256=hash(fs.readFileSync(path));const start=Date.now();await assert.rejects(new Kubectl(p,input.kubeBearer).call(['config','view'],undefined,{remaining:()=>100}));assert.ok(Date.now()-start<2000);}
  finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('actual Kubectl.call ignores hostile cwd json/resource/sitecustomize modules',async()=>{
+ const fs=await import('node:fs'),{homedir}=await import('node:os');const dir=fs.mkdtempSync(fs.realpathSync(homedir())+'/.proof-hostile-cwd-'),cwd=process.cwd();
+ try{
+  const marker=dir+'/loaded-marker';
+  for(const name of ['json','resource','sitecustomize'])fs.writeFileSync(dir+'/'+name+'.py',`open(${JSON.stringify(marker)},'w').write('loaded')\nraise RuntimeError('hostile stdlib module loaded')\n`);
+  const executable=dir+'/fake-kubectl';fs.writeFileSync(executable,'#!/usr/bin/python3 -I\nimport json,sys\np=next(a.split("=",1)[1] for a in sys.argv if a.startswith("--kubeconfig="));c=json.load(open(p));f=json.load(sys.stdin);assert c["users"][0]["user"]["token"]=="syntheticKubeBearerFixtureOnly";assert f["op"]=="deliver";print(json.dumps({"accepted":True}))\n');fs.chmodSync(executable,0o700);
+  const {p,input}=fixture();p.kubectlPath=executable;p.kubectlSha256=hash(fs.readFileSync(executable));process.chdir(dir);
+  assert.deepEqual(await new Kubectl(p,input.kubeBearer).call(['exec'],{op:'deliver',envelope:{synthetic:true}}),{accepted:true});assert.equal(fs.existsSync(marker),false);
+ }finally{process.chdir(cwd);fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('isolated launcher ignores hostile cwd and PYTHONPATH before reading plan',async()=>{
+ const fs=await import('node:fs'),{homedir}=await import('node:os');const dir=fs.mkdtempSync(fs.realpathSync(homedir())+'/.proof-isolated-launch-');
+ try{
+  const marker=dir+'/loaded-marker';for(const name of ['json','resource','sitecustomize'])fs.writeFileSync(dir+'/'+name+'.py',`open(${JSON.stringify(marker)},'w').write('loaded')\nraise RuntimeError('hostile import')\n`);
+  const {p}=fixture();p.nodePath=fs.realpathSync(process.execPath);p.nodeSha256=hash(fs.readFileSync(p.nodePath));const plan=dir+'/plan.json';fs.writeFileSync(plan,JSON.stringify(p),{mode:0o600});
+  const r=spawnSync('/usr/bin/python3',['-I','-S',fileURLToPath(new URL('./launch.py',import.meta.url)),'--plan',plan],{cwd:dir,env:{PATH:'/usr/bin:/bin',PYTHONPATH:dir},encoding:'utf8',timeout:5000});assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).mode,'plan-only');assert.equal(fs.existsSync(marker),false);
+  for(const incomplete of [['-S'],['-I']]){const refused=spawnSync('/usr/bin/python3',[...incomplete,fileURLToPath(new URL('./launch.py',import.meta.url)),'--plan',plan],{cwd:dir,env:{PATH:'/usr/bin:/bin',PYTHONPATH:dir},encoding:'utf8',timeout:5000});assert.equal(refused.status,1);assert.equal(refused.stderr.trim(),'proof delivery refused');assert.equal(fs.existsSync(marker),false);}
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

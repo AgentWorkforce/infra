@@ -1,11 +1,17 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Root-local entry point: no credentials in argv/environment; inherited stdin only."""
+import sys
+# Root must invoke /usr/bin/python3 -I -S. Never import ambient stdlib/site
+# modules or read credential stdin under a non-isolated interpreter.
+if not sys.flags.isolated or not sys.flags.no_site:
+    print('proof delivery refused', file=sys.stderr)
+    sys.exit(1)
+
 import hashlib
 import json
 import os
 import resource
 import stat
-import sys
 from pathlib import Path
 
 try:
@@ -26,6 +32,7 @@ try:
         raise ValueError()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
+    os.chdir('/')
     os.execve(str(node), [str(node), str(Path(__file__).resolve().with_name('controller.mjs')), sys.argv[1], str(plan_path)], {'PATH': '/usr/bin:/bin'})
 except Exception:
     print('proof delivery refused', file=sys.stderr)

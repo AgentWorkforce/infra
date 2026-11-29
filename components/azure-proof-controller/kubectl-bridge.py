@@ -1,10 +1,14 @@
 """Memory-only, reopenable kubeconfig FD. Public program; secret packet is stdin."""
+import sys
+if not sys.flags.isolated or not sys.flags.no_site:
+    print('kubernetes bridge refused', file=sys.stderr)
+    sys.exit(1)
+
 import fcntl
 import json
 import os
 import resource
 import subprocess
-import sys
 import threading
 
 proc = None
@@ -48,7 +52,7 @@ try:
                 os.close(write_fd)
         writer = threading.Thread(target=write_config, daemon=True)
     argv = [sys.argv[2], '--kubeconfig=/dev/fd/' + str(read_fd), *sys.argv[3:]]
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, close_fds=True, pass_fds=(read_fd,), env={'PATH': '/usr/bin:/bin'})
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, close_fds=True, pass_fds=(read_fd,), env={'PATH': '/usr/bin:/bin'}, cwd='/')
     os.close(read_fd)
     read_fd = None
     if writer:

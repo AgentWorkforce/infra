@@ -11,7 +11,7 @@ import {SHARED_FILES} from './stage-shared.mjs';
 
 export const ENVELOPE_SHA = '5464ef5920743b3c02b31152cbe7ed44e2f3963d9c3758f7db603fe0f1367d6f';
 export const VERSION = '2023-11-03';
-export const BRIDGE_SHA256 = 'd76d9d1664878fd7cb9600cfc5a703fb70deba15e0bb566ba00f3cffc3987cf0';
+export const BRIDGE_SHA256 = '035cc479459e9b5f318c70f21299e768712fe6fa17656975a4b3fbffcb927e90';
 const ARM = 'https://management.azure.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -227,7 +227,7 @@ export class Kubectl {
     const program = readFileSync(this.p.kubectlBridgePath); check(hash(program) === BRIDGE_SHA256);
     const argv = ['--context',k.context,'--cache-dir=/dev/null','--request-timeout=10s','--v=0',...args];
     return await new Promise((ok,fail) => {
-      const child = spawn('/usr/bin/python3',['-B','-c',program.toString(),String(Math.floor(timeout)),this.p.kubectlPath,...argv],{env:{PATH:'/usr/bin:/bin'},detached:true,stdio:['pipe','pipe','pipe']});
+      const child = spawn('/usr/bin/python3',['-I','-S','-B','-c',program.toString(),String(Math.floor(timeout)),this.p.kubectlPath,...argv],{env:{PATH:'/usr/bin:/bin'},cwd:'/',detached:true,stdio:['pipe','pipe','pipe']});
       let size = 0; const chunks = []; let failed = false;
       const refuse = () => { failed = true; try { process.kill(-child.pid,'SIGKILL'); } catch { child.kill('SIGKILL'); } };
       const timer = setTimeout(refuse,timeout);
@@ -301,7 +301,7 @@ async function main() {
   if (mode === '--plan') { console.log(JSON.stringify({schema:p.schema,mode:'plan-only',runId:p.runId,workspaceId:p.workspaceId,podUid:p.kube.podUid,planSha256:hash(protectedBytes(path))})); return; }
   // Launch exclusively through launch.py, which drops core limits and ambient environment.
   check(!process.env.NODE_OPTIONS && process.execArgv.length === 0 && hash(protectedBytes(process.execPath,true)) === p.nodeSha256);
-  const core = spawnSync('/usr/bin/python3',['-c','import resource; raise SystemExit(0 if resource.getrlimit(resource.RLIMIT_CORE) == (0,0) else 1)'],{env:{},stdio:'ignore',timeout:5000});
+  const core = spawnSync('/usr/bin/python3',['-I','-S','-c','import resource; raise SystemExit(0 if resource.getrlimit(resource.RLIMIT_CORE) == (0,0) else 1)'],{env:{},cwd:'/',stdio:'ignore',timeout:5000});
   check(core.status === 0);
   console.log(JSON.stringify(await deliver(p,await stdin())));
 }
