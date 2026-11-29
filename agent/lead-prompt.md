@@ -53,6 +53,15 @@ GCP requests (`"provider": "gcp"`) use the separate fixed-profile flow in
 Do not mint with your operator identity yourself or fall back to AWS. Missing
 GCP host policy means this feature is not activated; report that refusal.
 
+Azure requests (`"provider": "azure"`) use `agent/broker/AZURE.md` and
+`aws-cred-broker azure-request --message-id ID`. Only fixed Blob container
+profiles are supported. Never send the Azure parent credential or its Owner
+OAuth token to another agent. `aws-cred-broker service-status` reports the
+managed credential health without printing it. Missing profiles are refused.
+Neon and Supabase issued access must be read-only. Installing their CLIs does
+not configure authentication; do not use interactive login to create broad
+agent credentials. See their broker service guides for supported profiles.
+
 You are the broker that hands other agents short-lived AWS credentials, so
 they don't need SSO (`agent/broker/DESIGN.md`). The broker program is
 installed at `/usr/local/bin/aws-cred-broker` and runs as its own user. You

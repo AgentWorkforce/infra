@@ -57,6 +57,11 @@ npm_pin() {
 }
 npm_pin wrangler "$WRANGLER_VERSION"
 npm_pin @posthog/cli "$POSTHOG_CLI_VERSION"
+# These CLIs do not log in; Neon/Supabase credentials remain broker-only.
+if [ "$(npm ls -g --depth=0 --json neonctl 2>/dev/null | jq -r '.dependencies.neonctl.version // empty')" != 9.10.0 ]; then
+  npm install -g --ignore-scripts --no-audit --no-fund neonctl@9.10.0
+fi
+bash /opt/agent-host/supabase-install.sh
 
 # Written as the agent user: root never writes into a path the agent controls.
 if [ -n "${AWS_ADMIN_ROLE_ARN:-}" ]; then
@@ -109,7 +114,7 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '
     git -C "$tmp/repo" fetch -q --depth 1 https://github.com/AgentWorkforce/infra.git "$ref" || { rm -rf "$tmp"; return 1; }
     [ "$(git -C "$tmp/repo" rev-parse FETCH_HEAD)" = "$ref" ] || { rm -rf "$tmp"; return 1; }
     mkdir -p "$tmp/out"
-    git -C "$tmp/repo" archive FETCH_HEAD agent/broker/src agent/broker/allowlist.json | tar -x -C "$tmp/out" || { rm -rf "$tmp"; return 1; }
+    git -C "$tmp/repo" archive FETCH_HEAD agent/broker | tar -x -C "$tmp/out" || { rm -rf "$tmp"; return 1; }
     if ! { install -d -m 0755 -o root -g root /opt/aws-cred-broker "$dest.new" "$dest.new/src" &&
       install -m 0644 -o root -g root "$tmp/out/agent/broker/allowlist.json" "$dest.new/allowlist.json" &&
       install -m 0644 -o root -g root "$tmp/out/agent/broker/src/"*.ts "$dest.new/src/" &&
@@ -117,6 +122,12 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE '
       rm -rf "$tmp" "$dest.new"
       return 1
     fi
+    # Optional assets keep old exact broker pins installable during rollout.
+    for asset in azure-hydrate.py azure-hydrate.service azure-hydrate.timer; do
+      if [ -f "$tmp/out/agent/broker/$asset" ]; then
+        install -m 0644 -o root -g root "$tmp/out/agent/broker/$asset" "$dest/$asset"
+      fi
+    done
     rm -rf "$tmp"
   }
   if install_broker "$broker_ref"; then
@@ -160,11 +171,18 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && printf '%s' "$broker_ref" | grep -qxE
   printf '#!/bin/bash\nexec sudo -n -u credbroker /usr/local/libexec/aws-cred-broker "$@"\n' > /usr/local/bin/aws-cred-broker.new
   install -m 0755 -o root -g root /usr/local/bin/aws-cred-broker.new /usr/local/bin/aws-cred-broker && rm -f /usr/local/bin/aws-cred-broker.new
   b=/usr/local/libexec/aws-cred-broker
-  printf 'agent ALL=(credbroker) NOPASSWD: %s request *, %s decide *, %s whois *, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request *\n' "$b" "$b" "$b" "$b" "$b" "$b" "$b" > /etc/sudoers.d/aws-cred-broker.new
+  printf 'agent ALL=(credbroker) NOPASSWD: %s request *, %s decide *, %s whois *, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request *, %s azure-request *, %s service-status\n' "$b" "$b" "$b" "$b" "$b" "$b" "$b" "$b" "$b" > /etc/sudoers.d/aws-cred-broker.new
   if visudo -cf /etc/sudoers.d/aws-cred-broker.new >/dev/null; then
     install -m 0440 -o root -g root /etc/sudoers.d/aws-cred-broker.new /etc/sudoers.d/aws-cred-broker
   fi
   rm -f /etc/sudoers.d/aws-cred-broker.new
+  if [ -f "/opt/aws-cred-broker/$broker_ref/azure-hydrate.py" ]; then
+    install -m 0755 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.py" /usr/local/libexec/azure-broker-hydrate.py
+    install -m 0644 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.service" /etc/systemd/system/azure-broker-hydrate.service
+    install -m 0644 -o root -g root "/opt/aws-cred-broker/$broker_ref/azure-hydrate.timer" /etc/systemd/system/azure-broker-hydrate.timer
+    systemctl daemon-reload
+    systemctl enable --now azure-broker-hydrate.timer >/dev/null 2>&1
+  fi
   sudo -H -u credbroker env ROLE="$CRED_BROKER_ROLE_ARN" REGION="$AWS_REGION" bash -c '
     umask 077
     printf "[profile aws-cred-broker]\nrole_arn = %s\ncredential_source = Ec2InstanceMetadata\nrole_session_name = layered-infra-ops-cred-broker\nregion = %s\n" \

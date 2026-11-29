@@ -69,7 +69,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   // Root-owned, read-only code; the agent user may run exactly the broker as credbroker.
   assert.match(lane, /install -m 0644 -o root -g root "\$tmp\/out\/agent\/broker\/src\/"\*\.ts/);
   // Relay mode only: request and decide take a message id; no bare approve/refuse, no identity flags.
-  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*\\n'/);
+  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*, %s azure-request \*, %s service-status\\n'/);
   // Audit shipping: a credbroker-only timer, the group Terraform grants, off whenever the sudo rule is.
   assert.match(lane, /^BROKER_AUDIT_LOG_GROUP=\/aws-cred-broker\/audit$/m);
   // The group's region, not the host's (the host runs in us-west-2; Terraform made the group in us-east-1).

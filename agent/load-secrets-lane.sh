@@ -22,6 +22,13 @@ if [ -n "${GCP_SA_KEY_PARAM:-}" ] \
   && aws ssm get-parameter --region "$AWS_REGION" --with-decryption --name "$GCP_SA_KEY_PARAM" --query Parameter.Value --output text > "$tmp/gcp" 2>/dev/null \
   && jq -e '.type == "service_account" or .type == "external_account"' "$tmp/gcp" >/dev/null 2>&1; then
   install -m 0640 -o root -g agent "$tmp/gcp" "$key"
+  if [ -d /etc/gcp-cred-broker ] && id credbroker >/dev/null 2>&1; then
+    if jq -e '.type == "external_account" and .audience == "//iam.googleapis.com/projects/950829123328/locations/global/workloadIdentityPools/layered-agents/providers/aws-500268966557" and .service_account_impersonation_url == "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/infra-ops-agent@agent-relay-internal.iam.gserviceaccount.com:generateAccessToken"' "$key" >/dev/null; then
+      install -m 0640 -o root -g credbroker "$key" /etc/gcp-cred-broker/workload-identity.json
+    else
+      rm -f /etc/gcp-cred-broker/workload-identity.json
+    fi
+  fi
   project=$(jq -r '.project_id // .quota_project_id // empty' "$key")
   sudo -H -u agent env KEY="$key" PROJECT="$project" bash -c '
     gcloud auth login --cred-file="$KEY" --quiet >/dev/null 2>&1 || echo "load-secrets-lane: gcloud sign-in failed" >&2
