@@ -80,9 +80,9 @@ class FullRender(unittest.TestCase):
             self.assertEqual(rx["env"],[{"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}])
             self.assertNotIn("envFrom",rx)
             self.assertEqual(rx["resources"],self.contract["receiverResources"])
-            self.assertEqual(spec["containers"][0]["volumeMounts"],[dict(name="lease",mountPath="/lease",readOnly=True)])
+            self.assertEqual(spec["containers"][0]["volumeMounts"],[dict(name="lease",mountPath="/lease",readOnly=True),dict(name="bun-scratch",mountPath="/run/tmp")])
             self.assertNotEqual(rx["securityContext"]["runAsUser"],spec["containers"][0]["securityContext"]["runAsUser"])
-            self.assertEqual({v["name"] for v in spec["volumes"] if v["emptyDir"]["medium"]=="Memory"},{"lease","ctl"})
+            self.assertEqual({v["name"] for v in spec["volumes"] if v["emptyDir"]["medium"]=="Memory"},{"lease","ctl","bun-scratch"})
 
     def test_foreign_namespace_or_receiver_uid_refused(self):
         docs=deepcopy(self.docs)
@@ -152,7 +152,7 @@ class FullRender(unittest.TestCase):
             self.assertEqual(security["capabilities"], {"drop": ["ALL"]})
 
         mounts = {mount["name"]: mount for mount in app["volumeMounts"]}
-        self.assertEqual(set(mounts), {"publisher-db", "publisher-ca", "lease"})
+        self.assertEqual(set(mounts), {"publisher-db", "publisher-ca", "lease", "bun-scratch"})
         self.assertEqual(mounts["lease"], dict(name="lease", mountPath="/lease", readOnly=True))
         self.assertEqual(mounts["publisher-db"], dict(name="publisher-db",
                          mountPath="/run/publisher-db", readOnly=True))
@@ -192,6 +192,43 @@ class FullRender(unittest.TestCase):
                     spec["nodeSelector"] = {"kubernetes.io/arch": "arm64"}
                 else:
                     spec["containers"][0]["image"] = RELAYCAST_INDEX.replace("@sha256:", ":")
+                with self.assertRaises(ValueError):
+                    assemble(docs, self.contract)
+
+    def test_bun_scratch_is_private_and_bounded(self):
+        docs = assemble(self.docs, self.contract)
+        consumers = []
+        for doc in docs:
+            if doc["kind"] != "Deployment":
+                continue
+            pod = doc["spec"]["template"]["spec"]
+            volumes = {v["name"]: v for v in pod.get("volumes", [])}
+            if doc["metadata"]["name"] == "relaycast":
+                self.assertNotIn("bun-scratch", volumes)
+                continue
+            consumers.append(doc["metadata"]["name"])
+            self.assertEqual(volumes["bun-scratch"]["emptyDir"], {"medium": "Memory", "sizeLimit": "16Mi"})
+            app, = pod["containers"]
+            env = {e["name"]: e.get("value") for e in app["env"]}
+            self.assertEqual([env[k] for k in ("HOME", "TMPDIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH")],
+                             ["/run/tmp", "/run/tmp", "0"])
+            for helper in pod["initContainers"]:
+                self.assertNotIn("bun-scratch", {m["name"] for m in helper["volumeMounts"]})
+        self.assertEqual(len(consumers), 7)
+
+    def test_bun_scratch_collisions(self):
+        for collision in ("HOME", "TMPDIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "/run", "/run/tmp/file",
+                          "/run/tmp", "volume"):
+            with self.subTest(collision=collision):
+                docs = deepcopy(self.docs)
+                pod = next(d for d in docs if d["metadata"]["name"] == "read-api")["spec"]["template"]["spec"]
+                app, = pod["containers"]
+                if collision.startswith("/"):
+                    app["volumeMounts"] = [{"name": "other", "mountPath": collision}]
+                elif collision == "volume":
+                    pod["volumes"] = [{"name": "bun-scratch", "emptyDir": {}}]
+                else:
+                    app["env"].append({"name": collision, "value": "conflict"})
                 with self.assertRaises(ValueError):
                     assemble(docs, self.contract)
 

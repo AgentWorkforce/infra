@@ -257,6 +257,23 @@ def assemble(docs, contract):
             append_unique(app,"env",wiring["env"])
         append_unique(app,"volumeMounts",wiring["volumeMounts"])
         append_unique(spec,"volumes",pod["volumes"])
+        # These long-running services use Bun with a read-only root filesystem.
+        # Keep temporary files out of both the credential sockets and the image.
+        if kind == "Deployment" and role in {"publisher", "read-api", "ingest-edge",
+                                             "search-indexer", "summary", "status", "metadata-index"}:
+            need(app["image"] == resolve(contract["publisher"]["servicesImage"]),
+                 "services digest mismatch")
+            scratch = "/run/tmp"
+            for mount in app["volumeMounts"]:
+                path = mount["mountPath"].rstrip("/")
+                need(path != scratch and not scratch.startswith(path + "/")
+                     and not path.startswith(scratch + "/"), "overlapping Bun scratch mount")
+            append_unique(spec, "volumes", [{"name": "bun-scratch",
+                          "emptyDir": {"medium": "Memory", "sizeLimit": "16Mi"}}])
+            append_unique(app, "volumeMounts", [{"name": "bun-scratch", "mountPath": scratch}])
+            append_unique(app, "env", [{"name": "HOME", "value": scratch},
+                          {"name": "TMPDIR", "value": scratch},
+                          {"name": "BUN_RUNTIME_TRANSPILER_CACHE_PATH", "value": "0"}])
         append_unique(spec,"initContainers",[setup,rx])
     need("storage.k8s.io/v1/StorageClass/proof-lrs" in inventory and inventory==set(approved) and claims==[pvc] and relay_claims==[pvc],"incomplete storage or resource inventory")
     expected=REQUIRED|set(contract["extraRequiredRoles"])
