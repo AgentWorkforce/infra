@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_cleanup import (AKS, HOST, LIMIT, RG, subscription, Adapter, Arm, Plan, Store,
-                         record_cluster, record_node_birth, record_parent, require, same_id)
+                         CLUSTER_UID, cluster_uid, record_cluster, record_node_birth, record_parent, require, matches_arm_id)
 from bind_template import bind
 
 
@@ -61,6 +62,49 @@ def observed(value, pattern):
     return "<invalid>"
 
 
+def cluster_fields(response, expected_nodes):
+    props = response.get("properties")
+    if not isinstance(props, dict):
+        return {"nodeGroup": "<invalid>", "uid": "<invalid>", "createdAt": "<invalid>"}
+    node = props.get("nodeResourceGroup")
+    uid = observed(props.get("resourceUID"), CLUSTER_UID)
+    system = response.get("systemData")
+    if system is None:
+        system = {}
+    birth = observed(system.get("createdAt"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+]00:00)") if isinstance(system, dict) else "<invalid>"
+    return {"nodeGroup": expected_nodes if matches_arm_id(node, expected_nodes) else "<invalid>",
+            "uid": uid, "createdAt": birth}
+
+
+def check_cluster_readback(plan, intent, ack, prior, current, previous_uid, inventory_row):
+    """A GET supplies its own identity evidence. It never supplies PUT fields."""
+    _, path, nodes = plan.paths()
+    require(matches_arm_id(current.get("id"), path) and current["tags"].get("runId") == plan.run,
+            "cluster readback scope")
+    fields = cluster_fields(current, nodes.split("/")[-1])
+    require("<invalid>" not in fields.values(), "cluster readback properties")
+    require(matches_arm_id(inventory_row.get("id"), path) and inventory_row.get("runTag") == plan.run,
+            "cluster inventory scope")
+    birth = inventory_row.get("createdTime")
+    require(isinstance(birth, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,7})?(?:Z|[+]00:00)", birth),
+        "missing or malformed inventory createdTime")
+    def birth_key(value):
+        seconds, _, fraction = value.removesuffix("Z").removesuffix("+00:00").partition(".")
+        return seconds, fraction.rstrip("0")
+    stamp = datetime.fromisoformat(birth.replace("Z", "+00:00")).timestamp()
+    require(all(birth_key(v) == birth_key(birth) for v in (fields["createdAt"], prior.get("createdAt")) if v is not None)
+            and prior.get("inventoryCreatedTime", birth) == birth, "cluster birth conflict")
+    fields["inventoryCreatedTime"] = birth
+    end = parsedate_to_datetime(ack["httpDate"]).timestamp()
+    require(intent["started"] <= stamp < end + 1 and end <= time.time()+60, "cluster outside PUT birth window")
+    uid = fields["uid"]
+    require(previous_uid is None or previous_uid == uid, "cluster UID changed")
+    if uid is not None:
+        cluster_uid(uid)
+    return fields
+
+
 def check_ack(store, plan, arm, index, path, version, body, rid):
     slot = str(index)
     uuid_pattern = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -84,9 +128,12 @@ def check_ack(store, plan, arm, index, path, version, body, rid):
         tags = response.get("tags")
         run = tags.get("runId") if isinstance(tags, dict) else None
         safe_id = None if resource is None else "<unexpected>"
-        if isinstance(resource,str) and resource.lower() == path.lower():
+        if matches_arm_id(resource, path):
             safe_id = resource
         store.put("ack-body-"+slot, dict(resourceId=safe_id, runTag=observed(run,r"araz[0-9]{10}[a-f0-9]{4}")))
+        if index == 1:
+            fields = cluster_fields(response, plan.paths()[2].split("/")[-1])
+            store.put("ack-cluster-fields", fields)
         if status not in ((201,) if index < 2 else (200,201,202)):
             raise AckFailure("PUT_STATUS")
         if not ack or ack["status"] != status or ack["outgoingRequest"] != rid:
@@ -112,6 +159,14 @@ def check_ack(store, plan, arm, index, path, version, body, rid):
                 raise AckFailure("PUT_DATE_MISSING")
             record_parent(store,plan,status,response,rid,headers["Date"])
         elif index == 1:
+            if fields["uid"] is None and "<invalid>" not in fields.values():
+                intent = store.read("create-intent")
+                require(rid == intent["operation"] and ack["httpDate"] and
+                        intent["started"] <= parsedate_to_datetime(ack["httpDate"]).timestamp() <= time.time()+60,
+                        "uncorrelated deferred identity")
+                store.put("cluster-uid-pending", {"operation": rid, "cluster": path})
+                return True
+            require("<invalid>" not in fields.values(), "invalid cluster properties")
             record_cluster(store,plan,status,response,rid)
     except Exception as exc:
         code = exc.args[0] if isinstance(exc,AckFailure) else "PUT_UNCONFIRMED"
@@ -174,13 +229,26 @@ def write_run(plan, publisher, store, arm, armed):
             if index == 2:
                 journal["publisherBlobContributor"] = True
             store.put("put-"+str(index), journal)
-            check_ack(store,plan,arm,index,path,version,body,rid)
+            deferred = check_ack(store,plan,arm,index,path,version,body,rid)
+            first_fields = None
             if index:
                 for _ in range(180):
                     require(time.time()+300 < cutoff,"guard deadline")
                     current = client.get(path,version)
                     require(current is not None,"resource disappeared")
                     state = current["properties"]["provisioningState"]
+                    if deferred:
+                        fields = check_cluster_readback(plan, intent, store.read("ack-headers-1"),
+                            first_fields or store.read("ack-cluster-fields"), current,
+                            first_fields["uid"] if first_fields else None, client.cluster_birth_row(plan))
+                        first_fields = fields
+                        if state == "Succeeded" and fields["uid"]:
+                            store.put("cluster-get-identity", dict(cluster=path, operation=rid, nodes=nodes,
+                                uid=fields["uid"], createdAt=fields["createdAt"], inventoryCreatedTime=fields["inventoryCreatedTime"], source="GET",
+                                observedAt=int(time.time())))
+                        elif state == "Succeeded":
+                            time.sleep(15)
+                            continue
                     if state == "Succeeded":
                         break
                     require(state in ("Creating","Updating","Running","Accepted","Provisioning"),"provider failure")

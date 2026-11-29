@@ -39,6 +39,43 @@ class WriterTest(unittest.TestCase):
         self.assertNotIn("ack-headers-1",self.records)
         self.assertNotIn("cluster201",self.records)
 
+    def test_deferred_cluster_uid_keeps_get_provenance(self):
+        from datetime import datetime, timezone
+        def read(key):
+            if key not in self.records:
+                raise FileNotFoundError(key)
+            return self.records[key]
+        self.store.read.side_effect=read
+        p,c,n=self.plan.paths()
+        intent=self.records["create-intent"]
+        birth=datetime.fromtimestamp(intent["started"],timezone.utc).isoformat()
+        props={"nodeResourceGroup":n.split("/")[-1],"provisioningState":"Creating"}
+        cluster={"id":c,"tags":{"runId":self.plan.run},"properties":props}
+        op=bodies(self.plan,self.user)[2][0]
+        headers={"Date":formatdate(usegmt=True),"x-ms-request-id":self.user}
+        arm=self.transport([(201,headers,{"id":p,"tags":{"runId":self.plan.run}}),
+                            (201,headers,cluster),(201,headers,{"id":op})])
+        row={"id":c,"createdTime":birth,"tags":{"runId":self.plan.run}}
+        readback=dict(cluster,systemData=None,
+                      properties=dict(props,resourceUID="0123456789abcdef01234567",provisioningState="Succeeded"))
+        self.arm.call.side_effect=[(404,{})]*4+[(200,readback),(200,{"value":[row]}),
+            (200,{"id":n,"managedBy":c,"tags":{"runId":self.plan.run}}),
+            (200,{"id":op,"properties":{"provisioningState":"Succeeded"}})]
+        write_run(self.plan,self.user,self.store,arm,lambda:True)
+        self.assertNotIn("cluster201",self.records)
+        self.assertIsNone(self.records["ack-cluster-fields"]["uid"])
+        self.assertEqual(self.records["cluster-get-identity"]["uid"],readback["properties"]["resourceUID"])
+        self.assertEqual(self.records["cluster-get-identity"]["source"],"GET")
+        from create_app import check_cluster_readback
+        for changed in (dict(readback,id=p),dict(readback,tags={}),
+                        dict(readback,systemData={"createdAt":"2099-01-01T00:00:00Z"}),
+                        dict(readback,properties=dict(props,resourceUID=intent["operation"])),
+                        dict(readback,tags={"runId":"other"})):
+            with self.assertRaises(ValueError):
+                check_cluster_readback(self.plan,intent,self.records["ack-headers-1"],
+                    self.records["ack-cluster-fields"],changed,readback["properties"]["resourceUID"],
+                    dict(id=c,runTag=self.plan.run,createdTime=birth))
+
     def test_guard_off_or_scope_collision(self):
         for armed in (False,True):
             self.arm.call.return_value=(200,{"id":self.plan.paths()[0]})
@@ -135,6 +172,28 @@ class WriterTest(unittest.TestCase):
                         self.assertEqual((ack["outgoingRequest"],ack["requestEcho"],ack["providerRequest"]),
                                          (rid,None,provider_id))
                         if index<2: self.assertIn(("parent201","cluster201")[index],self.records)
+
+    def test_cluster_provider_path_spelling(self):
+        from app_cleanup import same_id
+        from create_app import check_ack
+        path, version, body = bodies(self.plan, self.user)[1]
+        response_id = path.replace("/resourceGroups/", "/resourcegroups/")
+        self.assertNotEqual(path, response_id)
+        for invalid in (path + "/", path + "?v=1", path + "#fragment", path + "/child",
+                        path.replace("/providers/", "//providers/"),
+                        path.replace("/providers/", "/%70roviders/"),
+                        path.replace("managedClusters", "managedCluſters"),
+                        path.replace(self.plan.run, "foreign")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                same_id(invalid, path)
+        response = {"id": response_id, "tags": {"runId": self.plan.run},
+                    "properties": {"resourceUID": self.user, "nodeResourceGroup": "mc-"+self.plan.run}}
+        arm = self.transport([(201, {"Date": formatdate(usegmt=True),
+                                     "x-ms-request-id": self.user}, response)])
+        check_ack(self.store, self.plan, arm, 1, path, version, body,
+                  self.records["create-intent"]["operation"])
+        self.assertEqual(self.records["ack-body-1"]["resourceId"], response_id)
+        self.assertEqual(self.records["cluster201"]["cluster"], path)
 
     def test_missing_echo_refuses_unreliable_provider_evidence(self):
         from email.message import Message

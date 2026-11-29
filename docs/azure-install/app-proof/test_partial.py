@@ -34,6 +34,41 @@ class PartialTest(unittest.TestCase):
         return 202,{}
     def run_guard(self):
         partial_cleanup(self.a,self.plan,self.intent,self.receipt)
+    def test_opaque_uid_replacement(self):
+        uid = "0123456789abcdef01234567"
+        self.records["cluster201"] = {"uid": uid}
+        self.live[self.c] = dict(tags={"runId":self.plan.run}, properties={
+            "resourceUID": uid[:-1]+"8", "nodeResourceGroup":self.n.split("/")[-1]})
+        with self.assertRaisesRegex(ValueError, "cluster replaced"):
+            self.run_guard()
+        self.arm.call.assert_not_called()
+        self.live[self.c]["properties"]["resourceUID"] = uid
+        self.run_guard()
+        self.arm.call.assert_called_once()
+
+    def test_partial_cleanup_with_get_identity(self):
+        uid = "0123456789abcdef01234567"
+        birth = "2026-11-29T12:00:00.084941Z"
+        self.records["cluster-get-identity"] = {"uid": uid, "inventoryCreatedTime": birth}
+        props = {"nodeResourceGroup": self.n.split("/")[-1]}
+        self.live[self.c] = {"tags": {"runId": self.plan.run}, "properties": props}
+        self.a.cluster_birth_row = Mock()
+        for actual_uid, actual_birth, reason in (
+            (uid[:-1]+"8", birth, "cluster replaced"),
+            (None, birth, "cluster UID unavailable"),
+            (uid, "2026-11-29T12:30:00Z", "inventory birth changed"),
+        ):
+            with self.subTest(reason=reason):
+                props["resourceUID"] = actual_uid
+                self.a.cluster_birth_row.return_value = {"createdTime": actual_birth}
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.run_guard()
+                self.arm.call.assert_not_called()
+        props["resourceUID"] = uid
+        self.a.cluster_birth_row.return_value = {"createdTime": birth}
+        self.run_guard()
+        self.arm.call.assert_called_once()
+
     def test_parent_only(self):
         self.run_guard()
         self.arm.call.assert_called_once()

@@ -17,6 +17,25 @@ class AdapterTest(unittest.TestCase):
         self.store.folder = Path(self.tmp.name)
         self.a = Adapter(self.plan,self.arm,self.store)
 
+    def test_opaque_and_legacy_uid_bytes(self):
+        from app_cleanup import cluster_uid
+        uid = "0123456789abcdef01234567"
+        for valid in (uid, "ABCDEF00-0000-0000-0000-000000000001"):
+            self.assertEqual(cluster_uid(valid), valid)
+        for invalid in (uid.upper(), uid+"0", uid[:-1], " "+uid, None, 123, "0"*24):
+            with self.assertRaises(ValueError):
+                cluster_uid(invalid)
+
+    def test_generic_cluster_birth_pagination(self):
+        url = HOST+self.p+"/resources?$skiptoken=next"
+        row = dict(id=self.c, tags={"runId":self.plan.run},createdTime="2026-11-29T12:00:00.084941Z")
+        self.arm.call.side_effect=[(200,dict(value=[],nextLink=url)),(200,dict(value=[row]))]
+        self.assertEqual(self.a.cluster_birth_row(self.plan)["createdTime"],row["createdTime"])
+        for rows in ([], [row,row], [dict(row,tags={"runId":"foreign"})]):
+            self.arm.call.side_effect=[(200,dict(value=rows))]
+            with self.assertRaises(ValueError):
+                self.a.cluster_birth_row(self.plan)
+
     def test_all_pages(self):
         url = HOST+self.n+"/resources?$skiptoken=x"
         row = dict(id=self.n+"/providers/Microsoft.Compute/example/vm",createdTime="T")

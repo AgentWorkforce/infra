@@ -137,8 +137,22 @@ def created(obj):
     return value
 
 
+CLUSTER_UID = r"(?:[a-f0-9]{24}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})"
+
+
+def cluster_uid(value):
+    require(isinstance(value, str) and re.fullmatch(CLUSTER_UID, value)
+            and value.replace("-", "").strip("0"), "invalid AKS resourceUID")
+    return value
+
+
+def matches_arm_id(value, target):
+    """Compare a provider ID with the complete, locally constructed ASCII ARM path."""
+    return isinstance(value, str) and value.isascii() and value.lower() == target.lower()
+
+
 def same_id(value, target):
-    require(isinstance(value, str) and value.casefold() == target.casefold(), "unexpected ARM id")
+    require(matches_arm_id(value, target), "unexpected ARM id")
 
 
 class Adapter:
@@ -154,7 +168,7 @@ class Adapter:
         same_id(obj["id"], path)
         return obj
 
-    def items(self, group, *, partial=False):
+    def items(self, group, *, partial=False, cluster_birth=False):
         path = group + "/resources"
         url = HOST + path + "?api-version=2021-04-01&$expand=createdTime"
         items = {}
@@ -169,11 +183,15 @@ class Adapter:
             require(status == 200 and isinstance(page["value"], list), "incomplete inventory")
             for row in page["value"]:
                 rid = row["id"]
-                require(rid.casefold().startswith(group.casefold() + "/providers/"), "foreign resource")
+                require(isinstance(rid, str) and rid.isascii() and rid.casefold().startswith(group.casefold() + "/providers/"), "foreign resource")
                 key = group + "/providers/" + rid[len(group + "/providers/"):].lower()
                 if rid.casefold() == self.cluster.casefold():
                     key = self.cluster
                 require(key not in items and len(items) < 4096, "invalid inventory cardinality")
+                if cluster_birth:
+                    items[key] = ({"id":rid, "runTag":(row.get("tags") or {}).get("runId"),
+                                   "createdTime":row.get("createdTime")} if key == self.cluster else None)
+                    continue
                 if partial:
                     items[key] = row.get("tags") or {}
                     continue
@@ -182,6 +200,11 @@ class Adapter:
             url = page.get("nextLink")
             require(url is None or isinstance(url, str) and bool(url), "invalid continuation")
         return items
+
+    def cluster_birth_row(self, plan):
+        row = self.items(self.parent, cluster_birth=True).get(self.cluster)
+        require(row and row["runTag"] == plan.run, "missing or foreign cluster inventory row")
+        return row
 
     def read(self, plan):
         result = {}
@@ -209,7 +232,7 @@ class Adapter:
         if obj is not None:
             props = obj["properties"]
             require(props["nodeResourceGroup"].casefold() == self.nodes.split("/")[-1].casefold(), "node group")
-            uid = str(UUID(props["resourceUID"]))
+            uid = cluster_uid(props["resourceUID"])
             result["cluster"] = dict(id=self.cluster, uid=uid, nodes=self.nodes, run=obj["tags"]["runId"])
             if result["parent"] and self.cluster in result["parent"]["inventory"]:
                 result["parent"]["inventory"][self.cluster] = uid
@@ -274,13 +297,20 @@ def record_cluster(store, plan, status, response, request_id):
             response["properties"]["nodeResourceGroup"].casefold() == nodes.split("/")[-1].casefold(),
             "unexpected cluster")
     store.put("cluster201", dict(cluster=cluster, operation=request_id,
-                                 uid=str(UUID(response["properties"]["resourceUID"])), nodes=nodes))
+                                 uid=cluster_uid(response["properties"]["resourceUID"]), nodes=nodes))
+
+
+def cluster_identity(store):
+    try:
+        return store.read("cluster201")
+    except FileNotFoundError:
+        return store.read("cluster-get-identity")
 
 
 def record_node_birth(store, plan, response):
     """Root ingests the original AKS-created group readback during creation."""
     _, cluster, nodes = plan.paths()
-    store.read("cluster201")
+    cluster_identity(store)
     same_id(response["id"], nodes)
     same_id(response["managedBy"], cluster)
     require((response.get("tags") or {}).get("runId", plan.run) == plan.run, "wrong node tag")
@@ -298,13 +328,13 @@ def record_inventory(store, plan, group, planned_ids, operation_resources):
     for row in operation_resources:
         rid = row["id"]
         prefix = group + "/providers/"
-        require(rid.casefold().startswith(prefix.casefold()), "foreign creator receipt")
+        require(isinstance(rid, str) and rid.isascii() and rid.casefold().startswith(prefix.casefold()), "foreign creator receipt")
         key = prefix + rid[len(prefix):].lower()
         birth = row["createdTime"]
         require(isinstance(birth, str) and bool(birth), "missing resource birth")
         if rid.casefold() == cluster.casefold():
             key = cluster
-            birth = store.read("cluster201")["uid"]
+            birth = cluster_identity(store)["uid"]
         require(key not in expected, "duplicate creator receipt")
         expected[key] = birth
     require({i.casefold() for i in planned_ids} == {i.casefold() for i in expected},
@@ -376,10 +406,14 @@ def partial_cleanup(adapter, plan, intent, receipt):
             backlink = props.get("nodeResourceGroup")
             if backlink is not None:
                 require(backlink.casefold() == n.split("/")[-1].casefold(), "foreign node group")
-            if props.get("resourceUID"):
-                uid = str(UUID(props["resourceUID"]))
-                original = optional("cluster201")
+            original = optional("cluster201") or optional("cluster-get-identity")
+            require(original is None or props.get("resourceUID") is not None, "cluster UID unavailable")
+            if props.get("resourceUID") is not None:
+                uid = cluster_uid(props["resourceUID"])
                 require(original is None or original["uid"] == uid, "cluster replaced")
+                if original and original.get("inventoryCreatedTime"):
+                    row = adapter.cluster_birth_row(plan)
+                    require(row["createdTime"] == original["inventoryCreatedTime"], "inventory birth changed")
             if not backlink:
                 uid = None
         stamp = None
@@ -470,7 +504,7 @@ def main():
         intent = store.read("create-intent")
         parent = store.read("parent201")
         if args.mode == "seal":
-            cluster = store.read("cluster201")
+            cluster = cluster_identity(store)
             view = adapter.read(plan)
             require(view["parent"]["birth"] == parent["birth"] and
                     view["cluster"]["uid"] == cluster["uid"], "birth mismatch")
