@@ -69,7 +69,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   // Root-owned, read-only code; the agent user may run exactly the broker as credbroker.
   assert.match(lane, /install -m 0644 -o root -g root "\$tmp\/out\/agent\/broker\/src\/"\*\.ts/);
   // Relay mode only: request and decide take a message id; no bare approve/refuse, no identity flags.
-  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*, %s azure-request \*, %s service-status\\n'/);
+  assert.match(lane, /'agent ALL=\(credbroker\) NOPASSWD: %s request \*, %s decide \*, %s whois \*, %s sweep, %s verify-audit, %s ship-audit, %s gcp-request \*, %s azure-request \*, %s neon-request \*, %s service-status\\n'/);
   // Audit shipping: a credbroker-only timer, the group Terraform grants, off whenever the sudo rule is.
   assert.match(lane, /^BROKER_AUDIT_LOG_GROUP=\/aws-cred-broker\/audit$/m);
   // The group's region, not the host's (the host runs in us-west-2; Terraform made the group in us-east-1).
@@ -157,7 +157,7 @@ test("new-issue and new-PR watch: this repo, to khaliq-gant, generated and kept 
 });
 
 test("repo stewardship: the kit's default for this repo, generated and kept out of user data", () => {
-  assert.equal(agent.input.stewardship, undefined, "the default: on, this repo, the kit's stale thresholds");
+  assert.deepEqual(agent.input.stewardship, { repos: ["AgentWorkforce/infra"] }, "loading Pippen does not transfer its lead's stewardship");
   const steward = stewardship(agent.input)!;
   assert.deepEqual(steward.repos, ["AgentWorkforce/infra"]);
   // The explicit issueWatch above replaces stewardship's own watch, so khaliq-gant stays the one notified.

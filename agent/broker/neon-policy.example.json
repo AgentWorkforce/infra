@@ -3,7 +3,11 @@
   "workspaceId": "REPLACE_WITH_BROKER_RELAY_WORKSPACE_ID",
   "profiles": {
     "metadata-read": {
-      "projects": ["replace-with-exact-neon-project-id"],
+      "projects": ["divine-snow-84812652", "noisy-bonus-74952523"],
+      "maxMinutes": 60
+    },
+    "skip-metadata-read": {
+      "projects": ["late-frog-95274253"],
       "maxMinutes": 60
     }
   }

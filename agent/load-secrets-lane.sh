@@ -34,6 +34,7 @@ if [ -n "${GCP_SA_KEY_PARAM:-}" ] \
     gcloud auth login --cred-file="$KEY" --quiet >/dev/null 2>&1 || echo "load-secrets-lane: gcloud sign-in failed" >&2
     [ -z "$PROJECT" ] || gcloud config set project "$PROJECT" --quiet >/dev/null 2>&1' || true
 else
+  rm -f /etc/gcp-cred-broker/workload-identity.json
   echo "load-secrets-lane: no GCP credential config; gcloud not signed in" >&2
 fi
 

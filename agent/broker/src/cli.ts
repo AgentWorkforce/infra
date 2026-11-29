@@ -48,6 +48,8 @@ import { awsCliSts } from "./sts.ts";
 import { gcloudIssuer, readGcpPolicy, requestGcp } from "./gcp.ts";
 import { azureBlobIssuer, azureCredentialHealth, readAzureCredential, readAzurePolicy, requestAzure } from "./azure.ts";
 import { neonCredentialSupport } from "./neon.ts";
+import { readNeonProtectedFile, readNeonSigningKey, validateNeonGatewayPolicy } from "./neon-gateway.ts";
+import { requestNeon } from "./request-neon.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -113,7 +115,9 @@ async function ship(): Promise<ShipResult> {
 const cmd = positionals[0];
 let out: unknown;
 if (cmd === "service-status") {
-  out = { aws: "installed", gcp: existsSync("/etc/gcp-cred-broker/policy.json") ? "configured; request verification required" : "not configured", azure: await azureCredentialHealth(readAzureCredential("/run/agent-host/azure-agentrelay-broker.json")), neon: neonCredentialSupport, supabase: "read-only adapter available; OAuth profile not configured" };
+  let azure: Awaited<ReturnType<typeof azureCredentialHealth>> = { ready: false, reason: "Managed Azure credential is unavailable" };
+  try { azure = await azureCredentialHealth(readAzureCredential("/run/agent-host/azure-agentrelay-broker.json")); } catch { /* Missing credentials are status, never a stack trace. */ }
+  out = { aws: "installed", gcp: existsSync("/etc/gcp-cred-broker/policy.json") ? "configured; request verification required" : "not configured", azure, neon: neonCredentialSupport, supabase: "read-only adapter available; OAuth profile not configured" };
 }
 else if (cmd === "sweep") out = { removed: await broker.sweep() };
 else if (cmd === "ship-audit") {
@@ -162,6 +166,14 @@ else if (cmd === "verify-audit") {
       if (credential.subscriptionId !== policy.subscriptionId) fail("Azure broker credential and profile subscription differ");
       out = await requestAzure({ api, messageId, brokerName, stateDir, policy, issue: azureBlobIssuer(credential) });
     } catch { fail("Azure broker unavailable: protected profile and managed runtime credential must be installed"); }
+  }
+  else if (cmd === "neon-request") {
+    try {
+      const policy: unknown = JSON.parse(readNeonProtectedFile("/etc/neon-cred-broker/policy.json"));
+      validateNeonGatewayPolicy(policy);
+      const signingKey = readNeonSigningKey("/run/agent-host/neon-broker-signing-key");
+      out = await requestNeon({ api, messageId, brokerName, stateDir, policy, signingKey });
+    } catch { fail("Neon gateway unavailable: protected project profile, signing key and gateway activation are required"); }
   }
   else if (cmd === "request") out = await broker.requestViaRelay(api, messageId, brokerName);
   else if (cmd === "decide") out = await broker.decideViaRelay(api, messageId, brokerName);
