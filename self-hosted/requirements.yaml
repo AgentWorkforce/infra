@@ -6038,7 +6038,7 @@ entries:
       alleyoop.extraEnv must carry CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT,
       REDIS_AUTH_ENABLED=false, REDIS_TRANSIT_ENCRYPTION=SERVER_AUTHENTICATION,
       REDIS_TLS_CA_PEM (public CA bundle), PUBSUB_TOPIC and PUBSUB_SUBSCRIPTION, or the
-      render fails. azure (worker chart only; alleyoop still takes s3 or gcs) renders
+      render fails. Azure Shared Key mode (alleyoop still takes s3 or gcs) renders
       LOCKER_PROVIDER=azure, LOCKER_AZURE_ACCOUNT (worker.locker.azure.account) and
       LOCKER_AZURE_ACCOUNT_KEY from worker.existingSecret
       (worker.secretKeys.lockerAzureAccountKey), with no S3 keys. It requires
@@ -6059,7 +6059,7 @@ entries:
       equal ingestEdge.keyRoot; a nondefault writer root must set both values.
       Remove manual PIPELINE_KEY_PREFIX entries from worker.extraEnv and stage
       component env. Brief, analysis, advisor and erase support is not added here.
-      ingestEdge.locker.provider=azure and searchIndexer.locker.provider=azure
+      In Shared Key mode ingestEdge.locker.provider=azure and searchIndexer.locker.provider=azure
       (sessions-pipeline 0.8.68) render the same LOCKER_AZURE_* names with the key from
       locker.existingSecret[accountKeyKey] (searchIndexer.locker.azure.account and accountKeyKey are unset by default so the content-addressed bootstrap Job name does not change). The ingest edge needs ledger sql and refuses
       uploadDirect, the re-arm sweeper and the operator session erase on Azure. Every
@@ -6080,7 +6080,7 @@ entries:
     secrets:
       - name: "<Azure storage account key Secret>"
         name_paths: [worker.existingSecret]
-        note: locker.provider=azure only
+        note: locker.provider=azure with Shared Key authentication only
         keys:
           - { key: LOCKER_AZURE_ACCOUNT_KEY, key_path: worker.secretKeys.lockerAzureAccountKey }
     verify: with gcs, the worker and Alleyoop /readyz return 200 and /datapathz reports ok; with azure, ci/sessions-pipeline-worker-advisor-analysis/test_chart.py renders the Azure Locker env on every worker and refuses the invalid shapes
