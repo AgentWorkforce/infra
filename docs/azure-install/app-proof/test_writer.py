@@ -17,7 +17,7 @@ class WriterTest(unittest.TestCase):
         p,c,n=self.plan.paths()
         self.records={"create-intent":dict(parent=p,cluster=c,nodes=n,run=self.plan.run,
                       storage="st"+self.plan.run,registry="acr"+self.plan.run,absentIds=[p,c,n],started=int(time.time()),
-                      parentRequest="request",operation="cluster")}
+                      parentRequest="00000000-0000-4000-8000-000000000004",operation="00000000-0000-4000-8000-000000000005")}
         self.store.read.side_effect=self.records.__getitem__
         self.store.put.side_effect=lambda k,v:self.records.__setitem__(k,v)
         self.arm=Mock()
@@ -31,9 +31,9 @@ class WriterTest(unittest.TestCase):
 
     def test_lost_cluster_ack_retains_parent(self):
         p,_,_=self.plan.paths()
-        self.arm.put.side_effect=[(201,{"Date":formatdate(usegmt=True),"x-ms-client-request-id":"request"},
-                                  {"id":p,"tags":{"runId":self.plan.run}}),TimeoutError()]
-        with self.assertRaisesRegex(AckFailure,"PUT_UNCONFIRMED"): write_run(self.plan,self.user,self.store,self.arm,lambda:True)
+        arm=self.transport([(201,{"Date":formatdate(usegmt=True),"x-ms-client-request-id":self.records["create-intent"]["parentRequest"]},
+                             {"id":p,"tags":{"runId":self.plan.run}})])
+        with self.assertRaisesRegex(AckFailure,"PUT_UNCONFIRMED"): write_run(self.plan,self.user,self.store,arm,lambda:True)
         self.assertEqual(self.records["parent201"]["id"],p)
         self.assertIn("put-1",self.records)
         self.assertNotIn("ack-headers-1",self.records)
@@ -65,7 +65,13 @@ class WriterTest(unittest.TestCase):
             stream.headers=Message()
             for k,v in headers.items(): stream.headers[k]=v
             streams.append(stream)
-        opener.open.side_effect=streams
+        def open_response(request, timeout):
+            if not streams:
+                raise TimeoutError
+            result=streams.pop(0)
+            result.geturl=lambda:request.full_url
+            return result
+        opener.open.side_effect=open_response
         arm.call=self.arm.call
         return arm
 
@@ -76,7 +82,7 @@ class WriterTest(unittest.TestCase):
         arm=self.transport([(201,headers,{"id":p,"tags":{"runId":self.plan.run},"extra":"private-fixture"})])
         with self.assertRaisesRegex(AckFailure,"PUT_ECHO"):
             write_run(self.plan,self.user,self.store,arm,lambda:True)
-        self.assertEqual(self.records["ack-headers-0"],dict(status=201,requestEcho="<invalid>",httpDate=headers["Date"]))
+        self.assertEqual(self.records["ack-headers-0"],dict(status=201,outgoingRequest=self.records["create-intent"]["parentRequest"],providerRequest=None,providerCorrelation=None,requestEcho="<invalid>",httpDate=headers["Date"]))
         self.assertEqual(self.records["ack-body-0"],dict(resourceId=p,runTag=self.plan.run))
         self.assertNotIn("private-fixture",str(self.records))
         self.assertNotIn("parent201",self.records)
@@ -98,6 +104,34 @@ class WriterTest(unittest.TestCase):
         arm=self.transport([(201,{},b"private-fixture")])
         with self.assertRaisesRegex(AckFailure,"PUT_BODY_INVALID"):
             write_run(self.plan,self.user,self.store,arm,lambda:True)
-        self.assertEqual(self.records["ack-headers-0"],dict(status=201,requestEcho=None,httpDate=None))
+        self.assertEqual(self.records["ack-headers-0"],dict(status=201,outgoingRequest=self.records["create-intent"]["parentRequest"],providerRequest=None,providerCorrelation=None,requestEcho=None,httpDate=None))
         self.assertNotIn("ack-body-0",self.records)
         self.assertNotIn("parent201",self.records)
+
+    def test_optional_echo_for_each_put(self):
+        from create_app import check_ack
+        provider_id = "00000000-0000-4000-8000-000000000006"
+        intent = self.records["create-intent"]
+        for index,(path,version,body) in enumerate(bodies(self.plan,self.user)):
+            rid = (intent["parentRequest"],intent["operation"],self.user)[index]
+            response = {"id":path,"tags":{"runId":self.plan.run},
+                        "properties":{"resourceUID":self.user,"nodeResourceGroup":"mc-"+self.plan.run}}
+            for echo,provider,error in ((provider_id,provider_id,"PUT_ECHO"),
+                                        ("",provider_id,"PUT_ECHO"),(None,None,"PUT_PROVIDER_ID"),
+                                        (None,"malformed","PUT_PROVIDER_ID"),(None,provider_id,None)):
+                with self.subTest(index=index,echo=echo,provider=provider):
+                    headers = {"Date":formatdate(usegmt=True)}
+                    if echo is not None: headers["x-ms-client-request-id"]=echo
+                    if provider is not None: headers["x-ms-request-id"]=provider
+                    arm = self.transport([(201,headers,response)])
+                    def send():
+                        check_ack(self.store,self.plan,arm,index,path,version,body,rid)
+                    if error:
+                        with self.assertRaisesRegex(AckFailure,error): send()
+                        if index<2: self.assertNotIn(("parent201","cluster201")[index],self.records)
+                    else:
+                        send()
+                        ack=self.records["ack-headers-"+str(index)]
+                        self.assertEqual((ack["outgoingRequest"],ack["requestEcho"],ack["providerRequest"]),
+                                         (rid,None,provider_id))
+                        if index<2: self.assertIn(("parent201","cluster201")[index],self.records)

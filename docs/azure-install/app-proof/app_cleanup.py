@@ -247,11 +247,11 @@ class Checked(Exception):
     pass
 
 
-def record_parent(store, plan, status, response, request_id, echoed_request_id, http_date):
-    """Root writer hook. Pass actual HTTP status, parsed body and echoed header."""
+def record_parent(store, plan, status, response, request_id, http_date):
+    """Writer-only hook after transport correlation; request_id identifies the submission."""
     intent = store.read("create-intent")
     parent, _, _ = plan.paths()
-    require(status == 201 and request_id == echoed_request_id == intent["parentRequest"], "not matching 201")
+    require(status == 201 and request_id == intent["parentRequest"], "not matching 201")
     same_id(response["id"], parent)
     require(response["tags"]["runId"] == plan.run, "wrong parent run")
     require(intent["absentIds"] == list(plan.paths()), "missing absence observations")
@@ -264,16 +264,16 @@ def record_parent(store, plan, status, response, request_id, echoed_request_id, 
                                 createdAt=created(response) if observed else None))
 
 
-def record_cluster(store, plan, status, response, echoed_request_id):
+def record_cluster(store, plan, status, response, request_id):
     """Trusted create response only; a later arbitrary GET cannot replace this hook."""
     intent = store.read("create-intent")
     _, cluster, nodes = plan.paths()
-    require(status == 201 and echoed_request_id == intent["operation"], "wrong cluster create")
+    require(status == 201 and request_id == intent["operation"], "wrong cluster create")
     same_id(response["id"], cluster)
     require(response["tags"]["runId"] == plan.run and
             response["properties"]["nodeResourceGroup"].casefold() == nodes.split("/")[-1].casefold(),
             "unexpected cluster")
-    store.put("cluster201", dict(cluster=cluster, operation=echoed_request_id,
+    store.put("cluster201", dict(cluster=cluster, operation=request_id,
                                  uid=str(UUID(response["properties"]["resourceUID"])), nodes=nodes))
 
 

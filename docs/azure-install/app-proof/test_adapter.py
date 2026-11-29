@@ -44,8 +44,8 @@ class AdapterTest(unittest.TestCase):
     def test_unbound_or_absent_creator_receipts(self):
         self.store.read.return_value = dict(parentRequest="r",operation="c",absentIds=list(self.plan.paths()),started=0)
         obj = dict(id=self.p,tags={"runId":self.plan.run},properties={"provisioningState":"Succeeded"})
-        record_parent(self.store,self.plan,201,obj,"r","r","Thu, 01 Jan 1970 00:01:00 GMT")
+        record_parent(self.store,self.plan,201,obj,"r","Thu, 01 Jan 1970 00:01:00 GMT")
         for status,echo in [(200,"r"),(201,"other")]:
-            with self.assertRaises(ValueError): record_parent(self.store,self.plan,status,obj,"r",echo,"Thu, 01 Jan 1970 00:01:00 GMT")
+            with self.assertRaises(ValueError): record_parent(self.store,self.plan,status,obj,echo,"Thu, 01 Jan 1970 00:01:00 GMT")
         with self.assertRaises(ValueError): record_cluster(self.store,self.plan,201,obj,"wrong")
         with self.assertRaises(ValueError): record_inventory(self.store,self.plan,self.n,["missing"],[])

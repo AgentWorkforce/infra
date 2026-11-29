@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+from email.utils import parsedate_to_datetime
 import subprocess
 import sys
 import time
@@ -62,12 +63,20 @@ def observed(value, pattern):
 
 def check_ack(store, plan, arm, index, path, version, body, rid):
     slot = str(index)
+    uuid_pattern = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+    ack = {}
     def headers_received(status, headers):
-        echo = observed(headers.get("x-ms-client-request-id"),
-                        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-        date = observed(headers.get("Date"),
-                        r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT")
-        store.put("ack-headers-"+slot, dict(status=status, requestEcho=echo, httpDate=date))
+        def field(name, pattern):
+            values = headers.get_all(name, []) if hasattr(headers,"get_all") else (
+                [headers[name]] if name in headers else [])
+            return "<invalid>" if len(values)>1 else observed(values[0] if values else None, pattern)
+
+        ack.update(status=status, outgoingRequest=observed(rid,uuid_pattern),
+                   requestEcho=field("x-ms-client-request-id",uuid_pattern),
+                   providerRequest=field("x-ms-request-id",uuid_pattern),
+                   providerCorrelation=field("x-ms-correlation-request-id",uuid_pattern),
+                   httpDate=field("Date",r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT"))
+        store.put("ack-headers-"+slot, ack.copy())
 
     try:
         status, headers, response = arm.put(path, version, body, rid, headers_received)
@@ -80,8 +89,20 @@ def check_ack(store, plan, arm, index, path, version, body, rid):
         store.put("ack-body-"+slot, dict(resourceId=safe_id, runTag=observed(run,r"araz[0-9]{10}[a-f0-9]{4}")))
         if status not in ((201,) if index < 2 else (200,201,202)):
             raise AckFailure("PUT_STATUS")
-        if headers.get("x-ms-client-request-id") != rid:
+        if not ack or ack["status"] != status or ack["outgoingRequest"] != rid:
+            raise AckFailure("PUT_REQUEST_PAIR")
+        if ack["requestEcho"] is not None and ack["requestEcho"] != rid:
             raise AckFailure("PUT_ECHO")
+        if ack["requestEcho"] is None:
+            provider = (ack["providerRequest"],ack["providerCorrelation"])
+            if not any(provider) or "<invalid>" in provider:
+                raise AckFailure("PUT_PROVIDER_ID")
+            try:
+                date = parsedate_to_datetime(ack["httpDate"]).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                raise AckFailure("PUT_DATE_INVALID") from None
+            if not store.read("create-intent")["started"] <= date <= time.time()+60:
+                raise AckFailure("PUT_DATE_INVALID")
         if safe_id in (None,"<unexpected>"):
             raise AckFailure("PUT_RESOURCE_ID")
         if index < 2 and run != plan.run:
@@ -89,9 +110,9 @@ def check_ack(store, plan, arm, index, path, version, body, rid):
         if index == 0:
             if not headers.get("Date"):
                 raise AckFailure("PUT_DATE_MISSING")
-            record_parent(store,plan,status,response,rid,headers.get("x-ms-client-request-id"),headers["Date"])
+            record_parent(store,plan,status,response,rid,headers["Date"])
         elif index == 1:
-            record_cluster(store,plan,status,response,headers.get("x-ms-client-request-id"))
+            record_cluster(store,plan,status,response,rid)
     except Exception as exc:
         code = exc.args[0] if isinstance(exc,AckFailure) else "PUT_UNCONFIRMED"
         if isinstance(exc,(KeyError,ValueError,TypeError,AttributeError,OverflowError)):
@@ -114,6 +135,8 @@ class WriterArm(Arm):
             raise AckFailure("PUT_HTTP_ERROR") from None
         with opened as response:
             headers_received(response.status,response.headers)
+            if response.geturl() != request.full_url:
+                raise AckFailure("PUT_RESPONSE_URL")
             raw = response.read(LIMIT+1)
             if len(raw)>LIMIT:
                 raise AckFailure("PUT_BODY_LIMIT")
