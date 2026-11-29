@@ -152,10 +152,13 @@ export class ChannelDirectory {
     const maxAge = opts.maxAgeMs ?? 60_000;
     const hit = this.#cache.get(id);
     if (hit && now - hit.at < maxAge) return hit.info;
+    let late: Promise<{ info: ChannelInfo; sampledAt: number }> | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       // Joining is safe even across a forget(): the shared lookup re-asks Slack if the channel was forgotten while it waited.
-      // A second attempt starts its own lookup: the one in flight may be the late one.
-      let pending = attempt === 0 ? this.#inflight.get(id) : undefined;
+      // A retry never rejoins the late lookup, but does join a replacement another caller started after it settled,
+      // so a burst of callers behind one slow answer asks Slack once more, not once each.
+      let pending = this.#inflight.get(id);
+      if (pending === late) pending = undefined;
       if (!pending) {
         const started: Promise<{ info: ChannelInfo; sampledAt: number }> = this.#lookup(id, now).finally(() => {
           if (this.#inflight.get(id) === started) this.#inflight.delete(id);
@@ -165,6 +168,7 @@ export class ChannelDirectory {
       }
       const r = await pending;
       if (this.#clock() - r.sampledAt <= maxAge) return r.info;
+      late = pending;
     }
     throw new Error(`channel ${id}: Slack's answer arrived after ${maxAge}ms twice`);
   }

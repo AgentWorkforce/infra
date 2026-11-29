@@ -584,3 +584,34 @@ test("ChannelDirectory: an answer that arrives after maxAgeMs is asked again, an
   await assert.rejects(dir.get("C1", { maxAgeMs: 15_000 }), /after 15000ms twice/);
   assert.equal(calls, 4);
 });
+
+test("ChannelDirectory: callers behind one late answer share the replacement lookup", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let clock = 0;
+  let lag = 20_000;
+  let calls = 0;
+  const gates: Array<() => void> = [];
+  const dir = new ChannelDirectory(
+    {
+      call: async () => {
+        calls++;
+        const took = lag;
+        await new Promise<void>((r) => gates.push(r));
+        clock += took;
+        return { channel: { id: "C1", is_shared: false, is_ext_shared: false } };
+      },
+    } as never,
+    { clock: () => clock },
+  );
+  const burst = Array.from({ length: 5 }, () => dir.get("C1", { maxAgeMs: 15_000 }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 1, "the burst shares the first lookup");
+  lag = 100;
+  gates.shift()!(); // the first answer arrives 20 s late
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2, "every caller retries, but through one replacement lookup");
+  gates.shift()!();
+  const infos = await Promise.all(burst);
+  assert.ok(infos.every((i) => i.isShared === false));
+  assert.equal(calls, 2);
+});
