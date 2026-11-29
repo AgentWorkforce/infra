@@ -38,8 +38,8 @@ const req = (over: Partial<CredentialRequest> = {}): CredentialRequest => ({
 test("the shipped allowlist: auto only in the sandbox, the agent-hosts account approval-only, Khaliq the only approver, 15 to 60 minutes", () => {
   const PROD = Object.keys(allowlist.accounts).find((k) => allowlist.accounts[k]!.label === "agentrelay-prod")!;
   const SESSIONS = Object.keys(allowlist.accounts).find((k) => allowlist.accounts[k]!.label === "sessions-prod")!;
-  assert.deepEqual(Object.keys(allowlist.accounts), [SANDBOX, "500268966557", "154551280135", PROD, SESSIONS]);
-  assert.deepEqual(Object.values(allowlist.accounts).map((a) => a.label), ["sandbox", "agent-hosts", "agentrelay-dev", "agentrelay-prod", "sessions-prod"]);
+  assert.deepEqual(Object.keys(allowlist.accounts), [SANDBOX, "500268966557", "154551280135", PROD, SESSIONS, "537987988201", "904260146565", "380254366376"]);
+  assert.deepEqual(Object.values(allowlist.accounts).map((a) => a.label), ["sandbox", "agent-hosts", "agentrelay-dev", "agentrelay-prod", "sessions-prod", "pippen-tooling", "pippen-mgmt", "aa-sbx"]);
   assert.equal(allowlist.accounts[SANDBOX]!.tier, "sandbox");
   assert.equal(allowlist.accounts[SANDBOX]!.roles.scoped, `arn:aws:iam::${SANDBOX}:role/agent-broker-sandbox-scoped`);
   assert.equal(allowlist.accounts[SANDBOX]!.roles.elevated, undefined, "no approval-tier role in the sandbox");

@@ -1,0 +1,11 @@
+# Separate state: do not reuse another broker root's key.
+# Copy to backend.hcl (gitignored), confirm bucket access, then init.
+bucket       = "agent-cred-broker-tfstate-805532413586"
+key          = "aws-cred-broker/profile-accounts.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
+assume_role = {
+  role_arn     = "arn:aws:iam::805532413586:role/layered-infra-ops-broker-tf"
+  session_name = "layered-infra-ops-profile-accounts-state"
+}
