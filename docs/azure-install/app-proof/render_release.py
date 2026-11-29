@@ -16,6 +16,12 @@ RELAYCAST_INDEX = ("ghcr.io/agentworkforce/relaycast-self-host@sha256:"
 
 LONG = {"Deployment","StatefulSet","DaemonSet"}
 JOBS = {"Job","CronJob"}
+# Exact profiles for the disposable SQL-ledger proof. Both indexers list
+# manifests during reconciliation. Bob conditionally creates encrypted summaries.
+ROLE_SAS = {
+    "read-api": "r", "status": "r", "metadata-index": "rl", "search-indexer": "rl",
+    "summary": "racw", "ingest-edge": "racwl", "publisher": "racwl",
+}
 REQUIRED = {"relaycast","read-api","ingest-edge","search-indexer","summary","status","metadata-index"}
 
 
@@ -215,7 +221,8 @@ def assemble(docs, contract):
         rx, wiring=pod["containers"]
         need(contract.get("receiverResources")==rx["resources"],"unreviewed receiver capacity profile")
         permission=rule["permission"]
-        need(permission in {"r","rl","racw","racwl"},"unsupported SAS profile")
+        need(kind == "Deployment" and role in ROLE_SAS and permission == ROLE_SAS[role],
+             "incorrect SAS profile for workload role")
         rx["args"][-2]=permission
         # Native sidecar terminates with Job; initialized before main containers.
         rx["restartPolicy"]="Always"

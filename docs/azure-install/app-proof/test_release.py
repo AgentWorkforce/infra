@@ -21,7 +21,8 @@ class FullRender(unittest.TestCase):
             rule={"role":role}
             container=dict(name="app",image="fixture")
             if role!="relaycast":
-                rule.update(sasContainer="app",permission="r")
+                rule.update(sasContainer="app",permission={"ingest-edge":"racwl","summary":"racw","search-indexer":"rl",
+                                                      "metadata-index":"rl"}.get(role,"r"))
                 container["env"]=[dict(name=k,value=v) for k,v in
                                   [("LOCKER_PROVIDER","azure"),("LOCKER_AZURE_ACCOUNT","testaccount"),("LOCKER_BUCKET","proof")]]
             self.contract["workloads"]["Deployment/"+role]=rule
@@ -71,12 +72,14 @@ class FullRender(unittest.TestCase):
             if d["kind"]=="Deployment":
                 self.assertLessEqual(labels.items(),d["spec"]["template"]["metadata"]["labels"].items())
         for spec in sockets:
+            name = next(d["metadata"]["name"] for d in output if d.get("spec", {}).get("template", {}).get("spec") is spec)
+            expected_permission = self.contract["workloads"]["Deployment/"+name]["permission"]
             init,rx=spec["initContainers"]
             self.assertNotIn("restartPolicy",init)
             self.assertEqual(init["image"],self.contract["receiver"])
             self.assertFalse(spec["automountServiceAccountToken"])
             self.assertEqual(rx["args"],["serve","/ctl/socket","/lease/socket","$(POD_UID)",
-                             self.contract["subscription"],"testaccount","proof","r","60"])
+                             self.contract["subscription"],"testaccount","proof",expected_permission,"60"])
             self.assertEqual(rx["env"],[{"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}])
             self.assertNotIn("envFrom",rx)
             self.assertEqual(rx["resources"],self.contract["receiverResources"])
@@ -231,6 +234,16 @@ class FullRender(unittest.TestCase):
                     app["env"].append({"name": collision, "value": "conflict"})
                 with self.assertRaises(ValueError):
                     assemble(docs, self.contract)
+
+    def test_role_specific_sas_refusals(self):
+        for role, wrong in (("summary", "r"), ("summary", "racwl"), ("metadata-index", "r"),
+                            ("search-indexer", "r"), ("read-api", "rl"), ("status", "racw"),
+                            ("ingest-edge", "racwdl"), ("session-publication", "racwdl")):
+            with self.subTest(role=role, permission=wrong):
+                contract = deepcopy(self.contract)
+                contract["workloads"]["Deployment/" + role]["permission"] = wrong
+                with self.assertRaises(ValueError):
+                    assemble(deepcopy(self.docs), contract)
 
     def test_publisher_input_refusals(self):
         for edit in ("permission","generation","override","prefix"):
