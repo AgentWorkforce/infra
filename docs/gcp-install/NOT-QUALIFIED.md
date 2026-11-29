@@ -132,3 +132,17 @@ that release was not installed on GKE.
    `42501`) on step 13's login change on plain PostgreSQL 16; whether that
    happens on Cloud SQL is also not verified. This item is about upgrades
    and changes nothing in the fresh-install steps.
+
+   **A gap in the documentation, not a change to the steps.** Step 13's
+   login change runs as the Cloud SQL administrator from step 4
+   (`CLOUD_SQL_ADMIN_USER`). Google documents that this built-in user has
+   `CREATEROLE` but not `SUPERUSER`. PostgreSQL 16 and later let a
+   non-superuser change another role only if it holds `ADMIN OPTION` on that
+   role. The bootstrap creates the two roles through a temporary role that it
+   then drops, and it checks that no membership on them is left, so by design
+   the administrator holds no `ADMIN OPTION` on them. Google documents nothing
+   about `cloudsqlsuperuser` members changing roles they hold no
+   `ADMIN OPTION` on. So whether Cloud SQL lets this administrator make the
+   change is not documented, and the #620 fixture doesn't test it. Only a
+   run on a Cloud SQL instance can settle it. Until then, the guide still
+   names the Cloud SQL administrator for step 13.
