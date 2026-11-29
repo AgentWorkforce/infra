@@ -1,15 +1,17 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac} from 'node:crypto';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {accountPath,canonical,hash,validatePlan,validateInputs,checkPod,checkNamespace,checkArm,parseKey,signSas,deliver,Kubectl} from './controller.mjs';
+import {accountPath,canonical,hash,validatePlan,validateInputs,checkPod,checkNamespace,checkArm,parseKey,deliver,Kubectl} from './controller.mjs';
 
+const bridgePath=fileURLToPath(new URL('./kubectl-bridge.py',import.meta.url));
 const uid = n => `${String(n).padStart(8,'0')}-0000-4000-8000-000000000000`;
 const digest = 'sha256:'+'a'.repeat(64);
 const now = Date.parse('2026-01-01T00:02:00Z');
 const clone = v => structuredClone(v);
 function fixture() {
-  const p = {schema:'azure-root-proof-delivery-v1',subscriptionId:uid(1),tenantId:uid(2),issuerOid:uid(3),account:'fakeproofaccount',container:'fake-container',resourceGroup:'fake-proof-rg',runId:'fake-run',workspaceId:'fake-workspace',permissions:'racwl',minutes:30,receiverMaxMinutes:60,deliveryPhase:'bootstrap',receiverUid:10001,sharedGid:10001,controlDir:'/run/control',leaseDir:'/run/lease',controlMountPath:'/run/control',leaseMountPath:'/run/lease',accountCreatedAfter:'2026-01-01T00:00:00Z',accountCreatedBefore:'2026-01-01T00:01:00Z',kubectlPath:'/fake/kubectl',kubectlSha256:'b'.repeat(64),nodePath:'/fake/node',nodeSha256:'c'.repeat(64),envelopePath:'/fake/envelope.ts',kube:{server:'https://fake.example.invalid/',caData:Buffer.from('fake-public-ca'.repeat(20)).toString('base64'),context:'fake-proof',namespace:'fake-namespace',pod:'fake-pod',receiver:'receiver',podUid:uid(4),namespaceUid:uid(5),clusterUid:uid(6),podSpecSha256:'d'.repeat(64),syntheticSecretRefs:[],syntheticSecretVolumes:[],initImageIds:{},imageIds:{receiver:digest,app:digest}}};
+  const p = {schema:'azure-root-proof-delivery-v1',subscriptionId:uid(1),tenantId:uid(2),issuerOid:uid(3),account:'fakeproofaccount',container:'fake-container',resourceGroup:'fake-proof-rg',runId:'fake-run',workspaceId:'fake-workspace',permissions:'racwl',minutes:30,receiverMaxMinutes:60,deliveryPhase:'bootstrap',receiverUid:10001,sharedGid:10001,controlDir:'/run/control',leaseDir:'/run/lease',controlMountPath:'/run/control',leaseMountPath:'/run/lease',accountCreatedAfter:'2026-01-01T00:00:00Z',accountCreatedBefore:'2026-01-01T00:01:00Z',kubectlBridgePath:bridgePath,sharedBrokerDir:'/fake/shared',kubectlPath:'/fake/kubectl',kubectlSha256:'b'.repeat(64),nodePath:'/fake/node',nodeSha256:'c'.repeat(64),envelopePath:'/fake/envelope.ts',kube:{server:'https://fake.example.invalid/',caData:Buffer.from('fake-public-ca'.repeat(20)).toString('base64'),context:'fake-proof',namespace:'fake-namespace',pod:'fake-pod',receiver:'receiver',podUid:uid(4),namespaceUid:uid(5),clusterUid:uid(6),podSpecSha256:'d'.repeat(64),syntheticSecretRefs:[],syntheticSecretVolumes:[],initImageIds:{},imageIds:{receiver:digest,app:digest}}};
   const sec = {runAsUser:10001,runAsGroup:10001,runAsNonRoot:true,readOnlyRootFilesystem:true,allowPrivilegeEscalation:false,capabilities:{drop:['ALL']}};
   const pod = {metadata:{name:p.kube.pod,namespace:p.kube.namespace,uid:p.kube.podUid,labels:{'agentrelay.com/proof-run':p.runId,'agentrelay.com/proof-workspace':p.workspaceId}},spec:{automountServiceAccountToken:false,containers:[{name:'receiver',image:'fake.invalid/receiver@'+digest,command:['node','/app/receiver.mjs'],args:['serve',p.controlDir,p.leaseDir,'$(POD_UID)',p.subscriptionId,p.account,p.container,p.permissions,String(p.receiverMaxMinutes)],env:[{name:'POD_UID',valueFrom:{fieldRef:{fieldPath:'metadata.uid'}}}],securityContext:sec,volumeMounts:[{name:'control',mountPath:p.controlDir},{name:'lease',mountPath:p.leaseDir}]},{name:'app',image:'fake.invalid/app@'+digest,securityContext:{...sec,runAsUser:10002},volumeMounts:[{name:'lease',mountPath:'/run/lease',readOnly:true}]}],volumes:[{name:'control',emptyDir:{medium:'Memory'}},{name:'lease',emptyDir:{medium:'Memory'}}]},status:{containerStatuses:['receiver','app'].map(name => ({name,ready:true,imageID:'containerd://'+digest,state:{running:{}}}))}};
   p.kube.podSpecSha256 = hash(canonical(pod.spec));
@@ -57,19 +59,12 @@ test('delegation key parser rejects duplicate, injected, wrong identity or widen
   const {p}=fixture(), s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z'; const good=xml(p,s,e); parseKey(good,p,s,e);
   for (const bad of [good.replace('</UserDelegationKey>','<Value>duplicate</Value></UserDelegationKey>'),good+'<evil/>','<!DOCTYPE evil>'+good,good.replace('<SignedOid>','<SignedOid>&xx;'),xml(p,s,e,{SignedOid:uid(8)}),xml(p,s,e,{SignedExpiry:'2026-01-01T01:32:00Z'}),xml(p,s,e,{SignedVersion:'2025-01-05'}),xml(p,s,e,{Value:'not-base64'})]) assert.throws(()=>parseKey(bad,p,s,e));
 });
-test('SAS exactly matches documented UD signing format, no account key mode or delete permission',()=>{
-  const {p}=fixture(), s='2026-01-01T00:01:30Z',e='2026-01-01T00:32:00Z',k=parseKey(xml(p,s,e),p,s,e);
-  const sas=new URLSearchParams(signSas(p,k,s,e));
-  assert.equal(sas.size,13); assert.equal(sas.get('sr'),'c'); assert.equal(sas.get('sp'),'racwl'); assert.equal(sas.get('skoid'),p.issuerOid);
-  const expected=[p.permissions,s,e,`/blob/${p.account}/${p.container}`,p.issuerOid,p.tenantId,s,e,'b','2023-11-03','','','','','https','2023-11-03','c','','','','','','',''].join('\n');
-  assert.equal(sas.get('sig'),createHmac('sha256',Buffer.alloc(32,7)).update(expected).digest('base64'));
-});
 async function flow(mutate={}) {
   const f=fixture(), events=[],control=[],calls=[]; let captured;
-  const kube={verify:async()=>{events.push('verify'); if(mutate.podChange&&events.filter(x=>x==='verify').length===2)throw Error('changed');},control:async frame=>{control.push(frame); events.push(frame.op); if(frame.op==='prepare')return {uid:f.p.kube.podUid,publicKey:'fixturePublic'}; if(frame.op==='bind')return {bound:!mutate.bindRefused}; return {accepted:true};}};
+  const kube={verify:async()=>{events.push('verify'); if(mutate.podChange&&events.filter(x=>x==='verify').length===2)throw Error('changed');},control:async frame=>{control.push(frame); events.push(frame.op); if(frame.op==='prepare')return {uid:f.p.kube.podUid,publicKey:'fixturePublic',...(mutate.oldReceiver?{}:{deadline:frame.deadline})}; if(frame.op==='bind')return {bound:!mutate.bindRefused}; return {accepted:true};}};
   const request=async (url,method,bearer,body)=>{calls.push({url,method}); assert.ok(bearer===f.input.armBearer||bearer===f.input.storageBearer); if(method==='GET') { const data=url.includes('/containers/')?f.container:url.includes('/storageAccounts/')?f.account:f.group; return {status:mutate.armStatus??200,body:JSON.stringify(data)}; } assert.match(url,/^https:\/\/fakeproofaccount\.blob\.core\.windows\.net\/\?restype=service&comp=userdelegationkey$/); const [,s,e]=body.match(/<Start>([^<]+)<\/Start><Expiry>([^<]+)<\/Expiry>/); return {status:mutate.keyStatus??200,body:xml(f.p,s,e,mutate.keyFields)}; };
   const envelope={isPublicKey:v=>v==='fixturePublic',seal:(plaintext,publicKey,id)=>{captured=JSON.parse(plaintext); return {synthetic:true};}};
-  const receipt=await deliver(f.p,f.input,{now:()=>now,kube,request,envelope});
+  const receipt=await deliver(f.p,f.input,{now:()=>now,kube,request,envelope,signer:{signContainerSas:()=> 'synthetic-sas-not-a-live-signature'}});
   return {receipt,events,control,calls,captured,...f};
 }
 test('Root-direct uses actual owned ARM200 and Storage200, binds challenge, encrypts then verifies pod after delivery',async()=>{
@@ -78,14 +73,14 @@ test('Root-direct uses actual owned ARM200 and Storage200, binds challenge, encr
   const output=JSON.stringify(r.receipt); assert.ok(!output.includes('sasToken')&&!output.includes('Bearer')&&!output.includes('syntheticSignature'));
   assert.equal(r.control[2].requestId,r.control[1].requestId);
 });
-for (const [label,mutation] of Object.entries({ARM403:{armStatus:403},Storage403:{keyStatus:403},WrongIssuer:{keyFields:{SignedOid:uid(8)}},PodChanged:{podChange:true},BindRefused:{bindRefused:true}})) test(`delivery refuses ${label}`,async()=>{await assert.rejects(flow(mutation));});
-test('kubectl receives kubeconfig only through anonymous fd3, control envelope through stdin',async()=>{
+for (const [label,mutation] of Object.entries({ARM403:{armStatus:403},Storage403:{keyStatus:403},WrongIssuer:{keyFields:{SignedOid:uid(8)}},PodChanged:{podChange:true},BindRefused:{bindRefused:true},OldReceiver:{oldReceiver:true}})) test(`delivery refuses ${label}`,async()=>{await assert.rejects(flow(mutation));});
+test('kubectl receives kubeconfig only through reopenable anonymous descriptor, control envelope through stdin',async()=>{
   // Real local process/FD test with synthetic tokens, no Kubernetes/cloud endpoint.
-  const {mkdtempSync,writeFileSync,chmodSync,rmSync,readFileSync}=await import('node:fs'); const {tmpdir}=await import('node:os');
-  const dir=mkdtempSync(tmpdir()+'/proof-fd-');
+  const {mkdtempSync,writeFileSync,chmodSync,rmSync,readFileSync}=await import('node:fs'); const {homedir}=await import('node:os');
+  const dir=mkdtempSync((await import('node:fs')).realpathSync(homedir())+'/.proof-fd-');
   try {
     const path=dir+'/fake-kubectl';
-    writeFileSync(path,'#!/usr/bin/env python3\nimport os,sys,json\nc=json.load(os.fdopen(3)); f=json.load(sys.stdin)\nassert os.environ.get("KUBE_TOKEN") is None\nassert not any("syntheticKube" in a for a in sys.argv)\nassert c["users"][0]["user"]["token"] == "syntheticKubeBearerFixtureOnly"\nassert f["op"] == "deliver"\nprint(json.dumps({"accepted": True}))\n'); chmodSync(path,0o700);
+    writeFileSync(path,'#!/usr/bin/env python3\nimport os,sys,json\npath=next(a.split("=",1)[1] for a in sys.argv if a.startswith("--kubeconfig=")); c=json.load(open(path)); f=json.load(sys.stdin)\nif sys.platform.startswith("linux"):\n import fcntl\n seals=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL\n assert fcntl.fcntl(int(path.rsplit("/",1)[1]),fcntl.F_GET_SEALS)&seals==seals\nassert os.environ.get("KUBE_TOKEN") is None\nassert not any("syntheticKube" in a for a in sys.argv)\nassert c["users"][0]["user"]["token"] == "syntheticKubeBearerFixtureOnly"\nassert f["op"] == "deliver"\nprint(json.dumps({"accepted": True}))\n'); chmodSync(path,0o700);
     const {p,input}=fixture(); p.kubectlPath=path;p.kubectlSha256=hash(readFileSync(path));
     // tmpdir often contains symlink parents on macOS; resolve the real protected directory.
     p.kubectlPath=(await import('node:fs')).realpathSync(path);
@@ -141,4 +136,20 @@ test('inline cloud parent and SAS environment inputs are refused independently o
  for(const name of ['AZURE_STORAGE_KEY','LOCKER_AZURE_ACCOUNT_KEY','LOCKER_AZURE_SAS_TOKEN','AWS_SECRET_ACCESS_KEY']) {
   const {p,pod}=fixture();pod.spec.containers[1].env=[{name,value:'synthetic-rejected'}];p.kube.podSpecSha256=hash(canonical(pod.spec));assert.throws(()=>checkPod(p,pod));
  }
+});
+
+const actualKubectl=process.env.PROOF_KUBECTL_BINARY ?? ['/usr/local/bin/kubectl','/usr/bin/kubectl'].find(existsSync);
+test('real kubectl reopens memory-only kubeconfig by pathname on this platform without network',{skip:!actualKubectl},async()=>{
+ const fs=await import('node:fs'),{homedir}=await import('node:os');const dir=fs.mkdtempSync(fs.realpathSync(homedir())+'/.proof-real-kube-');
+ try{const path=dir+'/kubectl';fs.copyFileSync(fs.realpathSync(actualKubectl),path);fs.chmodSync(path,0o700);const {p,input}=fixture();p.kubectlPath=path;p.kubectlSha256=hash(fs.readFileSync(path));const r=await new Kubectl(p,input.kubeBearer).call(['config','view','-o','json']);assert.equal(r['current-context'],p.kube.context);assert.equal(r.users[0].user.token,'REDACTED');}
+ finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('remaining monotonic budget propagates through each verification and aborts despite wall clock rollback',async()=>{
+ const {p,input}=fixture();let monotonic=0,wall=now,prepares=0;const kube={verify:async budget=>{assert.equal(budget.remaining(),90000);monotonic=90001;wall-=120000;},control:async()=>{prepares++;}};
+ await assert.rejects(deliver(p,input,{now:()=>wall,monotonic:()=>monotonic,kube,envelope:{},signer:{}}));assert.equal(prepares,0);
+});
+test('actual bridge abort is bounded by remaining handoff budget',async()=>{
+ const fs=await import('node:fs'),{homedir}=await import('node:os');const dir=fs.mkdtempSync(fs.realpathSync(homedir())+'/.proof-timeout-');
+ try{const path=dir+'/wait';fs.writeFileSync(path,'#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n');fs.chmodSync(path,0o700);const {p,input}=fixture();p.kubectlPath=path;p.kubectlSha256=hash(fs.readFileSync(path));const start=Date.now();await assert.rejects(new Kubectl(p,input.kubeBearer).call(['config','view'],undefined,{remaining:()=>100}));assert.ok(Date.now()-start<2000);}
+ finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

@@ -1,14 +1,17 @@
 // Root-operated qualification delivery. Not a Relay credential-broker adapter.
-import {createHash, createHmac, randomBytes} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 import {readFileSync, lstatSync} from 'node:fs';
 import {dirname, isAbsolute, resolve} from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import https from 'node:https';
 import {stripTypeScriptTypes} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import {performance} from 'node:perf_hooks';
+import {SHARED_FILES} from './stage-shared.mjs';
 
 export const ENVELOPE_SHA = '5464ef5920743b3c02b31152cbe7ed44e2f3963d9c3758f7db603fe0f1367d6f';
 export const VERSION = '2023-11-03';
+export const BRIDGE_SHA256 = 'd76d9d1664878fd7cb9600cfc5a703fb70deba15e0bb566ba00f3cffc3987cf0';
 const ARM = 'https://management.azure.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -49,6 +52,7 @@ export function validatePlan(p) {
   check(typeof p.kube.context === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(p.kube.context));
   check(NAME.test(p.kube.namespace) && NAME.test(p.kube.pod) && NAME.test(p.kube.receiver));
   for (const v of [p.kube.clusterUid,p.kube.namespaceUid,p.kube.podUid]) check(UUID.test(v));
+  check(isAbsolute(p.kubectlBridgePath) && isAbsolute(p.sharedBrokerDir));
   check(SHA.test(p.kube.podSpecSha256) && SHA.test(p.kubectlSha256) && SHA.test(p.nodeSha256));
   check(Buffer.from(p.kube.caData,'base64').toString('base64') === p.kube.caData && Buffer.from(p.kube.caData,'base64').length >= 64);
   check(Array.isArray(p.kube.syntheticSecretRefs) && p.kube.syntheticSecretRefs.length <= 32);
@@ -164,18 +168,19 @@ export function checkPod(p, pod) {
   }
 }
 // No redirect, proxy, retry, ambient credential, verbose diagnostics or unbounded body.
-export async function request(url, method, bearer, body = '', extra = {}) {
+export async function request(url, method, bearer, body = '', extra = {}, budget = {}) {
+  const timeout = Math.min(15000,budget.remaining?.() ?? 15000); check(timeout > 0 && !budget.signal?.aborted);
   return await new Promise((ok, fail) => {
     let settled = false;
     const finish = (error, value) => { if (!settled) { settled = true; error ? fail(new Error('transport_refused')) : ok(value); } };
-    const req = https.request(url, {method, agent:false, headers:{Authorization:`Bearer ${bearer}`, 'Content-Type':'application/xml', ...extra}}, res => {
+    const req = https.request(url, {method, agent:false, signal:budget.signal, headers:{Authorization:`Bearer ${bearer}`, 'Content-Type':'application/xml', ...extra}}, res => {
       const chunks = []; let bytes = 0;
       res.on('data', c => { bytes += c.length; if (bytes > 1024 * 1024) { req.destroy(); finish(true); } else chunks.push(c); });
       res.on('end', () => finish(false,{status:res.statusCode,body:Buffer.concat(chunks).toString()}));
       res.on('error', () => finish(true));
     });
-    req.setTimeout(10000, () => { req.destroy(); finish(true); });
-    const timer = setTimeout(() => { req.destroy(); finish(true); },15000);
+    req.setTimeout(Math.min(10000,timeout), () => { req.destroy(); finish(true); });
+    const timer = setTimeout(() => { req.destroy(); finish(true); },timeout);
     req.on('close', () => clearTimeout(timer));
     req.on('error', () => finish(true));
     req.end(body);
@@ -203,83 +208,91 @@ export function parseKey(xml, p, start, expiry) {
   check(key.length >= 32 && key.length <= 256 && key.toString('base64') === out.Value);
   return out;
 }
-export function signSas(p, k, start, expiry) {
-  // Microsoft User Delegation SAS, 2020-12-06+ string-to-sign; no account-key mode.
-  const fields = [p.permissions,start,expiry,`/blob/${p.account}/${p.container}`,k.SignedOid,k.SignedTid,k.SignedStart,k.SignedExpiry,k.SignedService,k.SignedVersion,'','','','','https',VERSION,'c','','','','','','',''];
-  const sig = createHmac('sha256',Buffer.from(k.Value,'base64')).update(fields.join('\n')).digest('base64');
-  return new URLSearchParams({sp:p.permissions,st:start,se:expiry,spr:'https',sv:VERSION,sr:'c',skoid:k.SignedOid,sktid:k.SignedTid,skt:k.SignedStart,ske:k.SignedExpiry,sks:'b',skv:VERSION,sig}).toString();
-}
 export async function envelopeModule(path) {
   const bytes = protectedBytes(path);
   check(hash(bytes) === ENVELOPE_SHA);
   return await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(bytes.toString())).toString('base64')}`);
 }
+export async function sharedSignerModule(directory) {
+  for (const [file,digest] of Object.entries(SHARED_FILES)) check(hash(protectedBytes(resolve(directory,file))) === digest);
+  return await import(pathToFileURL(resolve(directory,'azure.ts')).href);
+}
 export class Kubectl {
   constructor(p, token) { this.p = p; this.token = token; this.calls = 0; }
-  async call(args, frame) {
+  async call(args, frame, budget = {}) {
     check(++this.calls <= 24 && hash(protectedBytes(this.p.kubectlPath,true)) === this.p.kubectlSha256);
     const k = this.p.kube;
     const config = {apiVersion:'v1',kind:'Config',clusters:[{name:'proof',cluster:{server:k.server,'certificate-authority-data':k.caData}}],users:[{name:'operator',user:{token:this.token}}],contexts:[{name:k.context,context:{cluster:'proof',user:'operator'}}],'current-context':k.context};
-    const argv = ['--kubeconfig=/dev/fd/3','--context',k.context,'--cache-dir=/dev/null','--request-timeout=10s','--v=0',...args];
+    const timeout = Math.min(20000,budget.remaining?.() ?? 20000); check(timeout > 0 && !budget.signal?.aborted);
+    const program = readFileSync(this.p.kubectlBridgePath); check(hash(program) === BRIDGE_SHA256);
+    const argv = ['--context',k.context,'--cache-dir=/dev/null','--request-timeout=10s','--v=0',...args];
     return await new Promise((ok,fail) => {
-      const child = spawn(this.p.kubectlPath,argv,{env:{PATH:'/usr/bin:/bin'},stdio:['pipe','pipe','pipe','pipe']});
+      const child = spawn('/usr/bin/python3',['-B','-c',program.toString(),String(Math.floor(timeout)),this.p.kubectlPath,...argv],{env:{PATH:'/usr/bin:/bin'},detached:true,stdio:['pipe','pipe','pipe']});
       let size = 0; const chunks = []; let failed = false;
-      const refuse = () => { failed = true; child.kill('SIGKILL'); };
-      const timer = setTimeout(refuse,20000);
+      const refuse = () => { failed = true; try { process.kill(-child.pid,'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+      const timer = setTimeout(refuse,timeout);
+      budget.signal?.addEventListener('abort',refuse,{once:true});
       child.stdout.on('data', b => { size += b.length; if (size > 1024*1024) refuse(); else chunks.push(b); });
       child.stderr.on('data', () => {}); // Never surface server/kubectl response content.
       child.on('error', refuse);
-      child.stdin.on('error', refuse); child.stdio[3].on('error', refuse);
-      child.on('close', code => { clearTimeout(timer); if (failed || code !== 0) fail(new Error('kubernetes_refused')); else { try { ok(JSON.parse(Buffer.concat(chunks).toString())); } catch { fail(new Error('kubernetes_refused')); } } });
-      child.stdio[3].end(JSON.stringify(config));
-      child.stdin.end(frame ? JSON.stringify(frame) : '');
+      child.stdin.on('error', refuse);
+      child.on('close', code => { clearTimeout(timer); budget.signal?.removeEventListener('abort',refuse); if (failed || code !== 0) fail(new Error('kubernetes_refused')); else { try { ok(JSON.parse(Buffer.concat(chunks).toString())); } catch { fail(new Error('kubernetes_refused')); } } });
+      child.stdin.end(JSON.stringify({kubeconfig:config,frame:frame ?? null}));
     });
   }
-  async verify() {
+  async verify(budget = {}) {
     const k = this.p.kube;
-    const cluster = await this.call(['get','--raw','/api/v1/namespaces/kube-system']);
+    const cluster = await this.call(['get','--raw','/api/v1/namespaces/kube-system'],undefined,budget);
     check(cluster.metadata?.uid === k.clusterUid && !cluster.metadata.deletionTimestamp);
-    checkNamespace(this.p,await this.call(['get','--raw',`/api/v1/namespaces/${k.namespace}`]));
-    checkPod(this.p,await this.call(['get','--raw',`/api/v1/namespaces/${k.namespace}/pods/${k.pod}`]));
+    checkNamespace(this.p,await this.call(['get','--raw',`/api/v1/namespaces/${k.namespace}`],undefined,budget));
+    checkPod(this.p,await this.call(['get','--raw',`/api/v1/namespaces/${k.namespace}/pods/${k.pod}`],undefined,budget));
   }
-  async control(frame) {
-    return await this.call(['exec','-i','--namespace',this.p.kube.namespace,this.p.kube.pod,'--container',this.p.kube.receiver,'--','node','/app/receiver.mjs','submit',this.p.controlDir],frame);
+  async control(frame, budget = {}) {
+    return await this.call(['exec','-i','--namespace',this.p.kube.namespace,this.p.kube.pod,'--container',this.p.kube.receiver,'--','node','/app/receiver.mjs','submit',this.p.controlDir],frame,budget);
   }
 }
 export async function deliver(p, input, ports = {}) {
   validatePlan(p); validateInputs(p,input,ports.now?.() ?? Date.now());
   const now = ports.now ?? Date.now;
-  const started = now(); const deadline = started + 90000;
-  const live = () => check(now() < deadline);
-  const kube = ports.kube ?? new Kubectl(p,input.kubeBearer);
-  const http = ports.request ?? request;
-  const crypto = ports.envelope ?? await envelopeModule(p.envelopePath);
-  const verify = async () => { live(); await kube.verify(); live(); };
-  await verify();
-  const challenge = await kube.control({op:'prepare',uid:p.kube.podUid});
-  check(challenge.uid === p.kube.podUid && crypto.isPublicKey(challenge.publicKey));
-  const start = new Date(Math.floor((now()-30000)/1000)*1000).toISOString().replace('.000Z','Z');
-  const expiry = new Date(Math.floor((now()+p.minutes*60000)/1000)*1000).toISOString().replace('.000Z','Z');
-  const get = async (path, version = '2023-01-01') => { live(); const r = await http(`${ARM}${path}?api-version=${version}`,'GET',input.armBearer); live(); check(r.status === 200); return JSON.parse(r.body); };
-  const group = await get(`/subscriptions/${p.subscriptionId}/resourceGroups/${p.resourceGroup}`,'2022-09-01');
-  const account = await get(accountPath(p));
-  const container = await get(`${accountPath(p)}/blobServices/default/containers/${p.container}`);
-  checkArm(p,group,account,container);
-  live();
-  const keyResponse = await http(`https://${p.account}.blob.core.windows.net/?restype=service&comp=userdelegationkey`,'POST',input.storageBearer,`<KeyInfo><Start>${start}</Start><Expiry>${expiry}</Expiry></KeyInfo>`,{'x-ms-version':VERSION,'x-ms-date':new Date(now()).toUTCString()});
-  live(); check(keyResponse.status === 200);
-  const key = parseKey(keyResponse.body,p,start,expiry);
-  const sasToken = signSas(p,key,start,expiry);
-  const requestId = `rootproof-${randomBytes(16).toString('hex')}`;
-  const sealed = crypto.seal(JSON.stringify({provider:'azure',subscriptionId:p.subscriptionId,account:p.account,container:p.container,permissions:p.permissions,sasToken,expiration:expiry}),challenge.publicKey,requestId);
-  await verify();
-  const bound = await kube.control({op:'bind',uid:p.kube.podUid,publicKey:challenge.publicKey,requestId});
-  exactKeys(bound,['bound']); check(bound.bound === true);
-  await verify();
-  const result = await kube.control({op:'deliver',uid:p.kube.podUid,publicKey:challenge.publicKey,requestId,envelope:sealed});
-  check(result.accepted === true && Object.keys(result).length === 1);
-  await verify();
-  return {schema:'azure-root-proof-delivery-receipt-v1',mode:'root-direct-user-delegation',deliveryPhase:p.deliveryPhase,applicationReadinessQualified:false,runId:p.runId,workspaceId:p.workspaceId,podUid:p.kube.podUid,requestId,subscriptionId:p.subscriptionId,account:p.account,container:p.container,permissions:p.permissions,issuerOid:p.issuerOid,tenantId:p.tenantId,expiration:expiry,accepted:true,customerRelayBrokerActivated:false};
+  const monotonic = ports.monotonic ?? (()=>performance.now());
+  const started = monotonic(), admitBefore = now()+90000;
+  const abort = new AbortController(); const timer = setTimeout(()=>abort.abort(),90000);
+  const remaining = () => { const n = Math.floor(90000-(monotonic()-started)); check(n > 0 && !abort.signal.aborted); return n; };
+  const budget = {remaining,signal:abort.signal};
+  const live = () => remaining();
+  try {
+    const kube = ports.kube ?? new Kubectl(p,input.kubeBearer);
+    const http = ports.request ?? request;
+    const crypto = ports.envelope ?? await envelopeModule(p.envelopePath);
+    const verify = async () => { live(); await kube.verify(budget); live(); };
+    await verify();
+    const challenge = await kube.control({op:'prepare',uid:p.kube.podUid,deadline:admitBefore},budget);
+    check(challenge.deadline === admitBefore && challenge.uid === p.kube.podUid && crypto.isPublicKey(challenge.publicKey));
+    const start = new Date(Math.floor((now()-30000)/1000)*1000).toISOString().replace('.000Z','Z');
+    const expiry = new Date(Math.floor((now()+p.minutes*60000)/1000)*1000).toISOString().replace('.000Z','Z');
+    const get = async (path, version = '2023-01-01') => { live(); const r = await http(`${ARM}${path}?api-version=${version}`,'GET',input.armBearer,'',{},budget); live(); check(r.status === 200); return JSON.parse(r.body); };
+    const group = await get(`/subscriptions/${p.subscriptionId}/resourceGroups/${p.resourceGroup}`,'2022-09-01');
+    const account = await get(accountPath(p));
+    const container = await get(`${accountPath(p)}/blobServices/default/containers/${p.container}`);
+    checkArm(p,group,account,container);
+    live();
+    const keyResponse = await http(`https://${p.account}.blob.core.windows.net/?restype=service&comp=userdelegationkey`,'POST',input.storageBearer,`<KeyInfo><Start>${start}</Start><Expiry>${expiry}</Expiry></KeyInfo>`,{'x-ms-version':VERSION,'x-ms-date':new Date(now()).toUTCString()},budget);
+    live(); check(keyResponse.status === 200);
+    const key = parseKey(keyResponse.body,p,start,expiry);
+    const signer = ports.signer ?? await sharedSignerModule(p.sharedBrokerDir);
+    live();
+    const sasToken = signer.signContainerSas({account:p.account,container:p.container,permissions:p.permissions,maxMinutes:p.receiverMaxMinutes,requesterIds:[]},{signedOid:key.SignedOid,signedTid:key.SignedTid,signedStart:key.SignedStart,signedExpiry:key.SignedExpiry,signedService:key.SignedService,signedVersion:key.SignedVersion,value:key.Value},start,expiry);
+    const requestId = `rootproof-${randomBytes(16).toString('hex')}`;
+    const sealed = crypto.seal(JSON.stringify({provider:'azure',subscriptionId:p.subscriptionId,account:p.account,container:p.container,permissions:p.permissions,sasToken,expiration:expiry}),challenge.publicKey,requestId);
+    await verify();
+    const bound = await kube.control({op:'bind',uid:p.kube.podUid,publicKey:challenge.publicKey,requestId},budget);
+    exactKeys(bound,['bound']); check(bound.bound === true);
+    await verify();
+    const result = await kube.control({op:'deliver',uid:p.kube.podUid,publicKey:challenge.publicKey,requestId,envelope:sealed},budget);
+    check(result.accepted === true && Object.keys(result).length === 1);
+    await verify();
+    return {schema:'azure-root-proof-delivery-receipt-v1',mode:'root-direct-user-delegation',deliveryPhase:p.deliveryPhase,applicationReadinessQualified:false,runId:p.runId,workspaceId:p.workspaceId,podUid:p.kube.podUid,requestId,subscriptionId:p.subscriptionId,account:p.account,container:p.container,permissions:p.permissions,issuerOid:p.issuerOid,tenantId:p.tenantId,expiration:expiry,accepted:true,customerRelayBrokerActivated:false};
+  } finally { clearTimeout(timer); abort.abort(); }
 }
 async function stdin() { const chunks = []; let n=0; for await (const b of process.stdin) { n+=b.length; check(n<=100000); chunks.push(b); } return JSON.parse(Buffer.concat(chunks).toString()); }
 async function main() {

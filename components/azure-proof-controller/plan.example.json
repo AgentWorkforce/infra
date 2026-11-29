@@ -43,5 +43,7 @@
   "receiverMaxMinutes": 60,
   "deliveryPhase": "bootstrap",
   "controlMountPath": "/ctl",
-  "leaseMountPath": "/lease"
+  "leaseMountPath": "/lease",
+  "kubectlBridgePath": "/private/approved/kubectl-bridge.py",
+  "sharedBrokerDir": "/private/approved/shared-broker-346b"
 }
