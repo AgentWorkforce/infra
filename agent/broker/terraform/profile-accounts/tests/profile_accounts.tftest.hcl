@@ -26,6 +26,10 @@ run "all_configured_profiles_are_inventoried_and_native_targets_are_exact" {
     }]
     error_message = "Only the two missing native targets and the existing sessions-read target; no wildcard or administrator role."
   }
+  assert {
+    condition     = length(output.source_policy.Statement) == 1 && length(output.source_policy.Statement[0].Resource) == 3 && !contains(keys(jsondecode(file("${path.module}/../../allowlist.json")).accounts), "380254366376")
+    error_message = "the separate additive source policy has exactly three targets and no direct Pippen lease target"
+  }
 }
 
 run "new_roles_trust_only_the_broker_and_require_traceable_sessions" {
