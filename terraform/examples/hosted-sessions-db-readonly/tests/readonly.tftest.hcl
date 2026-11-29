@@ -21,49 +21,51 @@ run "least_privilege_defaults" {
     error_message = "Connection, statement and idle-in-transaction limits default to 3, 30s and 60s."
   }
   assert {
-    condition     = postgresql_function.activity.security_definer && length(regexall("(?i)\\b(query|client_addr|client_hostname)\\b", postgresql_function.activity.body)) == 0 && length(regexall("(?i)\\b(query|client_addr)\\b", postgresql_function.activity.returns)) == 0
-    error_message = "The activity function is SECURITY DEFINER and never returns query text or client address."
+    condition     = toset(postgresql_grant.connect.privileges) == toset(["CONNECT"]) && toset(postgresql_grant.ops_usage.privileges) == toset(["USAGE"]) && postgresql_grant.ops_usage.schema == "sessions_readonly_ops"
+    error_message = "Database CONNECT and USAGE on the private ops schema only: no sessions schema, no table grants."
   }
   assert {
-    condition     = length(postgresql_grant.activity_public_revoke.privileges) == 0 && postgresql_grant.activity_public_revoke.role == "public" && toset(postgresql_grant.activity_execute.privileges) == toset(["EXECUTE"]) && toset(postgresql_grant.ops_usage.privileges) == toset(["USAGE"])
-    error_message = "PUBLIC EXECUTE on the activity function is revoked; only the role gets EXECUTE and schema USAGE."
+    condition     = toset(keys(postgresql_function.check)) == toset(["session_activity", "migration_ledger", "buffer_admission_summary", "admission_gap_summary", "admission_gap_by_table", "orgs_admitted", "session_index_recent", "session_index_summary"])
+    error_message = "Exactly the consumer's checks, plus session activity."
   }
   assert {
-    condition     = toset(postgresql_grant.connect.privileges) == toset(["CONNECT"]) && toset(postgresql_grant.schema_usage.privileges) == toset(["USAGE"])
-    error_message = "Database CONNECT and schema USAGE only: no CREATE, no TEMPORARY."
+    condition     = alltrue([for f in postgresql_function.check : f.security_definer && f.language == "plpgsql" && length(regexall("set_config\\('search_path', 'pg_catalog, pg_temp', true\\)", f.body)) == 1])
+    error_message = "Every check is SECURITY DEFINER plpgsql that pins search_path to pg_catalog, pg_temp first."
   }
   assert {
-    condition     = alltrue([for g in postgresql_grant.columns : g.object_type == "column" && toset(g.privileges) == toset(["SELECT"]) && g.schema == "sessions" && length(g.columns) > 0])
-    error_message = "Every table grant is column-level SELECT in the sessions schema; never a whole table."
+    condition     = alltrue([for k, f in postgresql_function.check : k == "session_activity" || length(regexall("_assert_owner_reads", f.body)) == 1])
+    error_message = "Every table-reading check refuses (raises) when its owner cannot see past RLS."
   }
   assert {
-    condition = (
-      toset(postgresql_grant.columns["__96bulls_migrations"].columns) == toset(["name", "sha256"]) &&
-      toset(postgresql_grant.columns["session_index"].columns) == toset(["org_id", "created_at", "indexed_at"]) &&
-      toset(postgresql_grant.columns["ingest_buffer_admission"].columns) == toset(["org_id", "count"]) &&
-      toset(postgresql_grant.columns["ingest_seed_source_epochs"].columns) == toset(["org_id"]) &&
-      length(postgresql_grant.columns) == 51 &&
-      alltrue([for k, g in postgresql_grant.columns : toset(g.columns) == toset(["org_id"]) if !contains(["__96bulls_migrations", "session_index", "ingest_buffer_admission"], k)])
-    )
-    error_message = "The fixed grants are the consumer's stated columns; the 47 default admission-gate tables get org_id only."
+    condition     = length(regexall("(?i)\\b(query|client_addr|client_hostname)\\b", postgresql_function.check["session_activity"].returns)) == 0 && length(regexall("current_database", postgresql_function.check["session_activity"].body)) == 1
+    error_message = "session_activity returns no SQL text or client address, and only this database's sessions."
+  }
+  assert {
+    condition     = alltrue([for k, f in postgresql_function.check : length(regexall("(?i)returns|table\\((.*)(org_id|workspace_id|user_id|session_id)", f.returns)) == 0 || k == "session_activity"])
+    error_message = "No check returns an org, workspace, user or session id."
+  }
+  assert {
+    condition     = postgresql_grant.public_revoke.role == "public" && length(postgresql_grant.public_revoke.privileges) == 0 && toset(postgresql_grant.execute.privileges) == toset(["EXECUTE"]) && !contains(postgresql_grant.execute.objects, "_assert_owner_reads")
+    error_message = "PUBLIC EXECUTE is revoked on the ops schema; the role may execute the checks, never the helper."
+  }
+  assert {
+    condition     = length(regexall("FROM sessions\\.", postgresql_function.check["admission_gap_summary"].body)) == 50
+    error_message = "The gap summary covers the 47 default gate tables plus session_index, admission and seed epochs."
   }
 }
 
-run "admission_gate_tables_get_org_id_only" {
+run "orgs_admitted_is_capped" {
   command = plan
-  variables {
-    org_id_tables = ["ingest_uploads", "upload_manifests"]
-  }
   assert {
-    condition     = length(postgresql_grant.columns) == 6 && toset(postgresql_grant.columns["ingest_uploads"].columns) == toset(["org_id"]) && toset(postgresql_grant.columns["upload_manifests"].columns) == toset(["org_id"])
-    error_message = "Each admission-gate table adds org_id only."
+    condition     = length(regexall("cardinality\\(org_ids\\) > 500", postgresql_function.check["orgs_admitted"].body)) == 1
+    error_message = "orgs_admitted refuses more than 500 ids."
   }
 }
 
-run "refuses_other_tables_and_bad_limits" {
+run "refuses_bad_inputs" {
   command = plan
   variables {
-    org_id_tables        = ["session_index"]
+    org_id_tables        = ["session_index", "x"]
     connection_limit     = 50
     statement_timeout_ms = 0
     role_name            = "Bad-Name"
@@ -71,10 +73,10 @@ run "refuses_other_tables_and_bad_limits" {
   expect_failures = [var.org_id_tables, var.connection_limit, var.statement_timeout_ms, var.role_name]
 }
 
-run "fixed_grants_cannot_be_overridden" {
+run "fixed_tables_cannot_be_gate_tables" {
   command = plan
   variables {
-    org_id_tables = ["ingest_buffer_admission", "ingest_uploads", "ingest_uploads"]
+    org_id_tables = ["ingest_seed_source_epochs", "ingest_batches", "ingest_batches"]
   }
   expect_failures = [var.org_id_tables]
 }

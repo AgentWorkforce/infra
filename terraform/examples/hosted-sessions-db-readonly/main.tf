@@ -2,39 +2,148 @@
 # Supabase management token (#owner-decisions 252646880748613632). Code only: applying it needs the owner's
 # separate go, and its credential is issued through the applying job, never by hand or over Relay.
 #
-# Least privilege, from the consumer's stated reads (neon-exit-lead-2):
-# - column-level SELECT only, never whole tables. It allows reading the granted columns' individual values (not only
-#   aggregates); the granted columns are org ids, timestamps, counts and migration names/hashes, never content;
-# - no pg_read_all_stats: that would expose every role's current SQL text. Instead, one SECURITY DEFINER function
-#   (owned by the applying principal, which must itself see all sessions) returns pg_stat_activity's operational
-#   columns only, never query text or client address, for the drain and long-transaction checks;
-# - catalog views (pg_locks, pg_settings, pg_roles, pg_proc, pg_class, pg_stat_user_tables, ...) are readable by any
-#   role and need no grant; neither do to_regclass / to_regprocedure;
-# - no function EXECUTE grants, nothing writable, no CREATE, no TEMP granted here. PUBLIC's defaults (database TEMP,
-#   routine EXECUTE) still apply to every role, so the hosted database must meet the README prerequisites, checked
-#   before apply; this root makes no cluster- or database-wide revocations itself.
+# The sessions tables have row-level security, so a plain grant would read zero rows silently. The role therefore
+# gets NO table privileges and no USAGE on the sessions schema. It gets EXECUTE on a few SECURITY DEFINER functions
+# in a private <role>_ops schema, each returning only the aggregates or booleans one check needs (the consumer's
+# list, neon-exit-lead-2), never an org, workspace, user or session id and never row content. The functions run as
+# the applying principal. Every one first pins search_path to pg_catalog, pg_temp (set_config as the first
+# statement: the provider's postgresql_function cannot set proconfig), names every object schema-qualified, and
+# raises an error instead of returning zero if its owner cannot see past RLS on a table it reads.
 
 locals {
-  schema = "sessions"
-  fixed_grants = {
-    "__96bulls_migrations"      = ["name", "sha256"]
-    "session_index"             = ["org_id", "created_at", "indexed_at"]
-    "ingest_buffer_admission"   = ["org_id", "count"]
-    "ingest_seed_source_epochs" = ["org_id"]
+  ops       = "${var.role_name}_ops"
+  gate      = var.org_id_tables
+  pin       = "PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);"
+  rls_check = "PERFORM ${local.ops}._assert_owner_reads(%s);"
+  # The admission-gate union (org_id from each gate table), generated from validated identifiers: static SQL.
+  gate_union = join(" UNION ", [for t in local.gate : "SELECT g.org_id FROM sessions.${t} AS g"])
+  gate_array = join(", ", [for t in local.gate : "'sessions.${t}'::pg_catalog.regclass"])
+  all_tables = concat(["sessions.session_index", "sessions.ingest_buffer_admission", "sessions.ingest_seed_source_epochs"], [for t in local.gate : "sessions.${t}"])
+  all_array  = join(", ", [for t in local.all_tables : "'${t}'::pg_catalog.regclass"])
+
+  functions = {
+    session_activity = {
+      args    = []
+      returns = "TABLE(pid integer, usename name, application_name text, backend_type text, state text, backend_start timestamptz, xact_start timestamptz, query_start timestamptz, state_change timestamptz, wait_event_type text, wait_event text, backend_xid xid, backend_xmin xid)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          -- This database only; never query text or client address.
+          RETURN QUERY SELECT a.pid, a.usename, a.application_name, a.backend_type, a.state, a.backend_start,
+                 a.xact_start, a.query_start, a.state_change, a.wait_event_type, a.wait_event, a.backend_xid,
+                 a.backend_xmin
+            FROM pg_catalog.pg_stat_activity AS a
+           WHERE a.datid = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database());
+        END
+      SQL
+    }
+    migration_ledger = {
+      args    = []
+      returns = "TABLE(name text, sha256 text)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY['sessions.__96bulls_migrations'::pg_catalog.regclass]")}
+          RETURN QUERY SELECT m.name, m.sha256 FROM sessions.__96bulls_migrations AS m ORDER BY m.name;
+        END
+      SQL
+    }
+    buffer_admission_summary = {
+      args    = []
+      returns = "TABLE(rows bigint, orgs bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY['sessions.ingest_buffer_admission'::pg_catalog.regclass]")}
+          RETURN QUERY SELECT pg_catalog.count(*), pg_catalog.count(DISTINCT a.org_id) FROM sessions.ingest_buffer_admission AS a;
+        END
+      SQL
+    }
+    admission_gap_summary = {
+      args    = []
+      returns = "TABLE(index_orgs bigint, unadmitted bigint, seed_only bigint, blocked_other bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY[${local.all_array}]")}
+          RETURN QUERY
+          WITH idx AS (SELECT DISTINCT i.org_id FROM sessions.session_index AS i),
+               un AS (SELECT x.org_id FROM idx AS x WHERE NOT EXISTS (SELECT 1 FROM sessions.ingest_buffer_admission AS a WHERE a.org_id = x.org_id)),
+               gate AS (${local.gate_union}),
+               seed AS (SELECT DISTINCT s.org_id FROM sessions.ingest_seed_source_epochs AS s)
+          SELECT (SELECT pg_catalog.count(*) FROM idx),
+                 (SELECT pg_catalog.count(*) FROM un),
+                 (SELECT pg_catalog.count(*) FROM un WHERE un.org_id IN (SELECT seed.org_id FROM seed) AND un.org_id NOT IN (SELECT gate.org_id FROM gate)),
+                 (SELECT pg_catalog.count(*) FROM un WHERE un.org_id IN (SELECT gate.org_id FROM gate));
+        END
+      SQL
+    }
+    admission_gap_by_table = {
+      args    = []
+      returns = "TABLE(table_name text, unadmitted_orgs bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY[${local.all_array}]")}
+          RETURN QUERY
+          WITH idx AS (SELECT DISTINCT i.org_id FROM sessions.session_index AS i),
+               un AS (SELECT x.org_id FROM idx AS x WHERE NOT EXISTS (SELECT 1 FROM sessions.ingest_buffer_admission AS a WHERE a.org_id = x.org_id))
+          ${join("\n          UNION ALL ", [for t in concat(["ingest_seed_source_epochs"], local.gate) : "SELECT '${t}'::text, (SELECT pg_catalog.count(*) FROM un WHERE EXISTS (SELECT 1 FROM sessions.${t} AS g WHERE g.org_id = un.org_id))"])};
+        END
+      SQL
+    }
+    orgs_admitted = {
+      args    = [{ name = "org_ids", type = "text[]" }]
+      returns = "TABLE(requested bigint, admitted bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          IF org_ids IS NULL OR pg_catalog.cardinality(org_ids) > 500 THEN
+            RAISE EXCEPTION 'orgs_admitted: pass 1 to 500 org ids' USING ERRCODE = '22023';
+          END IF;
+          ${format(local.rls_check, "ARRAY['sessions.ingest_buffer_admission'::pg_catalog.regclass]")}
+          RETURN QUERY SELECT pg_catalog.count(DISTINCT r.id),
+                 pg_catalog.count(DISTINCT r.id) FILTER (WHERE EXISTS (SELECT 1 FROM sessions.ingest_buffer_admission AS a WHERE a.org_id = r.id))
+            FROM pg_catalog.unnest(org_ids) AS r(id);
+        END
+      SQL
+    }
+    session_index_recent = {
+      args    = [{ name = "since", type = "timestamptz" }]
+      returns = "TABLE(created bigint, unindexed bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY['sessions.session_index'::pg_catalog.regclass]")}
+          RETURN QUERY SELECT pg_catalog.count(*), pg_catalog.count(*) FILTER (WHERE i.indexed_at IS NULL)
+            FROM sessions.session_index AS i WHERE i.created_at >= since;
+        END
+      SQL
+    }
+    session_index_summary = {
+      args    = []
+      returns = "TABLE(live_estimate bigint, distinct_orgs bigint, distinct_workspaces bigint)"
+      body    = <<-SQL
+        BEGIN
+          ${local.pin}
+          ${format(local.rls_check, "ARRAY['sessions.session_index'::pg_catalog.regclass]")}
+          RETURN QUERY SELECT (SELECT s.n_live_tup FROM pg_catalog.pg_stat_user_tables AS s WHERE s.relid = 'sessions.session_index'::pg_catalog.regclass),
+                 pg_catalog.count(DISTINCT i.org_id), pg_catalog.count(DISTINCT (i.org_id, i.workspace_id))
+            FROM sessions.session_index AS i;
+        END
+      SQL
+    }
   }
-  # The fixed grants win over the admission-gate list (validation refuses an overlap, this keeps it safe anyway).
-  column_grants = merge({ for t in var.org_id_tables : t => ["org_id"] }, local.fixed_grants)
 }
 
 resource "postgresql_role" "readonly" {
-  name              = var.role_name
-  login             = true
-  inherit           = false
-  roles             = []
-  connection_limit  = var.connection_limit
-  statement_timeout = var.statement_timeout_ms
-  # An idle open transaction holds back backend_xmin and blocks vacuum on the hot ingest tables.
-  idle_in_transaction_session_timeout = var.idle_in_transaction_timeout_ms
+  name                                = var.role_name
+  login                               = true
+  inherit                             = false
+  roles                               = []
+  connection_limit                    = var.connection_limit
+  statement_timeout                   = var.statement_timeout_ms
+  idle_in_transaction_session_timeout = var.idle_in_transaction_timeout_ms # an idle read transaction holds back xmin
   password_wo                         = var.password_wo
   password_wo_version                 = var.password_wo_version
 
@@ -52,47 +161,63 @@ resource "postgresql_grant" "connect" {
   privileges  = ["CONNECT"] # no CREATE, no TEMPORARY
 }
 
-resource "postgresql_grant" "schema_usage" {
-  database    = var.database
-  role        = postgresql_role.readonly.name
-  schema      = local.schema
-  object_type = "schema"
-  privileges  = ["USAGE"] # no CREATE
-}
-
-resource "postgresql_grant" "columns" {
-  for_each    = local.column_grants
-  database    = var.database
-  role        = postgresql_role.readonly.name
-  schema      = local.schema
-  object_type = "column"
-  objects     = [each.key]
-  columns     = each.value
-  privileges  = ["SELECT"]
-}
-
-# --- Session activity without query text ---
-
 resource "postgresql_schema" "ops" {
   database = var.database
-  name     = "${var.role_name}_ops"
+  name     = local.ops
   # Owned by the applying principal; PUBLIC gets no USAGE on a new schema.
 }
 
-resource "postgresql_function" "activity" {
+# Fails loudly when the owner (the applying principal) cannot read a table past RLS: a zero would read as "clear".
+resource "postgresql_function" "assert_owner_reads" {
   database         = var.database
   schema           = postgresql_schema.ops.name
-  name             = "session_activity"
-  returns          = "TABLE(pid integer, usename name, application_name text, backend_type text, state text, backend_start timestamptz, xact_start timestamptz, query_start timestamptz, state_change timestamptz, wait_event_type text, wait_event text, backend_xid xid, backend_xmin xid)"
-  language         = "sql"
+  name             = "_assert_owner_reads"
+  returns          = "void"
+  language         = "plpgsql"
   volatility       = "STABLE"
   security_definer = true
-  # Fully qualified, no arguments, no query or client_addr columns: nothing a caller can steer.
+  arg {
+    name = "tables"
+    type = "regclass[]"
+  }
   body = <<-SQL
-    SELECT a.pid, a.usename, a.application_name, a.backend_type, a.state, a.backend_start, a.xact_start,
-           a.query_start, a.state_change, a.wait_event_type, a.wait_event, a.backend_xid, a.backend_xmin
-      FROM pg_catalog.pg_stat_activity AS a
+    DECLARE
+      t pg_catalog.regclass;
+      me pg_catalog.oid := (SELECT r.oid FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user);
+      bypass boolean := (SELECT r.rolsuper OR r.rolbypassrls FROM pg_catalog.pg_roles AS r WHERE r.rolname = current_user);
+    BEGIN
+      PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
+      FOREACH t IN ARRAY tables LOOP
+        IF NOT pg_catalog.has_table_privilege(t, 'SELECT') THEN
+          RAISE EXCEPTION 'readonly ops: % is not readable by the function owner', t USING ERRCODE = '42501';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_class AS c WHERE c.oid = t AND c.relrowsecurity
+                     AND NOT bypass AND (c.relowner <> me OR c.relforcerowsecurity)) THEN
+          RAISE EXCEPTION 'readonly ops: row-level security on % hides rows from the function owner; refusing to return a count', t USING ERRCODE = '42501';
+        END IF;
+      END LOOP;
+    END
   SQL
+}
+
+resource "postgresql_function" "check" {
+  for_each         = local.functions
+  database         = var.database
+  schema           = postgresql_schema.ops.name
+  name             = each.key
+  returns          = each.value.returns
+  language         = "plpgsql"
+  volatility       = "STABLE"
+  security_definer = true
+  dynamic "arg" {
+    for_each = each.value.args
+    content {
+      name = arg.value.name
+      type = arg.value.type
+    }
+  }
+  body       = each.value.body
+  depends_on = [postgresql_function.assert_owner_reads]
 }
 
 resource "postgresql_grant" "ops_usage" {
@@ -103,20 +228,23 @@ resource "postgresql_grant" "ops_usage" {
   privileges  = ["USAGE"]
 }
 
-resource "postgresql_grant" "activity_public_revoke" {
+# PUBLIC's default EXECUTE is revoked on every function in the ops schema (helper included); only the role gets
+# EXECUTE, and only on the check functions.
+resource "postgresql_grant" "public_revoke" {
   database    = var.database
   role        = "public"
   schema      = postgresql_schema.ops.name
   object_type = "function"
-  objects     = [postgresql_function.activity.name]
-  privileges  = [] # revoke PostgreSQL's default PUBLIC EXECUTE
+  privileges  = []
+  depends_on  = [postgresql_function.check, postgresql_function.assert_owner_reads]
 }
 
-resource "postgresql_grant" "activity_execute" {
+resource "postgresql_grant" "execute" {
   database    = var.database
   role        = postgresql_role.readonly.name
   schema      = postgresql_schema.ops.name
   object_type = "function"
-  objects     = [postgresql_function.activity.name]
+  objects     = keys(local.functions)
   privileges  = ["EXECUTE"]
+  depends_on  = [postgresql_grant.public_revoke]
 }

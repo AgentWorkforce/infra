@@ -3,7 +3,7 @@ output "role_name" {
   value       = postgresql_role.readonly.name
 }
 
-output "column_grants" {
-  description = "Table => columns the role may SELECT in the sessions schema."
-  value       = local.column_grants
+output "functions" {
+  description = "The check functions the role may call, in the <role>_ops schema."
+  value       = sort(keys(local.functions))
 }

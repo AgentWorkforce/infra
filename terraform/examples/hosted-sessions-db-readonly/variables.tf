@@ -4,7 +4,7 @@ variable "database" {
 }
 
 variable "role_name" {
-  description = "Login role created for read-only operational checks (migration ledger, admission and cohort aggregates, lock and activity views)."
+  description = "Login role for read-only operational checks; its functions live in <role_name>_ops."
   type        = string
   default     = "sessions_readonly"
   validation {
@@ -47,10 +47,10 @@ variable "statement_timeout_ms" {
 }
 
 variable "org_id_tables" {
-  description = "sessions.* tables the admission gate scans (ingest_*, upload_*), on which the role may read only org_id (existence checks). Names only, from the pipeline's schema. The pattern admits any ingest_*/upload_* name, so the reviewed tfvars list is the actual scope."
+  description = "sessions.* tables the admission gate scans (ingest_*, upload_*): the gap functions count unadmitted orgs that have a row in them (counts only, never ids). Names only, from the pipeline's schema; the pattern admits any ingest_*/upload_* name, so the reviewed list is the actual scope."
   type        = list(string)
   # The admission gate's tables as of 2026-11-25 (sessions ingest_*/upload_* with org_id, minus migration 041000's
-  # frozen-copy and control-head exclusions; ingest_seed_source_epochs has its fixed grant). Re-derive at apply time
+  # frozen-copy and control-head exclusions; ingest_seed_source_epochs is read separately). Re-derive at apply time
   # from the same predicate: the list drifts as migrations land, and the reviewed list is the actual scope.
   default = [
     "ingest_acquisition_enrollment",
@@ -106,8 +106,8 @@ variable "org_id_tables" {
     error_message = "org_id_tables entries must be sessions ingest_* or upload_* table names."
   }
   validation {
-    condition     = length(setintersection(toset(var.org_id_tables), toset(["__96bulls_migrations", "session_index", "ingest_buffer_admission", "ingest_seed_source_epochs"]))) == 0 && length(distinct(var.org_id_tables)) == length(var.org_id_tables)
-    error_message = "org_id_tables must not repeat a table or name one with fixed grants (ingest_buffer_admission, ingest_seed_source_epochs, ...)."
+    condition     = length(setintersection(toset(var.org_id_tables), toset(["session_index", "ingest_buffer_admission", "ingest_seed_source_epochs"]))) == 0 && length(distinct(var.org_id_tables)) == length(var.org_id_tables)
+    error_message = "org_id_tables must not repeat a table or name session_index, ingest_buffer_admission or ingest_seed_source_epochs (read separately)."
   }
 }
 

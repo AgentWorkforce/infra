@@ -7,37 +7,47 @@ is issued by the applying job, never by hand or over Relay.
 
 ## Privileges
 
-- **Column-level `SELECT` only**, never whole tables. That still allows reading the granted columns' individual
-  values, not only aggregates, but those columns are org ids, timestamps, counts and migration names and hashes,
-  never content:
-  - `sessions.__96bulls_migrations (name, sha256)`
-  - `sessions.session_index (org_id, created_at, indexed_at)`
-  - `sessions.ingest_buffer_admission (org_id, count)`
-  - `sessions.ingest_seed_source_epochs (org_id)`
-  - `org_id` on each admission-gate `sessions.ingest_*` / `upload_*` table listed in `org_id_tables`. The pattern
-    admits any such name, so the reviewed tfvars list is the actual scope. These fixed tables can't be listed
-    there, and the fixed grants always win.
-- **Session activity without SQL text:** the role has no `pg_read_all_stats`, which would expose every role's
-  current SQL text and any literals in it. Instead, `<role>_ops.session_activity()` is a no-argument
-  `SECURITY DEFINER` function owned by the applying principal. It returns `pg_stat_activity`'s operational
-  columns for every session: pid, user, application, backend type, state, start, transaction, query and
-  state-change times, wait event, and `backend_xid` / `backend_xmin`. It never returns `query` or the client
-  address. Only this role may `EXECUTE` it; PUBLIC's default `EXECUTE` is revoked. It covers the drain and
-  long-transaction checks. (A plain view would not: `pg_stat_activity` checks the caller's rights, not the view
-  owner's.)
-- **Catalog views** (`pg_locks`, `pg_settings`, `pg_roles`, `pg_proc`, `pg_class`, `pg_stat_user_tables`, ...) and
-  `to_regclass` / `to_regprocedure` need no grant.
-- **Not granted here:** `EXECUTE` on any other function, any write, `CREATE`, `TEMPORARY`, role memberships,
-  superuser, role or database creation, replication, or row-level-security bypass.
-- **Limits:**
-  - connection limit 3 by default (1 to 10 allowed);
-  - `statement_timeout` 30 s (1 s to 300 s);
-  - `idle_in_transaction_session_timeout` 60 s (1 s to 600 s). An idle open read transaction would hold back xmin
-    and block vacuum on the hot ingest tables.
+The sessions tables have row-level security, so a plain grant would read zero rows silently. The role therefore
+gets **no table privileges and no `USAGE` on `sessions`**. It gets only:
 
-  The timeouts are session defaults the role could `SET` differently: guards, not hard bounds.
-  `default_transaction_read_only` isn't set, because the provider has no argument for it. Writes are already
-  impossible because no write privilege exists.
+- `CONNECT` on the database, and `USAGE` on a private `<role>_ops` schema.
+- `EXECUTE` on these `SECURITY DEFINER` functions in `<role>_ops`. They are owned and run by the applying
+  principal, and they return aggregates or booleans only, never an org, workspace, user or session id, and never
+  row content:
+
+| Function | Returns |
+|---|---|
+| `migration_ledger()` | `name, sha256` of every ledger row |
+| `buffer_admission_summary()` | admission rows, distinct orgs |
+| `admission_gap_summary()` | orgs in `session_index`; unadmitted; unadmitted seed-only; unadmitted with a row in a gate table |
+| `admission_gap_by_table()` | per gate table (and seed epochs): unadmitted orgs with a row there (table names only) |
+| `orgs_admitted(org_ids text[])` | requested, admitted (counts; the caller supplies at most 500 ids) |
+| `session_index_recent(since timestamptz)` | created since, of which unindexed |
+| `session_index_summary()` | live-row estimate (`pg_stat_user_tables`), distinct orgs, distinct org/workspace pairs |
+| `session_activity()` | `pg_stat_activity` for **this database only**: pid, user, application, backend type, state, times, wait event, `backend_xid`/`backend_xmin`. **Never** query text or client address |
+
+How the functions are hardened:
+- Every function first pins `search_path` to `pg_catalog, pg_temp`. That's `set_config` as the first statement,
+  because the provider can't set `proconfig`.
+- Every name in the bodies is schema-qualified, and the functions take no caller-built SQL.
+- The 47 gate tables are compiled into static SQL from validated identifiers.
+- A table-reading function **raises an error instead of returning a count** if its owner can't see past RLS.
+- PUBLIC's default `EXECUTE` is revoked on the whole schema, and the role can't call the internal
+  `_assert_owner_reads` helper.
+
+The role has no `pg_read_all_stats`, which would expose every role's SQL text and any literals in it. A plain view
+couldn't replace it, because `pg_stat_activity` checks the caller's rights. `pg_locks` and the catalog (`pg_proc`,
+`pg_class`, `pg_attribute`, `pg_trigger`, `aclexplode`, `to_regclass`, `to_regprocedure`, ...) need no grant.
+
+**Not granted:** any table or column privilege, any write, `CREATE`, `TEMPORARY`, role memberships, superuser,
+role or database creation, replication, or RLS bypass. The default limits:
+- connection limit 3 (1 to 10 allowed);
+- `statement_timeout` 30 s (1 s to 300 s);
+- `idle_in_transaction_session_timeout` 60 s (1 s to 600 s). An idle read transaction would hold back xmin and
+  block vacuum.
+
+These are session defaults (guards), not hard bounds. `default_transaction_read_only` isn't set, because the
+provider has no argument for it; the role has no write privilege anywhere.
 
 The password is a write-only argument (`password_wo`, an ephemeral variable, Terraform/OpenTofu 1.11+, provider
 1.26+). It is sent to Postgres and never stored in plan or state. Rotate it by bumping `password_wo_version`.
@@ -56,10 +66,20 @@ boundary above holds only if the hosted database already has:
    (`hoopdb_sessions_function_boundary_supabase.sql`) being installed. The applying job should assert this zero
    count before granting:
    `SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'sessions' AND has_function_privilege('public', p.oid, 'EXECUTE')`,
-   which must return no rows.
+   which must return no rows. That checks existing routines only. Future routines are covered only by each
+   creator's default privileges, and only the creator-wide form
+   (`ALTER DEFAULT PRIVILEGES FOR ROLE <creator> REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`, **without** `IN SCHEMA`)
+   removes PostgreSQL's built-in PUBLIC `EXECUTE`. Verify it for every role that creates routines in `sessions`:
+   `pg_default_acl` must hold a global (`defaclnamespace = 0`) function entry for that role that leaves PUBLIC out.
 4. **No grants to PUBLIC** on `sessions` tables, and no other grants this role would inherit.
-5. **The applying principal can see all sessions** (`pg_read_all_stats` or `pg_monitor`), because it owns
-   `session_activity()` and the function runs with its rights.
+5. **The applying principal** owns and runs the functions, so it needs:
+   - visibility of all sessions (`pg_read_all_stats` or `pg_monitor`);
+   - `SELECT` on the tables the functions read;
+   - RLS bypass (`BYPASSRLS`, or ownership without `FORCE ROW LEVEL SECURITY`). Without it the functions refuse;
+     they never return a misleading zero;
+   - `CREATE` on the database for the ops schema, and `CREATEROLE`.
+6. **TLS:** the applying job connects with `PGSSLMODE=verify-full` (and the CA), because the new password travels
+   over that connection.
 
 Also before apply:
 - name the applying job and its secret sink;
@@ -72,20 +92,26 @@ The root neither issues nor delivers the credential.
 
 ## Tests
 
-- `tests/readonly.tftest.hcl` (mock provider): the declared grants, flags, defaults (including the 47
-  admission-gate tables) and invalid inputs. The activity function is `SECURITY DEFINER`, never returns query text
-  or client address, and has PUBLIC `EXECUTE` revoked.
-- `tests/effective_acl.sh` (docker `postgres:16`; it skips without docker): applies this root to a throwaway
-  database set up with the prerequisites, then proves as the role that:
-  - the stated reads work;
-  - other columns, whole rows, writes, `TEMP`, `CREATE` in `public`/`sessions`, and an application
-    `SECURITY DEFINER` routine are all denied;
-  - the role has no memberships and can't see other roles' SQL text;
-  - `session_activity()` shows other roles' state, transaction start and xmin, and is denied to other roles;
-  - both timeouts are in effect.
+- `tests/readonly.tftest.hcl` (mock provider) checks:
+  - the role flags, limits and no memberships;
+  - that grants are CONNECT plus ops `USAGE` only;
+  - the exact function set, and that each is `SECURITY DEFINER` plpgsql with search_path pinned first;
+  - that every table-reading function asserts RLS visibility, and that `session_activity` returns no SQL text and
+    only this database;
+  - the 500-id cap, PUBLIC revoked and the helper not executable;
+  - input validation, including overlap with the separately read tables.
+- `tests/effective_acl.sh` (docker `postgres:16`; it skips without docker) uses a fixture that mirrors the real
+  migrations' columns and RLS, with seeded rows. It applies the root as a **non-superuser** with `BYPASSRLS`, like
+  the hosted principal must have, then proves, as the login:
+  - every function's exact results;
+  - that direct table reads, writes, `TEMP`, `CREATE`, application routines (including one created after the
+    creator-wide default revoke) and the helper are all denied with SQLSTATE 42501;
+  - that other roles' SQL text is hidden, and `session_activity` shows this database's sessions only;
+  - that an outsider with schema `USAGE` is still refused;
+  - that every function pins search_path and none is PUBLIC-executable;
+  - that a function **refuses** once its owner loses RLS bypass.
 
-  A negative control shows the role gaining `TEMP` and the routine once PUBLIC's defaults are back, which is why
-  the prerequisites matter. Neither test attests the hosted database's actual ACLs, login, issuance or delivery.
+  Neither test attests the hosted database's actual ACLs, login, issuance or delivery.
 
 <!-- BEGIN_TF_DOCS -->
 ### Requirements
@@ -105,13 +131,12 @@ The root neither issues nor delivers the credential.
 
 | Name | Type |
 | ---- | ---- |
-| [postgresql_function.activity](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/function) | resource |
-| [postgresql_grant.activity_execute](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
-| [postgresql_grant.activity_public_revoke](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
-| [postgresql_grant.columns](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
+| [postgresql_function.assert_owner_reads](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/function) | resource |
+| [postgresql_function.check](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/function) | resource |
 | [postgresql_grant.connect](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
+| [postgresql_grant.execute](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
 | [postgresql_grant.ops_usage](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
-| [postgresql_grant.schema_usage](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
+| [postgresql_grant.public_revoke](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/grant) | resource |
 | [postgresql_role.readonly](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/role) | resource |
 | [postgresql_schema.ops](https://registry.terraform.io/providers/cyrilgdn/postgresql/latest/docs/resources/schema) | resource |
 
@@ -123,15 +148,15 @@ The root neither issues nor delivers the credential.
 | password\_wo | Login password, write-only: sent to Postgres and never stored in plan or state. Supplied by the applying CI job; rotate by changing password\_wo\_version. | `string` | n/a | yes |
 | connection\_limit | Concurrent connections the role may hold. | `number` | `3` | no |
 | idle\_in\_transaction\_timeout\_ms | idle\_in\_transaction\_session\_timeout for the role: an idle open transaction would hold back xmin and block vacuum. | `number` | `60000` | no |
-| org\_id\_tables | sessions.* tables the admission gate scans (ingest\_*, upload\_*), on which the role may read only org\_id (existence checks). Names only, from the pipeline's schema. The pattern admits any ingest\_*/upload\_* name, so the reviewed tfvars list is the actual scope. | `list(string)` | ```[ "ingest_acquisition_enrollment", "ingest_acquisition_grants", "ingest_acquisition_operations", "ingest_acquisition_owners", "ingest_acquisition_revoked_grants", "ingest_acquisition_revoked_lineages", "ingest_batches", "ingest_buffer_outbox", "ingest_claim_attempts", "ingest_claim_sessions", "ingest_control_receipts", "ingest_custody_imports", "ingest_custody_records", "ingest_fence_owners", "ingest_fence_versions", "ingest_history_mask_pages", "ingest_history_native_locations", "ingest_history_plans", "ingest_history_pointer_refs", "ingest_history_privacy_outbox", "ingest_history_required_scopes", "ingest_history_scope_builds", "ingest_history_scope_current", "ingest_history_scope_keys", "ingest_history_scope_owners", "ingest_history_scope_versions", "ingest_history_states", "ingest_history_summaries", "ingest_lazy_native_slots", "ingest_lazy_user_seals", "ingest_publication_attempts", "ingest_publication_frontiers", "ingest_publication_generations", "ingest_publication_heads", "ingest_record_revisions", "ingest_seed_captures", "ingest_seed_fence_baselines", "ingest_session_ownership", "ingest_stage_intents", "ingest_tenant_slots", "upload_consent_holds", "upload_consent_origins", "upload_consent_policies", "upload_consent_sessions", "upload_deletions", "upload_erasure_rearm", "upload_resets" ]``` | no |
+| org\_id\_tables | sessions.* tables the admission gate scans (ingest\_*, upload\_*): the gap functions count unadmitted orgs that have a row in them (counts only, never ids). Names only, from the pipeline's schema; the pattern admits any ingest\_*/upload\_* name, so the reviewed list is the actual scope. | `list(string)` | ```[ "ingest_acquisition_enrollment", "ingest_acquisition_grants", "ingest_acquisition_operations", "ingest_acquisition_owners", "ingest_acquisition_revoked_grants", "ingest_acquisition_revoked_lineages", "ingest_batches", "ingest_buffer_outbox", "ingest_claim_attempts", "ingest_claim_sessions", "ingest_control_receipts", "ingest_custody_imports", "ingest_custody_records", "ingest_fence_owners", "ingest_fence_versions", "ingest_history_mask_pages", "ingest_history_native_locations", "ingest_history_plans", "ingest_history_pointer_refs", "ingest_history_privacy_outbox", "ingest_history_required_scopes", "ingest_history_scope_builds", "ingest_history_scope_current", "ingest_history_scope_keys", "ingest_history_scope_owners", "ingest_history_scope_versions", "ingest_history_states", "ingest_history_summaries", "ingest_lazy_native_slots", "ingest_lazy_user_seals", "ingest_publication_attempts", "ingest_publication_frontiers", "ingest_publication_generations", "ingest_publication_heads", "ingest_record_revisions", "ingest_seed_captures", "ingest_seed_fence_baselines", "ingest_session_ownership", "ingest_stage_intents", "ingest_tenant_slots", "upload_consent_holds", "upload_consent_origins", "upload_consent_policies", "upload_consent_sessions", "upload_deletions", "upload_erasure_rearm", "upload_resets" ]``` | no |
 | password\_wo\_version | Bump to send a new password\_wo (rotation). | `number` | `1` | no |
-| role\_name | Login role created for read-only operational checks (migration ledger, admission and cohort aggregates, lock and activity views). | `string` | `"sessions_readonly"` | no |
+| role\_name | Login role for read-only operational checks; its functions live in <role\_name>\_ops. | `string` | `"sessions_readonly"` | no |
 | statement\_timeout\_ms | Default statement\_timeout for the role's sessions. A session can SET a different value, so it is a default guard, not a hard bound. | `number` | `30000` | no |
 
 ### Outputs
 
 | Name | Description |
 | ---- | ----------- |
-| column\_grants | Table => columns the role may SELECT in the sessions schema. |
+| functions | The check functions the role may call, in the <role>\_ops schema. |
 | role\_name | The read-only role's name (the credential is issued by the applying job, never output). |
 <!-- END_TF_DOCS -->
