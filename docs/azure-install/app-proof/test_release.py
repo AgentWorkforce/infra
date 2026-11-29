@@ -14,6 +14,8 @@ class FullRender(unittest.TestCase):
         self.contract=dict(registry="testacr",namespace="proof",run="run1",workspace="ws1",workloads={},relayAuthEnabled=False,
                            extraRequiredRoles=[],images={"fixture":digest},receiver=digest,
                            account="testaccount",container="proof",subscription="00000000-0000-4000-8000-000000000001")
+        self.contract["receiverResources"]={"requests":{"cpu":"25m","memory":"64Mi"},
+                                           "limits":{"cpu":"250m","memory":"128Mi"}}
         self.docs=[]
         for role in sorted(REQUIRED):
             rule={"role":role}
@@ -72,6 +74,7 @@ class FullRender(unittest.TestCase):
                              self.contract["subscription"],"testaccount","proof","r","60"])
             self.assertEqual(rx["env"],[{"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}}])
             self.assertNotIn("envFrom",rx)
+            self.assertEqual(rx["resources"],self.contract["receiverResources"])
             self.assertEqual(spec["containers"][0]["volumeMounts"],[dict(name="lease",mountPath="/lease",readOnly=True)])
             self.assertNotEqual(rx["securityContext"]["runAsUser"],spec["containers"][0]["securityContext"]["runAsUser"])
             self.assertEqual({v["name"] for v in spec["volumes"] if v["emptyDir"]["medium"]=="Memory"},{"lease","ctl"})
@@ -106,6 +109,13 @@ class FullRender(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"duplicate"):
                     assemble(inputs(literal,literal),self.contract)
 
+    def test_old_key_file_and_mount(self):
+        app=self.docs[0]["spec"]["template"]["spec"]["containers"][0]
+        app["env"].append(dict(name="SESSION_ANALYSIS_AZURE_ACCOUNT_KEY_FILE",value="/legacy/key"))
+        app["volumeMounts"]=[dict(name="old-key",mountPath="/legacy",readOnly=True)]
+        self.docs[0]["spec"]["template"]["spec"]["volumes"]=[dict(name="old-key",secret={"secretName":"fixture"})]
+        with self.assertRaisesRegex(ValueError,"ambiguous storage credential"): assemble(self.docs,self.contract)
+
     def test_missing_workload_or_image(self):
         with self.assertRaises(ValueError): assemble(deepcopy(self.docs[1:]),self.contract)
         self.contract["images"].clear()
@@ -128,5 +138,10 @@ class FullRender(unittest.TestCase):
             config=base/"contract.json"
             config.write_text(json.dumps(self.contract))
             self.assertEqual(len(run(config)),len(self.docs)+1)
+            from unittest.mock import patch
+            failed=subprocess.CompletedProcess([],1,b"",b"template failure: sensitive-fixture")
+            with patch("render_release.subprocess.run",return_value=failed):
+                with self.assertRaises(ValueError) as caught: run(config)
+                self.assertEqual(str(caught.exception),"release proof failed (chart template, exit 1)")
             ledger.write_text("changed")
             with self.assertRaisesRegex(ValueError,"digest mismatch"): run(config)

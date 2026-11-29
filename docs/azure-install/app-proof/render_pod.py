@@ -20,6 +20,8 @@ def render(registry, worker, receiver, account, container, subscription):
                     capabilities=dict(drop=["ALL"]))
     # The receiver image contract pins its entry script at /app/receiver.mjs.
     rx = dict(name="receiver", image=receiver, securityContext=security,
+              resources=dict(requests={"cpu":"25m","memory":"64Mi"},
+                             limits={"cpu":"250m","memory":"128Mi"}),
               volumeMounts=mounts, command=["node", "/app/receiver.mjs"],
               args=["serve", "/ctl/socket", "/lease/socket", "$(POD_UID)",
                     subscription, account, container, "r", "60"],

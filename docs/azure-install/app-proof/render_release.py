@@ -178,9 +178,9 @@ def assemble(docs, contract):
         app,=[c for c in spec["containers"] if c["name"]==target]
         env=app.get("env",[])
         # Require candidate chart support; do not translate an account-key release.
-        need(not app.get("envFrom") and not any(e["name"] in
-             {"LOCKER_AZURE_ACCOUNT_KEY","AZURE_STORAGE_KEY","LOCKER_ACCESS_KEY_ID","LOCKER_SECRET_ACCESS_KEY"}
-             for e in env),"ambiguous storage credential source")
+        key_selector = re.compile(r"(?:^|_)(?:ACCOUNT_KEY|STORAGE_KEY|ACCESS_KEY_ID|SECRET_ACCESS_KEY)(?:_FILE)?$")
+        need(not app.get("envFrom") and not any(key_selector.search(e["name"]) for e in env),
+             "ambiguous storage credential source")
         validate_blob_endpoints(env, contract["account"])
         target_env={e["name"]:e.get("value") for e in env}
         for k,v in {"LOCKER_PROVIDER":"azure","LOCKER_AZURE_ACCOUNT":contract["account"],
@@ -190,6 +190,7 @@ def assemble(docs, contract):
                    contract["container"],contract["subscription"])["spec"]
         setup=pod["initContainers"][0]
         rx, wiring=pod["containers"]
+        need(contract.get("receiverResources")==rx["resources"],"unreviewed receiver capacity profile")
         permission=rule["permission"]
         need(permission in {"r","rl","racw","racwl"},"unsupported SAS profile")
         rx["args"][-2]=permission
@@ -242,6 +243,8 @@ def run(config):
         for i,release in enumerate(contract["releases"]):
             archive=Path(tmp)/f"chart-{i}.tgz"
             archive.write_bytes(checked(base,release["chart"]))
+            need(re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,51}[a-z0-9])?",release["name"]),
+                 "invalid Helm release name")
             cmd=["helm","template",release["name"],str(archive),"--namespace",contract["namespace"],
                  "--kube-version","1.35.9"]
             for j,value in enumerate(release["values"]):
@@ -249,7 +252,14 @@ def run(config):
                 file.write_bytes(checked(base,value))
                 cmd.extend(["-f",str(file)])
             result=subprocess.run(cmd,capture_output=True,timeout=120)
-            need(result.returncode==0,"candidate chart failed Helm rendering")
+            if result.returncode:
+                # Helm can include complete values or rendered manifests in errors.
+                message=result.stderr.lower()
+                category=next((label for marker,label in (
+                    (b"dependencies","chart dependency"),(b"schema","values schema"),
+                    (b"yaml","YAML decoding"),(b"template","chart template"))
+                    if marker in message),"Helm execution")
+                raise ValueError(f"release {release['name']} failed ({category}, exit {result.returncode})")
             docs.extend(obj for obj in yaml.safe_load_all(result.stdout) if obj)
     return assemble(docs,contract)
 
