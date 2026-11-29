@@ -39,12 +39,12 @@ locals {
   scoped_role_name              = "agent-broker-sandbox-scoped"
   scoped_role_arn               = "arn:aws:iam::${var.sandbox_account_id}:role/${local.scoped_role_name}"
   # These accounts are explicitly owned by this root's original vend policy.
-  # Read their exact role fields, never collect all accounts/roles from the
+  # Read their exact role fields by existing unique labels, never collect all accounts/roles from the
   # allowlist: profile-accounts owns the separate tooling/management grant.
-  prod_read_role_arn = local.accounts["786098391924"].roles.elevated
+  prod_read_role_arn = one([for a in values(local.accounts) : a.roles.elevated if a.label == "agentrelay-prod"])
   # The read-only session-pipeline role in the sessions account (created by
   # ../sessions, which the owner applies himself).
-  sessions_read_role_arn = local.accounts["941433935742"].roles.elevated
+  sessions_read_role_arn = one([for a in values(local.accounts) : a.roles.elevated if a.label == "sessions-prod"])
   # A future target in one of these accounts (for example an explicit prod
   # profile) must be added here deliberately in its own reviewed change.
   root_target_role_arns = [
