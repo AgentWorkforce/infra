@@ -220,16 +220,6 @@ case "$ADMIN_EMAIL" in
     printf '    That address becomes the owner. Set ADMIN_EMAIL=<real address> (or fix it in %s) and rerun.\n' "$VALUES"
     read -r -p "    Continue anyway? [y/N] " ok; [[ "$ok" == y || "$ok" == Y ]] || die "set ADMIN_EMAIL first";;
 esac
-if ! ns_err="$(kubectl --context "$KUBE_CONTEXT" get namespace "$NAMESPACE" -o name 2>&1)"; then
-  # A fresh install: the cluster answered and the namespace isn't there yet.
-  if grep -q '(NotFound)' <<<"$ns_err"; then
-    kubectl --context "$KUBE_CONTEXT" create namespace "$NAMESPACE" >/dev/null || die "could not create namespace $NAMESPACE"
-    info "created namespace $NAMESPACE"
-  else
-    die "cannot reach namespace $NAMESPACE with context $KUBE_CONTEXT (cluster VPN on?)"
-  fi
-fi
-
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
 
 # The install diagnostic (scripts/support/diagnose-install.py): the copy next to
@@ -243,7 +233,54 @@ elif ! curl -fsSL "$RAW/agent-relay-$RELEASE_VERSION/scripts/support/diagnose-in
 fi
 DIAG_SECTIONS=0
 if [[ -s "$DIAG" ]] && python3 "$DIAG" --help 2>/dev/null | grep -q -- '--only'; then DIAG_SECTIONS=1; fi
+# One bearer token for every kubectl/helm call. With an exec credential plugin
+# (aws eks get-token behind a slow credential_process) each kubectl call runs the
+# plugin: ~14s a call against 0.2s with a token. The diagnostic runs the plugin
+# once and writes a kubeconfig holding the token to $WORK (mode 0600, removed at
+# exit, never printed, never exported); it is refreshed before it expires. No exec
+# plugin, an older diagnostic, or NO_TOKEN_CACHE=1: kubectl keeps its own auth.
+TOKEN_KC="$WORK/kubeconfig-token"
+refresh_token() {
+  [[ -e "$WORK/token-off" || ! -s "$DIAG" || "${NO_TOKEN_CACHE:-0}" == 1 ]] && return 0
+  local due out
+  due="$(cat "$WORK/token-refresh" 2>/dev/null || echo 0)"
+  (( $(date +%s) < due )) && return 0
+  if out="$(python3 "$DIAG" --context "$KUBE_CONTEXT" --write-token-kubeconfig "$TOKEN_KC" 2>/dev/null)" \
+      && [[ "$out" =~ ^TOKEN_KUBECONFIG\ ([0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}" >"$WORK/token-refresh"
+    if [[ ! -e "$WORK/token-on" ]]; then : >"$WORK/token-on"; info "using one cached cluster token for kubectl and helm (exec credential plugin)"; fi
+  else
+    # No exec plugin, an older diagnostic, or the plugin failed here: kubectl's own
+    # auth from now on (state in files, so a failure inside $(...) sticks too).
+    : >"$WORK/token-off"
+  fi
+}
+# KUBECONFIG is chosen per call, never exported: a fallback decided inside a
+# $(...) subshell then applies to every later call as well.
+with_kube_auth() {
+  refresh_token
+  if [[ -e "$WORK/token-on" && ! -e "$WORK/token-off" ]]; then KUBECONFIG="$TOKEN_KC" "$@"; else "$@"; fi
+}
+kubectl() { with_kube_auth command kubectl "$@"; }
+helm() { with_kube_auth command helm "$@"; }
+# Waits that can outlast one cached token (rollout status, helm test) keep
+# kubectl's own auth, like rds-setup.sh: the exec plugin renews as they run.
+k_long() { command kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" "$@"; }
+# The diagnostic reads the context's own exec config (the EKS cluster name) and
+# caches its own token, so it gets the original kubeconfig.
 diag() { python3 "$DIAG" --context "$KUBE_CONTEXT" --namespace "$NAMESPACE" --release "$RELEASE" "$@"; }
+refresh_token
+
+if ! ns_err="$(kubectl --context "$KUBE_CONTEXT" get namespace "$NAMESPACE" -o name 2>&1)"; then
+  # A fresh install: the cluster answered and the namespace isn't there yet.
+  if grep -q '(NotFound)' <<<"$ns_err"; then
+    kubectl --context "$KUBE_CONTEXT" create namespace "$NAMESPACE" >/dev/null || die "could not create namespace $NAMESPACE"
+    info "created namespace $NAMESPACE"
+  else
+    die "cannot reach namespace $NAMESPACE with context $KUBE_CONTEXT (cluster VPN on?)"
+  fi
+fi
+
 CREATED_ASSOCIATIONS=""
 # Restarts still owed for associations created earlier (this run or a previous one,
 # whose rollout restart failed): kept in STATE_DIR until they succeed.
@@ -339,8 +376,6 @@ if [[ "$RESET" == 1 ]]; then
   info "This DROPS those three databases on $RDS_HOST. Only do this for an install with no data."
   read -r -p "    Type RESET to continue: " answer
   [[ "$answer" == RESET ]] || die "not confirmed"
-  info "Scaling the release's deployments to 0 so nothing reconnects"
-  k scale deployment -l "app.kubernetes.io/instance=$RELEASE" --replicas=0 >/dev/null 2>&1 || true
   PSQL_IMAGE="$(sed -nE 's/^PSQL_IMAGE="\$\{PSQL_IMAGE:-(.*)\}"$/\1/p' "$RDS_SETUP" | head -n1)"
   [[ "$PSQL_IMAGE" == *@sha256:* ]] || die "could not read the pinned psql image from rds-setup.sh"
   if ! k get configmap rds-ca >/dev/null 2>&1; then
@@ -353,34 +388,123 @@ if [[ "$RESET" == 1 ]]; then
   jq -jr .username "$WORK/admin.json" > "$WORK/reset-secret/PGUSER"
   jq -jr .password "$WORK/admin.json" > "$WORK/reset-secret/PGPASSWORD"
   rm -f "$WORK/admin.json"
-  k delete job agent-relay-db-reset --ignore-not-found >/dev/null
+  k delete job agent-relay-db-preflight agent-relay-db-reset --ignore-not-found >/dev/null
   k delete secret agent-relay-db-reset --ignore-not-found >/dev/null
   k create secret generic agent-relay-db-reset --from-file="$WORK/reset-secret" >/dev/null
   rm -rf "$WORK/reset-secret"
-  jq -n --arg ns "$NAMESPACE" --arg img "$PSQL_IMAGE" --arg host "$RDS_HOST" '
-    { apiVersion: "batch/v1", kind: "Job", metadata: { name: "agent-relay-db-reset", namespace: $ns },
-      spec: { backoffLimit: 0, ttlSecondsAfterFinished: 1800, template: { spec: {
-        restartPolicy: "Never", automountServiceAccountToken: false,
-        securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
-        volumes: [ { name: "ca", configMap: { name: "rds-ca" } }, { name: "tmp", emptyDir: {} } ],
-        containers: [ { name: "psql", image: $img,
-          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
-          volumeMounts: [ { name: "ca", mountPath: "/ca", readOnly: true }, { name: "tmp", mountPath: "/tmp" } ],
-          envFrom: [ { secretRef: { name: "agent-relay-db-reset" } } ],
-          env: [ { name: "PGHOST", value: $host }, { name: "PGPORT", value: "5432" }, { name: "PGDATABASE", value: "postgres" },
-                 { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "HOME", value: "/tmp" } ],
-          command: ["sh", "-c", "set -e; v=$(psql -XAtc \"select current_setting(\u0027server_version_num\u0027)\"); if [ \"$v\" -lt 160000 ]; then echo PG_TOO_OLD $((v/10000)); exit 3; fi; for db in relaycontrol relaycast hoopdb; do o=$(psql -XAtc \"select pg_has_role(current_user, datdba, \u0027MEMBER\u0027) from pg_database where datname = \u0027$db\u0027\"); if [ \"$o\" = f ]; then echo NOT_OWNER $db; exit 4; fi; done; for db in relaycontrol relaycast hoopdb; do psql -X -v ON_ERROR_STOP=1 -c \"DROP DATABASE IF EXISTS $db WITH (FORCE)\"; echo dropped $db; done"] } ] } } } }' \
-    | k apply -f - >/dev/null
-  if ! wait_job agent-relay-db-reset 300; then
-    out="$(k logs job/agent-relay-db-reset --tail=20 2>/dev/null | grep -v -i password || true)"
-    k delete secret agent-relay-db-reset --ignore-not-found >/dev/null
-    if grep -q NOT_OWNER <<<"$out"; then
-      die "database $(sed -n 's/.*NOT_OWNER //p' <<<"$out" | head -n1) is owned by a login the RDS master cannot act as (the dedicated hoopdb_owner layout from an earlier run of this script). Nothing was dropped. --reset-databases only resets an install whose databases the master owns; rerun without it (existing logins and keys are kept), or use a fresh RDS instance."
+  # The checks both Jobs run first: PostgreSQL 16+ (PG_TOO_OLD, exit 3) and every
+  # existing database owned by a role the master can act as (NOT_OWNER, exit 4).
+  db_checks_sh() { cat <<'SH'
+set -e
+v=$(psql -XAtc "select current_setting('server_version_num')")
+if [ "$v" -lt 160000 ]; then echo PG_TOO_OLD $((v/10000)); exit 3; fi
+for db in relaycontrol relaycast hoopdb; do
+  o=$(psql -XAtc "select pg_has_role(current_user, datdba, 'MEMBER') from pg_database where datname = '$db'")
+  if [ "$o" = f ]; then echo NOT_OWNER $db; exit 4; fi
+done
+SH
+  }
+  db_drop_sh() { cat <<'SH'
+for db in relaycontrol relaycast hoopdb; do psql -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $db WITH (FORCE)"; echo dropped $db; done
+SH
+  }
+  # db_job <name> <script> <PGOPTIONS>: runs <script> as the master login in a psql Job
+  # (pinned image, verify-full against rds-ca) and waits; 0 once it completes.
+  db_job() {
+    jq -n --arg ns "$NAMESPACE" --arg name "$1" --arg img "$PSQL_IMAGE" --arg host "$RDS_HOST" --arg script "$2" --arg pgopts "$3" '
+      { apiVersion: "batch/v1", kind: "Job", metadata: { name: $name, namespace: $ns },
+        spec: { backoffLimit: 0, ttlSecondsAfterFinished: 1800, template: { spec: {
+          restartPolicy: "Never", automountServiceAccountToken: false,
+          securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
+          volumes: [ { name: "ca", configMap: { name: "rds-ca" } }, { name: "tmp", emptyDir: {} } ],
+          containers: [ { name: "psql", image: $img,
+            securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+            volumeMounts: [ { name: "ca", mountPath: "/ca", readOnly: true }, { name: "tmp", mountPath: "/tmp" } ],
+            envFrom: [ { secretRef: { name: "agent-relay-db-reset" } } ],
+            env: [ { name: "PGHOST", value: $host }, { name: "PGPORT", value: "5432" }, { name: "PGDATABASE", value: "postgres" },
+                   { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "HOME", value: "/tmp" },
+                   { name: "PGOPTIONS", value: $pgopts } ],
+            command: ["sh", "-c", $script] } ] } } } }' \
+      | k apply -f - >/dev/null
+    wait_job "$1" 300
+  }
+  # db_refused <job log> <what changed>: dies with the reason when the checks refused.
+  db_refused() {
+    if grep -q NOT_OWNER <<<"$1"; then
+      die "database $(sed -n 's/.*NOT_OWNER //p' <<<"$1" | head -n1) is owned by a login the RDS master cannot act as (the dedicated hoopdb_owner layout from an earlier run of this script). Nothing was dropped$2. --reset-databases only resets an install whose databases the master owns; rerun without it (existing logins and keys are kept), or use a fresh RDS instance."
     fi
-    if grep -q PG_TOO_OLD <<<"$out"; then
-      die "the RDS instance runs PostgreSQL $(sed -n 's/.*PG_TOO_OLD //p' <<<"$out" | head -n1); Agent Relay needs PostgreSQL 16 or later. Nothing was dropped. Use a PostgreSQL 16+ RDS instance, 17 or 18 recommended (a small dedicated one is fine) and rerun with its RDS_HOST."
+    if grep -q PG_TOO_OLD <<<"$1"; then
+      die "the RDS instance runs PostgreSQL $(sed -n 's/.*PG_TOO_OLD //p' <<<"$1" | head -n1); Agent Relay needs PostgreSQL 16 or later. Nothing was dropped$2. Use a PostgreSQL 16+ RDS instance, 17 or 18 recommended (a small dedicated one is fine) and rerun with its RDS_HOST."
     fi
-    printf '%s\n' "$out"; die "database reset failed"
+  }
+  job_log() { k logs "job/$1" --tail=20 2>/dev/null | grep -v -i password || true; }
+  # Never fatal: a failed cleanup must not skip the replica restore below.
+  drop_reset_secret() {
+    k delete secret agent-relay-db-reset --ignore-not-found >/dev/null 2>&1 \
+      || info "could not remove Secret agent-relay-db-reset (the master login); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret agent-relay-db-reset"
+  }
+  # stop_job <name>: deletes the Job and waits for its pods; 0 only once the delete
+  # succeeded and neither the Job nor any of its pods is left.
+  stop_job() {
+    local left
+    k delete job "$1" --ignore-not-found --cascade=foreground --wait=true --timeout=120s >/dev/null 2>&1 || return 1
+    left="$(k get job "$1" --ignore-not-found -o name 2>/dev/null)" || return 1
+    [[ -z "$left" ]] || return 1
+    left="$(k get pods -l "job-name=$1" -o name 2>/dev/null)" || return 1
+    [[ -z "$left" ]]
+  }
+
+  # Read-only preflight, before anything changes: a refused reset leaves the
+  # databases and the running release exactly as they were.
+  info "Checking the PostgreSQL version and database ownership (read-only) before changing anything"
+  if ! db_job agent-relay-db-preflight "$(db_checks_sh)
+echo PREFLIGHT_OK" "-c default_transaction_read_only=on"; then
+    out="$(job_log agent-relay-db-preflight)"
+    stop_job agent-relay-db-preflight || true   # read-only either way
+    drop_reset_secret
+    db_refused "$out" " and no deployment was scaled down"
+    printf '%s\n' "$out"; die "the database preflight failed; nothing was dropped and no deployment was scaled down"
+  fi
+  k delete job agent-relay-db-preflight --ignore-not-found >/dev/null || true
+
+  # Record each deployment's replicas so a failed reset can put them back.
+  deploys="$(k get deployments -l "app.kubernetes.io/instance=$RELEASE" -o json)" \
+    || { drop_reset_secret; die "could not list the release's deployments; nothing was dropped and no deployment was scaled down"; }
+  REPLICAS="$(jq -r '.items[] | "\(.metadata.name) \(.spec.replicas // 1)"' <<<"$deploys")"
+  # restore_replicas [print]: puts every recorded deployment back (with "print", only
+  # prints the commands); 0 only when every one was restored.
+  restore_replicas() {
+    local name n failed=0
+    while read -r name n; do
+      [[ -n "$name" ]] || continue
+      if [[ "${1:-}" == print ]]; then
+        info "to restore $name: kubectl --context $KUBE_CONTEXT -n $NAMESPACE scale deployment/$name --replicas=$n"
+      elif ! k scale "deployment/$name" --replicas="$n" >/dev/null 2>&1; then
+        info "could not restore $name: kubectl --context $KUBE_CONTEXT -n $NAMESPACE scale deployment/$name --replicas=$n"
+        failed=1
+      fi
+    done <<<"$REPLICAS"
+    [[ "${1:-}" != print && "$failed" == 0 ]] || return 1
+    info "restored the release's deployments to their earlier replica counts"
+  }
+  info "Scaling the release's deployments to 0 so nothing reconnects"
+  k scale deployment -l "app.kubernetes.io/instance=$RELEASE" --replicas=0 >/dev/null 2>&1 || true
+  if ! db_job agent-relay-db-reset "$(db_checks_sh)
+$(db_drop_sh)" ""; then
+    out="$(job_log agent-relay-db-reset)"
+    # A Job that timed out may still be dropping: stop it before anything reconnects.
+    if stop_job agent-relay-db-reset; then
+      drop_reset_secret
+      if restore_replicas; then back="the deployments were scaled back up"
+      else back="some deployments are still at 0: run each 'could not restore' command above"; fi
+    else
+      drop_reset_secret
+      restore_replicas print || true
+      back="the reset Job could not be confirmed stopped, so the deployments were left at 0 (it could still drop a database the services reconnect to): delete it (kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job agent-relay-db-reset --cascade=foreground --wait), and once both 'get job agent-relay-db-reset' and 'get pods -l job-name=agent-relay-db-reset' list nothing, run each 'to restore' command above"
+    fi
+    db_refused "$out" "; $back"
+    printf '%s\n' "$out"
+    die "database reset failed; the databases listed as 'dropped' above are gone, the others were kept (unless the Job was stopped mid-drop); $back."
   fi
   k logs job/agent-relay-db-reset --tail=10 | grep -v -i password || true
   k delete secret agent-relay-db-reset --ignore-not-found >/dev/null
@@ -392,6 +516,7 @@ fi
 
 # 3. pre ----------------------------------------------------------------------
 log "3/8 Creating databases, service logins and credential files (rds-setup.sh pre)"
+# rds-setup.sh keeps kubectl's own auth: its Jobs can outlast one cached token.
 NAMESPACE="$NAMESPACE" "$RDS_SETUP" pre
 # With global.rdsCa.bundle the chart renders rds-ca and pins its hash, and
 # refuses an rds-ca it does not own. pre (re)creates rds-ca for its own Jobs, so
@@ -692,9 +817,9 @@ fi
 # 8. Diagnostic -----------------------------------------------------------------
 log "8/8 Install status (helm test)"
 # Crash-looping Deployments never finish rolling out; helm test says why.
-k rollout status deployment -l "app.kubernetes.io/instance=$RELEASE" --timeout=300s >/dev/null 2>&1 || true
+k_long rollout status deployment -l "app.kubernetes.io/instance=$RELEASE" --timeout=300s >/dev/null 2>&1 || true
 STATUS_VERDICT=""
-helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --logs --timeout 5m >"$WORK/status.txt" 2>&1 || true
+command helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --logs --timeout 5m >"$WORK/status.txt" 2>&1 || true
 sed -n '/^Agent Relay install status/,/^\(HEALTHY\|UNHEALTHY\)/p' "$WORK/status.txt"
 STATUS_VERDICT="$(grep -oE '^(HEALTHY|UNHEALTHY)' "$WORK/status.txt" | tail -n1 || true)"
 [[ -n "$STATUS_VERDICT" ]] || { info "helm test printed no status table:"; tail -n 5 "$WORK/status.txt" | sed 's/^/      /'; }
@@ -727,7 +852,7 @@ MINTED="" code=""
 # 127.0.0.1:18787 failed): wait for the rollout, then retry the port-forward
 # and the request until the API answers.
 if [[ -n "$SVC" && -n "$PORT" && -n "$TOKEN" ]]; then
-  k rollout status "deployment/$SVC" --timeout=600s >/dev/null 2>&1 || info "relay-control is not rolled out yet; trying anyway"
+  k_long rollout status "deployment/$SVC" --timeout=600s >/dev/null 2>&1 || info "relay-control is not rolled out yet; trying anyway"
   for attempt in 1 2 3 4 5 6; do
     k port-forward "svc/$SVC" 18787:"$PORT" >/dev/null 2>&1 & PF=$!
     for _ in $(seq 1 20); do

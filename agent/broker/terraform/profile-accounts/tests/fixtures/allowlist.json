@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "tagKey": "agent-run",
+  "humanApprovers": [
+    "example-owner"
+  ],
+  "duration": {
+    "minMinutes": 15,
+    "maxMinutes": 60,
+    "autoMaxMinutes": 60
+  },
+  "approvalWindowMinutes": 15,
+  "accounts": {
+    "100000000001": {
+      "label": "example-broker",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000001:role/agent-broker-elevated"
+      }
+    },
+    "100000000002": {
+      "label": "example-tooling",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000002:role/agent-broker-profile-read"
+      }
+    },
+    "100000000003": {
+      "label": "example-management",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000003:role/agent-broker-profile-read"
+      }
+    },
+    "100000000004": {
+      "label": "example-jobs",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000004:role/agent-broker-sessions-read"
+      }
+    },
+    "100000000005": {
+      "label": "example-production",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000005:role/agent-broker-prod-read"
+      }
+    },
+    "100000000007": {
+      "label": "example-sandbox",
+      "tier": "sandbox",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "scoped": "arn:aws:iam::100000000007:role/agent-broker-sandbox-scoped"
+      }
+    },
+    "100000000008": {
+      "label": "example-dev",
+      "tier": "prod",
+      "regions": [
+        "us-east-1",
+        "us-west-2"
+      ],
+      "roles": {
+        "elevated": "arn:aws:iam::100000000008:role/agent-broker-dev-read"
+      }
+    }
+  },
+  "neverIssue": [
+    "sts:*",
+    "organizations:*",
+    "account:*",
+    "iam:CreateAccessKey"
+  ],
+  "approvalOnly": [
+    "iam:*"
+  ],
+  "autoRules": []
+}

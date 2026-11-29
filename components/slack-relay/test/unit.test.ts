@@ -431,3 +431,187 @@ test("the create wait survives a receipt that isn't visible yet and transient lo
   assert.ok(noReceipts(new Error("MCP error -32601: Unknown tool: get_write_request")));
   assert.ok(!noReceipts(err("not_found")));
 });
+
+test("ChannelDirectory: answers age out, forget() drops one at once, and an in-flight lookup asks again", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let shared = false;
+  let calls = 0;
+  let hold: Promise<void> | null = null;
+  const web = {
+    call: async () => {
+      calls++;
+      const answer = shared; // what Slack says when the call is made
+      if (hold) await hold;
+      return { channel: { id: "C1", name: "relay-diag", is_shared: answer, is_ext_shared: answer } };
+    },
+  };
+  const dir = new ChannelDirectory(web as never);
+  assert.equal((await dir.get("C1", { now: 0 })).isShared, false);
+  // Cached within maxAgeMs; asked again after it (a delayed or missed channel_shared is bounded by it).
+  shared = true;
+  assert.equal((await dir.get("C1", { now: 10_000, maxAgeMs: 15_000 })).isShared, false);
+  assert.equal((await dir.get("C1", { now: 16_000, maxAgeMs: 15_000 })).isShared, true);
+  assert.equal(calls, 2);
+  // forget() makes the next lookup ask Slack.
+  shared = false;
+  await dir.get("C1", { now: 17_000 });
+  shared = true;
+  dir.forget("C1");
+  assert.equal((await dir.get("C1", { now: 17_001 })).isShared, true);
+  // A lookup that started before forget() neither returns nor caches its older "not shared": it asks again.
+  dir.forget("C1");
+  shared = false;
+  let release!: () => void;
+  hold = new Promise((r) => (release = r));
+  const pending = dir.get("C1", { now: 18_000 });
+  await new Promise((r) => setTimeout(r, 5));
+  shared = true;
+  dir.forget("C1"); // channel_shared arrives mid-lookup
+  hold = null;
+  release();
+  assert.equal((await pending).isShared, true, "the caller gets the answer from after the share");
+  assert.equal((await dir.get("C1", { now: 18_001 })).isShared, true);
+  // A channel forgotten during every lookup fails closed.
+  let forgets = 0;
+  const flappy = new ChannelDirectory({ call: async () => (forgets++ < 5 && flappy.forget("C2"), { channel: { id: "C2", is_shared: false, is_ext_shared: false } }) } as never);
+  await assert.rejects(flappy.get("C2"));
+});
+
+test("ChannelDirectory: simultaneous lookups of one channel share a Slack call, and a share mid-call reaches all of them", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let shared = false;
+  let calls = 0;
+  let release!: () => void;
+  let hold: Promise<void> | null = new Promise((r) => (release = r));
+  const web = {
+    call: async () => {
+      calls++;
+      const answer = shared;
+      if (hold) await hold;
+      return { channel: { id: "C1", name: "relay-diag", is_shared: answer, is_ext_shared: answer } };
+    },
+  };
+  const dir = new ChannelDirectory(web as never);
+  // A burst (like the backfill) makes one call, not one per post.
+  const burst = Array.from({ length: 21 }, () => dir.get("C1", { now: 0, maxAgeMs: 15_000 }));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(calls, 1);
+  // channel_shared lands while they wait: every waiter gets the answer from after it.
+  shared = true;
+  dir.forget("C1");
+  const late = dir.get("C1", { now: 1, maxAgeMs: 15_000 }); // joins the same lookup
+  hold = null;
+  release();
+  for (const info of await Promise.all([...burst, late])) assert.equal(info.isShared, true);
+  assert.equal(calls, 2, "one call, plus one re-ask after the share");
+  // Other channels aren't merged together, and a failed lookup isn't kept for later callers.
+  let fail = true;
+  const flaky = new ChannelDirectory({
+    call: async (_m: string, a: { channel: string }) => {
+      if (fail) throw new Error("ratelimited");
+      return { channel: { id: a.channel, is_shared: false, is_ext_shared: false } };
+    },
+  } as never);
+  await assert.rejects(flaky.get("C2"));
+  fail = false;
+  assert.equal((await flaky.get("C2")).isShared, false);
+});
+
+test("SlackWeb.call asks beforeRetry after a 429 wait and gives up without resending when it says no", async () => {
+  const { SlackWeb, RETRY_WITHHELD } = await import("../src/slack.ts");
+  const realFetch = globalThis.fetch;
+  let sent = 0;
+  let statuses: number[] = [];
+  globalThis.fetch = (async () => {
+    const status = statuses[sent++] ?? 200;
+    return new Response(JSON.stringify(status === 200 ? { ok: true, ts: "1.0" } : { ok: false, error: "ratelimited" }), { status, headers: { "retry-after": "0" } });
+  }) as typeof fetch;
+  try {
+    const web = new SlackWeb("xoxb-test", "http://slack.invalid/api");
+    // The channel is allowed until the 429 wait ends, then refused: only a check made after the wait refuses.
+    const { mock } = await import("node:test");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let allowed = true;
+    let asked = 0;
+    statuses = [429];
+    const call = web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => (asked++, allowed) });
+    const settled = call.then(() => "sent", (e: { code?: string }) => e.code);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(sent, 1);
+    assert.equal(asked, 0, "not asked before the wait");
+    allowed = false; // shared during the wait
+    mock.timers.tick(1000);
+    mock.timers.reset();
+    assert.equal(await settled, RETRY_WITHHELD);
+    assert.equal(asked, 1);
+    assert.equal(sent, 1, "not resent");
+    sent = 0;
+    statuses = [429];
+    assert.equal((await web.call("chat.postMessage", { channel: "C1", text: "x" }, undefined, { beforeRetry: async () => true })).ts, "1.0");
+    assert.equal(sent, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("ChannelDirectory: an answer that arrives after maxAgeMs is asked again, and rejected if late twice", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let clock = 0;
+  let lag = 20_000; // how long Slack takes to answer (a rate-limit wait, say)
+  let shared = false;
+  let calls = 0;
+  const dir = new ChannelDirectory(
+    {
+      call: async () => {
+        calls++;
+        const answer = shared; // sampled when the request is made
+        clock += lag;
+        return { channel: { id: "C1", is_shared: answer, is_ext_shared: answer } };
+      },
+    } as never,
+    { clock: () => clock },
+  );
+  // Sampled "not shared", but delivered 20 s later; the channel was shared meanwhile (no channel_shared yet).
+  const first = dir.get("C1", { maxAgeMs: 15_000 }).then((i) => i.isShared);
+  shared = true;
+  lag = 100;
+  assert.equal(await first, true, "the late answer isn't used: Slack is asked again");
+  assert.equal(calls, 2);
+  // Late both times: rejected, so the mirror check fails closed.
+  lag = 20_000;
+  shared = false;
+  clock += 60_000;
+  await assert.rejects(dir.get("C1", { maxAgeMs: 15_000 }), /after 15000ms twice/);
+  assert.equal(calls, 4);
+});
+
+test("ChannelDirectory: callers behind one late answer share the replacement lookup", async () => {
+  const { ChannelDirectory } = await import("../src/slack.ts");
+  let clock = 0;
+  let lag = 20_000;
+  let calls = 0;
+  const gates: Array<() => void> = [];
+  const dir = new ChannelDirectory(
+    {
+      call: async () => {
+        calls++;
+        const took = lag;
+        await new Promise<void>((r) => gates.push(r));
+        clock += took;
+        return { channel: { id: "C1", is_shared: false, is_ext_shared: false } };
+      },
+    } as never,
+    { clock: () => clock },
+  );
+  const burst = Array.from({ length: 5 }, () => dir.get("C1", { maxAgeMs: 15_000 }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 1, "the burst shares the first lookup");
+  lag = 100;
+  gates.shift()!(); // the first answer arrives 20 s late
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2, "every caller retries, but through one replacement lookup");
+  gates.shift()!();
+  const infos = await Promise.all(burst);
+  assert.ok(infos.every((i) => i.isShared === false));
+  assert.equal(calls, 2);
+});

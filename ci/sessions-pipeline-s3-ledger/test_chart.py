@@ -307,12 +307,65 @@ class S3Ledger(unittest.TestCase):
             "INGEST_REARM_CREDENTIALS": "keys",
             "INGEST_REARM_S3_ACCESS_KEY_ID_FILE": "/var/run/secrets/rearm-sweeper/access-key-id",
             "INGEST_REARM_S3_SECRET_ACCESS_KEY_FILE": "/var/run/secrets/rearm-sweeper/secret-access-key",
+            # Pass-receipt provenance: two literals and five downward-API values.
+            "INGEST_REARM_CRONJOB_NAME": "ci-rearm-sweeper",
+            "INGEST_REARM_IMAGE_DIGEST": values["ingestEdge"]["image"]["digest"],
+            "INGEST_REARM_JOB_NAME": None,
+            "INGEST_REARM_JOB_UID": None,
+            "INGEST_REARM_POD_NAME": None,
+            "INGEST_REARM_POD_UID": None,
+            "INGEST_REARM_POD_NAMESPACE": None,
+        })
+        refs = {e["name"]: e["valueFrom"]["fieldRef"]["fieldPath"] for e in c["env"] if "valueFrom" in e}
+        self.assertEqual(refs, {
+            "INGEST_REARM_JOB_NAME": "metadata.labels['batch.kubernetes.io/job-name']",
+            "INGEST_REARM_JOB_UID": "metadata.labels['batch.kubernetes.io/controller-uid']",
+            "INGEST_REARM_POD_NAME": "metadata.name",
+            "INGEST_REARM_POD_UID": "metadata.uid",
+            "INGEST_REARM_POD_NAMESPACE": "metadata.namespace",
         })
         vol = next(v for v in pod["volumes"] if v["name"] == "credentials")["secret"]
         self.assertEqual(vol["secretName"], "rearm-sweeper-store")
         self.assertEqual(vol["defaultMode"], 0o440)
         sa = [d for d in docs if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "rearm-sweeper"]
         self.assertEqual(len(sa), 1)
+
+    def test_sweeper_image_override(self):
+        base = load(S3_FIXTURE)
+        ingest = base["ingestEdge"]["image"]
+        def image_and_env(values):
+            c = self.cronjob(self.render(values))["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+            return c["image"], {e["name"]: e.get("value") for e in c["env"]}["INGEST_REARM_IMAGE_DIGEST"]
+        # Unset: the sweeper runs the ingest image.
+        self.assertEqual(image_and_env(base), ("{}@{}".format(ingest["repository"], ingest["digest"]), ingest["digest"]))
+        # Digest only: ingest repository, override digest; the receipt env follows the sweeper image.
+        d = "sha256:" + "e" * 64
+        self.assertEqual(image_and_env(merge(base, {"rearmSweeper": {"image": {"digest": d}}})),
+                         ("{}@{}".format(ingest["repository"], d), d))
+        # The ingest-edge Deployment is untouched by the override.
+        dep = lambda docs: next(x for x in docs if x["kind"] == "Deployment" and x["metadata"]["name"].endswith("ingest-edge"))
+        self.assertEqual(dep(self.render(base)), dep(self.render(merge(base, {"rearmSweeper": {"image": {"digest": d}}}))))
+        # A malformed digest is refused, including falsy values that would otherwise fall back silently.
+        for bad in ("latest", "", False, 0, None):
+            self.render(merge(base, {"rearmSweeper": {"image": {"digest": bad}}}), fail="rearmSweeper.image.digest must be sha256")
+
+    def test_sweeper_image_override_unified_contract(self):
+        base = load(S3_FIXTURE)
+        d0 = base["ingestEdge"]["image"]["digest"]
+        # Satisfy the single-digest contract for every service, so only the sweeper check can fail.
+        unified = merge(base, {
+            "releaseContract": {"unifiedServicesDigest": True},
+            "worker": {"image": {"digest": d0, "tag": ""}},
+            "alleyoop": {"image": {"digest": d0, "tag": ""}},
+            "sessionReadApi": {"image": {"digest": d0}},
+            "searchIndexer": {"image": {"digest": d0}},
+        })
+        self.render(unified)
+        # A different sweeper digest breaks the single-image contract.
+        self.render(merge(unified, {"rearmSweeper": {"image": {"digest": "sha256:" + "e" * 64}}}),
+                    fail="releaseContract.unifiedServicesDigest requires rearmSweeper.image.digest to equal worker.image.digest")
+        # The same digest is allowed.
+        self.render(merge(unified, {"rearmSweeper": {"image": {"digest": d0}}}))
 
     def test_sweeper_pod_identity(self):
         docs = self.render(merge(load(S3_FIXTURE), {"rearmSweeper": {"credentials": {"mode": "podIdentity", "existingSecret": ""}}}))
@@ -321,7 +374,8 @@ class S3Ledger(unittest.TestCase):
         env = {e["name"]: e.get("value") for e in c["env"]}
         self.assertEqual(env["INGEST_REARM_CREDENTIALS"], "podIdentity")
         self.assertFalse([n for n in env if n.startswith("INGEST_REARM_S3_") or n.startswith("AWS_")])
-        self.assertTrue(all("valueFrom" not in e for e in c["env"]))
+        # No credential from a Secret or ConfigMap; only downward-API fieldRefs (provenance) may use valueFrom.
+        self.assertTrue(all(set(e.get("valueFrom", {})) <= {"fieldRef"} for e in c["env"]))
         self.assertEqual([m["name"] for m in c["volumeMounts"]], ["tmp"])
         self.assertEqual([v["name"] for v in pod["volumes"]], ["tmp"])
         self.assertEqual(pod["serviceAccountName"], "rearm-sweeper")

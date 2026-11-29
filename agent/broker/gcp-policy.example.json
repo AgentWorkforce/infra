@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "workspaceId": "REPLACE_WITH_THE_BROKERS_RELAY_WORKSPACE_ID",
+  "profiles": {
+    "internal-readonly": {
+      "project": "example-project",
+      "serviceAccount": "agent-cred-reader@example-project.iam.gserviceaccount.com",
+      "maxMinutes": 60,
+      "requesterIds": []
+    }
+  }
+}

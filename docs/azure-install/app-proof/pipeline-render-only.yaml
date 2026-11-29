@@ -1,0 +1,14 @@
+# Synthetic chart-contract fixture only. This Shared Key reference is not a deployment input.
+hoopdb: {enabled: false}
+sessionReadApi:
+  enabled: true
+  extraEnv:
+    - {name: LOCKER_PROVIDER, value: azure}
+    - {name: LOCKER_BUCKET, value: sessions-ci}
+    - {name: LOCKER_AZURE_ACCOUNT, value: exampleciacct}
+    - {name: LOCKER_AZURE_ACCOUNT_KEY, valueFrom: {secretKeyRef: {name: fixture, key: fixture}}}
+    - {name: PIPELINE_ORG_FROM_PREFIX, value: "true"}
+    - {name: PIPELINE_KEY_PREFIX, value: 96bulls}
+runtimeRole: {bootstrapJob: {enabled: false}}
+functionDefaultRevoke: {bootstrapJob: {enabled: false}}
+searchWorkerRole: {bootstrapJob: {enabled: false}}

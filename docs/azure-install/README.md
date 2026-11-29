@@ -16,8 +16,8 @@ database and Relaycast's SQLite volume around it, were qualified separately on
 agent-relay-2026.11.8: see
 [AKS receipts upgrade qualification](#aks-receipts-upgrade-qualification).
 
-This guide installs release **agent-relay-2026.11.21** (chart agent-relay 0.7.85,
-sessions-pipeline 0.8.61). `searchIndexer.locker.credentials` first shipped
+This guide installs release **agent-relay-2026.11.24** (chart agent-relay 0.7.91,
+sessions-pipeline 0.8.65). `searchIndexer.locker.credentials` first shipped
 in agent-relay-2026.11.2. Earlier releases do not render the
 indexer's MinIO keys, so its uploads are never indexed.
 
@@ -40,7 +40,7 @@ software or AKS resources and does not extend this guide's qualification.
 | AWS (EKS guide) | Azure (this guide) | Why |
 |---|---|---|
 | RDS + `rds-setup.sh` (`databaseMode: rds`) | In-cluster CloudNativePG, the pinned `deps/cnpg-cluster-values.yaml`, + `postgres-setup.sh` (`databaseMode: selfhosted`) | The services image has `rds`, `cloudsql` and `selfhosted` database modes. Azure Database for PostgreSQL fits none: its admin role is neither `rds_superuser` nor `cloudsqlsuperuser`, and it is not a superuser. |
-| S3 through EKS Pod Identity | The chart's bundled MinIO (`session-object-storage`) on an Azure disk, static keys from a Secret | The guide configures MinIO for Locker. The optional Azure Blob analysis paths have separate qualification requirements (step 13). |
+| S3 through EKS Pod Identity | The chart's bundled MinIO (`session-object-storage`) on an Azure disk, static keys from a Secret | Fully supported today. Native Azure Blob (Shared Key) is a preview in [step 13b](#13b-native-azure-blob-for-session-objects-preview): the services refuse Azure in the summary, status and metadata-index workers, so that install runs without them. |
 | OpenSearch (SigV4) | PostgreSQL search (`search.backend: postgres`), as on GKE | The OpenSearch writer signs with AWS credentials. |
 | ALB + ACM | Traefik + cert-manager (Let's Encrypt HTTP-01) | Same hosts, paths and edge denials. |
 | Route 53 or your DNS | Optional: an Azure public IP DNS label per host (`<label>.<region>.cloudapp.azure.com`) | No DNS zone is needed. |
@@ -61,12 +61,12 @@ from a checkout. The repository supplies only this directory's files and the
 pinned `deps/` values. Every later command runs in `docs/azure-install`:
 
 ```sh
-git clone --branch agent-relay-2026.11.21 https://github.com/AgentWorkforce/infra.git && cd infra/docs/azure-install
-mkdir release && gh release download agent-relay-2026.11.21 -R AgentWorkforce/infra -D release
-(cd release && shasum -a 256 -c SHA256SUMS && tar -xzf agent-relay-0.7.85.tgz) | tail -1
+git clone https://github.com/AgentWorkforce/infra.git && cd infra/docs/azure-install
+mkdir release && gh release download agent-relay-2026.11.24 -R AgentWorkforce/infra -D release
+(cd release && shasum -a 256 -c SHA256SUMS && tar -xzf agent-relay-0.7.91.tgz) | tail -1
 # Public GHCR images: no mirror root.
 sed 's#__IMAGE_MIRROR_ROOT__/##' release/release-images.values.yaml > release-images.values.yaml
-CHART=release/agent-relay-0.7.85.tgz
+CHART=release/agent-relay-0.7.91.tgz
 ```
 
 **Done when:** every checksum line ends in `OK` (the last is
@@ -391,7 +391,7 @@ By default the search indexer indexes a session whole only up to 64 MiB and
 100,000 events. A larger session is recorded as partial. A workspace search that
 would include it then answers 501 `session_partial`, unless the read API is set
 to skip partial sessions. These settings need **agent-relay-2026.11.11 or
-later** (chart 0.7.25+). This guide installs 2026.11.21, which supports them.
+later** (chart 0.7.25+). This guide installs 2026.11.24, which supports them.
 If you run an older release, upgrade first.
 
 All are unset by default. When it renders, the chart checks only the format of
@@ -457,7 +457,7 @@ Before starting the MinIO-backed worker:
 
 - **Image.** Static keys and the MinIO endpoint need a services image with the
   runner's S3-compatible store support (relayhistory-pipeline 9b29a3dd or
-  later). The services image agent-relay-2026.11.21 pins is built from
+  later). The services image agent-relay-2026.11.24 pins is built from
   relayhistory-pipeline `fefbc87c`, which is after it, so with this release the
   worker uses the shared image and needs no `sessionAnalysis.image`. An older
   release's image predates it: the pod exits 2 at startup with
@@ -513,10 +513,141 @@ identity rule is needed.
 
 **Done when:** the rollout finishes with `run: true` and the pod stays Ready.
 
+### 13b. Native Azure Blob for session objects (preview)
+
+The charts can put the Locker (session objects) on native Azure Blob Storage
+instead of the bundled MinIO. The ingest edge, the search indexer, the read
+API, the worker's session analysis and coordination-advisor then read and
+write one container with the storage account's Shared Key, with no S3
+settings. This is preview: no live Blob write and read has been run from this
+guide yet, and the services do not support every component on Azure (below).
+
+What the services support on Azure, checked against sessions-pipeline
+`fefbc87c` (the agent-relay-2026.11.24 image):
+
+| Component | On Azure Blob |
+|---|---|
+| ingest edge (`SERVICE=session-ingest`) | yes, with `ledger: sql` and one replica. The S3 ledger, the S3 tenant limit, `uploadDirect`, the re-arm sweeper and the operator session erase are S3-only, so the chart refuses them |
+| search indexer (`session-pipeline-consumer`) | yes |
+| read API | yes, configured through `extraEnv`, as today |
+| worker: session analysis, coordination-advisor | yes |
+| worker: summary (`bob-costas`), status (`referee`), metadata index (`hoopdb-indexer`), `session-brief` | **no**: they refuse `LOCKER_PROVIDER=azure` at startup (`src/shared/env.ts` vendorBindings). The chart requires them off, so this install has no session summaries, status or metadata index |
+| `alleyoop` (session-ingest-api) | **no**, for the same reason. This guide already turns it off |
+
+The chart rejects these values at render time, before anything reaches the
+cluster: a component the services refuse, an S3-only option, or a reader
+(worker, search indexer, read API) on a different account, container or
+endpoint than the ingest edge. An empty endpoint means the account's public
+endpoint.
+
+Before you start:
+
+- **New installs only.** This switches every reader to the new container.
+  Nothing here copies the existing MinIO objects into Blob, and the session
+  pointers in HoopDb still name the old store. On an install that already has
+  session history, those transcripts would stop opening even with MinIO still
+  running. Do not apply this to an existing install: a MinIO-to-Blob migration
+  is not part of this guide.
+- **Image.** The Azure Locker and the Azure runner need sessions-pipeline
+  `10d27ff4` or later in every component above. agent-relay-2026.11.24 pins a
+  services image built from `fefbc87c`, which has them. On an older release,
+  pin every one of those images, not only `sessionAnalysis.image`.
+- **Storage account.** Turn on blob versioning on the account, and create the
+  container outside the chart (`lockerInit.enabled: false`). The session
+  analysis runner proves versioning at startup with a probe write and erase
+  (`blob_container_missing`, `blob_not_versioned`, `blob_auth_refused`). The
+  sweeper's strict erase also needs permanent delete if soft delete is on.
+- **Key.** Add the account key to the existing `sessions-pipeline-locker`
+  Secret under `azure-account-key`. If you only have a connection string, the
+  key is its `AccountKey=` part. The charts take the Secret name and key only.
+  Entra workload identity and SAS are not supported yet.
+
+Values under `sessions-pipeline` (placeholders). Lists such as
+`sessionReadApi.extraEnv` replace the whole list, so this block repeats the
+read API's other settings from `values.yaml`:
+
+```yaml
+sessions-pipeline:
+  alleyoop:
+    deployment: { enabled: false }
+  ingestEdge:
+    ledger: sql
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__     # the container (3-63 lowercase letters, digits, single hyphens)
+      endpoint: ""                       # required: clears the guide's MinIO endpoint; empty is https://<account>.blob.core.windows.net
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+      existingSecret: sessions-pipeline-locker
+      accountKeyKey: azure-account-key
+  searchIndexer:
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__
+      endpoint: ""
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+      existingSecret: sessions-pipeline-locker
+      accountKeyKey: azure-account-key
+  sessionReadApi:
+    extraEnv:
+      - { name: LOCKER_PROVIDER, value: azure }
+      - { name: LOCKER_BUCKET, value: __SESSIONS_CONTAINER__ }
+      - { name: LOCKER_AZURE_ACCOUNT, value: __STORAGE_ACCOUNT__ }
+      - name: LOCKER_AZURE_ACCOUNT_KEY
+        valueFrom: { secretKeyRef: { name: sessions-pipeline-locker, key: azure-account-key } }
+      - { name: PIPELINE_ORG_FROM_PREFIX, value: "true" }
+      - { name: PIPELINE_KEY_PREFIX, value: 96bulls }
+      - { name: READ_API_CANONICAL_PIN_LAGGING_POINTER, value: "true" }
+      - { name: READ_API_TIMING_ASSUME_NO_TURNS, value: "true" }
+      - { name: READ_API_BRIEF_TITLES_WORKSPACES, value: "*" }
+      - { name: READ_API_SESSION_QUERY, value: "true" }
+      - { name: READ_API_CANONICAL_SCOPE_BYTES, value: "64MiB" }
+  worker:
+    lockerInit: { enabled: false }
+    locker:
+      provider: azure
+      bucket: __SESSIONS_CONTAINER__
+      endpoint: ""
+      azure: { account: __STORAGE_ACCOUNT__ }
+      credentials: { mode: secret }
+    secretKeys:
+      lockerAzureAccountKey: azure-account-key
+    components:                          # the services refuse Azure in these workers
+      bob-costas: { enabled: false }
+      referee: { enabled: false }
+      hoopdb-indexer: { enabled: false }
+      session-brief: { enabled: false }
+    sessionAnalysis:                     # optional; as step 13, without the S3 settings
+      enabled: true
+      run: false
+      keyPrefix: 96bulls
+      # bucket, bucketRegion, s3Credentials, s3KeysSecret, s3Endpoint,
+      # allowInClusterHttp and s3VersioningCheck stay unset on Azure;
+      # decisionRecords cannot be "true".
+      modelKeySecret: { name: agent-relay-llm, key: OPENAI_API_KEY }
+      databaseSecret: { name: session-analysis-db, key: url }
+      postgresTls: { profile: custom-ca, caConfigMap: postgres-ca, caKey: ca.crt, sha256: __POSTGRES_CA_SHA256__ }
+```
+
+The bundled MinIO can stay installed (nothing reads it), or be turned off
+once nothing on the install still uses it. Roll out session analysis as in
+step 13: dormant first, then `run: true`. With the worker NetworkPolicy on,
+`objectStorage.to` must reach the account's blob endpoint on 443. No
+workload identity rule is needed.
+`ci/sessions-pipeline-worker-advisor-analysis/test_chart.py` renders this
+block through the agent-relay chart on top of this guide's values.
+
 ## Upgrades: dedicated owner and legacy temporary credentials
 
 Fresh installs use `hoopdb_owner`, which has neither `SUPERUSER` nor
-`CREATEROLE`, for every migration and bootstrap Job. Ownership transfer for
+`CREATEROLE`, for every migration and bootstrap Job. The restricted
+`session_directory_search_worker` role created by the pinned CNPG initdb is
+accepted as a fresh baseline only while its attributes and single global
+timeout match exactly and it has no password, memberships, ownership or
+object grants. An existing `sessions` schema, migration/runtime role, or any
+drift from that baseline keeps the legacy-install classification.
+Ownership transfer for
 older `hoop`-owned installs is a follow-up under #480. On those installs the
 upgrade first copies the administrator URL to `hoopdb-admin-jobs`. The two old
 keys remain until Helm, every affected Job and all Deployments succeed, so the
@@ -743,7 +874,7 @@ afterwards). Times are UTC.
 ## What was not proven
 
 - Any release other than agent-relay-2026.11.0 (patched); `values.yaml` renders
-  against agent-relay-2026.11.21 but was not installed from it.
+  against agent-relay-2026.11.24 but was not installed from it.
 - The output facts bootstrap (step 10).
 - Azure Database for PostgreSQL, Azure Blob Storage, Application Gateway.
 - NetworkPolicy enforcement beyond a default install, private clusters,

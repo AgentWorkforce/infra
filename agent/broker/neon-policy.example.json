@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "workspaceId": "REPLACE_WITH_BROKER_RELAY_WORKSPACE_ID",
+  "profiles": {
+    "metadata-read": {
+      "projects": [
+        "example-cloud-project",
+        "example-brain-project"
+      ],
+      "requesterIds": [],
+      "maxMinutes": 60
+    },
+    "skip-metadata-read": {
+      "projects": [
+        "example-skip-project"
+      ],
+      "requesterIds": [],
+      "maxMinutes": 60
+    }
+  }
+}

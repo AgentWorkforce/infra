@@ -40,6 +40,9 @@ MOCK
 cat >"$bin/helm" <<'MOCK'
 #!/usr/bin/env bash
 printf 'helm %s\n' "$*" >>"$MOCK_LOG"
+if [[ "${MOCK_EXEC:-0}" == 1 && "$1" != pull && "$1" != repo && "$1" != dependency ]]; then
+  if grep -q "$MOCK_TOKEN" "${KUBECONFIG:-/nonexistent}" 2>/dev/null; then echo 'auth token helm' >>"$MOCK_LOG"; else echo 'auth exec helm' >>"$MOCK_LOG"; fi
+fi
 [[ "$1" == pull ]] || exit 0
 ref="$2" version="" dir=""
 shift 2
@@ -54,6 +57,9 @@ MOCK
 cat >"$bin/kubectl" <<'MOCK'
 #!/usr/bin/env bash
 printf 'kubectl %s\n' "$*" >>"$MOCK_LOG"
+if [[ "${MOCK_EXEC:-0}" == 1 && "$*" != *"config "* ]]; then
+  if grep -q "$MOCK_TOKEN" "${KUBECONFIG:-/nonexistent}" 2>/dev/null; then echo 'auth token kubectl' >>"$MOCK_LOG"; else echo 'auth exec kubectl' >>"$MOCK_LOG"; fi
+fi
 case "$*" in
   "config current-context") echo test-ctx ;;
   *"create namespace"*) exit 0 ;;
@@ -61,10 +67,25 @@ case "$*" in
     [[ "${MOCK_NS_MISSING:-0}" == 1 ]] && { echo 'Error from server (NotFound): namespaces "agent-relay" not found' >&2; exit 1; }
     echo "Error from server (Forbidden)" >&2; exit 1 ;;
   *"get serviceaccounts default"*) echo '{"kind":"ServiceAccount"}' ;;
-  *"config view --minify"*) [[ "${MOCK_EKS:-0}" == 1 ]] && echo '{"clusters":[{"name":"arn:aws:eks:us-west-2:123456789012:cluster/demo"}],"users":[]}' ;;
+  *"config view --minify"*) [[ "${MOCK_EXEC:-0}" == 1 ]] && { printf '{"clusters":[{"name":"arn:aws:eks:us-west-2:123456789012:cluster/demo","cluster":{"server":"https://127.0.0.1:1"}}],"contexts":[{"name":"test-ctx","context":{"cluster":"arn:aws:eks:us-west-2:123456789012:cluster/demo","user":"u"}}],"current-context":"test-ctx","users":[{"name":"u","user":{"exec":{"apiVersion":"client.authentication.k8s.io/v1beta1","command":"%s","args":["eks","get-token","--cluster-name","demo","--region","us-west-2"]}}}]}\n' "$(dirname "$0")/fake-get-token"; exit 0; }
+    [[ "${MOCK_EKS:-0}" == 1 ]] && echo '{"clusters":[{"name":"arn:aws:eks:us-west-2:123456789012:cluster/demo"}],"users":[]}' ;;
   *"get secret agent-relay-secrets -o json") [[ "${MOCK_SECRET_OK:-0}" == 1 ]] && echo '{"kind":"Secret"}' || exit 1 ;;
   *"get secret "*) exit 1 ;;
   *"create -f - -o name"*) cat >/dev/null; echo job.batch/probe ;;
+  # --reset-databases: the preflight and reset Jobs, their logs, and scale calls.
+  *"apply -f -"*) cat >>"$MOCK_LOG.apply" ;;
+  *"get job agent-relay-db-preflight -o json"*) [[ -n "${MOCK_PREFLIGHT_LOG:-}" ]] && t=Failed || t=Complete
+    echo '{"status":{"conditions":[{"type":"'"$t"'","status":"True"}]}}' ;;
+  *"logs job/agent-relay-db-preflight"*) printf '%s\n' "${MOCK_PREFLIGHT_LOG:-PREFLIGHT_OK}" ;;
+  *"get job agent-relay-db-reset -o json"*) [[ -n "${MOCK_RESET_LOG:-}" ]] && t=Failed || t=Complete
+    echo '{"status":{"conditions":[{"type":"'"$t"'","status":"True"}]}}' ;;
+  *"logs job/agent-relay-db-reset"*) printf '%s\n' "${MOCK_RESET_LOG:-dropped relaycontrol}" ;;
+  *"delete job agent-relay-db-reset --ignore-not-found --cascade"*) [[ "${MOCK_JOB_DELETE_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
+  *"get job agent-relay-db-reset --ignore-not-found -o name"*) [[ "${MOCK_JOB_DELETE_FAIL:-0}" == 1 ]] && echo job.batch/agent-relay-db-reset; exit 0 ;;
+  *"get pods -l job-name=agent-relay-db-reset"*) [[ "${MOCK_RESET_POD_STUCK:-0}" == 1 ]] && echo pod/agent-relay-db-reset-x; exit 0 ;;
+  *"get pods -l job-name="*) exit 0 ;;
+  *"delete secret agent-relay-db-reset"*) [[ "${MOCK_SECRET_DELETE_FAIL:-0}" == 1 ]] && grep -q 'get job agent-relay-db-reset' "$MOCK_LOG" && exit 1; exit 0 ;;
+  *"scale deployment/"*) [[ "${MOCK_RESTORE_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
   *"get job "*"-o json"*) echo '{"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}' ;;
   *"logs job/agent-relay-diagnose-os-"*) printf 'AR\tOS\t%s\nAR\tDONE\n' "${MOCK_OS_RESULT:-}" ;;
   *"get deployments"*) none='{"items":[]}'; echo "${MOCK_DEPLOYMENTS:-$none}" ;;
@@ -73,10 +94,23 @@ case "$*" in
   *"get jobs "*) echo '{"items":[{"metadata":{"name":"agent-relay-worker-migrate-1","creationTimestamp":"2026-11-26T00:00:00Z"}}]}' ;;
 esac
 MOCK
+# A slow exec credential plugin (aws eks get-token behind a slow credential_process).
+cat >"$bin/fake-get-token" <<'MOCK'
+#!/usr/bin/env bash
+echo 'exec-plugin run' >>"$MOCK_LOG"
+sleep "${MOCK_PLUGIN_DELAY:-2}"
+# MOCK_PLUGIN_FAIL_AFTER=N: the (N+1)th run fails, like a credential_process that stops working.
+if [[ -n "${MOCK_PLUGIN_FAIL_AFTER:-}" ]] && (( $(grep -c '^exec-plugin run' "$MOCK_LOG") > MOCK_PLUGIN_FAIL_AFTER )); then
+  echo 'exec-plugin failed' >>"$MOCK_LOG"; exit 1
+fi
+printf '{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1beta1","status":{"token":"%s","expirationTimestamp":"%s"}}\n' "$MOCK_TOKEN" "${MOCK_TOKEN_EXPIRES:-2099-01-01T00:00:00Z}"
+MOCK
+chmod +x "$bin/fake-get-token"
 # The pinned rds-setup.sh, as the stub the mocked download serves: pre writes
 # one credential file and the HoopDb layout overlay.
 cat >"$tmp/rds-setup-stub.sh" <<'STUB'
 #!/usr/bin/env bash
+PSQL_IMAGE="${PSQL_IMAGE:-docker.io/library/postgres@sha256:2222222222222222222222222222222222222222222222222222222222222222}"
 if [[ "$1" == pre ]]; then
   mkdir -p "$STATE_DIR/secret-files/agent-relay-secrets"
   printf 'postgresql://u:p@db/x?sslmode=verify-full' >"$STATE_DIR/secret-files/agent-relay-secrets/database-url"
@@ -118,9 +152,9 @@ EOF
 cp "$tmp/values.orig" "$tmp/work/values.yaml"
 
 run() { # run configure-rds.sh from $tmp/work with extra env; output in $tmp/out
-  : >"$log"
+  : >"$log"; rm -f "$log.apply"
   (cd "$tmp/work" && env PATH="$bin:$PATH" MOCK_LOG="$log" MOCK_RDS_SETUP="$tmp/rds-setup-stub.sh" RDS_HOST=db.abc.us-west-2.rds.amazonaws.com \
-    KUBE_CONTEXT=test-ctx STATE_DIR="$tmp/state" "$@" "$TEST_BASH" "$SCRIPT" </dev/null) >"$tmp/out" 2>&1
+    KUBE_CONTEXT=test-ctx STATE_DIR="$tmp/state" "$@" "$TEST_BASH" "$SCRIPT" ${SCRIPT_ARGS:+"$SCRIPT_ARGS"} <"${RUN_INPUT:-/dev/null}") >"$tmp/out" 2>&1
 }
 expect_out() { grep -qF -- "$1" "$tmp/out" || { cat "$tmp/out" >&2; fail "$2: output lacks: $1"; }; }
 
@@ -286,4 +320,111 @@ pi_run MOCK_ASSOCIATIONS='["agent-relay-worker","agent-relay-search-indexer"]' M
 grep -q 'rollout restart deployment/agent-relay-worker-session-summary-worker' "$log" || { cat "$tmp/out" >&2; fail "pending restart: not retried"; }
 [[ ! -e "$tmp/state/pending-pod-identity-restarts" ]] || fail "pending restart: not cleared after it succeeded"
 pass "a pending restart from an earlier run is retried and cleared once it succeeds"
+
+
+# 19. An exec credential plugin runs once for the script's own kubectl/helm calls
+#     (each diagnostic run fetches its own): every call uses the cached token,
+#     and the token is never printed.
+pi_run MOCK_EXEC=1 MOCK_TOKEN=k8s-aws-v1.SECRET-TOKEN-VALUE MOCK_ASSOCIATIONS="$ALL" \
+  MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" || true
+# Only the long waits (rollout status, helm test) keep the exec plugin.
+short_exec="$(grep -B1 '^auth exec' "$log" | grep -E '^(kubectl|helm) ' | grep -vE 'rollout status| test ' || true)"
+[[ -z "$short_exec" ]] || { printf '%s\n' "$short_exec" >&2; fail "token cache: a short kubectl/helm call ran the exec plugin"; }
+grep -q '^auth token helm' "$log" || fail "token cache: helm did not use the cached token"
+grep -q '^auth token kubectl' "$log" || fail "token cache: kubectl did not use the cached token"
+! grep -q 'SECRET-TOKEN-VALUE' "$tmp/out" || fail "token cache: the token was printed"
+! grep -q 'SECRET-TOKEN-VALUE' "$log" || fail "token cache: the token reached a command line"
+expect_out "using one cached cluster token for kubectl and helm (exec credential plugin)" "token cache"
+runs=$(grep -c '^exec-plugin run' "$log"); calls=$(grep -c '^auth token' "$log")
+(( runs < calls / 4 )) || fail "token cache: $runs plugin runs for $calls calls"
+grep -A1 -E '^kubectl .*rollout status|^helm .* test ' "$log" | grep -q '^auth token' && fail "token cache: a long wait (rollout status / helm test) used the cached token"
+pass "an exec credential plugin runs once per process, not once per kubectl call ($runs runs, $calls calls), and the token is never printed"
+
+# 20. A refresh that fails (here inside a $(...) subshell, with a token that is
+#     always due) falls back to kubectl's own auth for every later call: no call
+#     keeps using the stale cached token.
+pi_run MOCK_EXEC=1 MOCK_TOKEN=k8s-aws-v1.SECRET-TOKEN-VALUE MOCK_PLUGIN_DELAY=0 MOCK_PLUGIN_FAIL_AFTER=1 \
+  MOCK_TOKEN_EXPIRES=2000-01-01T00:00:00Z MOCK_ASSOCIATIONS="$ALL" MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" || true
+grep -q '^exec-plugin failed' "$log" || fail "refresh failure: the plugin never failed"
+first_fail=$(grep -n '^exec-plugin failed' "$log" | head -n1 | cut -d: -f1)
+! tail -n +"$first_fail" "$log" | grep -q '^auth token' || { tail -n +"$first_fail" "$log" | grep -n '^auth token' -B1 | head >&2; fail "refresh failure: a later call still used the cached token"; }
+tail -n +"$first_fail" "$log" | grep -q '^auth exec' || fail "refresh failure: no later call ran"
+pass "a failed token refresh falls back to kubectl's own auth for every later call"
+
+# 21-25. --reset-databases: a read-only preflight Job checks the PostgreSQL
+#        version and database ownership before any deployment is scaled down;
+#        a reset Job that fails after the scale-down puts the replicas back.
+printf 'RESET\n' >"$tmp/reset-answer"
+RESET_DEPLOYMENTS='{"items":[{"metadata":{"name":"agent-relay-relay-control"},"spec":{"replicas":2}},{"metadata":{"name":"agent-relay-search-indexer"},"spec":{"replicas":1}}]}'
+reset_run() { RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases pi_run MOCK_ASSOCIATIONS="$ALL" \
+  MOCK_DEPLOYMENTS="$RESET_DEPLOYMENTS" MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" "$@"; }
+no_change() { # $1: case name. Nothing scaled, no reset Job, no helm upgrade.
+  ! grep -q ' scale ' "$log" || { grep ' scale ' "$log" >&2; fail "$1: a deployment was scaled"; }
+  ! grep -q 'get job agent-relay-db-reset' "$log" || fail "$1: the reset Job ran"
+  ! jq -se 'map(select(.metadata.name == "agent-relay-db-reset")) | length > 0' "$log.apply" >/dev/null || fail "$1: the reset Job was applied"
+  ! grep -qE '^helm .*upgrade' "$log" || fail "$1: helm upgrade ran"
+}
+if reset_run MOCK_PREFLIGHT_LOG='NOT_OWNER hoopdb'; then fail "preflight NOT_OWNER: went on"; fi
+expect_out "database hoopdb is owned by a login the RDS master cannot act as" "preflight NOT_OWNER"
+expect_out "Nothing was dropped and no deployment was scaled down." "preflight NOT_OWNER"
+no_change "preflight NOT_OWNER"
+jq -se 'map(select(.metadata.name == "agent-relay-db-preflight"))[0].spec.template.spec.containers[0]
+  | (.env[] | select(.name == "PGOPTIONS") | .value == "-c default_transaction_read_only=on")
+    and (.command[2] | contains("NOT_OWNER") and contains("PG_TOO_OLD") and (contains("DROP") | not))' "$log.apply" >/dev/null \
+  || { cat "$log.apply" >&2; fail "preflight NOT_OWNER: the preflight Job is not a read-only version and ownership check"; }
+pass "--reset-databases: a NOT_OWNER preflight refusal scales nothing down and runs no drop"
+
+if reset_run MOCK_PREFLIGHT_LOG='PG_TOO_OLD 15'; then fail "preflight PG_TOO_OLD: went on"; fi
+expect_out "the RDS instance runs PostgreSQL 15; Agent Relay needs PostgreSQL 16 or later. Nothing was dropped and no deployment was scaled down." "preflight PG_TOO_OLD"
+no_change "preflight PG_TOO_OLD"
+pass "--reset-databases: a PostgreSQL 15 preflight refusal scales nothing down and runs no drop"
+
+if reset_run MOCK_PREFLIGHT_LOG='psql: error: connection refused'; then fail "preflight error: went on"; fi
+expect_out "the database preflight failed; nothing was dropped and no deployment was scaled down" "preflight error"
+no_change "preflight error"
+pass "--reset-databases: a preflight that cannot connect scales nothing down"
+
+if reset_run MOCK_RESET_LOG=$'dropped relaycontrol\nERROR:  database "relaycast" is being accessed by other users'; then fail "reset failure: went on"; fi
+expect_out "database reset failed; the databases listed as 'dropped' above are gone" "reset failure"
+expect_out "restored the release's deployments to their earlier replica counts" "reset failure"
+down=$(grep -n 'scale deployment -l app.kubernetes.io/instance=agent-relay --replicas=0' "$log" | cut -d: -f1)
+pre=$(grep -n 'get job agent-relay-db-preflight' "$log" | head -n1 | cut -d: -f1)
+[[ -n "$down" && -n "$pre" && "$pre" -lt "$down" ]] || fail "reset failure: the preflight did not run before the scale-down"
+tail -n +"$down" "$log" | grep -q 'scale deployment/agent-relay-relay-control --replicas=2' || fail "reset failure: relay-control not restored to 2"
+tail -n +"$down" "$log" | grep -q 'scale deployment/agent-relay-search-indexer --replicas=1' || fail "reset failure: search-indexer not restored to 1"
+! grep -qE '^helm .*upgrade' "$log" || fail "reset failure: helm upgrade ran"
+pass "--reset-databases: a reset Job that fails after the scale-down restores each deployment's replicas, then stops"
+
+if reset_run MOCK_RESET_LOG='NOT_OWNER relaycast' MOCK_RESTORE_FAIL=1; then fail "restore failure: went on"; fi
+expect_out "could not restore agent-relay-relay-control: kubectl --context test-ctx -n agent-relay scale deployment/agent-relay-relay-control --replicas=2" "restore failure"
+expect_out "Nothing was dropped; some deployments are still at 0: run each 'could not restore' command above." "restore failure"
+! grep -q "scaled back up" "$tmp/out" || fail "restore failure: claims the deployments were scaled back up"
+pass "--reset-databases: a replica restore that fails prints the exact scale command and says so"
+
+if reset_run MOCK_RESET_LOG='dropped relaycontrol' MOCK_SECRET_DELETE_FAIL=1; then fail "secret cleanup failure: went on"; fi
+grep -q 'scale deployment/agent-relay-relay-control --replicas=2' "$log" || { cat "$tmp/out" >&2; fail "secret cleanup failure: replicas not restored"; }
+expect_out "could not remove Secret agent-relay-db-reset" "secret cleanup failure"
+pass "--reset-databases: a failed Secret cleanup does not skip the replica restore"
+
+if reset_run MOCK_RESET_LOG='dropped relaycontrol' MOCK_RESET_POD_STUCK=1; then fail "stuck reset pod: went on"; fi
+grep -q 'delete job agent-relay-db-reset .*--cascade=foreground --wait=true' "$log" || fail "stuck reset pod: the Job was not stopped"
+! grep -q 'scale deployment/' "$log" || fail "stuck reset pod: deployments were restored while the reset may still run"
+expect_out "to restore agent-relay-relay-control: kubectl --context test-ctx -n agent-relay scale deployment/agent-relay-relay-control --replicas=2" "stuck reset pod"
+expect_out "the reset Job could not be confirmed stopped, so the deployments were left at 0" "stuck reset pod"
+pass "--reset-databases: a reset Job that cannot be confirmed stopped leaves the replicas at 0 and prints the restore commands"
+
+if reset_run MOCK_RESET_LOG='dropped relaycontrol' MOCK_JOB_DELETE_FAIL=1; then fail "job delete failure: went on"; fi
+! grep -q 'scale deployment/' "$log" || fail "job delete failure: deployments were restored with the reset Job still there"
+expect_out "the reset Job could not be confirmed stopped, so the deployments were left at 0" "job delete failure"
+expect_out "delete job agent-relay-db-reset --cascade=foreground --wait" "job delete failure"
+pass "--reset-databases: a failed reset Job delete (with no pod listed) still leaves the replicas at 0"
+
+reset_run || true
+expect_out "==> 3/8" "reset success: the run did not go on"
+pre=$(grep -n 'get job agent-relay-db-preflight' "$log" | head -n1 | cut -d: -f1)
+down=$(grep -n 'scale deployment -l app.kubernetes.io/instance=agent-relay --replicas=0' "$log" | cut -d: -f1)
+drop=$(grep -n 'get job agent-relay-db-reset' "$log" | head -n1 | cut -d: -f1)
+[[ -n "$pre" && -n "$down" && -n "$drop" && "$pre" -lt "$down" && "$down" -lt "$drop" ]] || fail "reset success: order is not preflight, scale-down, drop"
+! grep -q 'scale deployment/' "$log" || fail "reset success: replicas were restored after a successful reset"
+pass "--reset-databases: preflight, then scale-down, then drop; the run goes on"
 

@@ -20,6 +20,30 @@ in layered-infra-ops' lane (`agent/`), not part of the self-hosted product: no
 chart, Terraform module under `terraform/` or install guide uses it, and a
 self-hosted customer has no reason to deploy it.
 
+## Trusted host and operator boundary
+
+The approval flow authorizes verified Relay requesters. It is not an IAM proof
+that a human approved each STS session, and it does not defend against a
+malicious administrator of the broker host. The host role can assume the
+broker master role; a privileged host operator can invoke that role directly
+without running the policy engine. Root-owned code, policy and custody files
+protect normal unprivileged requesters, not root itself.
+
+IAM target trust checks the source role, tags and SourceIdentity. Those fields
+are supplied by that source caller; they are not cryptographic evidence of a
+Relay message or approval. Under the normal verified engine path, receipts
+and the broker audit bind them to the requester and decision. The role's
+identity/ceiling/session policies still bound the issued credential, but an
+operator able to administer IAM is part of the trusted control plane.
+
+Likewise, the local hash chain detects edits when checked against an intact
+history; it is not protection against root rewriting the local log and its
+hashes. Remote audit shipping and CloudTrail provide independent records of
+cloud calls, not independent proof that the application approval flow ran.
+Do not describe these controls as preventing a hostile host administrator
+from issuing sessions. Strengthening that boundary needs a separate issuer
+and authorization design; no new IAM approval enforcement is implied here.
+
 ## Why
 
 Agents on linuyc reach AWS through interactive SSO, which needs a human at a

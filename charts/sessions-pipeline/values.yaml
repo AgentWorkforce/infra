@@ -399,10 +399,17 @@ searchIndexer:
       region: ""
       indexPrefix: relayhistory
   locker:
-    # s3 (AWS/MinIO) or gcs (GKE Workload Identity; no HMAC keys).
+    # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
+    # Blob, Shared Key from existingSecret[accountKeyKey], credentials.mode
+    # secret, endpoint empty or https; needs sessions-pipeline 10d27ff4 or later).
     provider: s3
     bucket: ""
     region: us-east-1
+    # provider=azure only (left unset by default so existing renders and the
+    # content-addressed bootstrap Job name do not change):
+    # azure:
+    #   account: <storage account>
+    # accountKeyKey: <existingSecret key holding the Shared Key>
     # Empty uses the AWS S3 endpoint for the region (Pod Identity credentials).
     endpoint: ""
     # podIdentity: no keys; the AWS credential chain of the ServiceAccount.
@@ -489,6 +496,12 @@ searchIndexer:
     # retries disabled so a recovered upgrade does not leave an Error Pod.
     backoffLimit: 0
     activeDeadlineSeconds: 900
+    # The indexer's init container waits (as its own login) until the bootstrap has
+    # created and granted what it needs, instead of crash-looping on "permission
+    # denied for schema sessions" while the bootstrap Job runs. waitSeconds bounds
+    # it; then the pod fails naming what is missing.
+    waitBeforeStart: true
+    waitSeconds: 1800
     # Managed-RDS installers can start this Job before their post-migration
     # ceremony activates the runtime login. Provider profiles opt into the
     # bounded wait; ordinary profiles let the bootstrap create its own role.
@@ -709,7 +722,11 @@ ingestEdge:
     caSha256: ""
     poolMax: 4
   locker:
-    # s3 (AWS/MinIO) or gcs (GKE Workload Identity; no HMAC keys).
+    # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
+    # Blob with the account Shared Key from existingSecret[accountKeyKey];
+    # bucket is the container; endpoint empty = https://<account>.blob.core.windows.net;
+    # credentials.mode secret; ledger sql only; no uploadDirect, re-arm sweeper or
+    # operator session erase; needs sessions-pipeline 10d27ff4 or later).
     provider: s3
     bucket: ""
     endpoint: ""
@@ -721,6 +738,10 @@ ingestEdge:
     existingSecret: ""
     accessKeyIdKey: access-key-id
     secretAccessKeyKey: secret-access-key
+    # provider=azure only: the storage account and the existingSecret key holding its Shared Key.
+    azure:
+      account: ""
+    accountKeyKey: account-key
   # Serves the per-session erase on POST /v1/delivery/sessions/selection
   # (RELAYHISTORY_SELFHOST_SESSION_SELECTION). Needs pipeline migration 043910.
   sessionSelection: false
@@ -786,6 +807,10 @@ rearmSweeper:
   # (1..10000); null keeps the binary defaults (4 and 500).
   concurrency: null
   maxMarkers: null
+  # Optional image for the sweeper CronJob only ({repository, digest, pullPolicy}). Each unset
+  # field falls back to ingestEdge.image, so {} keeps the sweeper on the ingest image. Lets the
+  # sweeper take a newer services image without rolling the ingest-edge Deployment.
+  image: {}
   credentials:
     # secret: static keys from existingSecret (MinIO or AWS), mounted as files
     # (INGEST_REARM_CREDENTIALS=keys, INGEST_REARM_S3_*_FILE).

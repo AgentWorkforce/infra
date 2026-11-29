@@ -78,6 +78,38 @@ spec:
             {{- end }}
             - name: SLACK_REFUSE_SHARED_CHANNELS
               value: {{ .Values.slack.refuseSharedChannels | quote }}
+            {{- if .Values.mirror.enabled }}
+            - name: MIRROR_ENABLED
+              value: "true"
+            - name: MIRROR_CHANNEL_PREFIX
+              value: {{ .Values.mirror.channelPrefix | quote }}
+            - name: MIRROR_ADMINS
+              value: {{ join "," .Values.mirror.admins | quote }}
+            - name: MIRROR_READ_ONLY
+              value: {{ .Values.mirror.readOnly | quote }}
+            - name: MIRROR_BACKFILL
+              value: {{ .Values.mirror.backfill | quote }}
+            {{- with .Values.mirror.avatars }}
+            {{- $public := .publicUrl | default (and $.Values.ingress.enabled (eq $.Values.slack.mode "http") $.Values.ingress.host (printf "https://%s" $.Values.ingress.host)) }}
+            {{- if $public }}
+            - name: MIRROR_PUBLIC_URL
+              value: {{ $public | quote }}
+            {{- end }}
+            {{- with .logoBaseUrl }}
+            - name: MIRROR_LOGO_BASE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: MIRROR_AVATAR_BADGES
+              value: {{ .badges | quote }}
+            {{- if and .owners.relayControlUrl .owners.orgId }}
+            - name: MIRROR_RELAY_CONTROL_URL
+              value: {{ .owners.relayControlUrl | quote }}
+            - name: MIRROR_ORG_ID
+              value: {{ .owners.orgId | quote }}
+            {{- include "slack-relay.secretEnv" (dict "env" "MIRROR_ENROLLMENT_KEY" "ref" $.Values.secrets.mirrorEnrollmentKey) | nindent 12 }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- include "slack-relay.mcpEnv" . | nindent 12 }}
             {{- if .Values.ingest.enabled }}
             - name: INGEST_MCP_SERVER
