@@ -58,7 +58,7 @@ try {
   }
   assert.deepEqual(projected, old);
   console.log(JSON.stringify({inventoryComparison:'matched', awsPolicyProjection:'matched',
-    activation:'blocked', pendingRefusalCanMoveRecord:true, relayOnlyEnforcementRequiresSeparateProof:true}));
+    result:'inventory-only', releaseDecision:'separate evidence review required'}));
   process.exitCode = 2;
 } catch {
   console.error('Incomplete: snapshot, policy or source validation failed.');

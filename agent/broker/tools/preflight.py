@@ -126,7 +126,7 @@ def main():
         original_relay_evidence='unknown; no authenticated original messages inspected',
         replay_entries=len(used), replay_sha256=hashlib.sha256(replay).hexdigest(),
         audit_entries=len(events), audit_sha256=hashlib.sha256(audit).hexdigest(), audit_chain_tip=prev,
-        rollout='blocked; verify identity, entitlement, preserved legacy claim reuse refusal and cutover delta independently')))
+        rollout='inventory only; see preserve-check.md for release evidence criteria')))
     return 2
 
 if __name__ == '__main__':
