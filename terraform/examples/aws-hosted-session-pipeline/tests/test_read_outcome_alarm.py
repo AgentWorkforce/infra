@@ -283,6 +283,8 @@ class AdoptionGate(unittest.TestCase):
         'aws_cloudwatch_log_metric_filter.read_outcome["requests"]',
         'aws_cloudwatch_log_metric_filter.read_outcome["unavailable"]',
         "aws_cloudwatch_metric_alarm.read_outcome[0]",
+        "aws_cloudwatch_log_metric_filter.read_init[0]",
+        "aws_cloudwatch_metric_alarm.read_init[0]",
     ]
 
     def plan(self, *extra):
