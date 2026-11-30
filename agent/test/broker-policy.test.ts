@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { approvalScope, approverCounts, decide as decideWith, globsIntersect, ownNamedResources, RUN_NAMESPACE_RE, RUN_TAG_RE, sessionName, SESSION_POLICY_MAX_CHARS, TAG_ACTIONS, UNTAG_ACTIONS, type Allowlist, type CredentialRequest, type Principal } from "../broker/src/policy.ts";
+import { approvalScope, approverCounts, decide as decideWith, globsIntersect, ownNamedResources, RUN_NAMESPACE_RE, RUN_TAG_RE, sessionName, SESSION_POLICY_MAX_CHARS, TAG_ACTIONS, UNTAG_ACTIONS, type Allowlist, type CredentialRequest, type PolicyStatement, type Principal, type SessionPolicy } from "../broker/src/policy.ts";
 
 const allowlist = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
 const SANDBOX = "805532413586";
@@ -24,6 +24,54 @@ const SUFFIX = "0a1b2c3d";
 const decide = (r: CredentialRequest, p: Principal, l: Allowlist, owner?: string) => decideWith(r, p, l, { ...(owner ? { owner } : {}), namespace: `${r.runTag}-${SUFFIX}` });
 const NS = `terse-mig-42-${SUFFIX}`;
 const agent: Principal = { name: "tersemigrationgrok", address: "tersemigrationgrok@linuyc-desktop", kind: "agent" };
+
+interface IamContext {
+  action: string;
+  resource: string;
+  region: string;
+  agentTag: string;
+  lambdaFunctionArn?: string;
+}
+
+const list = (v: string | string[] | undefined): string[] => v === undefined ? [] : Array.isArray(v) ? v : [v];
+
+function iamPatternMatches(pattern: string, value: string, caseInsensitive = false): boolean {
+  const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+  return new RegExp(`^${source}$`, caseInsensitive ? "i" : "").test(value);
+}
+
+/** Narrow offline IAM intersection evaluator for this regression's StringEquals/StringNotEquals statements. */
+function statementMatches(s: PolicyStatement, c: IamContext): boolean {
+  const actions = list(s.Action);
+  const notActions = list(s.NotAction);
+  if (actions.length ? !actions.some((a) => iamPatternMatches(a, c.action, true)) : !notActions.length || notActions.some((a) => iamPatternMatches(a, c.action, true))) return false;
+  const resources = list(s.Resource);
+  const notResources = list(s.NotResource);
+  if (resources.length ? !resources.some((r) => iamPatternMatches(r, c.resource)) : !notResources.length || notResources.some((r) => iamPatternMatches(r, c.resource))) return false;
+  const values: Record<string, string | undefined> = {
+    "aws:PrincipalTag/agent": c.agentTag,
+    "aws:RequestedRegion": c.region,
+    "lambda:FunctionArn": c.lambdaFunctionArn,
+  };
+  for (const [operator, conditions] of Object.entries(s.Condition ?? {})) {
+    for (const [key, expected] of Object.entries(conditions)) {
+      const actual = values[key];
+      if (operator === "StringEquals" && (actual === undefined || !list(expected).includes(actual))) return false;
+      if (operator === "StringNotEquals" && actual !== undefined && list(expected).includes(actual)) return false;
+      if (operator === "Null" && list(expected).some((v) => v === "true") !== (actual === undefined)) return false;
+      if (operator !== "StringEquals" && operator !== "StringNotEquals" && operator !== "Null") throw new Error(`unsupported condition ${operator} in ${s.Sid}`);
+    }
+  }
+  return true;
+}
+
+function effectiveAllow(session: SessionPolicy, identity: SessionPolicy, c: IamContext): boolean {
+  for (const policy of [session, identity]) {
+    if (policy.Statement.some((s) => s.Effect === "Deny" && statementMatches(s, c))) return false;
+    if (!policy.Statement.some((s) => s.Effect === "Allow" && statementMatches(s, c))) return false;
+  }
+  return true;
+}
 
 const req = (over: Partial<CredentialRequest> = {}): CredentialRequest => ({
   account: SANDBOX,
@@ -403,6 +451,7 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
     actions: [
       "sqs:GetQueueAttributes",
       "sqs:GetQueueUrl",
+      "logs:FilterLogEvents",
       "logs:StartQuery",
       "logs:GetQueryResults",
       "lambda:GetFunctionConfiguration",
@@ -427,7 +476,7 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
 
   assert.deepEqual(by("ApprovedAccountWideSqs").Action, ["sqs:GetQueueAttributes", "sqs:GetQueueUrl"]);
   assert.deepEqual(by("ApprovedAccountWideSqs").Resource, [QUEUE, DLQ]);
-  assert.deepEqual(by("ApprovedAccountWideLogs").Action, ["logs:StartQuery", "logs:GetQueryResults"]);
+  assert.deepEqual(by("ApprovedAccountWideLogs").Action, ["logs:FilterLogEvents", "logs:StartQuery", "logs:GetQueryResults"]);
   assert.deepEqual(by("ApprovedAccountWideLogs").Resource, [LOGS, `${LOGS}:*`]);
   assert.deepEqual(by("ApprovedAccountWideLambda").Action, ["lambda:GetFunctionConfiguration", "lambda:GetEventSourceMapping"]);
   assert.deepEqual(by("ApprovedAccountWideLambda").Resource, [FN, MAPPING]);
@@ -438,6 +487,70 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
   assert.deepEqual(by("DenyOutsideRegions").Condition, { StringNotEquals: { "aws:RequestedRegion": ["us-east-1"] } });
   assert.equal(decide({ ...request, regions: ["us-west-2"] }, { ...agent, name: "sessions-latency-owner" }, allowlist).outcome, "deny", "another region is rejected before STS");
   assert.ok(JSON.stringify(d.sessionPolicy).length <= SESSION_POLICY_MAX_CHARS);
+
+  // Offline composition contract: #603 at cd734fe4, rendered with the same
+  // synthetic sessions account resources. This deliberately distinguishes the
+  // generator assertions above from the role/session intersection below. It is
+  // not IAM Simulator or live AWS evidence.
+  const latency = { StringEquals: { "aws:PrincipalTag/agent": "sessions-latency-owner" } };
+  const identity: SessionPolicy = {
+    Version: "2012-10-17",
+    Statement: [
+      { Sid: "ReadTheFunctionConfiguration", Effect: "Allow", Action: ["lambda:GetFunctionConfiguration"], Resource: [FN, `${FN}:*`] },
+      { Sid: "ReadTheFunctionLogs", Effect: "Allow", Action: ["logs:FilterLogEvents"], Resource: [LOGS, `${LOGS}:*`] },
+      { Sid: "ReadIndexerDeadLetterQueueDepth", Effect: "Allow", Action: ["sqs:GetQueueAttributes"], Resource: DLQ, Condition: { StringEquals: { "aws:PrincipalTag/agent": "pipeline-handoff-sfmini" } } },
+      { Sid: "ReadLatencyQueueAttributes", Effect: "Allow", Action: ["sqs:GetQueueAttributes", "sqs:GetQueueUrl"], Resource: [QUEUE, DLQ], Condition: latency },
+      { Sid: "QueryIndexerLogs", Effect: "Allow", Action: ["logs:StartQuery", "logs:GetQueryResults"], Resource: [LOGS, `${LOGS}:*`], Condition: latency },
+      { Sid: "ReadIndexerMapping", Effect: "Allow", Action: ["lambda:GetEventSourceMapping"], Resource: `arn:aws:lambda:us-east-1:${SESSIONS}:event-source-mapping:*`, Condition: { StringEquals: { "aws:PrincipalTag/agent": "sessions-latency-owner", "lambda:FunctionArn": FN } } },
+      { Sid: "RegionalMetricAndMappingReadout", Effect: "Allow", Action: regional, Resource: "*", Condition: { StringEquals: { "aws:PrincipalTag/agent": "sessions-latency-owner", "aws:RequestedRegion": "us-east-1" } } },
+      { Sid: "ExcludeSfMiniFunctionConfiguration", Effect: "Deny", Action: ["lambda:GetFunctionConfiguration"], Resource: "*", Condition: { StringEquals: { "aws:PrincipalTag/agent": "pipeline-handoff-sfmini" } } },
+    ],
+  };
+  const check = (action: string, resource: string, over: Partial<IamContext> = {}) => effectiveAllow(d.sessionPolicy, identity, {
+    action,
+    resource,
+    region: "us-east-1",
+    agentTag: "sessions-latency-owner",
+    ...(action === "lambda:GetEventSourceMapping" ? { lambdaFunctionArn: FN } : {}),
+    ...over,
+  });
+
+  for (const action of regional) assert.ok(check(action, "*"), `${action}: generator and #603 role intersect in us-east-1`);
+  const namedReads = [
+    ["sqs:GetQueueAttributes", QUEUE],
+    ["sqs:GetQueueUrl", DLQ],
+    ["logs:FilterLogEvents", LOGS],
+    ["logs:StartQuery", LOGS],
+    ["logs:GetQueryResults", `${LOGS}:*`],
+    ["lambda:GetFunctionConfiguration", FN],
+    ["lambda:GetEventSourceMapping", MAPPING],
+  ] as const;
+  for (const [action, resource] of namedReads) assert.ok(check(action, resource), `${action}: requested named resource is effective`);
+
+  const OTHER_QUEUE = `arn:aws:sqs:us-east-1:${SESSIONS}:another-queue`;
+  const OTHER_LOGS = `arn:aws:logs:us-east-1:${SESSIONS}:log-group:/aws/lambda/another-function`;
+  const OTHER_FN = `arn:aws:lambda:us-east-1:${SESSIONS}:function:another-function`;
+  const OTHER_MAPPING = `arn:aws:lambda:us-east-1:${SESSIONS}:event-source-mapping:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`;
+  for (const [action, resource] of [
+    ["sqs:GetQueueAttributes", OTHER_QUEUE],
+    ["logs:StartQuery", OTHER_LOGS],
+    ["lambda:GetFunctionConfiguration", OTHER_FN],
+    ["lambda:GetEventSourceMapping", OTHER_MAPPING],
+  ] as const) assert.ok(!check(action, resource), `${action}: another named resource stays denied`);
+  for (const action of regional) assert.ok(!check(action, "*", { region: "us-west-2" }), `${action}: another region stays denied`);
+  for (const [action, resource] of namedReads) assert.ok(!check(action, resource, { region: "us-west-2" }), `${action}: generated session denies a named read in another region`);
+
+  const sfMini = { agentTag: "pipeline-handoff-sfmini" };
+  assert.ok(check("sqs:GetQueueAttributes", DLQ, sfMini), "SF mini keeps its intended DLQ attributes read");
+  assert.ok(!check("sqs:GetQueueAttributes", QUEUE, sfMini), "SF mini cannot read source-queue attributes");
+  for (const [action, resource] of [
+    ["sqs:GetQueueUrl", DLQ],
+    ["logs:StartQuery", LOGS],
+    ["logs:GetQueryResults", LOGS],
+    ["lambda:GetEventSourceMapping", MAPPING],
+    ["lambda:GetFunctionConfiguration", FN],
+    ...regional.map((action) => [action, "*"] as const),
+  ] as const) assert.ok(!check(action, resource, sfMini), `${action}: SF mini does not inherit a latency-only read`);
 });
 
 test("only a human on the list approves; an agent never does, whatever its name", () => {
