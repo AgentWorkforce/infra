@@ -9,6 +9,7 @@
  */
 
 import { stagingSummaryProfile } from "./staging-summary-profile.ts";
+import type { FullOwnerDelegate, RunTagRenewal } from "./temporary-grants.ts";
 
 export type Scope = "any" | "resource-tag" | "request-tag";
 
@@ -63,6 +64,8 @@ export interface Allowlist {
    * delegatedApprovers approve, exactly as before.
    */
   ownerDelegates?: OwnerDelegates;
+  runTagRenewal?: RunTagRenewal;
+  fullOwnerDelegate?: FullOwnerDelegate;
 }
 
 /**
@@ -198,6 +201,8 @@ export interface CredentialRequest {
   delivery: Delivery;
   /** A delegated approver (allowlist delegatedApprovers) the requester asks to approve this instead of Khaliq. */
   delegate?: string;
+  /** Verified requester's declaration of every other agent that built or coordinated this request. Required for a full owner delegate. */
+  involvedAgentIds?: string[];
 }
 
 export type Delivery = { kind: "file" } | { kind: "1password"; vault: string } | { kind: "encrypted"; publicKey: string };
@@ -310,7 +315,7 @@ export function validate(req: CredentialRequest, list: Allowlist): string[] {
   if (!del || (del.kind !== "file" && del.kind !== "1password" && del.kind !== "encrypted")) problems.push("delivery.kind must be encrypted, file or 1password");
   else if (del.kind === "1password" && (typeof del.vault !== "string" || !/^[\w .-]{1,64}$/.test(del.vault))) problems.push("delivery.vault must name a 1Password vault");
   else if (del.kind === "encrypted" && !isPublicKey((del as { publicKey?: unknown }).publicKey)) problems.push("delivery.publicKey must be a base64 32-byte X25519 key (client.ts keygen)");
-  if (req.delegate !== undefined && (typeof req.delegate !== "string" || !(list.delegatedApprovers ?? []).some((d) => d.agent === req.delegate))) problems.push(`delegate ${JSON.stringify(req.delegate)} is not a delegated approver on the allowlist`);
+  if (req.delegate !== undefined && (typeof req.delegate !== "string" || (req.delegate !== list.fullOwnerDelegate?.agent && !(list.delegatedApprovers ?? []).some((d) => d.agent === req.delegate)))) problems.push(`delegate ${JSON.stringify(req.delegate)} is not a delegated approver on the allowlist`);
   return problems;
 }
 
