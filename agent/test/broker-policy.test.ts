@@ -388,6 +388,58 @@ test("the session pipeline Lambda in the sessions account: approval only, its co
   assert.equal(decide(read({ regions: ["us-west-2"] }), agent, allowlist).outcome, "deny");
 });
 
+test("the sessions latency watcher: regional reads use wildcard while mixed named-resource reads stay narrow", () => {
+  const SESSIONS = Object.keys(allowlist.accounts).find((k) => allowlist.accounts[k]!.label === "sessions-prod")!;
+  const QUEUE = `arn:aws:sqs:us-east-1:${SESSIONS}:96bulls-aws-sessions-prod-session-events`;
+  const DLQ = `${QUEUE}-dlq`;
+  const LOGS = `arn:aws:logs:us-east-1:${SESSIONS}:log-group:/aws/lambda/96bulls-aws-sessions-prod-session-pipeline`;
+  const FN = `arn:aws:lambda:us-east-1:${SESSIONS}:function:96bulls-aws-sessions-prod-session-pipeline`;
+  const MAPPING = `arn:aws:lambda:us-east-1:${SESSIONS}:event-source-mapping:00000000-1111-2222-3333-444444444444`;
+  const resources = [QUEUE, DLQ, LOGS, `${LOGS}:*`, FN, MAPPING];
+  const regional = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics", "lambda:ListEventSourceMappings"];
+  const request: CredentialRequest = {
+    account: SESSIONS,
+    purpose: "measure the sessions indexing latency without reading messages",
+    actions: [
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+      "logs:StartQuery",
+      "logs:GetQueryResults",
+      "lambda:GetFunctionConfiguration",
+      "lambda:GetEventSourceMapping",
+      ...regional,
+    ],
+    durationMinutes: 60,
+    runTag: "sessions-latency-watch",
+    scope: "account",
+    resources,
+    regions: ["us-east-1"],
+    delivery: { kind: "encrypted", publicKey: Buffer.alloc(32, 9).toString("base64") },
+  };
+
+  const d = decide(request, { ...agent, name: "sessions-latency-owner" }, allowlist);
+  assert.equal(d.outcome, "approval", d.reasons.join("; "));
+  if (d.outcome !== "approval") return;
+  const by = (sid: string) => d.sessionPolicy.Statement.find((s) => s.Sid === sid)!;
+
+  assert.deepEqual(by("ApprovedWithoutResourceLevelPermissions").Action, regional);
+  assert.equal(by("ApprovedWithoutResourceLevelPermissions").Resource, "*", "regional APIs cannot be authorized on named ARNs");
+
+  assert.deepEqual(by("ApprovedAccountWideSqs").Action, ["sqs:GetQueueAttributes", "sqs:GetQueueUrl"]);
+  assert.deepEqual(by("ApprovedAccountWideSqs").Resource, [QUEUE, DLQ]);
+  assert.deepEqual(by("ApprovedAccountWideLogs").Action, ["logs:StartQuery", "logs:GetQueryResults"]);
+  assert.deepEqual(by("ApprovedAccountWideLogs").Resource, [LOGS, `${LOGS}:*`]);
+  assert.deepEqual(by("ApprovedAccountWideLambda").Action, ["lambda:GetFunctionConfiguration", "lambda:GetEventSourceMapping"]);
+  assert.deepEqual(by("ApprovedAccountWideLambda").Resource, [FN, MAPPING]);
+
+  const otherQueue = `arn:aws:sqs:us-east-1:${SESSIONS}:another-queue`;
+  const namedAllows = d.sessionPolicy.Statement.filter((s) => s.Effect === "Allow" && s.Resource !== "*");
+  assert.ok(namedAllows.every((s) => s.Resource !== otherQueue && !(Array.isArray(s.Resource) && s.Resource.includes(otherQueue))), "another named resource is not granted");
+  assert.deepEqual(by("DenyOutsideRegions").Condition, { StringNotEquals: { "aws:RequestedRegion": ["us-east-1"] } });
+  assert.equal(decide({ ...request, regions: ["us-west-2"] }, { ...agent, name: "sessions-latency-owner" }, allowlist).outcome, "deny", "another region is rejected before STS");
+  assert.ok(JSON.stringify(d.sessionPolicy).length <= SESSION_POLICY_MAX_CHARS);
+});
+
 test("only a human on the list approves; an agent never does, whatever its name", () => {
   assert.ok(approverCounts({ name: "khaliq-gant", address: "khaliq-gant@finn-mac-mini", kind: "human" }, allowlist));
   assert.ok(!approverCounts({ name: "khaliq-gant", address: "khaliq-gant@linuyc-desktop", kind: "agent" }, allowlist));
