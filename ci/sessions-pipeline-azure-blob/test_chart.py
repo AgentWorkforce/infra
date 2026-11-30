@@ -119,6 +119,53 @@ class AzureBlob(unittest.TestCase):
         values["worker"]["locker"]["azure"]["keyPrefix"] = "96bulls"
         self.azure(values, fail="locker.azure.keyPrefix must equal ingestEdge.keyRoot")
 
+    @staticmethod
+    def enabled_reader(prefix="96bulls", shared_key_writer=False):
+        reader = yaml.safe_load((CI / "read-api-values.yaml").read_text())["sessionReadApi"]
+        reader["extraEnv"] = [
+            {"name": "LOCKER_BUCKET", "value": "sessions-ci"},
+            {"name": "LOCKER_PROVIDER", "value": "azure"},
+            {"name": "LOCKER_AZURE_ACCOUNT", "value": "exampleciacct"},
+            {"name": "PIPELINE_ORG_FROM_PREFIX", "value": "true"},
+            {"name": "PIPELINE_KEY_PREFIX", "value": prefix},
+        ]
+        if shared_key_writer:
+            reader["extraEnv"].append({"name": "LOCKER_AZURE_ACCOUNT_KEY", "valueFrom": {
+                "secretKeyRef": {"name": "read-api-store", "key": "account-key"}}})
+        else:
+            reader["extraEnv"] += [{"name": "LOCKER_AZURE_AUTH", "value": "sas-socket"},
+                                   {"name": "LOCKER_AZURE_SAS_SOCKET", "value": "/lease/socket/lease.sock"}]
+        return reader
+
+    def test_socket_stage_default_root_with_enabled_canonical_reader(self):
+        for shared_key_writer in (False, True):
+            with self.subTest(shared_key_writer=shared_key_writer):
+                values = self.socket_values()
+                if shared_key_writer:
+                    values["ingestEdge"]["locker"] = {"azure": {"auth": ""}}
+                values["sessionReadApi"] = self.enabled_reader(shared_key_writer=shared_key_writer)
+                services = self.locker_env(self.azure(values))
+                self.assertEqual(services["session-read-api"]["LOCKER_BUCKET"], services["session-ingest"]["LOCKER_BUCKET"])
+                self.assertEqual(services["session-read-api"]["PIPELINE_KEY_PREFIX"], "96bulls")
+                self.assertEqual(services["session-ingest"]["INGEST_KEY_ROOT"], "96bulls")
+                for service in ("bob-costas", "referee", "hoopdb-indexer"):
+                    self.assertEqual(services[service]["PIPELINE_KEY_PREFIX"], "96bulls")
+
+    def test_socket_stage_custom_root_refused_with_enabled_canonical_reader(self):
+        for shared_key_writer in (False, True):
+            # Reject both an unsupported custom reader root and a misleading
+            # default reader root paired with the custom writer/stage root.
+            for reader_prefix in ("different-writer-root", "96bulls"):
+                with self.subTest(shared_key_writer=shared_key_writer, reader_prefix=reader_prefix):
+                    values = self.socket_values("different-writer-root")
+                    if shared_key_writer:
+                        values["ingestEdge"]["locker"] = {"azure": {"auth": ""}}
+                    values["sessionReadApi"] = self.enabled_reader(reader_prefix, shared_key_writer)
+                    expected = ("LOCKER_BUCKET requires literal PIPELINE_KEY_PREFIX=96bulls"
+                                if reader_prefix != "96bulls" else
+                                "enabled canonical sessionReadApi require ingestEdge.keyRoot=96bulls")
+                    self.azure(values, fail=expected)
+
     def test_socket_stage_prefix_matches_even_with_shared_key_writer(self):
         values = self.socket_values("different-writer-root")
         # Authentication is per role: the writer may use Shared Key while stages use SAS.

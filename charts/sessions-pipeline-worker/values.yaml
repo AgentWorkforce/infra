@@ -103,6 +103,7 @@ locker:
     auth: ""
     # sas-socket stage workers: bare ingestEdge.keyRoot, without an org suffix.
     # Keep this equal to the writer root; the umbrella refuses mismatches.
+    # Custom roots are stage-only: an enabled canonical read API still needs 96bulls.
     keyPrefix: 96bulls
   # Required in secret mode, e.g. http://minio:9000. In podIdentity mode,
   # leave empty to use the provider's native endpoint (S3: for locker.region).

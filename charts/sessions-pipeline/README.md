@@ -423,7 +423,14 @@ For a qualified services image with Node Locker custom-stage handlers,
 `worker.locker.azure.auth: sas-socket` renders `PIPELINE_KEY_PREFIX` once on
 Bob Costas, Referee and the metadata indexer. `worker.locker.azure.keyPrefix`
 defaults to `96bulls` and must equal `ingestEdge.keyRoot`, the bare root without
-an org suffix. For a different writer root, set both values. Remove manual
+an org suffix. A different root is supported only by the stage-worker subset:
+set both values and leave the canonical session read API disabled. An enabled
+canonical reader (`sessionReadApi.extraEnv` with `LOCKER_BUCKET`) still requires
+the literal `PIPELINE_KEY_PREFIX=96bulls`; the writer and stage root must also
+be `96bulls`. The chart refuses custom-root stage compositions with that reader,
+including a reader left on the default root while the writer uses a custom one.
+The custom-root stage fixture does not qualify a complete canonical-reader install.
+Remove manual
 `PIPELINE_KEY_PREFIX` entries from `worker.extraEnv` or those components' `env`;
 the chart refuses duplicates and indirect values. In SAS socket mode,
 `worker.secretKeys.lockerAzureAccountKey` must be empty, and
