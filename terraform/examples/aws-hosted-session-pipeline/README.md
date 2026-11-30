@@ -2,8 +2,9 @@
 
 The hosted session pipeline's AWS wiring, moved from the relayhistory-pipeline Alchemy stack
 (`stacks/aws/session-pipeline.ts`) into Terraform. Terraform/OpenTofu is the single reconciler. The code is
-public; **every hosted value comes from private tfvars** (an SSM SecureString read by CI) and is never
-committed. Self-hosted installs do not use this root. They run the sessions pipeline on the `agent-relay`
+public. Hosted inputs come from private tfvars (an SSM SecureString read by CI).
+The protected workflow pins the reviewed post-adoption mapping cap separately.
+Self-hosted installs run the sessions pipeline on the `agent-relay`
 Helm chart, or optionally on `modules/aws/functions` or `modules/gcp/functions`.
 
 ## What it manages
@@ -11,7 +12,7 @@ Helm chart, or optionally on `modules/aws/functions` or `modules/gcp/functions`.
 | Piece | Notes |
 |---|---|
 | SQS `session-events` and its DLQ (module), with both queue policies (here) | Old stack values: delay 30 s, visibility 1800 s (an input), wait 20 s, 4 days, 8 receives, DLQ 14 days, SSE |
-| Event source mapping (module) | batch 10, window 20 s, partial batch failures; `max_concurrency` from tfvars |
+| Event source mapping (module) | batch 10, window 20 s, partial batch failures; `max_concurrency` from tfvars for adoption and from the reviewed CI pin for the cap change |
 | EventBridge rules and targets | reconcile and brief in the module; the optional groups here (`optional_schedules`) only where declared |
 | Lambda invoke permissions | one per rule plus the role's self-invoke; statement ids from tfvars (Alchemy generated them) |
 | Three alarms | live names and descriptions, actions disabled |
@@ -82,6 +83,25 @@ Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bull
 dispatch and holds through the apply. After a verified successful apply, the adopted resources are removed from Alchemy
 state (no destroy) and the deploy guard is verified; only then is the freeze lifted.
 
+## Post-adoption indexer cap
+
+The `raise-indexer-cap` workflow operation covers one in-place update from
+20 to 25 on the session-events Lambda event source mapping. Use it after
+zero-diff adoption and the writer handoff, with the existing mapping write
+permission in the protected apply role. The operation supplies the target
+after the private tfvars on the Terraform command line. The default `adopt`
+operation still uses the private baseline and accepts only its expected
+no-op imports.
+
+Before planning, confirm the live cap is 20 and check function and account
+concurrency headroom, including other mappings on the function. Dispatch
+`plan` with `operation=raise-indexer-cap`. The gate requires the exact
+20-to-25 update and refuses imports, unrelated changes and drift. Dispatch the
+protected `apply` with that same operation and the approved run ID and digest.
+Verify that the mapping is enabled at 25 and compare queue depth, oldest age,
+indexing latency, Lambda throttles, downstream lock waits and DLQ depth with
+the pre-change baseline. A rollback uses a separate reviewed 25-to-20 rule.
+
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
@@ -126,8 +146,8 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
-`IMPORT_ONLY` and `GATE_EXPECT` are pinned in the workflow (adoption). `GATE_ALLOW` is for a later, separately approved
-change in a reviewed workflow edit; `IMPORT_ONLY=true` refuses it. An apply also requires the plan's manifest to name
+`IMPORT_ONLY`, `GATE_EXPECT` and `GATE_ALLOW` are pinned by the selected workflow operation.
+`IMPORT_ONLY=true` refuses any allow entry. An apply also requires the plan's manifest to name
 this plan run, match this commit, workflow, `IMPORT_ONLY` and `GATE_EXPECT`, and the selected attempt of that run to be
 a successful `workflow_dispatch` of this workflow on `main` at this commit. Before any AWS credentials are assumed, each job
 checks its GitHub environment (see the bootstrap README).

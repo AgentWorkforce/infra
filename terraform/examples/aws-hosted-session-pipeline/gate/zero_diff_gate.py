@@ -16,7 +16,8 @@ other drifted field of the function, its environment included, still refuses.
 
 Every resource change must be a no-op (an import is a no-op with "importing" set). An --allow names one
 in-place update to one attribute path (dot-separated, list indexes as numbers) with its exact before
-and after values as JSON; that resource may then differ in that path only. Output names addresses and
+and after values as JSON; that resource may then differ in that path only and the plan may not import
+resources. Output names addresses and
 paths, never values beyond the approved ones. Exit 0 on pass, 1 on refusal.
 """
 import argparse
@@ -147,6 +148,9 @@ def check(plan, allows, import_only=False, expects=(), incremental=()):
     for rc in plan.get("resource_changes", []):
         address, change = rc["address"], rc["change"]
         actions = change.get("actions", [])
+        if allows and change.get("importing"):
+            problems.append(f"{address}: post-adoption change cannot include imports")
+            continue
         if actions == ["no-op"]:
             continue
         if actions == ["read"]:

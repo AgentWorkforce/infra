@@ -32,7 +32,7 @@ case " $* " in
       exit 1
     fi
     exit 0 ;;
-  *" plan "*) exit 0 ;;
+  *" plan "*) printf '%s\n' "$@" > "$STUB_S3/plan.args" ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
@@ -53,7 +53,7 @@ G
 chmod +x "$T/bin/"*
 # Offline: the runner checks environments only when CI_ENVIRONMENT is set (each case sets it explicitly), even when the
 # suite itself runs inside GitHub Actions.
-unset GITHUB_ACTIONS CI_ENVIRONMENT
+unset GITHUB_ACTIONS CI_ENVIRONMENT INDEXER_MAX_CONCURRENCY
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
@@ -66,13 +66,15 @@ echo '{"account_id":"111111111111"}' > "$T/vars"; export STUB_TFVARS=$T/vars
 ESM=aws_lambda_event_source_mapping.events
 export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
 mk() { jq -n --argjson b "$1" --argjson a "$2" '{complete: true, errored: false, applyable: true, resource_changes: [
-  {address: "module.pipeline.aws_lambda_event_source_mapping.events", change: {actions: ["update"], before: {scaling_config: [{maximum_concurrency: $b}]}, after: {scaling_config: [{maximum_concurrency: $a}]}, after_unknown: {}, importing: {id: "u"}}},
-  {address: "aws_sqs_queue_policy.events", change: {actions: ["no-op"], before: {}, after: {}, importing: {id: "q"}}}]}' > "$T/plan.json"; }
+  {address: "module.pipeline.aws_lambda_event_source_mapping.events", change: {actions: ["update"], before: {scaling_config: [{maximum_concurrency: $b}]}, after: {scaling_config: [{maximum_concurrency: $a}]}, after_unknown: {}}},
+  {address: "aws_sqs_queue_policy.events", change: {actions: ["no-op"], before: {}, after: {}}}]}' > "$T/plan.json"; }
 export STUB_PLAN_JSON=$T/plan.json
 
 mk 20 25
-"$SCRIPT" plan "$T/w1" 100-1 >/dev/null
+INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" plan "$T/w1" 100-1 >/dev/null
 grep -q "Gate | PASS" "$T/w1/summary.md" || { echo "FAIL: approved plan should pass"; exit 1; }
+awk '/^-var-file=/{vars=NR} /^-var=max_concurrency=25$/{cap=NR} END{exit !(vars && cap > vars)}' "$T/s3/plan.args" \
+  || { echo "FAIL: the review-pinned cap did not override the private tfvars"; exit 1; }
 sha=$(sha256sum "$T/w1/tfplan" | cut -d' ' -f1)
 "$SCRIPT" apply "$T/a1" 200-1 100-1 "$sha" >/dev/null
 [ "$(cat "$T/s3/applied")" = applied ] || { echo "FAIL: apply did not run"; exit 1; }
@@ -115,10 +117,12 @@ okrun 120; okrun 121; okrun 122
 if (unset IMPORT_ONLY; "$SCRIPT" plan "$T/w7" 122-1 >/dev/null 2>&1); then echo "FAIL: missing IMPORT_ONLY accepted"; exit 1; fi
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only accepted a GATE_ALLOW"; exit 1; fi
 export GATE_ALLOW=""
+if IMPORT_ONLY=true INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" plan "$T/wcap" 125-1 >/dev/null 2>&1; then echo "FAIL: import-only accepted a cap override"; exit 1; fi
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w8" 123-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
-mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+mk 20 20; jq '.resource_changes[].change |= (.actions = ["no-op"] | .importing = {id: "import-fixture"})' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
 export GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20"
 IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused the expected no-op imports"; exit 1; }
+if grep -q -- '^-var=max_concurrency=' "$T/s3/plan.args"; then echo "FAIL: the adoption plan received a cap override"; exit 1; fi
 if IMPORT_ONLY=true GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=25" "$SCRIPT" plan "$T/w9" 124-1 >/dev/null 2>&1; then echo "FAIL: wrong expected cap passed"; exit 1; fi
 unset GATE_EXPECT
 
@@ -191,11 +195,12 @@ if grep -v '^::add-mask::' <<<"$out" | grep -q -- "-canary-"; then echo "FAIL: a
 cp "$T/vars.bak" "$T/vars"
 
 # Incremental adoption reaches the gate and is bound into the manifest.
-okrun 501; jq '.resource_changes[1].change.importing = null' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+okrun 501; jq '.resource_changes[0].change.importing = {id: "import-fixture"}' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
 IMPORT_ONLY=true GATE_INCREMENTAL="module.pipeline.$ESM" "$SCRIPT" plan "$T/i1" 501-1 >/dev/null || { echo "FAIL: incremental adoption refused"; exit 1; }
 [ "$(jq -r .gate_incremental "$T/s3/plans_hosted_session-pipeline_501-1_manifest.json")" = "module.pipeline.$ESM" ] || { echo "FAIL: GATE_INCREMENTAL not in manifest"; exit 1; }
 if IMPORT_ONLY=false GATE_INCREMENTAL="x" "$SCRIPT" plan "$T/i2" 502-1 >/dev/null 2>&1; then echo "FAIL: GATE_INCREMENTAL accepted without IMPORT_ONLY"; exit 1; fi
 # Over SSM's 8 KB limit the parameter holds "gzip+base64:<data>"; it must decode to the same tfvars. Garbage is refused.
+jq 'del(.resource_changes[0].change.importing)' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
 okrun 601; okrun 602; okrun 603
 "$SCRIPT" plan "$T/gz0" 601-1 >/dev/null
 printf 'gzip+base64:%s' "$(printf %s "$(cat "$T/vars")" | gzip -9c | base64 | tr -d '\n')" > "$T/vars.gz"

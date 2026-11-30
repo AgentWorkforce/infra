@@ -6,15 +6,19 @@
 # Environments (set up once by the account owner):
 #   hosted-session-pipeline-plan : PLAN_ROLE_ARN plus the shared variables; deployment branch main.
 #   hosted-session-pipeline      : APPLY_ROLE_ARN plus the shared variables; deployment branch main, required reviewers.
-# Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW.
-# Pinned here, not configurable: IMPORT_ONLY=true (adoption, #owner-decisions 252475473259192320/252484218791096320: the
-# gate refuses any change and any GATE_ALLOW) and GATE_EXPECT (the queue and ESM must be imported at VT 1800, cap 20).
-# A later, separately approved change edits these lines in a reviewed PR.
+# Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER.
+# Adoption is import-only at visibility timeout 1800 and mapping cap 20.
+# The post-adoption operation pins one reviewed in-place change to the event source mapping.
 name: hosted-session-pipeline
 
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: "Use the same operation for the plan and apply"
+        type: choice
+        options: [adopt, raise-indexer-cap]
+        default: adopt
       mode:
         type: choice
         options: [plan, apply]
@@ -37,6 +41,14 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: 1.16.7
+  IMPORT_ONLY: ${{ inputs.operation == 'raise-indexer-cap' && 'false' || 'true' }}
+  GATE_EXPECT: >-
+    ${{ inputs.operation != 'raise-indexer-cap' &&
+      'module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800 module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20' || '' }}
+  GATE_ALLOW: >-
+    ${{ inputs.operation == 'raise-indexer-cap' &&
+      'module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25' || '' }}
+  INDEXER_MAX_CONCURRENCY: ${{ inputs.operation == 'raise-indexer-cap' && '25' || '' }}
 
 jobs:
   plan:
@@ -52,13 +64,8 @@ jobs:
       STATE_KEY: ${{ vars.STATE_KEY }}
       STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
       TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
-      GATE_ALLOW: ${{ vars.GATE_ALLOW }}
       CI_ENVIRONMENT: hosted-session-pipeline-plan
       GH_TOKEN: ${{ github.token }}
-      IMPORT_ONLY: "true"
-      GATE_EXPECT: >-
-        module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800
-        module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: hashicorp/setup-terraform@v4
@@ -92,13 +99,8 @@ jobs:
       STATE_KEY: ${{ vars.STATE_KEY }}
       STATE_KMS_KEY_ARN: ${{ vars.STATE_KMS_KEY_ARN }}
       TFVARS_PARAMETER: ${{ vars.TFVARS_PARAMETER }}
-      GATE_ALLOW: ${{ vars.GATE_ALLOW }}
       CI_REQUIRED_REVIEWER: khaliqgant
       CI_ENVIRONMENT: hosted-session-pipeline
-      IMPORT_ONLY: "true"
-      GATE_EXPECT: >-
-        module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800
-        module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20
       PLAN_RUN_ID: ${{ inputs.plan_run_id }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
       GH_TOKEN: ${{ github.token }}
