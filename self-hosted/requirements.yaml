@@ -412,7 +412,7 @@ compatibility:
     - id: sessions-pipeline-0.8.53-staging-fast.2
       status: unreleased
       current: true
-      charts: { sessions-pipeline: 0.8.53-staging-fast.2, sessions-pipeline-worker: 0.7.13-staging-first.1-staging-first.1, session-ingest-api: 0.4.5, session-read-api: 0.2.15 }
+      charts: { sessions-pipeline: 0.8.53-staging-fast.2, sessions-pipeline-worker: 0.7.13-staging-first.1, session-ingest-api: 0.4.5, session-read-api: 0.2.15 }
       depends:
         sessions-pipeline: { worker: 0.7.13-staging-first.1, alleyoop: 0.4.5, sessionReadApi: 0.2.15, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
       images:
