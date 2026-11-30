@@ -146,7 +146,12 @@ case "${1:-}" in
     "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
       || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
     STAGE=plan-rendering
-    "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
+    "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt" 2>"$WORK/render.err" || {
+      cat "$WORK/plan.txt" "$WORK/render.err" > "$WORK/render-diagnostic.err"
+      (put_once "$RUN/render.err" "$WORK/render-diagnostic.err") 2>"$WORK/render-upload.err" \
+        || die "terraform plan rendering failed; private diagnostic upload failed for run $RUN"
+      die "terraform plan rendering failed; details are stored privately under run $RUN"
+    }
     STAGE=plan-gate
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     STAGE=plan-manifest

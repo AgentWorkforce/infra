@@ -35,7 +35,11 @@ case " $* " in
   *" plan "*) exit 0 ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*)
-    if [ "${STUB_RENDER_FAIL:-}" = 1 ]; then echo "private-render-error-canary"; exit 1; fi
+    if [ "${STUB_RENDER_FAIL:-}" = 1 ]; then
+      echo "private-render-error-canary"
+      echo "private-render-stderr-canary" >&2
+      exit 1
+    fi
     echo "plan text" ;;
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
 esac
@@ -256,5 +260,15 @@ grep -qx 'hosted-ci: stopped at plan-rendering (exit 1)' "$T/render-public.log" 
 if grep -q 'private-render-error-canary' "$T/render-public.log"; then echo "FAIL: private rendering error leaked"; exit 1; fi
 grep -qx 'private-render-error-canary' "$T/render-fail/plan.txt" \
   || { echo "FAIL: private rendering output missing"; exit 1; }
+render_error="$T/s3/plans_hosted_session-pipeline_705-1_render.err"
+grep -qx 'private-render-error-canary' "$render_error" && grep -qx 'private-render-stderr-canary' "$render_error" \
+  || { echo "FAIL: both rendering streams were not retained privately"; exit 1; }
 [ ! -e "$T/s3/plans_hosted_session-pipeline_705-1_manifest.json" ] || { echo "FAIL: failed rendering published manifest"; exit 1; }
+if STUB_RENDER_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" plan "$T/render-upload-fail" 706-1 >"$T/render-public.log" 2>&1; then
+  echo "FAIL: failed rendering diagnostic upload allowed plan publication"; exit 1
+fi
+grep -q 'private diagnostic upload failed for run' "$T/render-public.log" \
+  || { echo "FAIL: missing safe render upload failure message"; exit 1; }
+if grep -q 'private-.*-canary' "$T/render-public.log"; then echo "FAIL: private rendering/upload output leaked"; exit 1; fi
+[ ! -e "$T/s3/plans_hosted_session-pipeline_706-1_manifest.json" ] || { echo "FAIL: render upload failure published manifest"; exit 1; }
 echo "smoke: all checks passed"
