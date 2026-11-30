@@ -13,6 +13,14 @@ output "optional_schedules" {
   value       = { for k, r in aws_cloudwatch_event_rule.schedule : k => { name = r.name, state = r.state } }
 }
 
+output "function_environment_summary" {
+  description = "Non-identifying summary of the managed function environment (null when not managed): variable count and whether skipCurrent is on."
+  value = var.manage_function_environment ? {
+    variables    = module.function_environment.variable_count
+    skip_current = module.function_environment.skip_current
+  } : null
+}
+
 output "briefs_queue_url" {
   description = "Push-summary queue URL (SESSION_BRIEF_QUEUE_URL), or null."
   value       = var.briefs_queue.create ? aws_sqs_queue.briefs["briefs"].id : null

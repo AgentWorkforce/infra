@@ -348,7 +348,21 @@ do_pre() {
   db_owner="$(query_su postgres "select pg_get_userbyid(datdba) from pg_database where datname='hoopdb'")"
   if [[ "$db_owner" == "$LEGACY_OWNER" && ! -s "$PENDING_ACTIVATION_FILE" ]] && \
      { legacy_schema="$(query_su hoopdb "select to_regnamespace('sessions')")" || die "could not inspect the HoopDb sessions schema";
-       legacy_role="$(query_su hoopdb "select 1 from pg_roles where rolname in ('hoopdb_owner','sessions_pipeline_runtime','search_consumer_runtime','session_directory_search_worker') limit 1")" || die "could not inspect the HoopDb role graph";
+       # The pinned CNPG initdb creates this inert worker before any pipeline
+       # schema exists. Its name alone is not evidence of a legacy install.
+       # Any changed attributes, membership, password, or object grant/ownership
+       # keep the role a legacy sentinel; do not adopt an established role graph.
+       legacy_role="$(query_su hoopdb "select 1 from pg_authid r
+where rolname in ('hoopdb_owner','sessions_pipeline_runtime','search_consumer_runtime')
+or (rolname='session_directory_search_worker' and not (
+  not rolcanlogin and not rolinherit and not rolsuper and not rolbypassrls
+  and not rolcreatedb and not rolcreaterole and not rolreplication
+  and rolconnlimit=-1 and rolvaliduntil is null and rolpassword is null
+  and (select count(*) from pg_db_role_setting s where s.setrole=r.oid)=1
+  and exists (select 1 from pg_db_role_setting s where s.setrole=r.oid and s.setdatabase=0 and s.setconfig=array['statement_timeout=2s']::text[])
+  and not exists (select 1 from pg_auth_members m where m.roleid=r.oid or m.member=r.oid)
+  and not exists (select 1 from pg_shdepend d where d.refclassid='pg_authid'::regclass and d.refobjid=r.oid)
+)) limit 1")" || die "could not inspect the HoopDb role graph";
        [[ -n "$legacy_schema" || -n "$legacy_role" ]]; }; then
     rm -f "$PENDING_PASSWORDS_FILE" "$PENDING_ACTIVATION_FILE"
     printf '%s\n' legacy-admin >"$LAYOUT_FILE"; chmod 600 "$LAYOUT_FILE"

@@ -267,6 +267,35 @@ variable "import_existing" {
   default     = true
 }
 
+# --- Function environment (off by default; see function_environment.tf) ---
+
+variable "manage_function_environment" {
+  description = "Own the session-pipeline function's environment variables here (import as-is first). Requires the pipeline deploy to be code-only; see function_environment.tf."
+  type        = bool
+  default     = false
+}
+
+variable "function_environment" {
+  description = "The function's environment variables exactly as live (private tfvars), excluding SEARCH_INDEX_SKIP_CURRENT_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket)."
+  type        = map(string)
+  default     = {}
+  sensitive   = true
+  validation {
+    condition     = !contains(keys(var.function_environment), "SEARCH_INDEX_SKIP_CURRENT_ENABLED")
+    error_message = "Set skipCurrent with search_index_skip_current_enabled, not in function_environment."
+  }
+}
+
+variable "search_index_skip_current_enabled" {
+  description = "Render SEARCH_INDEX_SKIP_CURRENT_ENABLED = \"true\" (absent when false). Off until separately approved; needs SEARCH_INDEX_ENABLED = \"1\" and manage_function_environment."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.search_index_skip_current_enabled || (var.manage_function_environment && lookup(nonsensitive(var.function_environment), "SEARCH_INDEX_ENABLED", "0") == "1")
+    error_message = "search_index_skip_current_enabled needs manage_function_environment and SEARCH_INDEX_ENABLED = \"1\" (the worker reads the flag only with search indexing on)."
+  }
+}
+
 variable "resource_tags" {
   description = "Extra tags per resource, merged over tags, exactly as live (for example the old stack's per-resource id tags). Keys: queue, dlq, event_source_mapping, reconcile_rule, brief_rule, alarm_dlq_not_empty, alarm_backlog_age, alarm_errors, secret, schedule_<key>. Private: lives in the tfvars."
   type        = map(map(string))
