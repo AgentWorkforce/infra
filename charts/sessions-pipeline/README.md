@@ -439,3 +439,28 @@ idle default of 600 seconds as its first-summary delay. Fresh-work fairness, mod
 and the live creation-to-read/summary proof remain separate requirements.
 The nativeBrief image must match the migration image and active sibling worker
 images; the chart deliberately refuses an independent brief image override.
+
+## Reserved first-summary capacity
+
+`worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
+(backfill lane) with a dedicated fresh Deployment. Both use the same qualified
+nativeBrief image, workspace list, database/CA/model credentials, model and quota
+settings. Existing migration and active-sibling image equality remains required.
+`windowSeconds` defaults to 120 (1..3600) and `freshReplicas` to 1 (1..10); each fresh
+replica reserves one active model call. Use the existing `sweepSeconds` setting
+(e.g. 5), then validate capacity and creation-to-recorded-summary time under load.
+
+The pair needs a services image implementing FIRST_SUMMARY_LANE and WINDOW_SECONDS.
+The deployed 892 image does not implement them. Provider historical creation time,
+not upload time, determines freshness. No privacy/revision/lease/quota guard is
+weakened; source scheduler proof is not a live latency guarantee. A continuously
+changing source can still refuse stale model output. Roll back both lanes together
+by disabling firstSummary; the existing worker resumes the all-work lane.
+
+The old Deployment selector stays unchanged. The new Deployment has a distinct
+component selector and, when configured, its own equally scoped model/analytics
+egress policies. Defaults add no Deployment, lane env, secret or policy.
+
+Shared caps retain their documented concurrent-worker softness; adding fresh
+replicas increases that existing concurrency bound. Provision and validate the
+model budget for the selected replica count.
