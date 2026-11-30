@@ -28,3 +28,15 @@ import_ids = {
   secret_arn                = "<live secret ARN>"
   permission_statement_ids  = { reconcile = "<sid>", reconcile_continue = "<sid>", brief = "<sid>" }
 }
+
+# Staged push-summary setup, only after its separate approvals:
+# briefs_queue.create does not wire SESSION_BRIEF_QUEUE_URL automatically.
+# After queue creation, read briefs_queue_url through the private CI artifacts.
+# First adopt the full live environment unchanged. Then propose a separately
+# approved environment change with the output URL in the private map:
+# function_environment = {
+#   # ...every other live variable, preserved...
+#   SESSION_BRIEF_QUEUE_URL = "<briefs_queue_url output>"
+# }
+# Keep manage_function_environment false until the code-only writer handoff,
+# and briefs_queue.esm_enabled false until consumption is separately approved.

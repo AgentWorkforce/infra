@@ -97,6 +97,13 @@ else (#owner-decisions 252490231752855552), so a flag such as `SEARCH_INDEX_SKIP
   in plan output and CI logs. Each tfvars line is masked separately, so a multi-line value never reaches the log raw.
   The values **are** stored in the saved plan and in state, both SSE-KMS in the private state bucket, readable only
   by the CI roles and account administrators.
+- **The push-summary queue URL.** Creating `briefs_queue` does not add `SESSION_BRIEF_QUEUE_URL` to the
+  function's environment. With `manage_function_environment = true`, include it explicitly in the private
+  `function_environment` map, using the `briefs_queue_url` output after the queue's separately approved creation.
+  Preserve every other live variable. Queue creation and environment adoption remain separate plans: adopt the
+  live environment unchanged first, then propose the URL change with its own reviewed gate allow and approval.
+  Keep the briefs event source mapping disabled until consumption is separately approved. When environment
+  management is off, the pipeline's existing environment writer owns this variable until the code-only handoff.
 - **Everything else is ignored.** Every other function attribute is in `ignore_changes`: code, runtime, handler,
   memory, timeout, role, layers, VPC, logging and tags.
 - **Never created or destroyed.** `prevent_destroy` blocks destruction. The `import_existing` precondition only
