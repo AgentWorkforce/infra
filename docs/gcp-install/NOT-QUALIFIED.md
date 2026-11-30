@@ -109,3 +109,40 @@ that release was not installed on GKE.
    (`relay-control.desktopFeed.signingKeys`). On a release that pins an older
    relay-control, a newer desktop version means installing the new build over
    the old one.
+
+12. **No supported upgrade of the session databases from 2026.11.17 or
+   earlier.** agent-relay-2026.11.18 moved the services image to
+   relayhistory-pipeline `efdd4bb2`, which needs a new
+   `bulls96_legacy_export_privacy` role. On an install made with this guide,
+   step 13 (`cloud-sql-setup.sh post`) has already turned
+   `bulls96_session_ingest` and `bulls96_read_api` into logins. Re-running
+   `cloudsql_migration_roles.sql` then refuses those two logins (SQLSTATE
+   `55000`) before it creates any missing role. The standalone `legacy_export_privacy_roles.sql` can't create
+   the role as the non-superuser Cloud SQL admin either, and resetting the
+   logins to get past the check is not a supported workaround. No supported
+   upgrade sequence exists
+   yet (infra issue 578). Until one is published and tested on an upgrade
+   fixture, stay on your current release and contact Agent Relay.
+
+   What this is based on: a review of the Pipeline SQL at relayhistory-pipeline
+   `60980e0e` for Cloud SQL for PostgreSQL 16 and later, and an upgrade
+   fixture on plain PostgreSQL 16 (infra #620). Neither ran on a Cloud SQL
+   instance, so how the Cloud SQL administrator behaves is not verified.
+   The fixture also saw a non-superuser administrator refused (SQLSTATE
+   `42501`) on step 13's login change on plain PostgreSQL 16; whether that
+   happens on Cloud SQL is also not verified. This item is about upgrades
+   and changes nothing in the fresh-install steps.
+
+   **A gap in the documentation, not a change to the steps.** Step 13's
+   login change runs as the Cloud SQL administrator from step 4
+   (`CLOUD_SQL_ADMIN_USER`). Google documents that this built-in user has
+   `CREATEROLE` but not `SUPERUSER`. PostgreSQL 16 and later let a
+   non-superuser change another role only if it holds `ADMIN OPTION` on that
+   role. The bootstrap creates the two roles through a temporary role that it
+   then drops, and it checks that no membership on them is left, so by design
+   the administrator holds no `ADMIN OPTION` on them. Google documents nothing
+   about `cloudsqlsuperuser` members changing roles they hold no
+   `ADMIN OPTION` on. So whether Cloud SQL lets this administrator make the
+   change is not documented, and the #620 fixture doesn't test it. Only a
+   run on a Cloud SQL instance can settle it. Until then, the guide still
+   names the Cloud SQL administrator for step 13.

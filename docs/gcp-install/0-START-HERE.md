@@ -1133,6 +1133,17 @@ reads (`/turns`, replay, events) are fixed in 2026.11.6 and verified on a GKE
 install. If you uploaded sessions on 2026.11.1 to 2026.11.5, run "Re-stamp
 sessions uploaded before 2026.11.6" below once after upgrading.
 
+**Fresh install versus upgrade of the session databases.** A fresh install
+runs step 8 on an empty Cloud SQL instance, then step 13 turns
+`bulls96_session_ingest` and `bulls96_read_api` into logins with their own
+timeouts (`LOGIN NOINHERIT`; 5 s statement, 2 s lock and 10 s
+idle-in-transaction timeouts for ingest; a 2 s statement timeout and read-only
+transactions for the read API). That path is what this guide covers.
+**Upgrading an install that ran step 13 on agent-relay-2026.11.17 or earlier
+to 2026.11.18 or later is not supported yet** (NOT-QUALIFIED.md item 12,
+which also says what has and hasn't been verified on Cloud SQL). Stay on your
+current release and contact Agent Relay.
+
 ## Set `trustedProxies` to 2 (installs made from an earlier copy of this guide)
 
 Earlier copies of `values.yaml` had `relay-control.auth.trustedProxies: 1`.
