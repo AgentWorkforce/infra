@@ -32,7 +32,18 @@ actions and resources the request names.
 A no-approval path would need new grant kinds in `src/policy.ts` (there is
 none for Lambda functions or log groups); that is a separate change.
 
-## What the access does not cover
+## Monitoring sessions
+
+The separate `session-pipeline-watch-reads` inline policy grants additional
+reads only to sessions with the corresponding broker-issued agent tag.
+SF mini can read attributes of the session-events DLQ. The latency owner
+can query the indexing log group, read the URL and attributes of the source
+queue and DLQ, and read event source mappings for the indexing function.
+Listing mappings and reading classic CloudWatch metrics are regional reads
+with a wildcard resource. Each credential still requires its own approved
+session policy. SF mini explicitly denies `lambda:GetFunctionConfiguration`. The latency owner may request that action on the indexing function ARN under the base role grant. Keep all environment values out of Relay. Neither lane receives messages or modifies a queue.
+
+## What the base policy does not cover
 
 - `lambda:GetFunction`: it returns a download link for the function's code.
 - Invoking, updating or deleting the function, or changing its configuration.

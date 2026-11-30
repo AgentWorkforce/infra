@@ -117,3 +117,23 @@ run "full_scope_writes_function_environment_but_never_code" {
     error_message = "The plan role never gets the configuration write."
   }
 }
+
+run "trust_uses_the_immutable_subject" {
+  command = plan
+  assert {
+    condition = alltrue([for k, env in {
+      plan = "hosted-session-pipeline-plan", apply = "hosted-session-pipeline", bootstrap = "hosted-session-pipeline-bootstrap", bootstrap-plan = "hosted-session-pipeline-bootstrap-plan"
+      } : [for c in data.aws_iam_policy_document.trust[k].statement[0].condition : one(c.values) if endswith(c.variable, ":sub")] == ["repo:AgentWorkforce@252050005/infra@1330523622:environment:${env}"]
+      && alltrue([for c in data.aws_iam_policy_document.trust[k].statement[0].condition : c.test == "StringEquals"])
+    ])
+    error_message = "Each role trusts exactly its own environment, with GitHub's immutable owner and repository ids."
+  }
+}
+
+run "plain_or_wildcard_subject_refused" {
+  command = plan
+  variables {
+    github_subject_repository = "AgentWorkforce/infra"
+  }
+  expect_failures = [var.github_subject_repository]
+}
