@@ -190,7 +190,7 @@ describe("managed-RDS post ordering", () => {
 });
 
 const expected = { names: ["upstream:first.sql"], shas: { "upstream:first.sql": "a".repeat(64) }, generation: "b".repeat(64) };
-const ledgerGuards = { resolveRenamedLedger: physical => ({ effective: physical }), migrationChecksumMatches: (_name, actual, wanted) => actual === wanted };
+const ledgerGuards = { resolveRenamedLedger: physical => ({ effective: physical, adopted: [], refusals: [] }), migrationChecksumMatches: (_name, actual, wanted) => actual === wanted };
 function probeClient({ tables = true, ledger = [{ name: "upstream:first.sql", sha256: "a".repeat(64) }], marker = [{ status: "pass", generation: "b".repeat(64) }], fail = false } = {}) {
   const queries = [];
   return { queries, query: async (sql, params) => {
@@ -217,9 +217,49 @@ describe("packaged migration prerequisite", () => {
   test("uses packaged migration rename/checksum rules", async () => {
     const client = probeClient({ ledger: [{ name: "historical:first.sql", sha256: "c".repeat(64) }] });let resolved = false, checked = false;
     assert.equal(await migrationReadiness(client, expected, {
-      resolveRenamedLedger: (physical, shaFor) => { resolved = true;assert.equal(physical.get("historical:first.sql"), "c".repeat(64));assert.equal(shaFor("upstream:first.sql"), "a".repeat(64));return { effective: new Map([["upstream:first.sql", "a".repeat(64)]]) }; },
+      resolveRenamedLedger: (physical, shaFor) => { resolved = true;assert.equal(physical.get("historical:first.sql"), "c".repeat(64));assert.equal(shaFor("upstream:first.sql"), "a".repeat(64));return { effective: new Map([["upstream:first.sql", "a".repeat(64)]]), adopted: [], refusals: [] }; },
       migrationChecksumMatches: (name, actual, wanted) => { checked = true;return ledgerGuards.migrationChecksumMatches(name, actual, wanted); },
     }), true);assert.equal(resolved && checked, true);
+  });
+  test("a resolver refusal prevents readiness even with matching hashes and a PASS marker", async () => {
+    const client = probeClient();let checksumChecks = 0;
+    assert.equal(await migrationReadiness(client, expected, {
+      resolveRenamedLedger: physical => ({ effective: physical, adopted: [], refusals: [{ code: "ledger_unknown_step", message: "unrecognized historical migration" }] }),
+      migrationChecksumMatches: () => { checksumChecks++;return true; },
+    }), false);
+    assert.equal(checksumChecks, 0);
+    assert.equal(client.queries.some(([sql]) => sql.startsWith("SELECT generation")), false);
+    assert.equal(client.queries.at(-1)[0], "ROLLBACK");
+  });
+  test("a present resolver must supply its array of refusals", async () => {
+    for (const refusals of [undefined, null, false, "", {}]) {
+      const client = probeClient();
+      assert.equal(await migrationReadiness(client, expected, {
+        ...ledgerGuards, resolveRenamedLedger: physical => ({ effective: physical, refusals }),
+      }), false);
+      assert.equal(client.queries.at(-1)[0], "ROLLBACK");
+    }
+  });
+  test("a refused resolver never starts bootstrap and releases the lock between bounded probes", async () => {
+    const client = probeClient();let clock = 0, held = false, children = 0, probes = 0, ended = false;
+    const query = client.query;
+    client.connect = async () => {};
+    client.end = async () => { ended = true; };
+    client.query = async (sql, params) => {
+      if (sql.includes("pg_try_advisory_lock")) { assert.equal(held, false);held = true;return { rows: [{ locked: true }] }; }
+      if (sql.includes("pg_advisory_unlock")) { assert.equal(held, true);held = false;return { rows: [] }; }
+      return query(sql, params);
+    };
+    await assert.rejects(executeBootstrapGuard(client, {
+      waitForRuntimeRole: false, roleWaitSeconds: 1, rolePollSeconds: 1, maxAttempts: 1, delaySeconds: 1,
+      now: () => clock, log: () => {}, sleep: async ms => { assert.equal(held, false);clock += ms; },
+      migrationReady: async connection => { probes++;return migrationReadiness(connection, expected, {
+        ...ledgerGuards, resolveRenamedLedger: physical => ({ effective: physical, refusals: [{ code: "ledger_alias_collision" }] }),
+      }); },
+      runBootstrap: async () => { children++;return { code: 0, output: "" }; },
+    }), /timed out waiting for the packaged migration generation.*not started/);
+    assert.ok(probes > 1);assert.equal(children, 0);assert.equal(held, false);assert.equal(ended, true);
+    assert.equal(client.queries.filter(([sql]) => sql === "ROLLBACK").length, probes);
   });
   test("invalid packaged expectations refuse before SQL and probe exceptions roll back", async () => {
     for (const bad of [{ ...expected, names: [] }, { ...expected, names: [...expected.names, ...expected.names] }, { ...expected, shas: {} }, { ...expected, generation: "unknown" }]) {

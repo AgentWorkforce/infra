@@ -9,7 +9,7 @@ import { executeBootstrapGuard, migrationReadiness } from "../../charts/sessions
 const socket = process.env.SEARCH_BOOTSTRAP_PG_TEST_SOCKET;
 const enabled = typeof socket === "string" && socket.startsWith("/");
 const expected = { names: ["upstream:fixture.sql"], shas: { "upstream:fixture.sql": "a".repeat(64) }, generation: "b".repeat(64) };
-const rules = { resolveRenamedLedger: physical => ({ effective: physical }), migrationChecksumMatches: (_name, actual, want) => actual === want };
+const rules = { resolveRenamedLedger: physical => ({ effective: physical, adopted: [], refusals: [] }), migrationChecksumMatches: (_name, actual, want) => actual === want };
 async function fixture(work) {
   const require = createRequire(import.meta.url);
   const pg = require(process.env.SEARCH_BOOTSTRAP_PG_TEST_MODULE ?? "pg");

@@ -155,8 +155,14 @@ export async function migrationReadiness(client, expected, ledgerGuards) {
     // complete rename verdict, just like their worker readiness gate.
     if (ledgerGuards.resolveRenamedLedger !== undefined && typeof ledgerGuards.resolveRenamedLedger !== "function")
       throw new Error("search-indexer bootstrap: invalid packaged migration rename verifier");
-    const effective = ledgerGuards.resolveRenamedLedger === undefined ? physical
-      : ledgerGuards.resolveRenamedLedger(physical, name => shas[name]).effective;
+    let effective = physical;
+    if (ledgerGuards.resolveRenamedLedger !== undefined) {
+      const resolved = ledgerGuards.resolveRenamedLedger(physical, name => shas[name]);
+      // A matching expected ledger cannot override another refused historical
+      // row. Images with the resolver must return its complete verdict.
+      if (!Array.isArray(resolved?.refusals) || resolved.refusals.length > 0) return false;
+      effective = resolved.effective;
+    }
     if (names.some(name => !effective.has(name) || !ledgerGuards.migrationChecksumMatches(name, effective.get(name), shas[name]))) return false;
     const marker = await client.query("SELECT generation, status FROM sessions.__96bulls_role_validation WHERE name=$1", ["session_directory_search_worker"]);
     return marker.rows.length === 1 && marker.rows[0].status === "pass" && marker.rows[0].generation === generation;
