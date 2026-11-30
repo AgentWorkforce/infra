@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
 
@@ -53,10 +53,16 @@ export function recordGrantActivations(dir: string, current: Allowlist, previous
     if (alreadyInstalled.includes(id)) continue;
     // A fresh install leaves a permanent inactive marker for this decision.
     const path = join(dir, id);
+    if (existsSync(path)) continue;
+    const scratch = mkdtempSync(join(dir, ".record-"));
+    const stamp = join(scratch, "stamp");
     try {
-      writeFileSync(path, previous ? now.toISOString() + "\n" : "inactive\n", { flag: "wx", mode: 0o644 });
+      writeFileSync(stamp, previous ? now.toISOString() + "\n" : "inactive\n", { mode: 0o644 });
+      linkSync(stamp, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      rmSync(scratch, { force: true, recursive: true });
     }
   }
 }

@@ -23,6 +23,34 @@ test("blank shared pin preserves legacy selection; malformed shared pin cannot f
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("legacy installation leaves the current revision in place when a grant stamp fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "broker-grant-install-"));
+  try {
+    const dest = join(dir, "opt", "aws-cred-broker", legacyRef);
+    mkdirSync(join(dest, "src"), { recursive: true });
+    writeFileSync(join(dest, "src", "temporary-grants.ts"), "// fixture\n");
+    const start = lane.indexOf('  if [ "$broker_shared" = true ]; then\n    if install_shared_broker');
+    const end = lane.indexOf('\n  if [ "$broker_install_ok" = true ]; then', start);
+    const activation = lane.slice(start, end).replaceAll("/opt/aws-cred-broker", join(dir, "opt", "aws-cred-broker"));
+    const script = `
+broker_shared=false
+broker_ref=${legacyRef}
+broker_dest=${dest}
+broker_install_ok=false
+install_broker() { return 0; }
+node() { [ "$TEMPORARY_GRANT_STAMP" = success ]; }
+${activation}
+printf '%s' "$broker_install_ok"
+`;
+    for (const [stamp, expected] of [["failure", "false"], ["success", "true"]]) {
+      const output = execFileSync("bash", ["--noprofile", "--norc", "-c", script], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BASH_ENV: "/dev/null", TEMPORARY_GRANT_STAMP: stamp! },
+      });
+      assert.equal(output, expected);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("shared install activates only verified source and dependencies without legacy fallback", () => {
   const dir = mkdtempSync(join(tmpdir(), "broker-install-"));
   try {

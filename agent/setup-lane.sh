@@ -177,6 +177,7 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
       fi
       if ! node --experimental-strip-types --no-warnings "$grant_installer" "$broker_dest/allowlist.json" "$previous_allowlist"; then
         echo "setup-lane: could not record temporary broker grant activation" >&2
+        broker_install_ok=false
       fi
     fi
   fi
