@@ -11,12 +11,17 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = ['helm', 'template', 'proof', 'charts/sessions-pipeline', '-n', 'agent-relay', '--no-hooks', '-f', 'charts/sessions-pipeline/ci/search-indexer-values.yaml']
 ENV = 'CONSUMER_RECONCILE_EVERY_SECONDS'
 
-def render(reconcile=None):
+def render(reconcile=None, output_facts=False):
     with tempfile.TemporaryDirectory() as folder:
         args = list(BASE)
-        if reconcile is not None:
+        if reconcile is not None or output_facts:
+            overrides = {}
+            if reconcile is not None:
+                overrides['reconcile'] = reconcile
+            if output_facts:
+                overrides['outputFacts'] = {'enabled': True, 'bootstrap': {'enabled': True}}
             path = Path(folder) / 'values.yaml'
-            path.write_text(yaml.safe_dump({'searchIndexer': {'reconcile': reconcile}}))
+            path.write_text(yaml.safe_dump({'searchIndexer': overrides}))
             args += ['-f', str(path)]
         return subprocess.run(args, cwd=ROOT, text=True, capture_output=True)
 
@@ -50,6 +55,20 @@ class SearchCadence(unittest.TestCase):
                     if key[0] == 'Job':
                         self.assertEqual(changed[key], baseline[key])
                         self.assertNotIn(ENV, yaml.safe_dump(changed[key]))
+
+    def test_enabled_output_facts_bootstrap_keeps_full_name_and_spec(self):
+        baseline = docs(render(output_facts=True))
+        changed = docs(render({'intervalSeconds': 10}, output_facts=True))
+        facts_jobs = [key for key in baseline if key[0] == 'Job'
+                      and '-output-facts-' in key[1]]
+        self.assertEqual(len(facts_jobs), 1, 'fixture must render the output-facts Job')
+        self.assertEqual(baseline.keys(), changed.keys())
+        key = facts_jobs[0]
+        self.assertIn(key, changed, 'cadence must not change the complete Job name')
+        self.assertEqual(baseline[key]['metadata']['name'], changed[key]['metadata']['name'])
+        self.assertEqual(baseline[key]['spec'], changed[key]['spec'])
+        self.assertEqual(baseline[key], changed[key])
+        self.assertNotIn(ENV, yaml.safe_dump(changed[key]))
 
     def test_invalid_map_or_interval_refuses_render(self):
         for value in (True, [], 'fast', {'intervalSeconds': False}, {'intervalSeconds': '5'},
