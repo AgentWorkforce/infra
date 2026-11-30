@@ -6,10 +6,16 @@ OIDC trust, the state bucket and its KMS key, the private tfvars SecureString, a
 
 | Role | Trusted subject | Can |
 |---|---|---|
-| plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-plan` | read the pipeline resources, state and tfvars; take the lock; write the plan store once. Denied: state writes, secret values |
-| apply | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline` | the same reads, plus changes to the same named resources and state writes. Denied: every delete, secret values |
-| bootstrap-plan | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap-plan` | plan **this** root from CI: read what it manages, take its lock, write its plan store once. Denied: state writes, every policy write, any change to the bootstrap roles, secret values |
-| bootstrap | `repo:AgentWorkforce/infra:environment:hosted-session-pipeline-bootstrap` | apply an approved saved plan of this root: the same reads, its own state, and `iam:PutRolePolicy` on the plan and apply roles only. Denied: any change to the bootstrap roles, any other IAM write, secret values |
+| plan | `repo:AgentWorkforce@252050005/infra@1330523622:environment:hosted-session-pipeline-plan` | read the pipeline resources, state and tfvars; take the lock; write the plan store once. Denied: state writes, secret values |
+| apply | `repo:AgentWorkforce@252050005/infra@1330523622:environment:hosted-session-pipeline` | the same reads, plus changes to the same named resources and state writes. Denied: every delete, secret values |
+| bootstrap-plan | `repo:AgentWorkforce@252050005/infra@1330523622:environment:hosted-session-pipeline-bootstrap-plan` | plan **this** root from CI: read what it manages, take its lock, write its plan store once. Denied: state writes, every policy write, any change to the bootstrap roles, secret values |
+| bootstrap | `repo:AgentWorkforce@252050005/infra@1330523622:environment:hosted-session-pipeline-bootstrap` | apply an approved saved plan of this root: the same reads, its own state, and `iam:PutRolePolicy` on the plan and apply roles only. Denied: any change to the bootstrap roles, any other IAM write, secret values |
+
+The subjects carry GitHub's immutable owner and repository ids. Check them before any apply with
+`gh api repos/AgentWorkforce/infra/actions/oidc/customization/sub`: `sub_claim_prefix` must equal
+`repo:<github_subject_repository>`. The first hand run trusted the plain `repo:AgentWorkforce/infra` form, so no
+CI role could be assumed (plan run 46306020361). `policy_diff_gate.py` refuses trust changes by design, so
+correcting the live roles needs its own owner decision; this change alone doesn't touch them.
 
 Both are scoped by name to what the hosted root manages: `<name_prefix>-session-*` queues, rules and alarms; the
 pipeline function's policy and its event source mappings; the pipeline role; the secret's metadata; and the
@@ -117,7 +123,7 @@ decision.
 | bootstrap\_plan\_environment | GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy. | `string` | `"hosted-session-pipeline-bootstrap-plan"` | no |
 | bootstrap\_state\_key | State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply). | `string` | `"hosted/ci-bootstrap.tfstate"` | no |
 | create\_oidc\_provider | Create the GitHub OIDC provider. false when the account already has one. | `bool` | `true` | no |
-| github\_repository | owner/repo whose workflow assumes the roles. | `string` | `"AgentWorkforce/infra"` | no |
+| github\_subject\_repository | Owner and repository exactly as GitHub's OIDC subject carries them. A repository with immutable subjects uses owner@ownerID/repo@repoID: sub\_claim\_prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, without repo:. The ids are public. | `string` | `"AgentWorkforce@252050005/infra@1330523622"` | no |
 | name | Prefix for the CI resources (roles, state bucket, key alias, parameter). | `string` | `"hosted-session-pipeline-ci"` | no |
 | plan\_environment | GitHub environment of the plan job (its OIDC subject). | `string` | `"hosted-session-pipeline-plan"` | no |
 | state\_key | Object key of the hosted root's state. | `string` | `"hosted/session-pipeline.tfstate"` | no |
