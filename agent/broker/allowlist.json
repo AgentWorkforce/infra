@@ -5,6 +5,12 @@
   "humanApprovers": [
     "khaliq-gant"
   ],
+  "fullOwnerDelegate": {
+    "grantId": "skip-full-owner-delegation-v1",
+    "grantedBy": "khaliq-gant",
+    "agent": "skip",
+    "agentIdSha256": "de98740d00da7f83afc3d78d0636c7ce5858f4bd32f2653ec5a990784da96fb3"
+  },
   "runTagRenewal": {
     "grantId": "sessions-latency-renewal-v1",
     "grantedBy": "khaliq-gant",

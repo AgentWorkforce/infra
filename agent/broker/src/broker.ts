@@ -462,7 +462,8 @@ export class Broker {
         ? "To revoke this grant, remove it through a reviewed allowlist change."
         : "Not yours? Remove that agent id from the broker host's owner-delegates file.";
       const noticeResult = owner.source === "allowlist" && reply.outcome !== "issued" ? "no credentials were issued" : result;
-      return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (Relay agent id ${owner.agentId}, grant until ${owner.expiresAt}); ${noticeResult}. ${revoke}` };
+      const noticeGrant = owner.source === "allowlist" ? "" : `Relay agent id ${owner.agentId}, `;
+      return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (${noticeGrant}grant until ${owner.expiresAt}); ${noticeResult}. ${revoke}` };
     });
   }
 

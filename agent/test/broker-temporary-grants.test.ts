@@ -30,6 +30,12 @@ const skip = mkAgent(full.agent, skipId);
 const other = mkAgent("other-agent", "301000000000000004");
 const brokerIdentity = mkAgent(brokerName, "301000000000000005");
 
+test("shipped Skip grant is valid and independent of existing delegations", () => {
+  assert.equal(shipped.fullOwnerDelegate?.agent, "skip");
+  assert.deepEqual(fullOwnerDelegateProblems(shipped), []);
+  assert.deepEqual(delegationConfigProblems(shipped), []);
+});
+
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "broker-temporary-grants-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
@@ -158,6 +164,8 @@ test("full owner grant counts only the pinned identity and records the approval"
   assert.equal((await approve(namesake, pending)).outcome, "error");
   const approved = await approve({ ...skip, name: "renamed-skip" }, pending);
   assert.equal(approved.outcome, "issued", approved.reasons.join(", "));
+  assert.ok(approved.ownerNotice);
+  assert.ok(!approved.ownerNotice.includes(skip.id));
   assert.equal(calls.length, 1);
   assert.deepEqual(audit().find((event) => event.kind === "approved")?.ownerDelegation, {
     agentId: skip.id, grantedBy: owner.name, expiresAt: expires.toISOString(), source: "allowlist",
