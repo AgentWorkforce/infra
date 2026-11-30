@@ -57,6 +57,26 @@ Locker provider validation; runs last so the other value checks report first.
 {{- $socket := eq $auth "sas-socket" -}}
 {{- if and $socket (ne .Values.locker.provider "azure") }}{{ fail "sas-socket requires Azure Blob" }}{{ end -}}
 {{- if and $socket (or .Values.secretKeys.lockerAzureAccountKey .Values.sessionAnalysis.enabled (index .Values.components "coordination-advisor").enabled) }}{{ fail "sas-socket excludes account key, analysis and advisor" }}{{ end -}}
+{{- /* Node Locker stage handlers use the writer's bare root, never an org suffix. */ -}}
+{{- $stageActive := false -}}
+{{- range $name := list "bob-costas" "referee" "hoopdb-indexer" -}}
+{{- if (index $.Values.components $name).enabled -}}
+{{- $stageActive = true -}}
+{{- if $socket -}}
+{{- range ((index $.Values.components $name).env | default list) -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of component env" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and $socket $stageActive -}}
+{{- $prefix := dig "azure" "keyPrefix" "" .Values.locker -}}
+{{- if not (kindIs "string" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
+{{- range .Values.extraEnv -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of extraEnv" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- $credentialsMode := .Values.locker.credentials.mode | default "secret" -}}
 {{- /* Locker provider. The services image selects S3 (unset LOCKER_PROVIDER) or
 native GCS (LOCKER_PROVIDER=gcs, Workload Identity through the GKE metadata
@@ -163,6 +183,9 @@ Usage: include "sessions-pipeline-worker.env" (dict "context" . "service" "refer
 {{- if (eq (dig "azure" "auth" "" $v.locker) "sas-socket") }}
 - { name: LOCKER_AZURE_AUTH, value: sas-socket }
 - { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
+{{- if has .service (list "bob-costas" "referee" "hoopdb-indexer") }}
+- { name: PIPELINE_KEY_PREFIX, value: {{ $v.locker.azure.keyPrefix | quote }} }
+{{- end }}
 {{- else }}
 - name: LOCKER_AZURE_ACCOUNT_KEY
   valueFrom:

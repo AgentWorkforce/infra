@@ -23,7 +23,7 @@ sources:
 # Third-party versions MUST match deps/pins.txt (scripts/ci/deps.sh checks).
 dependencies:
   - name: sessions-pipeline-worker
-    version: 0.7.20
+    version: 0.7.21
     repository: file://../sessions-pipeline-worker
     alias: worker
   - name: session-ingest-api
