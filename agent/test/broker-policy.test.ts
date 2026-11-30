@@ -42,8 +42,12 @@ function iamPatternMatches(pattern: string, value: string, caseInsensitive = fal
 
 /** Narrow offline IAM intersection evaluator for this regression's StringEquals/StringNotEquals statements. */
 function statementMatches(s: PolicyStatement, c: IamContext): boolean {
-  if (!list(s.Action).some((a) => iamPatternMatches(a, c.action, true))) return false;
-  if (!list(s.Resource).some((r) => iamPatternMatches(r, c.resource))) return false;
+  const actions = list(s.Action);
+  const notActions = list(s.NotAction);
+  if (actions.length ? !actions.some((a) => iamPatternMatches(a, c.action, true)) : !notActions.length || notActions.some((a) => iamPatternMatches(a, c.action, true))) return false;
+  const resources = list(s.Resource);
+  const notResources = list(s.NotResource);
+  if (resources.length ? !resources.some((r) => iamPatternMatches(r, c.resource)) : !notResources.length || notResources.some((r) => iamPatternMatches(r, c.resource))) return false;
   const values: Record<string, string | undefined> = {
     "aws:PrincipalTag/agent": c.agentTag,
     "aws:RequestedRegion": c.region,
@@ -512,7 +516,7 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
   });
 
   for (const action of regional) assert.ok(check(action, "*"), `${action}: generator and #603 role intersect in us-east-1`);
-  for (const [action, resource] of [
+  const namedReads = [
     ["sqs:GetQueueAttributes", QUEUE],
     ["sqs:GetQueueUrl", DLQ],
     ["logs:FilterLogEvents", LOGS],
@@ -520,7 +524,8 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
     ["logs:GetQueryResults", `${LOGS}:*`],
     ["lambda:GetFunctionConfiguration", FN],
     ["lambda:GetEventSourceMapping", MAPPING],
-  ] as const) assert.ok(check(action, resource), `${action}: requested named resource is effective`);
+  ] as const;
+  for (const [action, resource] of namedReads) assert.ok(check(action, resource), `${action}: requested named resource is effective`);
 
   const OTHER_QUEUE = `arn:aws:sqs:us-east-1:${SESSIONS}:another-queue`;
   const OTHER_LOGS = `arn:aws:logs:us-east-1:${SESSIONS}:log-group:/aws/lambda/another-function`;
@@ -533,6 +538,7 @@ test("the sessions latency watcher: regional reads use wildcard while mixed name
     ["lambda:GetEventSourceMapping", OTHER_MAPPING],
   ] as const) assert.ok(!check(action, resource), `${action}: another named resource stays denied`);
   for (const action of regional) assert.ok(!check(action, "*", { region: "us-west-2" }), `${action}: another region stays denied`);
+  for (const [action, resource] of namedReads) assert.ok(!check(action, resource, { region: "us-west-2" }), `${action}: generated session denies a named read in another region`);
 
   const sfMini = { agentTag: "pipeline-handoff-sfmini" };
   assert.ok(check("sqs:GetQueueAttributes", DLQ, sfMini), "SF mini keeps its intended DLQ attributes read");
