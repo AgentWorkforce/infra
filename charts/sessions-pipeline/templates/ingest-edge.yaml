@@ -95,6 +95,19 @@
 {{- $auth := dig "azure" "auth" "" $c.locker -}}
 {{- if not (has $auth (list "" "sas-socket")) }}{{ fail "unexpected Azure authentication mode" }}{{ end -}}
 {{- $socket := eq $auth "sas-socket" -}}
+{{- if and (eq .Values.worker.locker.provider "azure") (eq (dig "azure" "auth" "" .Values.worker.locker) "sas-socket") -}}
+{{- $stageActive := false -}}
+{{- range $name := list "bob-costas" "referee" "hoopdb-indexer" -}}
+{{- if (index $.Values.worker.components $name).enabled }}{{ $stageActive = true }}{{ end -}}
+{{- if and (index $.Values.worker.components $name).enabled (ne (dig "azure" "keyPrefix" "" $.Values.worker.locker) $c.keyRoot) }}{{ fail "Azure SAS stage worker locker.azure.keyPrefix must equal ingestEdge.keyRoot" }}{{ end -}}
+{{- end -}}
+{{- /* Stage-only custom roots do not broaden the canonical reader's admitted layout. */ -}}
+{{- if and $stageActive .Values.sessionReadApi.enabled (ne $c.keyRoot "96bulls") -}}
+{{- range $e := .Values.sessionReadApi.extraEnv -}}
+{{- if eq $e.name "LOCKER_BUCKET" }}{{ fail "Azure SAS stage workers with an enabled canonical sessionReadApi require ingestEdge.keyRoot=96bulls; custom roots require the canonical reader disabled" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and $socket (ne $c.locker.provider "azure") }}{{ fail "sas-socket requires Azure Blob" }}{{ end -}}
 {{- if and $socket (or $c.locker.existingSecret $c.locker.accountKeyKey (index .Values "session-object-storage").enabled) }}{{ fail "sas-socket requires disabled MinIO and empty storage Secret selectors" }}{{ end -}}
 {{- $azure := eq $provider "azure" -}}
