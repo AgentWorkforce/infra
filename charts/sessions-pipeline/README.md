@@ -23,8 +23,13 @@ The chart rejects a missing or mismatched services digest before rendering.
 Database credentials remain in existing Secrets created from the managed-RDS
 bootstrap output. No customer credential belongs in either values file.
 
-The search-indexer bootstrap is serialized with the Sessions migration Job by
-the migrator's existing PostgreSQL advisory lock. This is deliberately not a
+Before starting its child, the search-indexer bootstrap waits for the image's
+complete migration ledger checksums and PASS generation. It tries the Sessions
+migrator's existing PostgreSQL advisory lock for each read-only probe and releases
+it before sleeping, so a bootstrap that starts first cannot block the migrator.
+The prerequisite wait shares `searchIndexer.bootstrap.roleWaitSeconds` and
+`rolePollSeconds` with the runtime-role activation wait; the Job deadline remains
+the outer bound. After readiness, the bootstrap retains the lock across its child. This is deliberately not a
 Helm hook: hookless installers render and apply the same resources. The Job has
 `backoffLimit: 0`; its guard retries only PostgreSQL `XX000` catalog races
 (`tuple concurrently updated` / `concurrent catalog update`) in the same Pod,
@@ -34,6 +39,15 @@ On the RDS-native profile the guard first waits, within the Job's deadline, for
 `rds-setup.sh post` to activate `search_consumer_runtime`; it does not hold the
 migrator lock while waiting. Thus the documented `pre` → Helm/migrate → `post`
 sequence converges without deleting and recreating a pre-post failed Job.
+
+The guard has source-only orchestration tests in
+`ci/sessions-pipeline-profiles/search-indexer-bootstrap-guard.test.mjs`. Its
+optional `.postgres.test.mjs` companion checks both real advisory-lock acquisition
+orders and bounded failure against a disposable local Unix-socket PostgreSQL
+fixture owned by the test runner (TCP disabled, `bootstrap_guard_test` user).
+Set `SEARCH_BOOTSTRAP_PG_TEST_SOCKET` for that fixture and, when pg is not in the
+normal module search path, `SEARCH_BOOTSTRAP_PG_TEST_MODULE`. Never point it at an
+installation database; the tests replace only their fixture schema.
 
 That artifact must be qualified as one unit. It must include the schema through
 migration `046010`, the fresh-install read grants on `search_index`, and the
