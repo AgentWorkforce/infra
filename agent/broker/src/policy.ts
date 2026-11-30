@@ -483,6 +483,9 @@ export function approvalScope(action: string): Scope {
  * shows as such, while every other action stays on the named resources.
  */
 export const RESOURCE_WILDCARD_ONLY = new Set([
+  "cloudwatch:GetMetricData",
+  "cloudwatch:ListMetrics",
+  "lambda:ListEventSourceMappings",
   "ssm:GetCommandInvocation",
   "ssm:ListCommandInvocations",
   "ssm:ListCommands",
