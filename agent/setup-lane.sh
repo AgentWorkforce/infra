@@ -168,6 +168,17 @@ if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]; then
     if install_shared_broker "$broker_engine_ref"; then broker_install_ok=true; fi
   elif install_broker "$broker_ref"; then
     broker_install_ok=true
+    grant_installer="$broker_dest/src/temporary-grants.ts"
+    if [ -f "$grant_installer" ]; then
+      previous_broker=$(readlink /opt/aws-cred-broker/current 2>/dev/null || true)
+      previous_allowlist=
+      if [[ "$previous_broker" =~ ^/opt/aws-cred-broker/[0-9a-f]{40}$ ]]; then
+        previous_allowlist="$previous_broker/allowlist.json"
+      fi
+      if ! node --experimental-strip-types --no-warnings "$grant_installer" "$broker_dest/allowlist.json" "$previous_allowlist"; then
+        echo "setup-lane: could not record temporary broker grant activation" >&2
+      fi
+    fi
   fi
   if [ "$broker_install_ok" = true ]; then
     install -d -m 0755 -o root -g root /opt/aws-cred-broker

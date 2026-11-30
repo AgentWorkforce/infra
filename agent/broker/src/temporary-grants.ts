@@ -1,0 +1,123 @@
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
+
+export const ACTIVATION_DIR = "/opt/aws-cred-broker/temporary-grants";
+const RELAY_ID_RE = /^[0-9]{6,32}$/;
+const GRANT_ID_RE = /^[a-z0-9-]{3,80}$/;
+export const SHA256_RE = /^[0-9a-f]{64}$/;
+const GRANT_LIFETIME_MS = 7 * 24 * 60 * 60_000;
+
+export interface TemporaryGrant {
+  /** Stable key for one reviewed owner authorization. A redeploy does not restart it. */
+  grantId: string;
+  grantedBy: string;
+}
+
+export interface RunTagRenewal extends TemporaryGrant {
+  priorRequestIdSha256: string;
+  requester: string;
+  accountLabel: string;
+  roleName: string;
+  runTag: string;
+  region: string;
+  actions: string[];
+}
+
+export interface FullOwnerDelegate extends TemporaryGrant {
+  agent: string;
+  agentIdSha256: string;
+}
+
+export function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function grantIds(list: Allowlist): string[] {
+  return [list.runTagRenewal, list.fullOwnerDelegate]
+    .flatMap((grant) => grant && typeof grant.grantId === "string" && GRANT_ID_RE.test(grant.grantId) && list.humanApprovers.includes(grant.grantedBy) ? [grant.grantId] : []);
+}
+
+/**
+ * Called only by root during installation of the verified broker revision.
+ * Preserve each decision's first activation across updates and rollbacks. A
+ * fresh host without the preceding broker installation cannot start a grant.
+ */
+export function recordGrantActivations(dir: string, current: Allowlist, previous: Allowlist | undefined, now: Date): void {
+  const ids = grantIds(current);
+  if (!ids.length) return;
+  const alreadyInstalled = previous ? grantIds(previous) : [];
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  for (const id of ids) {
+    if (alreadyInstalled.includes(id)) continue;
+    // A fresh install leaves a permanent inactive marker for this decision.
+    const path = join(dir, id);
+    try {
+      writeFileSync(path, previous ? now.toISOString() + "\n" : "inactive\n", { flag: "wx", mode: 0o644 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
+
+export function installedGrantActivation(dir: string, grantId: string): number | undefined {
+  if (!GRANT_ID_RE.test(grantId)) return undefined;
+  const path = join(dir, grantId);
+  try {
+    const info = lstatSync(path);
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) || info.size !== 25) return undefined;
+    const stamp = readFileSync(path, "utf8").trim();
+    const activated = Date.parse(stamp);
+    return Number.isFinite(activated) && new Date(activated).toISOString() === stamp ? activated : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function grantExpiry(grant: TemporaryGrant, list: Allowlist, activation: (id: string) => number | undefined, now: Date): Date | undefined {
+  if (typeof grant.grantId !== "string" || !GRANT_ID_RE.test(grant.grantId) || !list.humanApprovers.includes(grant.grantedBy)) return undefined;
+  if (list.runTagRenewal && list.fullOwnerDelegate && list.runTagRenewal.grantId === list.fullOwnerDelegate.grantId) return undefined;
+  const start = activation(grant.grantId);
+  if (start === undefined || !(start <= now.getTime() && now.getTime() < start + GRANT_LIFETIME_MS)) return undefined;
+  return new Date(start + GRANT_LIFETIME_MS);
+}
+
+export function fullOwnerDelegateProblems(list: Allowlist): string[] {
+  const grant = list.fullOwnerDelegate;
+  if (grant === undefined) return [];
+  if (!grant || typeof grant.grantId !== "string" || !GRANT_ID_RE.test(grant.grantId) ||
+      !list.humanApprovers.includes(grant.grantedBy) || typeof grant.agent !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$/.test(grant.agent) ||
+      typeof grant.agentIdSha256 !== "string" || !SHA256_RE.test(grant.agentIdSha256) ||
+      list.humanApprovers.includes(grant.agent) ||
+      list.delegatedApprovers?.some((delegate) => delegate.agent === grant.agent || fullOwnerIdMatches(grant, delegate.agentId)) ||
+      list.runTagRenewal?.grantId === grant.grantId) return ["invalid full owner delegate grant"];
+  return [];
+}
+
+export function fullOwnerIdMatches(grant: FullOwnerDelegate, agentId: string): boolean {
+  return typeof agentId === "string" && RELAY_ID_RE.test(agentId) && sha256(agentId) === grant.agentIdSha256;
+}
+
+export function fullOwnerConflict(request: CredentialRequest, requester: Principal, delegate: FullOwnerDelegate): string | undefined {
+  if (!requester.agentId) return "the requester must be verified by Relay";
+  if (fullOwnerIdMatches(delegate, requester.agentId) || requester.name === delegate.agent) return "a requester cannot approve its own request";
+  if (!Array.isArray(request.involvedAgentIds) ||
+      request.involvedAgentIds.some((id) => typeof id !== "string" || !RELAY_ID_RE.test(id))) {
+    return "a full owner delegate requires the requester's builder and coordinator declaration";
+  }
+  if (request.involvedAgentIds.some((id) => fullOwnerIdMatches(delegate, id))) return "a delegate cannot approve a request it built or coordinated";
+  return undefined;
+}
+
+// The installer calls this module itself with the pinned allowlist and the
+// preceding legacy install's allowlist, before switching the current symlink.
+if (import.meta.main) {
+  if (process.getuid?.() !== 0) throw new Error("only the root installer can record broker grant activation");
+  const [currentPath, previousPath] = process.argv.slice(2);
+  if (!currentPath) throw new Error("missing pinned broker allowlist");
+  const readList = (path: string) => JSON.parse(readFileSync(path, "utf8")) as Allowlist;
+  const previous = previousPath && existsSync(previousPath) ? readList(previousPath) : undefined;
+  recordGrantActivations(ACTIVATION_DIR, readList(currentPath), previous, new Date());
+}

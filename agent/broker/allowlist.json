@@ -5,6 +5,25 @@
   "humanApprovers": [
     "khaliq-gant"
   ],
+  "runTagRenewal": {
+    "grantId": "sessions-latency-renewal-v1",
+    "grantedBy": "khaliq-gant",
+    "priorRequestIdSha256": "a900162ec1841e5d970d056a90d29cfda52d74ee14e1b03ae73447334983e260",
+    "requester": "sessions-latency-owner",
+    "accountLabel": "sessions-prod",
+    "roleName": "agent-broker-sessions-read",
+    "runTag": "sessions-latency-read-1",
+    "region": "us-east-1",
+    "actions": [
+      "sqs:GetQueueUrl",
+      "sqs:GetQueueAttributes",
+      "logs:StartQuery",
+      "logs:GetQueryResults",
+      "cloudwatch:GetMetricData",
+      "cloudwatch:ListMetrics",
+      "lambda:ListEventSourceMappings"
+    ]
+  },
   "ownerDelegates": {
     "$comment": "Switches on approval by an owner delegate: a Relay agent grantedBy has named as their delegate. Who the delegates are never goes in this file or this repo: grants (Relay agent ids, each with an expiry) are read from source, a root-owned file on the broker host that only the owner installs. No grant file, no delegate. Never approvable by an owner delegate: IAM, identity and audit controls, never-issue actions, deletes, wildcard actions or resources, its own request, and the actions in notDelegable (commands on a host are never approvable by an owner delegate). Every such approval is audited and reported to the owner. See broker/DESIGN.md.",
     "source": "host-file",

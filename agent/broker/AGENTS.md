@@ -230,8 +230,15 @@ Limits:
   you: the request JSON is the same and never names an owner delegate, the
   reply's `approver` is still Khaliq, and you can't approve your own
   request. The `pending-approval` reply may carry `ownerDelegable`, which
-  only says whether such an agent could approve it; IAM, deletes,
-  wildcards and commands on a host always need Khaliq himself.
+  only says whether such an agent could approve it. For host-file delegates,
+  IAM, deletes, wildcards and commands on a host still require Khaliq.
+
+For an active `fullOwnerDelegate` in the allowlist, a requester can set
+`delegate` to its Relay name and include `involvedAgentIds` listing every
+other agent that built or coordinated the request. Use an empty list when
+the requester worked alone. A full owner delegate can approve requests
+within Khaliq's own approval authority when it had no involvement. Khaliq
+can still approve the request directly.
 
 The design and the security model are in [`DESIGN.md`](DESIGN.md). The
 allowlist is [`allowlist.json`](allowlist.json); changing what's automatic is

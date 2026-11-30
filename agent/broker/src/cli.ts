@@ -45,6 +45,7 @@ import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
 import { relaycastApi, RelayVerificationError, whois } from "./relay.ts";
 import { awsCliLogs, shipAudit, shipDir, type ShipResult } from "./ship.ts";
 import { awsCliSts } from "./sts.ts";
+import { ACTIVATION_DIR, installedGrantActivation } from "./temporary-grants.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -92,6 +93,7 @@ const broker = new Broker({
   allowlist,
   stateDir,
   ownerDelegates,
+  grantActivation: (grantId) => installedGrantActivation(ACTIVATION_DIR, grantId),
   sts: awsCliSts(),
   deliverer: defaultDeliverer(process.env.BROKER_DELIVERY_DIR ?? join(homedir(), ".aws-broker", "creds")),
 });
