@@ -143,6 +143,21 @@ describe("bootstrap guard orchestration", () => {
 });
 
 describe("managed-RDS post ordering", () => {
+  test("equal wait/poll settings still allow activation after query latency", async () => {
+    let clock = 0, probes = 0;
+    await waitForRuntimeRoleActivation({ query: async () => {
+      probes++;clock += 5;return { rows: [{ ready: clock >= 5000 }] };
+    } }, 30, 30, async ms => { clock += ms; }, () => clock);
+    assert.equal(probes, 2);assert.ok(clock >= 5000 && clock < 30000);
+  });
+
+  test("activation observed after the deadline is not accepted", async () => {
+    let clock = 0;
+    await assert.rejects(waitForRuntimeRoleActivation({ query: async () => {
+      clock += 31000;return { rows: [{ ready: true }] };
+    } }, 30, 30, async ms => { clock += ms; }, () => clock), /timed out after 30s/);
+  });
+
   test("waits until rds-setup post activates the runtime login", async () => {
     const states = [false, false, true];
     const queries = [];
@@ -215,6 +230,27 @@ describe("packaged migration prerequisite", () => {
 });
 
 describe("ordinary Job migration ordering", () => {
+  test("equal wait/poll settings retry a busy lock within the full deadline", async () => {
+    let clock = 0, locks = 0, children = 0, held = false;
+    const sleeps = [];
+    const client = { connect: async () => {}, end: async () => {}, query: async sql => {
+      clock += 5;
+      if (sql.includes("pg_try_advisory_lock")) {
+        locks++;held = clock >= 5000;return { rows: [{ locked: held }] };
+      }
+      assert.equal(held, true);held = false;return { rows: [] };
+    } };
+    assert.equal(await executeBootstrapGuard(client, {
+      waitForRuntimeRole: false, roleWaitSeconds: 30, rolePollSeconds: 30,
+      maxAttempts: 1, delaySeconds: 1, now: () => clock, log: () => {},
+      sleep: async ms => { assert.equal(held, false);sleeps.push(ms);clock += ms; },
+      migrationReady: async () => true,
+      runBootstrap: async () => { children++;assert.ok(clock < 30000);return { code: 0, output: "" }; },
+    }), 0);
+    assert.equal(locks, 2);assert.equal(children, 1);assert.equal(held, false);
+    assert.ok(sleeps[0] > 0 && sleeps[0] < 30000);
+  });
+
   function setup() {
     let held = false, ended = false, clock = 0;const events = [];
     const client = { connect: async () => {}, end: async () => { ended = true; }, query: async sql => {

@@ -60,6 +60,14 @@ export const ACTIVATION_FIX = "rds-setup.sh post activates and grants the search
   + "(kubectl delete job <name>) and run helm upgrade again: the Job keeps its name, so helm alone does not rerun it.";
 const ACTIVATION_FAILURE = /permission denied for (schema|table|relation)|is not permitted to log in|password authentication failed for user "search_consumer_runtime"|role "search_consumer_runtime" does not exist/iu;
 
+// Leave time for another probe when a full interval no longer fits, including
+// the supported poll==wait boundary. Millisecond rounding guarantees progress
+// without extending the deadline or busy-looping on a fractional remainder.
+function nextPollDelay(deadline, pollMilliseconds, now) {
+  const remaining = deadline - now();
+  return remaining > 0 ? Math.min(pollMilliseconds, Math.ceil(remaining / 2)) : 0;
+}
+
 /** One plain line naming why the bootstrap failed (no URLs with credentials). */
 export function failureCause(output, opensearchUrl = "") {
   let host = "the OpenSearch endpoint";
@@ -98,14 +106,15 @@ export async function waitForRuntimeRoleActivation(
     const result = await client.query(
       "SELECT COALESCE((SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname='search_consumer_runtime'), false) AS ready",
     );
-    if (result.rows[0]?.ready) return;
-    if (now() + pollSeconds * 1000 > deadline) {
+    if (result.rows[0]?.ready && now() <= deadline) return;
+    const delay = nextPollDelay(deadline, pollSeconds * 1000, now);
+    if (!delay) {
       throw new Error(
         `search-indexer bootstrap: timed out after ${waitSeconds}s waiting for search_consumer_runtime to become a LOGIN role `
         + `(it did not become LOGIN before the deadline). ${ACTIVATION_FIX}`,
       );
     }
-    await sleep(pollSeconds * 1000);
+    await sleep(delay);
   }
 }
 
@@ -190,9 +199,10 @@ export async function executeBootstrapGuard(client, config) {
         await client.query("SELECT pg_advisory_unlock(961996, 1)");
         locked = false;
       }
-      if (now() + config.rolePollSeconds * 1000 > deadline)
+      const delay = nextPollDelay(deadline, config.rolePollSeconds * 1000, now);
+      if (!delay)
         throw new Error("search-indexer bootstrap: timed out waiting for the packaged migration generation to pass; bootstrap was not started");
-      await config.sleep(config.rolePollSeconds * 1000);
+      await config.sleep(delay);
     }
     for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
       const result = await config.runBootstrap();
