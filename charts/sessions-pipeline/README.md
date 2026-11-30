@@ -416,3 +416,26 @@ search. For index and search rows, `rearm-sweeper.ts` relies on the
 `ObjectRemoved:Delete` events of its version deletes reaching the indexer.
 Whether a self-host consumer receives those events depends on that install's
 bucket notifications. This chart does not configure them.
+
+## Search reconcile cadence
+
+`searchIndexer.reconcile.intervalSeconds` is optional (null by default). With a
+qualified services image that supports `CONSUMER_RECONCILE_EVERY_SECONDS`, set an
+integer from 10 to 1799 to shorten the existing self-host S3/Postgres or OpenSearch
+consumer's poll interval. It stays below the unchanged 30 minute lookback. This
+setting is emitted only on the runtime consumer and is excluded from the
+bootstrap Job identity; it changes neither a partial-read guard nor pending
+retry/dead-letter state. Unset preserves the image's legacy cadence.
+
+Image 892/bda9 does not understand this seconds setting: first qualify and pin an
+image with the producer change. A shorter poll interval is not a latency
+guarantee: source listing/index work, upload admission, retries and backlog must
+fit the end-to-end budget. Changing the consumer image can rotate the existing
+image-bound bootstrap Job and needs normal plan review; cadence alone does not.
+
+`worker.nativeBrief.sweepSeconds` already controls the native summary sweep.
+Its first native SQL sweep can arm work as due now; do not treat the legacy
+idle default of 600 seconds as its first-summary delay. Fresh-work fairness, model capacity
+and the live creation-to-read/summary proof remain separate requirements.
+The nativeBrief image must match the migration image and active sibling worker
+images; the chart deliberately refuses an independent brief image override.
