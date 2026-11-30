@@ -445,10 +445,38 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.70
+    - id: sessions-pipeline-0.8.73
       status: unreleased
       current: true
-      charts: { sessions-pipeline: 0.8.70, sessions-pipeline-worker: 0.7.20, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      charts: { sessions-pipeline: 0.8.73, sessions-pipeline-worker: 0.7.21, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      depends:
+        sessions-pipeline: { worker: 0.7.21, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.71 and sessions-pipeline-worker 0.7.21. Azure SAS socket stage workers render the explicit writer root once and reject duplicate or indirect overrides. Custom roots qualify only the stage subset; an enabled canonical read API requires the shared 96bulls root. A qualified Node Locker stage-handler image remains required; runtime and full Azure application proof are separate.'
+    - id: sessions-pipeline-0.8.71
+      status: planned
+      charts: { sessions-pipeline: 0.8.71, sessions-pipeline-worker: 0.7.20, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
       depends:
         sessions-pipeline: { worker: 0.7.20, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
       images:
@@ -473,7 +501,35 @@ compatibility:
         - "ci/sessions-pipeline-profiles/matrix.sh"
         - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
         - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
-      notes: 'Azure SAS socket stage workers render exactly one PIPELINE_KEY_PREFIX from worker.locker.azure.keyPrefix (default96bulls). The umbrella refuses a mismatch with ingestEdge.keyRoot. A qualified Node Locker stage-handler image remains required; image defaults and SQL are unchanged. Shared Key/S3/GCS and unrelated renders are unchanged apart from chart labels.'
+      notes: 'Optional paired native fresh/backfill summary workers. Default topology unchanged; identical qualified image, CA, credentials, workspace/quota scope and strict migration/sibling cohort guard. Requires a producer image supporting first-summary lanes; source render is not latency acceptance.'
+    - id: sessions-pipeline-0.8.70
+      status: planned
+      charts: { sessions-pipeline: 0.8.70, sessions-pipeline-worker: 0.7.19, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      depends:
+        sessions-pipeline: { worker: 0.7.19, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Optional runtime-only seconds cadence on the existing searchIndexer. Null preserves defaults; requires a qualified producer image. Runtime cadence is excluded from bootstrap Job identity. No image qualification or end-to-end latency guarantee.'
     - id: sessions-pipeline-0.8.69
       status: planned
       charts: { sessions-pipeline: 0.8.69, sessions-pipeline-worker: 0.7.19, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
@@ -2603,9 +2659,35 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.97
+    - id: agent-relay-0.7.101
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.101, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.73, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.98. Bundles sessions-pipeline 0.8.73 and worker 0.7.21 for explicit Azure SAS stage worker roots with strict enabled-reader layout checks. Default images and database pins are unchanged.'
+    - id: agent-relay-0.7.98
+      status: planned
+      charts: { agent-relay: 0.7.98, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.71, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Optional paired native fresh/backfill summary workers. Default topology unchanged; identical qualified image, CA, credentials, workspace/quota scope and strict migration/sibling cohort guard. Requires a producer image supporting first-summary lanes; source render is not latency acceptance.'
+    - id: agent-relay-0.7.97
+      status: planned
       charts: { agent-relay: 0.7.97, relay-control: 0.4.27, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -2616,7 +2698,7 @@ compatibility:
         sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
-      notes: 'Carries sessions-pipeline0.8.70/worker0.7.20: fixes the required bare writer prefix for the three opt-in Azure SAS socket stage workers, with literal validation, duplicate-env refusal and writer-root equality. All default image pins and enabled defaults remain unchanged.'
+      notes: 'Optional runtime-only seconds cadence on the existing searchIndexer. Null preserves defaults; requires a qualified producer image. Runtime cadence is excluded from bootstrap Job identity. No image qualification or end-to-end latency guarantee.'
     - id: agent-relay-0.7.96
       status: planned
       charts: { agent-relay: 0.7.96, relay-control: 0.4.27, relay-webapp: 0.2.8 }
@@ -6038,36 +6120,24 @@ entries:
       alleyoop.extraEnv must carry CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT,
       REDIS_AUTH_ENABLED=false, REDIS_TRANSIT_ENCRYPTION=SERVER_AUTHENTICATION,
       REDIS_TLS_CA_PEM (public CA bundle), PUBSUB_TOPIC and PUBSUB_SUBSCRIPTION, or the
-      render fails. Azure Shared Key mode (alleyoop still takes s3 or gcs) renders
+      render fails. azure (worker chart only; alleyoop still takes s3 or gcs) renders
       LOCKER_PROVIDER=azure, LOCKER_AZURE_ACCOUNT (worker.locker.azure.account) and
       LOCKER_AZURE_ACCOUNT_KEY from worker.existingSecret
       (worker.secretKeys.lockerAzureAccountKey), with no S3 keys. It requires
       locker.credentials.mode=secret, locker.bucket as an Azure container name, an
       endpoint that is empty, https or loopback http, and worker.lockerInit.enabled=false.
-      In Shared Key mode the services admit azure only in session-analysis and
-      coordination-advisor (vendorBindings ownLocker, sessions-pipeline fefbc87c),
-      so the worker components
+      The services admit azure only in session-analysis and coordination-advisor
+      (vendorBindings ownLocker, sessions-pipeline fefbc87c), so the worker components
       bob-costas, referee, hoopdb-indexer and session-brief must be disabled.
-      The separate sas-socket mode requires a qualified Node Locker stage-handler
-      image for bob-costas, referee and hoopdb-indexer, which can be enabled.
-      In this mode worker.secretKeys.lockerAzureAccountKey must be empty;
-      worker.sessionAnalysis.enabled, worker.components.coordination-advisor.enabled
-      and worker.components.session-brief.enabled must be false. These three
-      stage workers receive exactly
-      one PIPELINE_KEY_PREFIX from worker.locker.azure.keyPrefix (default 96bulls),
-      the bare writer root without an org suffix. With ingestEdge enabled it must
-      equal ingestEdge.keyRoot; a nondefault writer root must set both values.
-      Remove manual PIPELINE_KEY_PREFIX entries from worker.extraEnv and stage
-      component env. Brief, analysis, advisor and erase support is not added here.
-      In Shared Key mode ingestEdge.locker.provider=azure and searchIndexer.locker.provider=azure
+      ingestEdge.locker.provider=azure and searchIndexer.locker.provider=azure
       (sessions-pipeline 0.8.68) render the same LOCKER_AZURE_* names with the key from
       locker.existingSecret[accountKeyKey] (searchIndexer.locker.azure.account and accountKeyKey are unset by default so the content-addressed bootstrap Job name does not change). The ingest edge needs ledger sql and refuses
       uploadDirect, the re-arm sweeper and the operator session erase on Azure. Every
       Locker reader must use the same account and container. alleyoop
       (session-ingest-api) must be off because the services refuse Azure there.
     chart: sessions-pipeline
-    values: [worker.locker.provider, worker.locker.azure.account, worker.locker.azure.auth, worker.locker.azure.keyPrefix, worker.secretKeys.lockerAzureAccountKey, ingestEdge.locker.provider, ingestEdge.locker.azure.account, ingestEdge.locker.accountKeyKey, searchIndexer.locker.provider, alleyoop.locker.provider, worker.extraEnv, alleyoop.extraEnv]
-    env: [PIPELINE_KEY_PREFIX, LOCKER_AZURE_AUTH, LOCKER_AZURE_SAS_SOCKET, LOCKER_PROVIDER, PIPELINE_RAW_PROVIDER, LOCKER_AZURE_ACCOUNT, LOCKER_AZURE_ACCOUNT_KEY, CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT, REDIS_AUTH_ENABLED, REDIS_TRANSIT_ENCRYPTION, REDIS_TLS_CA_PEM, PUBSUB_TOPIC, PUBSUB_SUBSCRIPTION]
+    values: [worker.locker.provider, worker.locker.azure.account, worker.secretKeys.lockerAzureAccountKey, ingestEdge.locker.provider, ingestEdge.locker.azure.account, ingestEdge.locker.accountKeyKey, searchIndexer.locker.provider, alleyoop.locker.provider, worker.extraEnv, alleyoop.extraEnv]
+    env: [LOCKER_AZURE_AUTH, LOCKER_AZURE_SAS_SOCKET, LOCKER_PROVIDER, PIPELINE_RAW_PROVIDER, LOCKER_AZURE_ACCOUNT, LOCKER_AZURE_ACCOUNT_KEY, CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT, REDIS_AUTH_ENABLED, REDIS_TRANSIT_ENCRYPTION, REDIS_TLS_CA_PEM, PUBSUB_TOPIC, PUBSUB_SUBSCRIPTION]
     profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, aws-rds-native, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql]
     status: shipped
     provided_by: operator
@@ -6080,7 +6150,7 @@ entries:
     secrets:
       - name: "<Azure storage account key Secret>"
         name_paths: [worker.existingSecret]
-        note: locker.provider=azure with Shared Key authentication only
+        note: locker.provider=azure only
         keys:
           - { key: LOCKER_AZURE_ACCOUNT_KEY, key_path: worker.secretKeys.lockerAzureAccountKey }
     verify: with gcs, the worker and Alleyoop /readyz return 200 and /datapathz reports ok; with azure, ci/sessions-pipeline-worker-advisor-analysis/test_chart.py renders the Azure Locker env on every worker and refuses the invalid shapes
@@ -6176,7 +6246,7 @@ entries:
     verify: kubectl get pods shows the workers Ready after migrate
     sources:
       - "charts/sessions-pipeline-worker/values.yaml:180"
-      - "charts/sessions-pipeline-worker/templates/deployments.yaml:44"
+      - "charts/sessions-pipeline-worker/templates/_component-deployment.tpl:44"
 
   - id: opt.sessions-pipeline.bob-costas-model
     kind: option
@@ -6257,7 +6327,22 @@ entries:
     verify: Render with explicit native values; verify pinned CA init and worker health, then a recorded summary with actual model provenance. Source render is not model-call proof.
     sources:
       - "charts/sessions-pipeline-worker/templates/_native-brief.tpl:1"
-      - "charts/sessions-pipeline-worker/templates/deployments.yaml:35"
+      - "charts/sessions-pipeline-worker/templates/_component-deployment.tpl:35"
+
+  - id: opt.sessions-pipeline.native-first-summary-lanes
+    kind: option
+    title: Reserved native first-summary worker capacity
+    description: Optional paired fresh/backfill workers using the same qualified image and canonical privacy, revision, workspace, lease and quota guards. Fresh creation time comes from source history, not upload time. Default remains one all-work worker; runtime qualification and live latency proof are separate.
+    chart: sessions-pipeline
+    values: [worker.nativeBrief.firstSummary.enabled, worker.nativeBrief.firstSummary.windowSeconds, worker.nativeBrief.firstSummary.freshReplicas]
+    env: [SESSION_BRIEF_FIRST_SUMMARY_LANE, SESSION_BRIEF_FIRST_SUMMARY_WINDOW_SECONDS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, aws-rds-native, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql]
+    status: shipped
+    provided_by: operator
+    default: false
+    choices: [{ value: false }, { value: true, note: Requires qualified first-summary lane image and existing nativeBrief admission. }]
+    verify: Default adds no deployment or lane env. Enabled renders disjoint fresh/backfill selectors and explicit model/analytics policies, equal preflight images/credentials/CA, matching windows1..3600 and fresh replicas1..10. Existing migration/sibling same-image guard is unchanged. Validate real first-summary latency separately.
+    sources: [charts/sessions-pipeline-worker/templates/_native-brief.tpl, charts/sessions-pipeline-worker/templates/_component-deployment.tpl, charts/sessions-pipeline-worker/templates/deployments.yaml, charts/sessions-pipeline-worker/templates/native-brief-networkpolicy.yaml, charts/sessions-pipeline-worker/templates/brief-analytics-networkpolicy.yaml, charts/sessions-pipeline-worker/values.yaml, ci/sessions-pipeline-native-brief/test_native_brief.py]
 
   - id: opt.sessions-pipeline.reader-max-ruleset
     kind: option
@@ -10246,6 +10331,21 @@ entries:
     choices: [{ value: false }, { value: true }]
     verify: Render no environment binding by default or for false; refuse non-booleans and true without runtime.sessionReadApiEnabled; render a quoted true binding when selected.
     sources: [charts/relay-webapp/templates/deployment.yaml, charts/relay-webapp/values.yaml, charts/relay-webapp/README.md]
+
+  - id: opt.sessions-pipeline.search-reconcile-cadence
+    kind: option
+    title: Search reconcile cadence in seconds
+    description: Optional runtime-only cadence for a qualified seconds-capable services image. Null preserves the legacy image cadence. Does not bypass partial reads or retry/dead-letter state and does not guarantee end-to-end latency.
+    chart: sessions-pipeline
+    values: [searchIndexer.reconcile.intervalSeconds]
+    env: [CONSUMER_RECONCILE_EVERY_SECONDS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }]
+    verify: Default emits nothing; explicit integer10..1799 reaches only the runtime consumer. Bootstrap Jobs and image pins remain identical. Requires an image supporting the seconds env;892/bda9 is not qualified.
+    sources: [charts/sessions-pipeline/templates/_search-indexer.tpl, charts/sessions-pipeline/templates/search-indexer.yaml, charts/sessions-pipeline/values.yaml, ci/agent-relay/test_search_cadence.py]
 
   - id: opt.sessions-pipeline.search-index-limits
     kind: option

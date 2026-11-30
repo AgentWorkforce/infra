@@ -106,9 +106,68 @@ class Gate(unittest.TestCase):
     def test_expect_without_import_only_refused(self):
         self.assertTrue(check(plan(rc(ESM, ["no-op"], esm(20), esm(20), importing=True)), [], expects=[parse_expect(f"{ESM}:batch_size=10")]))
 
+    def test_incremental_adoption_of_the_function(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        q = "module.pipeline.aws_sqs_queue.events"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        p = plan(rc(fn, ["no-op"], env, env, importing=True), rc(q, ["no-op"], {"visibility_timeout_seconds": 1800}, {"visibility_timeout_seconds": 1800}))
+        self.assertEqual(check(p, [], import_only=True, incremental=[fn]), [])
+        # Without the incremental mode the already-managed queue is refused (first-adoption rule).
+        self.assertTrue(any("not an import" in x for x in check(p, [], import_only=True)))
+
+    def test_incremental_refuses_other_imports_changes_and_missing_target(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        other = rc("aws_sqs_queue_policy.events", ["no-op"], {}, {}, importing=True)
+        self.assertTrue(any("not named by --incremental" in x for x in check(plan(rc(fn, ["no-op"], env, env, importing=True), other), [], import_only=True, incremental=[fn])))
+        changed = rc(fn, ["update"], env, {"environment": [{"variables": {"A": "2"}}]}, importing=True)
+        self.assertTrue(check(plan(changed), [], import_only=True, incremental=[fn]))
+        self.assertTrue(any("not in the plan" in x for x in check(plan(rc("aws_sqs_queue_policy.events", ["no-op"], {}, {})), [], import_only=True, incremental=[fn])))
+
+    def test_resource_drift_refused_in_every_mode(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        drift = {"address": fn, "change": {"actions": ["update"], "before": {"environment": [{"variables": {"A": "1"}}]}, "after": {"environment": [{"variables": {"A": "2"}}]}}}
+        noop = plan(rc(fn, ["no-op"], {}, {}), resource_drift=[drift])
+        self.assertTrue(any("resource_drift" in x for x in check(noop, [])))
+        self.assertTrue(any("resource_drift" in x for x in check(noop, [], import_only=True, incremental=[fn])))
+
+    def test_code_only_deploy_drift_is_expected(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        env = {"environment": [{"variables": {"A": "1"}}]}
+        before = dict(env, code_sha256="old", last_modified="t1", version="20", qualified_arn="arn:...:20", source_code_size=1)
+        after = dict(env, code_sha256="new", last_modified="t2", version="21", qualified_arn="arn:...:21", source_code_size=2)
+        drift = {"address": fn, "change": {"actions": ["update"], "before": before, "after": after}}
+        self.assertEqual(check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[drift]), []), [])
+        # A code deploy that also changed the environment, or any other field, still refuses.
+        env_too = {"address": fn, "change": {"actions": ["update"], "before": before, "after": dict(after, environment=[{"variables": {"A": "2"}}])}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[env_too]), [])))
+        mem = {"address": fn, "change": {"actions": ["update"], "before": dict(before, memory_size=512), "after": dict(after, memory_size=1024)}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[mem]), [])))
+        # The exception is for the managed function only.
+        other = {"address": "aws_sqs_queue.events", "change": {"actions": ["update"], "before": {"version": "1"}, "after": {"version": "2"}}}
+        self.assertTrue(any("resource_drift" in x for x in check(plan(rc(fn, ["no-op"], {}, {}), resource_drift=[other]), [])))
+
     def test_deferred_data_read_refused(self):
         self.assertTrue(check(plan(rc("data.aws_lambda_function.pipeline", ["read"])), []))
 
+
+    def test_skip_current_off_is_an_approved_removal(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        on = {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "true"}}]}
+        off = {"environment": [{"variables": {"A": "1"}}]}
+        allow = [parse_allow(f'{fn}:environment.0.variables.SEARCH_INDEX_SKIP_CURRENT_ENABLED="true"->null')]
+        self.assertEqual(check(plan(rc(fn, ["update"], on, off)), allow), [])
+        # The removal approval covers only that key: dropping another key too is refused.
+        self.assertTrue(check(plan(rc(fn, ["update"], on, {"environment": [{"variables": {}}]})), allow))
+        # And it is not a licence to set the key to some other value.
+        self.assertTrue(check(plan(rc(fn, ["update"], on, {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "false"}}]})), allow))
+
+    def test_skip_current_on_is_an_approved_addition(self):
+        fn = "aws_lambda_function.pipeline[0]"
+        off = {"environment": [{"variables": {"A": "1"}}]}
+        on = {"environment": [{"variables": {"A": "1", "SEARCH_INDEX_SKIP_CURRENT_ENABLED": "true"}}]}
+        allow = [parse_allow(f'{fn}:environment.0.variables.SEARCH_INDEX_SKIP_CURRENT_ENABLED=null->"true"')]
+        self.assertEqual(check(plan(rc(fn, ["update"], off, on)), allow), [])
 
 if __name__ == "__main__":
     unittest.main()

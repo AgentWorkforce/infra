@@ -2,6 +2,13 @@
 {{- if not (kindIs "bool" $c.enabled) }}{{ fail "searchIndexer.enabled must be a boolean" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $c.readerMaxRuleset)) (not (has (toString $c.readerMaxRuleset) (list "8" "9" "10"))) }}{{ fail "searchIndexer.readerMaxRuleset must be one of 8, 9, or 10" }}{{ end -}}
 {{- if $c.enabled -}}
+{{- $reconcile := $c.reconcile -}}
+{{- if not (or (kindIs "invalid" $reconcile) (kindIs "map" $reconcile)) }}{{ fail "searchIndexer.reconcile must be a map" }}{{ end -}}
+{{- $interval := ($reconcile | default dict).intervalSeconds -}}
+{{- if not (kindIs "invalid" $interval) -}}
+{{- if not (or (kindIs "int" $interval) (kindIs "int64" $interval) (kindIs "float64" $interval)) }}{{ fail "searchIndexer.reconcile.intervalSeconds must be an integer 10..1799" }}{{ end -}}
+{{- if or (lt (int64 $interval) 10) (gt (int64 $interval) 1799) (ne (float64 $interval) (float64 (int64 $interval))) }}{{ fail "searchIndexer.reconcile.intervalSeconds must be an integer 10..1799" }}{{ end -}}
+{{- end -}}
 {{- $name := default (printf "%s-search-indexer" .Release.Name) $c.fullnameOverride -}}
 {{- /* The bootstrap Job appends 19 characters; Job names are DNS-1123 labels. */ -}}
 {{- if or (gt (len $name) 44) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $name)) }}{{ fail "searchIndexer.fullnameOverride must be a DNS-1035 label of at most 44 characters" }}{{ end -}}
@@ -268,7 +275,7 @@ spec:
 {{- $bootstrapGuardName := printf "%s-bootstrap-guard-%s" ($name | trunc 35 | trimSuffix "-") ($bootstrapGuard | sha256sum | trunc 8) }}
 {{- /* The shared scrub contract renders into this Job outside $c. Keep it in
       the content address so each rollout phase creates a new immutable Job. */}}
-{{- $bootstrapInputs := dict "searchIndexer" (omit $c "outputFacts" "limits" "streaming" "stagedReconcile") "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
+{{- $bootstrapInputs := dict "searchIndexer" (omit $c "reconcile" "outputFacts" "limits" "streaming" "stagedReconcile") "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
 ---
 apiVersion: v1
 kind: ConfigMap

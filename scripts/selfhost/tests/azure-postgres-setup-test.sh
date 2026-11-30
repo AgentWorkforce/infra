@@ -78,8 +78,10 @@ grep -Fq 'rm -f "$PENDING_PASSWORDS_FILE" "$PENDING_ACTIVATION_FILE"' "$SCRIPT" 
   || fail "successful setup does not clear both pending-state markers"
 pass "dedicated-owner rerun resumes an interrupted fresh activation but refuses missing saved state"
 
-grep -Fq "rolname in ('hoopdb_owner','sessions_pipeline_runtime','search_consumer_runtime','session_directory_search_worker')" "$SCRIPT" \
+grep -Fq "rolname in ('hoopdb_owner','sessions_pipeline_runtime','search_consumer_runtime')" "$SCRIPT" \
   || fail "Azure legacy classifier does not detect a partial HoopDb role graph"
+grep -Fq "rolname='session_directory_search_worker' and not (" "$SCRIPT" \
+  || fail "Azure does not distinguish the exact inert CNPG worker baseline"
 grep -Fq "'      roleBootstrap: false'" "$SCRIPT" \
   || fail "Azure dedicated-owner overlay does not disable migrator role bootstrap explicitly"
 pass "Azure refuses partial role graphs and explicitly disables migrator role bootstrap"

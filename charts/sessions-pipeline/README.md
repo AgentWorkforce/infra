@@ -417,6 +417,54 @@ search. For index and search rows, `rearm-sweeper.ts` relies on the
 Whether a self-host consumer receives those events depends on that install's
 bucket notifications. This chart does not configure them.
 
+## Search reconcile cadence
+
+`searchIndexer.reconcile.intervalSeconds` is optional (null by default). With a
+qualified services image that supports `CONSUMER_RECONCILE_EVERY_SECONDS`, set an
+integer from 10 to 1799 to shorten the existing self-host S3/Postgres or OpenSearch
+consumer's poll interval. It stays below the unchanged 30 minute lookback. This
+setting is emitted only on the runtime consumer and is excluded from the
+bootstrap Job identity; it changes neither a partial-read guard nor pending
+retry/dead-letter state. Unset preserves the image's legacy cadence.
+
+Image 892/bda9 does not understand this seconds setting: first qualify and pin an
+image with the producer change. A shorter poll interval is not a latency
+guarantee: source listing/index work, upload admission, retries and backlog must
+fit the end-to-end budget. Changing the consumer image can rotate the existing
+image-bound bootstrap Job and needs normal plan review; cadence alone does not.
+
+`worker.nativeBrief.sweepSeconds` already controls the native summary sweep.
+Its first native SQL sweep can arm work as due now; do not treat the legacy
+idle default of 600 seconds as its first-summary delay. Fresh-work fairness, model capacity
+and the live creation-to-read/summary proof remain separate requirements.
+The nativeBrief image must match the migration image and active sibling worker
+images; the chart deliberately refuses an independent brief image override.
+
+## Reserved first-summary capacity
+
+`worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
+(backfill lane) with a dedicated fresh Deployment. Both use the same qualified
+nativeBrief image, workspace list, database/CA/model credentials, model and quota
+settings. Existing migration and active-sibling image equality remains required.
+`windowSeconds` defaults to 120 (1..3600) and `freshReplicas` to 1 (1..10); each fresh
+replica reserves one active model call. Use the existing `sweepSeconds` setting
+(e.g. 5), then validate capacity and creation-to-recorded-summary time under load.
+
+The pair needs a services image implementing FIRST_SUMMARY_LANE and WINDOW_SECONDS.
+The deployed 892 image does not implement them. Provider historical creation time,
+not upload time, determines freshness. No privacy/revision/lease/quota guard is
+weakened; source scheduler proof is not a live latency guarantee. A continuously
+changing source can still refuse stale model output. Roll back both lanes together
+by disabling firstSummary; the existing worker resumes the all-work lane.
+
+The old Deployment selector stays unchanged. The new Deployment has a distinct
+component selector and, when configured, its own equally scoped model/analytics
+egress policies. Defaults add no Deployment, lane env, secret or policy.
+
+Shared caps retain their documented concurrent-worker softness; adding fresh
+replicas increases that existing concurrency bound. Provision and validate the
+model budget for the selected replica count.
+
 ### Azure SAS socket stage-worker key root
 
 For a qualified services image with Node Locker custom-stage handlers,

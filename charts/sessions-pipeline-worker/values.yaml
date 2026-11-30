@@ -303,6 +303,12 @@ workerHealth:
 # referenced only by session-brief, never migration Jobs or other stage workers.
 nativeBrief:
   enabled: false
+  # Qualified first-summary lane image required. Off preserves the single worker.
+  firstSummary:
+    enabled: false
+    windowSeconds: 120
+    # Each fresh replica reserves one model call, independently of backfill.
+    freshReplicas: 1
   # Null preserves legacy reads; explicit 8/9/10 opts into strict checks;
   # it neither selects a writer ruleset nor enables the native worker.
   readerMaxRuleset: null

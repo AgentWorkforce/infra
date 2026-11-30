@@ -12,6 +12,7 @@ echo "$1 $2" >> "$S3/aws.calls"
 case "$1 $2" in
   "ssm get-parameter") jq -n --arg v "$(cat "$STUB_TFVARS")" '{Parameter: {Version: 3, Value: $v}}' ;;
   "s3api put-object")
+    if [ "${STUB_UPLOAD_FAIL:-}" = 1 ]; then echo "private-upload-error-canary" >&2; exit 254; fi
     key=; body=; while [ $# -gt 0 ]; do case "$1" in --key) key=$2; shift;; --body) body=$2; shift;; esac; shift; done
     f="$S3/$(echo "$key" | tr / _)"; [ -e "$f" ] && { echo "PreconditionFailed" >&2; exit 254; }; cp "$body" "$f" ;;
   "s3api get-object")
@@ -24,7 +25,13 @@ cat > "$T/bin/terraform" <<'B'
 set -euo pipefail
 for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; done
 case " $* " in
-  *" init "*) exit 0 ;;
+  *" init "*)
+    if [ "${STUB_INIT_FAIL:-}" = 1 ]; then
+      echo "private-init-stdout-canary"
+      echo "private-init-stderr-canary" >&2
+      exit 1
+    fi
+    exit 0 ;;
   *" plan "*) exit 0 ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
@@ -169,13 +176,73 @@ okrun 401; CI_ENVIRONMENT=p "$SCRIPT" plan "$T/e2" 401-1 >/dev/null || { echo "F
 sha5=$(sha256sum "$T/e2/tfplan" | cut -d' ' -f1)
 if CI_TARGET=bootstrap CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e4" 403-1 401-1 "$sha5" >/dev/null 2>&1; then echo "FAIL: plan of another target applied"; exit 1; fi
 CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { echo "FAIL: protected apply refused"; exit 1; }
+
+# Masking: a multi-line private value is masked line by line; no raw line of it reaches the log.
+export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW="" IMPORT_ONLY=false
+cp "$T/vars" "$T/vars.bak"
+jq -n '{account_id: "111111111111", note: "first-line-canary-AAAA\nsecond-line-canary-BBBB\n50%-pct-canary-CCCC"}' > "$T/vars"
+mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+okrun 500; out=$("$SCRIPT" plan "$T/m1" 500-1 2>&1 || true)
+for c in first-line-canary-AAAA second-line-canary-BBBB; do
+  grep -qx "::add-mask::$c" <<<"$out" || { echo "FAIL: $c not masked as its own line"; exit 1; }
+done
+grep -qx "::add-mask::50%25-pct-canary-CCCC" <<<"$out" || { echo "FAIL: % not encoded in mask command"; exit 1; }
+if grep -v '^::add-mask::' <<<"$out" | grep -q -- "-canary-"; then echo "FAIL: a private line reached the log unmasked"; exit 1; fi
+cp "$T/vars.bak" "$T/vars"
+
+# Incremental adoption reaches the gate and is bound into the manifest.
+okrun 501; jq '.resource_changes[1].change.importing = null' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+IMPORT_ONLY=true GATE_INCREMENTAL="module.pipeline.$ESM" "$SCRIPT" plan "$T/i1" 501-1 >/dev/null || { echo "FAIL: incremental adoption refused"; exit 1; }
+[ "$(jq -r .gate_incremental "$T/s3/plans_hosted_session-pipeline_501-1_manifest.json")" = "module.pipeline.$ESM" ] || { echo "FAIL: GATE_INCREMENTAL not in manifest"; exit 1; }
+if IMPORT_ONLY=false GATE_INCREMENTAL="x" "$SCRIPT" plan "$T/i2" 502-1 >/dev/null 2>&1; then echo "FAIL: GATE_INCREMENTAL accepted without IMPORT_ONLY"; exit 1; fi
 # Over SSM's 8 KB limit the parameter holds "gzip+base64:<data>"; it must decode to the same tfvars. Garbage is refused.
-okrun 501; okrun 502; okrun 503
-"$SCRIPT" plan "$T/gz0" 501-1 >/dev/null
+okrun 601; okrun 602; okrun 603
+"$SCRIPT" plan "$T/gz0" 601-1 >/dev/null
 printf 'gzip+base64:%s' "$(printf %s "$(cat "$T/vars")" | gzip -9c | base64 | tr -d '\n')" > "$T/vars.gz"
-STUB_TFVARS=$T/vars.gz "$SCRIPT" plan "$T/gz1" 502-1 >/dev/null || { echo "FAIL: gzip+base64 tfvars refused"; exit 1; }
+STUB_TFVARS=$T/vars.gz "$SCRIPT" plan "$T/gz1" 602-1 >/dev/null || { echo "FAIL: gzip+base64 tfvars refused"; exit 1; }
 vsha() { jq -r .tfvars_sha256 "$T"/s3/*"$1"_manifest.json; }
-[ -n "$(vsha 501-1)" ] && [ "$(vsha 501-1)" = "$(vsha 502-1)" ] || { echo "FAIL: gzip+base64 tfvars decoded differently"; exit 1; }
+[ -n "$(vsha 601-1)" ] && [ "$(vsha 601-1)" = "$(vsha 602-1)" ] || { echo "FAIL: gzip+base64 tfvars decoded differently"; exit 1; }
 printf 'gzip+base64:not-base64!!' > "$T/vars.bad"
-if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 503-1 >/dev/null 2>&1; then echo "FAIL: invalid gzip+base64 tfvars accepted"; exit 1; fi
+if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 603-1 >/dev/null 2>&1; then echo "FAIL: invalid gzip+base64 tfvars accepted"; exit 1; fi
+# Initialization failures preserve both streams privately and never proceed to plan/apply.
+before_applies=$(wc -l < "$T/s3/applied")
+for mode in plan apply; do
+  if [ "$mode" = plan ]; then
+    if STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
+      echo "FAIL: failed initialization allowed plan"; exit 1
+    fi
+    run=701-1
+  else
+    okrun 602
+    gzsha=$(sha256sum "$T/gz1/tfplan" | cut -d' ' -f1)
+    if STUB_INIT_FAIL=1 "$SCRIPT" apply "$T/init-apply" 702-1 602-1 "$gzsha" >"$T/init-public.log" 2>&1; then
+      echo "FAIL: failed initialization allowed apply"; exit 1
+    fi
+    run=702-1
+  fi
+  private_error="$T/s3/plans_hosted_session-pipeline_${run}_init.err"
+  grep -qx "private-init-stdout-canary" "$private_error" && grep -qx "private-init-stderr-canary" "$private_error" \
+    || { echo "FAIL: init diagnostics were not saved privately"; exit 1; }
+  if grep -q 'private-init-.*-canary' "$T/init-public.log"; then echo "FAIL: private init output leaked to public log"; exit 1; fi
+  grep -q 'terraform init failed' "$T/init-public.log" || { echo "FAIL: missing safe init failure message"; exit 1; }
+  [ ! -e "$T/s3/plans_hosted_session-pipeline_${run}_manifest.json" ] || { echo "FAIL: failed init produced a plan manifest"; exit 1; }
+done
+for mode in plan apply; do
+  work="$T/init-upload-$mode"
+  if [ "$mode" = plan ]; then
+    args=(plan "$work" 703-1)
+  else
+    args=(apply "$work" 704-1 602-1 "$gzsha")
+  fi
+  if STUB_INIT_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" "${args[@]}" >"$T/init-public.log" 2>&1; then
+    echo "FAIL: failed diagnostic upload allowed $mode"; exit 1
+  fi
+  grep -q 'private diagnostic upload failed for run' "$T/init-public.log" \
+    || { echo "FAIL: missing safe diagnostic upload failure message"; exit 1; }
+  grep -q 'private-upload-error-canary' "$work/init-upload.err" \
+    || { echo "FAIL: upload error was not retained privately"; exit 1; }
+  if grep -q 'private-.*-canary' "$T/init-public.log"; then echo "FAIL: private diagnostic upload error leaked"; exit 1; fi
+  if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
+done
+[ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
 echo "smoke: all checks passed"
