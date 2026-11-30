@@ -15,6 +15,10 @@
 - { name: SEARCH_INDEX_BACKEND, value: {{ $c.search.backend | quote }} }
 - { name: SEARCH_INDEX_POSTGRES_BACKEND_ID, value: {{ $c.search.backendId | quote }} }
 {{- if eq .service "session-pipeline-consumer" }}
+{{- $reconcile := $c.reconcile | default dict }}
+{{- if not (kindIs "invalid" $reconcile.intervalSeconds) }}
+- { name: CONSUMER_RECONCILE_EVERY_SECONDS, value: {{ $reconcile.intervalSeconds | int64 | toString | quote }} }
+{{- end }}
 {{- with $c.limits }}
 {{- with .maxScopeBytes }}
 - { name: SEARCH_INDEX_MAX_SCOPE_BYTES, value: {{ . | toString | quote }} }
