@@ -25,6 +25,10 @@
 # AND passes it again at apply time; anything else stops.
 set -euo pipefail
 umask 077
+STAGE=configuration
+# Terraform can report errors only on redirected stdout. Always identify the failing phase
+# without printing commands, arguments or private diagnostic contents.
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then printf "hosted-ci: stopped at %s (exit %s)\n" "$STAGE" "$rc" >&2; fi' EXIT
 die() { echo "hosted-ci: $*" >&2; exit 1; }
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -124,6 +128,7 @@ summary() {  # plan file -> markdown of addresses and actions only
 
 case "${1:-}" in
   check-environment)
+    STAGE=environment-check
     [ $# = 2 ] && [[ "$2" =~ ^(plan|apply)$ ]] || die "usage: check-environment plan|apply"
     [ -n "${CI_ENVIRONMENT:-}" ] || die "CI_ENVIRONMENT is not set"
     check_environment "$2"; echo "environment $CI_ENVIRONMENT: protections verified for $2"
@@ -131,21 +136,30 @@ case "${1:-}" in
   plan)
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
+    STAGE=environment-check
     check_environment plan
+    STAGE=tfvars-fetch
     fetch_tfvars "$VARS"
+    STAGE=initialization
     init
+    STAGE=planning
     "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
       || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
+    STAGE=plan-rendering
     "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
+    STAGE=plan-gate
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
+    STAGE=plan-manifest
     plan_sha=$(sha256 "$WORK/tfplan")
     jq -n --arg run "$RUN" --arg sha "$plan_sha" --arg ver "$TFVARS_VERSION" --arg vars "$(sha256 "$VARS")" \
       --arg commit "${GITHUB_SHA:-}" --arg allow "${GATE_ALLOW:-}" --arg io "$IMPORT_ONLY" --arg wf "$WORKFLOW" --arg expect "${GATE_EXPECT:-}" --arg incr "${GATE_INCREMENTAL:-}" --arg target "$TARGET" \
       --argjson pass "$([ $status = 0 ] && echo true || echo false)" \
       '{schema_version: 2, plan_run_id: $run, plan_sha256: $sha, tfvars_version: $ver, tfvars_sha256: $vars,
         commit: $commit, workflow: $wf, target: $target, gate_allow: $allow, import_only: $io, gate_expect: $expect, gate_incremental: $incr, gate_pass: $pass}' > "$WORK/manifest.json"
+    STAGE=plan-publishing
     for f in tfplan plan.txt gate.txt; do put_once "$RUN/$f" "$WORK/$f"; done
     put_once "$RUN/manifest.json" "$WORK/manifest.json"
+    STAGE=plan-summary
     {
       echo "## Hosted session-pipeline plan (${CI_TARGET:-pipeline})"; echo
       echo "| | |"; echo "|---|---|"
@@ -159,6 +173,7 @@ case "${1:-}" in
     exit $status
     ;;
   apply)
+    STAGE=apply-validation
     [ $# = 5 ] || die "usage: apply <work> <run id> <plan run id> <plan sha256>"
     WORK=$2; RUN=$3; PLAN_RUN=$4; APPROVED=$5; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
     [[ "$PLAN_RUN" =~ ^[0-9]+-[0-9]+$ ]] || die "plan run id must be <run>-<attempt>"
@@ -189,11 +204,16 @@ case "${1:-}" in
     [ "$(sha256 "$WORK/tfplan")" = "$APPROVED" ] || die "the stored plan does not match its digest"
     fetch_tfvars "$VARS" "$(m .tfvars_version)"
     [ "$(sha256 "$VARS")" = "$(m .tfvars_sha256)" ] || die "tfvars at the planned version changed"
+    STAGE=apply-initialization
     init
+    STAGE=apply-gate
     gate "$WORK/tfplan" "$WORK/gate.txt" || die "the gate refuses this plan at apply time"
+    STAGE=apply-claim
     jq -n --arg run "$RUN" '{apply_run_id: $run}' > "$WORK/attempt.json"
     put_once "$PLAN_RUN/apply-attempt.json" "$WORK/attempt.json"   # one attempt per plan, ever
+    STAGE=applying
     rc=0; "$TF" -chdir="$STACK" apply -input=false -no-color -lock-timeout=120s "$WORK/tfplan" >/dev/null 2>"$WORK/apply.err" || rc=$?
+    STAGE=apply-receipt
     jq -n --arg run "$RUN" --argjson rc "$rc" '{apply_run_id: $run, exit_code: $rc}' > "$WORK/result.json"
     put_once "$PLAN_RUN/apply-result.json" "$WORK/result.json"
     [ $rc = 0 ] || { put_once "$PLAN_RUN/apply.err" "$WORK/apply.err"; die "apply failed (exit $rc); the error is in the plan store; reconcile and plan again"; }

@@ -34,7 +34,9 @@ case " $* " in
     exit 0 ;;
   *" plan "*) exit 0 ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
-  *" show -no-color "*) echo "plan text" ;;
+  *" show -no-color "*)
+    if [ "${STUB_RENDER_FAIL:-}" = 1 ]; then echo "private-render-error-canary"; exit 1; fi
+    echo "plan text" ;;
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
 esac
 B
@@ -245,4 +247,14 @@ for mode in plan apply; do
   if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
 done
 [ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
+# A Terraform command that fails on redirected stdout still identifies its phase safely.
+if STUB_RENDER_FAIL=1 "$SCRIPT" plan "$T/render-fail" 705-1 >"$T/render-public.log" 2>&1; then
+  echo "FAIL: failed rendering allowed plan publication"; exit 1
+fi
+grep -qx 'hosted-ci: stopped at plan-rendering (exit 1)' "$T/render-public.log" \
+  || { echo "FAIL: silent rendering failure did not identify its phase"; exit 1; }
+if grep -q 'private-render-error-canary' "$T/render-public.log"; then echo "FAIL: private rendering error leaked"; exit 1; fi
+grep -qx 'private-render-error-canary' "$T/render-fail/plan.txt" \
+  || { echo "FAIL: private rendering output missing"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_705-1_manifest.json" ] || { echo "FAIL: failed rendering published manifest"; exit 1; }
 echo "smoke: all checks passed"
