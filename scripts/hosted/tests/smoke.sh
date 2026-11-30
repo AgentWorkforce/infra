@@ -12,6 +12,7 @@ echo "$1 $2" >> "$S3/aws.calls"
 case "$1 $2" in
   "ssm get-parameter") jq -n --arg v "$(cat "$STUB_TFVARS")" '{Parameter: {Version: 3, Value: $v}}' ;;
   "s3api put-object")
+    if [ "${STUB_UPLOAD_FAIL:-}" = 1 ]; then echo "private-upload-error-canary" >&2; exit 254; fi
     key=; body=; while [ $# -gt 0 ]; do case "$1" in --key) key=$2; shift;; --body) body=$2; shift;; esac; shift; done
     f="$S3/$(echo "$key" | tr / _)"; [ -e "$f" ] && { echo "PreconditionFailed" >&2; exit 254; }; cp "$body" "$f" ;;
   "s3api get-object")
@@ -225,6 +226,23 @@ for mode in plan apply; do
   if grep -q 'private-init-.*-canary' "$T/init-public.log"; then echo "FAIL: private init output leaked to public log"; exit 1; fi
   grep -q 'terraform init failed' "$T/init-public.log" || { echo "FAIL: missing safe init failure message"; exit 1; }
   [ ! -e "$T/s3/plans_hosted_session-pipeline_${run}_manifest.json" ] || { echo "FAIL: failed init produced a plan manifest"; exit 1; }
+done
+for mode in plan apply; do
+  work="$T/init-upload-$mode"
+  if [ "$mode" = plan ]; then
+    args=(plan "$work" 703-1)
+  else
+    args=(apply "$work" 704-1 602-1 "$gzsha")
+  fi
+  if STUB_INIT_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" "${args[@]}" >"$T/init-public.log" 2>&1; then
+    echo "FAIL: failed diagnostic upload allowed $mode"; exit 1
+  fi
+  grep -q 'private diagnostic upload failed for run' "$T/init-public.log" \
+    || { echo "FAIL: missing safe diagnostic upload failure message"; exit 1; }
+  grep -q 'private-upload-error-canary' "$work/init-upload.err" \
+    || { echo "FAIL: upload error was not retained privately"; exit 1; }
+  if grep -q 'private-.*-canary' "$T/init-public.log"; then echo "FAIL: private diagnostic upload error leaked"; exit 1; fi
+  if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
 done
 [ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
 echo "smoke: all checks passed"

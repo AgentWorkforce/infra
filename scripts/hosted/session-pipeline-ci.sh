@@ -99,8 +99,9 @@ init() {
     -backend-config="bucket=$STATE_BUCKET" -backend-config="key=$STATE_KEY" -backend-config="region=$AWS_REGION" \
     -backend-config="encrypt=true" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN" -backend-config="use_lockfile=true" \
     >"$WORK/init.err" 2>&1 || {
+      (put_once "$RUN/init.err" "$WORK/init.err") 2>"$WORK/init-upload.err" \
+        || die "terraform init failed; private diagnostic upload failed for run $RUN"
       echo "terraform init failed; details are stored privately under run $RUN"
-      put_once "$RUN/init.err" "$WORK/init.err"
       die "terraform init failed"
     }
 }
