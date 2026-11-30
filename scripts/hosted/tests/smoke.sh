@@ -24,7 +24,13 @@ cat > "$T/bin/terraform" <<'B'
 set -euo pipefail
 for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; done
 case " $* " in
-  *" init "*) exit 0 ;;
+  *" init "*)
+    if [ "${STUB_INIT_FAIL:-}" = 1 ]; then
+      echo "private-init-stdout-canary"
+      echo "private-init-stderr-canary" >&2
+      exit 1
+    fi
+    exit 0 ;;
   *" plan "*) exit 0 ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
@@ -197,4 +203,28 @@ vsha() { jq -r .tfvars_sha256 "$T"/s3/*"$1"_manifest.json; }
 [ -n "$(vsha 601-1)" ] && [ "$(vsha 601-1)" = "$(vsha 602-1)" ] || { echo "FAIL: gzip+base64 tfvars decoded differently"; exit 1; }
 printf 'gzip+base64:not-base64!!' > "$T/vars.bad"
 if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 603-1 >/dev/null 2>&1; then echo "FAIL: invalid gzip+base64 tfvars accepted"; exit 1; fi
+# Initialization failures preserve both streams privately and never proceed to plan/apply.
+before_applies=$(wc -l < "$T/s3/applied")
+for mode in plan apply; do
+  if [ "$mode" = plan ]; then
+    if STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
+      echo "FAIL: failed initialization allowed plan"; exit 1
+    fi
+    run=701-1
+  else
+    okrun 602
+    gzsha=$(sha256sum "$T/gz1/tfplan" | cut -d' ' -f1)
+    if STUB_INIT_FAIL=1 "$SCRIPT" apply "$T/init-apply" 702-1 602-1 "$gzsha" >"$T/init-public.log" 2>&1; then
+      echo "FAIL: failed initialization allowed apply"; exit 1
+    fi
+    run=702-1
+  fi
+  private_error="$T/s3/plans_hosted_session-pipeline_${run}_init.err"
+  grep -qx "private-init-stdout-canary" "$private_error" && grep -qx "private-init-stderr-canary" "$private_error" \
+    || { echo "FAIL: init diagnostics were not saved privately"; exit 1; }
+  if grep -q 'private-init-.*-canary' "$T/init-public.log"; then echo "FAIL: private init output leaked to public log"; exit 1; fi
+  grep -q 'terraform init failed' "$T/init-public.log" || { echo "FAIL: missing safe init failure message"; exit 1; }
+  [ ! -e "$T/s3/plans_hosted_session-pipeline_${run}_manifest.json" ] || { echo "FAIL: failed init produced a plan manifest"; exit 1; }
+done
+[ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
 echo "smoke: all checks passed"
