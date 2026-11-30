@@ -53,7 +53,7 @@ G
 chmod +x "$T/bin/"*
 # Offline: the runner checks environments only when CI_ENVIRONMENT is set (each case sets it explicitly), even when the
 # suite itself runs inside GitHub Actions.
-unset GITHUB_ACTIONS CI_ENVIRONMENT QUEUE_DELAY_TARGET
+unset GITHUB_ACTIONS CI_ENVIRONMENT QUEUE_DELAY_TARGET INDEXER_MAX_CONCURRENCY
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
@@ -76,10 +76,25 @@ mk_imports() {
 export STUB_PLAN_JSON=$T/plan.json
 
 mk 20 25
-"$SCRIPT" plan "$T/w1" 100-1 >/dev/null
+if QUEUE_DELAY_TARGET=10 INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" plan "$T/mixed" 107-1 >"$T/mixed.log" 2>&1; then
+  echo "FAIL: combined cap and queue delay operations were accepted"; exit 1
+fi
+grep -q "select one hosted operation per run" "$T/mixed.log" \
+  || { echo "FAIL: runner did not check combined operations"; exit 1; }
+INDEXER_MAX_CONCURRENCY=25 GATE_ALLOW='module.pipeline.aws_sqs_queue.events:delay_seconds=30->10' \
+  "$SCRIPT" plan "$T/w1" 100-1 >/dev/null
 grep -q "Gate | PASS" "$T/w1/summary.md" || { echo "FAIL: approved plan should pass"; exit 1; }
+awk '/^-var-file=/{vars=NR} /^-var=max_concurrency=25$/{cap=NR} END{exit !(vars && cap > vars)}' "$T/s3/plan.args" \
+  || { echo "FAIL: the review-pinned cap did not override the private tfvars"; exit 1; }
 sha=$(sha256sum "$T/w1/tfplan" | cut -d' ' -f1)
-"$SCRIPT" apply "$T/a1" 200-1 100-1 "$sha" >/dev/null
+if QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/queue_cap_wrong" 220-1 100-1 "$sha" >"$T/queue_cap_wrong.log" 2>&1; then
+  echo "FAIL: queue delay apply accepted the mapping cap plan"; exit 1
+fi
+grep -q "GATE_ALLOW changed since the plan" "$T/queue_cap_wrong.log" \
+  || { echo "FAIL: queue delay apply did not check the mapping cap plan gate"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_100-1_apply-attempt.json" ] \
+  || { echo "FAIL: queue delay apply claimed the mapping cap plan"; exit 1; }
+INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" apply "$T/a1" 200-1 100-1 "$sha" >/dev/null
 [ "$(cat "$T/s3/applied")" = applied ] || { echo "FAIL: apply did not run"; exit 1; }
 if "$SCRIPT" apply "$T/a2" 201-1 100-1 "$sha" >/dev/null 2>&1; then echo "FAIL: second apply of one plan allowed"; exit 1; fi
 

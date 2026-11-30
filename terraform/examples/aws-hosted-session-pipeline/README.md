@@ -134,6 +134,24 @@ Before a later operation on a different field, check that its private
 input for `delivery_delay_seconds` agrees with the live queue. The
 unrelated-diff gate refuses a plan that would also change the delay.
 
+## Protected indexer mapping cap
+
+Dispatch `operation=raise-indexer-cap` with `mode=plan` on reviewed main.
+The workflow pins one in-place update to the event source mapping's
+maximum concurrency from 20 to 25. It supplies the target after the
+private tfvars. The gate refuses pending imports, unrelated changes and
+drift. Use the queue-delay modes with the default `adopt` operation.
+
+Confirm zero-diff adoption and the writer handoff, a live cap of 20,
+`DelaySeconds=30`, and function and account concurrency headroom before
+planning. Return the run ID, main SHA, digest and exact one-field diff
+to Infra Ops for review. A protected apply uses `mode=apply` with
+`operation=raise-indexer-cap`, the exact saved plan and an existing
+apply role with permissions for that mapping. Infra Ops verifies the cap
+and queue delay, and compares backlog, indexing latency, throttles,
+downstream lock waits and DLQ depth with the pre-change baseline.
+The separate protected reverse path is tracked in #662.
+
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing

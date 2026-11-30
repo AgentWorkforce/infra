@@ -44,7 +44,10 @@ Then, once:
   - `hosted-session-pipeline`: branch `main`, required reviewers, with `APPLY_ROLE_ARN`.
   - `hosted-session-pipeline-bootstrap-plan`: branch `main`, with `BOOTSTRAP_PLAN_ROLE_ARN`.
   - `hosted-session-pipeline-bootstrap`: branch `main`, required reviewer Khaliq, with `BOOTSTRAP_ROLE_ARN`.
-  - Each gets its output's variables, plus `GATE_ALLOW`, which is empty unless an approved change names it.
+  - Each gets its output's variables. The bootstrap environments also use
+    `GATE_ALLOW` for reviewed policy changes. The pipeline workflow pins its
+    gate by operation in code. Leave the pipeline environment's `GATE_ALLOW`
+    empty for adoption.
 - **Private inputs, as SecureStrings with the state key:**
   - the hosted root's tfvars JSON to the `TFVARS_PARAMETER` of the first two environments;
   - this root's own `private.tfvars`, as JSON, to `/<name>/bootstrap-tfvars`.

@@ -8,12 +8,17 @@
 #   hosted-session-pipeline      : APPLY_ROLE_ARN plus the shared variables; deployment branch main, required reviewers.
 # Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER, GATE_ALLOW.
 # Adoption remains import-only with queue visibility 1800 and mapping cap 20.
-# Each post-adoption queue operation pins one field and uses a separately approved saved plan.
+# Each post-adoption operation pins one field and uses a separately approved saved plan.
 name: hosted-session-pipeline
 
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: "Select raise-indexer-cap only with mode plan or apply"
+        type: choice
+        options: [adopt, raise-indexer-cap]
+        default: adopt
       mode:
         type: choice
         options:
@@ -42,19 +47,21 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: 1.16.7
-  IMPORT_ONLY: ${{ contains(inputs.mode, '-indexer-queue-delay') && 'false' || 'true' }}
+  IMPORT_ONLY: ${{ (inputs.operation == 'raise-indexer-cap' || contains(inputs.mode, '-indexer-queue-delay')) && 'false' || 'true' }}
+  INDEXER_MAX_CONCURRENCY: ${{ inputs.operation == 'raise-indexer-cap' && '25' || '' }}
   QUEUE_DELAY_TARGET: >-
     ${{ endsWith(inputs.mode, '-indexer-queue-delay') && '10' ||
         endsWith(inputs.mode, '-indexer-queue-delay-rollback') && '30' || '' }}
   GATE_EXPECT: >-
-    ${{ (inputs.mode == 'plan' || inputs.mode == 'apply') &&
+    ${{ inputs.operation == 'adopt' && (inputs.mode == 'plan' || inputs.mode == 'apply') &&
       'module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800 module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20' || '' }}
 
 jobs:
   plan:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (inputs.mode == 'plan' || inputs.mode == 'plan-indexer-queue-delay' || inputs.mode == 'plan-indexer-queue-delay-rollback')
+      ((inputs.mode == 'plan' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap')) ||
+       (inputs.operation == 'adopt' && (inputs.mode == 'plan-indexer-queue-delay' || inputs.mode == 'plan-indexer-queue-delay-rollback')))
     runs-on: ubuntu-latest
     environment: hosted-session-pipeline-plan
     permissions:
@@ -91,7 +98,8 @@ jobs:
   apply:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (inputs.mode == 'apply' || inputs.mode == 'apply-indexer-queue-delay' || inputs.mode == 'apply-indexer-queue-delay-rollback')
+      ((inputs.mode == 'apply' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap')) ||
+       (inputs.operation == 'adopt' && (inputs.mode == 'apply-indexer-queue-delay' || inputs.mode == 'apply-indexer-queue-delay-rollback')))
     runs-on: ubuntu-latest
     environment: hosted-session-pipeline
     permissions:

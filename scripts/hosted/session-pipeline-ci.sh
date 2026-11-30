@@ -17,6 +17,7 @@
 #   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
 #   adoption plan must contain with exactly those live values).
 # QUEUE_DELAY_TARGET selects the exact queue delay transition for saved plan creation and validation.
+# INDEXER_MAX_CONCURRENCY selects the exact mapping cap change for saved plan creation and validation.
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit, for the same CI_TARGET.
 # CI_ENVIRONMENT (in CI): the job's GitHub environment. `check-environment plan|apply` runs as a step before AWS
@@ -50,6 +51,12 @@ esac
 if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
   [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] || die "queue delay requires post-adoption pipeline mode"
   GATE_ALLOW="module.pipeline.aws_sqs_queue.events:delay_seconds=${queue_delay_before}->${QUEUE_DELAY_TARGET}"
+fi
+if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+  [ -z "${QUEUE_DELAY_TARGET:-}" ] || die "select one hosted operation per run"
+  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] && [ "$INDEXER_MAX_CONCURRENCY" = 25 ] \
+    || die "indexer cap requires the reviewed post-adoption pipeline target"
+  GATE_ALLOW='module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25'
 fi
 
 check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials are assumed, and again inside each mode.
@@ -146,6 +153,9 @@ case "${1:-}" in
     if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
       plan_vars+=("-var=delivery_delay_seconds=$QUEUE_DELAY_TARGET")
     fi
+    if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+      plan_vars+=("-var=max_concurrency=$INDEXER_MAX_CONCURRENCY")
+    fi
     check_environment plan
     fetch_tfvars "$VARS"
     init
@@ -173,6 +183,8 @@ case "${1:-}" in
         if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
           printf 'Session-events queue `delay_seconds`: %s → %s. Return this saved-plan receipt for owner review.\n' \
             "$queue_delay_before" "$QUEUE_DELAY_TARGET"
+        elif [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+          echo 'Session-events mapping maximum concurrency: 20 → 25. Return this saved-plan receipt for owner review.'
         else
           echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
         fi
