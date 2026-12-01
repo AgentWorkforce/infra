@@ -566,6 +566,16 @@ class LocalTests(unittest.TestCase):
             (stack.state / "google-oidc.json").write_text(json.dumps({"client_id": "not-google", "client_secret": "x"}))
             with self.assertRaises(local_stack.StackError):
                 stack.google_oidc()
+            # Any https issuer (an Okta org here) through the same file.
+            (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": "https://example.okta.com/",
+                "client_id": "0oaexample", "client_secret": "not-a-real-secret", "display_name": "Okta",
+                "allowed_domains": ["example.com"]}))
+            oidc = stack.values("serve", tenant)["relay-control"]["auth"]["oidc"]
+            self.assertEqual((oidc["issuer"], oidc["clientId"], oidc["displayName"]), ("https://example.okta.com", "0oaexample", "Okta"))
+            (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": "http://example.okta.com",
+                "client_id": "0oaexample", "client_secret": "x"}))
+            with self.assertRaises(local_stack.StackError):
+                stack.google_oidc()
 
     def test_google_oidc_secret_reconciles_when_control_bootstrap_is_cached(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -394,8 +394,8 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         if oidc:
             # Real Google sign-in through Control's OIDC (the same code path as
             # Okta or Entra ID); the email link stays as the operator fallback.
-            result["relay-control"]["auth"]["oidc"] = {"issuer": GOOGLE_ISSUER, "clientId": oidc["client_id"],
-                "allowedDomains": oidc["allowed_domains"], "displayName": "Google"}
+            result["relay-control"]["auth"]["oidc"] = {"issuer": oidc["issuer"], "clientId": oidc["client_id"],
+                "allowedDomains": oidc["allowed_domains"], "displayName": oidc["display_name"]}
             # allowedDomains only gates who may authenticate; joining the single
             # organization without an invite is auth.autoJoinDomains.
             result["relay-control"]["auth"]["autoJoinDomains"] = oidc["allowed_domains"]
@@ -464,15 +464,25 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
                 "app.kubernetes.io/component": "api"}))
 
     def google_oidc(self):
-        """The Google OAuth client for local sign-in, or None (email link only)."""
+        """The OIDC client for local sign-in, or None (email link only).
+
+        Google by default; an optional "issuer" (https) and "display_name"
+        select another provider, such as an Okta org, through the same file."""
         state = getattr(self, "state", None)
         path = state / "google-oidc.json" if state else None
         if path is None or not path.exists():
             return None
         value = json.loads(path.read_text())
-        if not (isinstance(value.get("client_id"), str) and value["client_id"].endswith(".apps.googleusercontent.com")
+        issuer = value.get("issuer") or GOOGLE_ISSUER
+        if not (isinstance(issuer, str) and re.fullmatch(r"https://[^?#@\s]+", issuer)):
+            raise StackError(str(path) + " issuer must be an https URL")
+        google = issuer == GOOGLE_ISSUER
+        if not (isinstance(value.get("client_id"), str) and value["client_id"]
+                and (not google or value["client_id"].endswith(".apps.googleusercontent.com"))
                 and isinstance(value.get("client_secret"), str) and value["client_secret"]):
-            raise StackError(str(path) + " must hold a Google web client_id and client_secret")
+            raise StackError(str(path) + " must hold a " + ("Google web " if google else "") + "client_id and client_secret")
+        value["issuer"] = issuer.rstrip("/")
+        value.setdefault("display_name", "Google" if google else "single sign-on")
         value.setdefault("allowed_domains", ["agentrelay.com"])
         return value
 
@@ -485,7 +495,7 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
             self.k("delete", "networkpolicy", "local-control-oidc-egress", "--ignore-not-found=true")
 
     def install_google_oidc(self):
-        """Store a Google OAuth client (JSON on stdin) for this owned stack, then reconcile it."""
+        """Store an OIDC client (JSON on stdin; Google unless it has "issuer") for this owned stack, then reconcile it."""
         self.docker(require_space=False)
         self.owned()
         if sys.stdin.isatty():
@@ -493,12 +503,13 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         raw = json.loads(sys.stdin.read())
         domains = [d.strip() for d in os.environ.get("LOCAL_OIDC_ALLOWED_DOMAINS", "agentrelay.com").split(",") if d.strip()]
         value = {"client_id": raw.get("client_id", ""), "client_secret": raw.get("client_secret", ""), "allowed_domains": domains}
+        value.update({k: raw[k] for k in ("issuer", "display_name") if raw.get(k)})
         private_json(self.state / "google-oidc.json", value)
-        self.google_oidc()  # validate before spending a reconcile
-        print("Google sign-in stored (0600; allowed domains: " + ", ".join(domains) + "). Reconciling the local stack...", flush=True)
+        label = self.google_oidc()["display_name"]  # validate before spending a reconcile
+        print(label + " sign-in stored (0600; allowed domains: " + ", ".join(domains) + "). Reconciling the local stack...", flush=True)
         self.up_local()
-        print("Register " + SITE + "/login/oidc/callback as an authorized redirect URI on that Google client, "
-            "then use 'Continue with Google' at " + SITE + "/login.")
+        print("Register " + SITE + "/login/oidc/callback as an authorized redirect URI on that client, "
+            "then use 'Continue with " + label + "' at " + SITE + "/login.")
 
     def configure_model(self, key=None):
         # Repeating local-up without an environment override preserves a key
