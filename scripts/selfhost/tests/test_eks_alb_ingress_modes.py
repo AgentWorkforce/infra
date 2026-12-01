@@ -52,7 +52,12 @@ esac
 
 AWS = r'''#!/usr/bin/env bash
 printf 'aws %s\n' "$*" >> "$FIX/calls.log"
-if [[ -e "$FIX/aws-stall" ]]; then sleep 30; fi
+if [[ -e "$FIX/aws-stall" ]]; then
+  # A stalled credential helper: a child of aws that would outlive a kill of aws alone.
+  sleep 30 &
+  echo $! > "$FIX/helper.pid"
+  wait
+fi
 if [[ -e "$FIX/aws-denied" ]]; then
   echo 'An error occurred (AccessDenied) when calling the DescribeLoadBalancers operation: not authorized' >&2; exit 254
 fi
@@ -201,7 +206,7 @@ class Modes(unittest.TestCase):
         self.assertIn('sets inbound CIDRs 0.0.0.0/0 in ingressclassparams.elbv2.k8s.aws alb-params', r.stdout)
 
     def test_class_params_that_agree_pass(self):
-        self.class_params({'scheme': 'internal', 'inboundCIDRs': ['10.0.0.0/8', 'fd00::/8'], 'group': {'name': 'g'}})
+        self.class_params({'scheme': 'internal', 'inboundCIDRs': ['fd00::/8', '10.0.0.0/8'], 'group': {'name': 'g'}})
         r = self.run_script('--check-backends', EKS_ALB_SCHEME='internal', EKS_ALB_INBOUND_CIDRS='10.0.0.0/8,fd00::/8')
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('PASS IngressClass alb params', r.stdout)
@@ -407,6 +412,11 @@ class Modes(unittest.TestCase):
         self.assertIn("FAIL can't list load balancers", r.stdout)
         self.assertIn('timed out after', r.stdout)
         self.assertLess(elapsed, 12, r.stdout)
+        # The helper died with aws (the whole process group was killed).
+        helper = int((self.fix / 'helper.pid').read_text())
+        time.sleep(0.5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(helper, 0)
 
     def test_verify_unknown_load_balancer(self):
         self.write('lbs.json', {'LoadBalancers': []})

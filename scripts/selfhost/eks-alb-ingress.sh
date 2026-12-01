@@ -365,14 +365,19 @@ render_ingress > "$RENDERED"
 bounded() {
   local t="$1" pid watchdog rc
   shift
+  # Job control puts the command in its own process group, so the watchdog
+  # kills the command and anything it started (a credential helper) together:
+  # TERM, then KILL 2 s later.
+  set -m
   "$@" &
   pid=$!
-  ( sleep "$t"; kill -TERM "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  set +m
+  ( sleep "$t"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watchdog=$!
   wait "$pid" && rc=0 || rc=$?
   kill "$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
-  (( rc != 143 )) || printf '%s: timed out after %ss (the wait'"'"'s deadline)\n' "$1" "$t" >&2
+  (( rc != 143 && rc != 137 )) || printf '%s: timed out after %ss (the wait'"'"'s deadline)\n' "$1" "$t" >&2
   return "$rc"
 }
 DEADLINE=0
@@ -465,12 +470,13 @@ check_class_params() {
     return 0
   fi
   pscheme="$(jq -r '.spec.scheme // ""' "$WORK/params.json")"
-  pcidrs="$(jq -r '(.spec.inboundCIDRs // []) | join(",")' "$WORK/params.json")"
+  # Compared as sets: the same CIDRs in another order are the same allowlist.
+  pcidrs="$(jq -r '(.spec.inboundCIDRs // []) | sort | join(",")' "$WORK/params.json")"
   if [[ -n "$pscheme" && "$pscheme" != "$SCHEME" ]]; then
     printf 'FAIL IngressClass %s sets scheme %s in %s %s, which overrides EKS_ALB_SCHEME=%s\n' "$class" "$pscheme" "$params" "$name" "$SCHEME"
     bad=1
   fi
-  if [[ -n "$pcidrs" && "$pcidrs" != "$INBOUND_CIDRS" ]]; then
+  if [[ -n "$pcidrs" && "$pcidrs" != "$(tr ',' '\n' <<< "$INBOUND_CIDRS" | LC_ALL=C sort | paste -sd, -)" ]]; then
     printf 'FAIL IngressClass %s sets inbound CIDRs %s in %s %s, which override EKS_ALB_INBOUND_CIDRS=%s\n' \
       "$class" "$pcidrs" "$params" "$name" "${INBOUND_CIDRS:-<empty>}"
     bad=1
