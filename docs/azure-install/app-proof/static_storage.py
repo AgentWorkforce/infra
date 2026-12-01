@@ -310,9 +310,13 @@ def verify_view(view, plan, store, allow_pending=False):
                     present = [k for k in actual['inventory'] if k.casefold() == slot['id'].casefold()]
                     need(not present, 'static_pending_needs_reconciliation')
         need(actual['inventoryComplete'] is True and all(allowed.get(k) == v for k, v in actual['inventory'].items()), 'static_foreign_inventory')
-        deleting = any(optional(store, key) is not None for key in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2'))
+        deleting = [optional(store, key) for key in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2')]
+        deleting = [record for record in deleting if record is not None]
+        deleting = bool(deleting) and all(record == {'path':p['parent']} for record in deleting)
         if not deleting and view['parent'] is not None:
-            need(all(actual['inventory'].get(k) == v for k, v in before['inventory'].items()), 'static_original_inventory_removed')
+            # Before parent deletion, list evidence must include every durable
+            # registered birth as well as the original creator inventory.
+            need(all(actual['inventory'].get(k) == v for k, v in allowed.items()), 'static_original_inventory_removed')
     if not allow_pending:
         ready = store.read('static-ready')
         need(ready['policySha256'] == digest(p) and ready['baselineSha256'] == digest(b)

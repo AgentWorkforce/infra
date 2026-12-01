@@ -179,7 +179,7 @@ use `static_site_refused`; raw provider diagnostics are never printed.
 Creation rechecks its existing guard/window after intent fsync and immediately
 before PUT. An expired window leaves the intent for reconciliation. A final
 inspection GET revalidates each registered birth/profile. Cleanup accepts a
-registered disk's typed absence only after an exact parent-delete record exists;
+registered disk's typed absence only after an exact parent- or node-delete record exists;
 a pre-delete list/GET disagreement refuses before deletion.
 
 A durable static intent without a matching birth must not be sealed, even if
@@ -191,3 +191,11 @@ birth without re-PUT. There is no implicit abandoned-static outcome.
 Registered disk disappearance is accepted only after exact path-matching
 parent- or node-group deletion records. Each key is bound to its corresponding
 group; a foreign or cross-group path cannot authorize that disappearance.
+
+Before submitting parent deletion, the complete listed inventory must match the
+original inventory plus every durably registered static birth, even if a
+missing list entry still has a matching exact GET. Pending intents without a
+registered birth add no expected inventory entry. While the parent exists,
+only exact parent-path deletion records permit a disappearing-child subset;
+a foreign/malformed parent marker or a node-only marker does not relax that
+check. The existing parent-already-absent orphan ownership branch is unchanged.

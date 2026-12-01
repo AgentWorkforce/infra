@@ -108,6 +108,34 @@ class StaticCliTest(unittest.TestCase):
         self.assertEqual(f.store.read('sealed')['nodeInventory'], f.view['nodes']['inventory'])
         self.assertEqual(len(f.store.read('sealed')['nodeInventory']), 1)
 
+    def test_real_cli_unsealed_recheck_refuses_list_omission_before_delete(self):
+        from unittest.mock import Mock
+        f=self.fixture; uid='00000000-0000-4000-8000-000000000002'
+        birth='1970-01-01T00:10:00Z'; parent_birth='req@1970-01-01T00:01:00+00:00'
+        f.view['parent'].update(birth=parent_birth,inventory={f.c:uid});f.view['cluster']['uid']=uid;f.view['nodes']['birth']=birth
+        f.store.rows['create-intent']=dict(parent=f.p,cluster=f.c,nodes=f.n,run=f.plan.run,absentIds=list(f.plan.paths()),started=0,parentRequest='req')
+        f.store.rows['parent201']=dict(id=f.p,run=f.plan.run,status=201,previouslyAbsent=True,httpDate='Thu, 01 Jan 1970 00:01:00 GMT',birth=parent_birth)
+        f.store.rows['cluster201'].update(uid=uid);f.store.rows['node-birth']={'birth':birth};f.store.rows['static-baseline']['view']=deepcopy(f.view)
+        f.create(); f.parent,f.cluster,f.nodes=f.plan.paths();f.arm=Mock();f.arm.call.side_effect=RuntimeError('synthetic DELETE reached')
+        def get(path,api):
+            if path==f.p:return {'tags':{'runId':f.plan.run}}
+            if path==f.c:return {'tags':{'runId':f.plan.run},'properties':{'resourceUID':uid,'nodeResourceGroup':f.n.split('/')[-1]}}
+            if path==f.n:return {'managedBy':f.c,'systemData':{'createdAt':birth}}
+            return deepcopy(f.objects.get(path))
+        def items(path,partial=False):
+            inventory=f.view['parent' if path==f.p else 'nodes']['inventory']
+            return {k:{'runId':f.plan.run}for k in inventory}if partial else deepcopy(inventory)
+        reads=[]; actual_read=cli.Adapter.read
+        def read(plan):
+            reads.append(1)
+            if len(reads)==3:f.view['nodes']['inventory'].pop(next(iter(f.view['nodes']['inventory'])))
+            return actual_read(f,plan)
+        f.get=get;f.items=items;f.read=read
+        with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+            self.run_cli('apply')
+        self.assertEqual(len(reads),3);f.arm.call.assert_not_called()
+        self.assertEqual(len(f.objects),3);self.assertNotIn('partial-delete-parent-0',f.store.rows)
+
     def test_cli_check_does_not_reconcile_missing_birth_by_writing(self):
         self.crash_after_put()
         f = self.fixture

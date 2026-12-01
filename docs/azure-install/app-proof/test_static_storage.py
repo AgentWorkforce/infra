@@ -222,6 +222,42 @@ class StaticTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'^static_registered_disk_missing$'):
             s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
 
+    def test_registered_inventory_complete_until_exact_parent_delete(self):
+        self.create(); self.view['nodes']['inventory'].pop(next(iter(self.view['nodes']['inventory'])))
+        # Exact GET still identifies the registered disk; list omission alone
+        # must fail before any parent-delete journal can relax completeness.
+        s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        before=deepcopy(self.store.rows)
+        with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+            s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        for key in ('delete-parent','partial-delete-parent-0','partial-delete-parent-1','partial-delete-parent-2'):
+            with self.subTest(key=key):
+                self.store.rows=deepcopy(before);self.store.put(key,{'path':self.p})
+                s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+                self.store.rows=deepcopy(before);self.store.put(key,{'path':'/foreign'})
+                with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+                    s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        self.store.rows=deepcopy(before);self.store.put('delete-parent',{'path':self.p});self.store.put('partial-delete-parent-0',{'path':self.n})
+        with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+            s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        self.store.rows=deepcopy(before);self.store.put('delete-nodes',{'path':self.n})
+        with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+            s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        self.store.rows=deepcopy(before);self.store.put('delete-parent',{'path':self.p,'unexpected':True})
+        with self.assertRaisesRegex(ValueError,'^static_original_inventory_removed$'):
+            s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        # The inherited parent-already-absent orphan branch is unchanged;
+        # its outer guard still validates the original ownership relationship.
+        self.store.rows=deepcopy(before);self.view['parent']=None
+        s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+
+    def test_unregistered_pending_slot_is_not_required_in_complete_inventory(self):
+        def crash(*args):raise RuntimeError('synthetic pre-PUT crash')
+        with self.assertRaisesRegex(RuntimeError,'pre-PUT crash'):self.create(crash)
+        before=deepcopy(self.store.rows)
+        s.verify_view(self.read(self.plan),self.plan,self.store,allow_pending=True)
+        self.assertEqual(self.store.rows,before);self.assertFalse(self.puts)
+
     def test_static_manifest_candidate_maps_exact_claims_no_dynamic_provisioner(self):
         from static_manifests import build
         r = self.create(); out = build(self.plan,r,str(uuid4()),str(uuid4()))
