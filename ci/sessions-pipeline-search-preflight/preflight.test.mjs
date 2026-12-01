@@ -66,7 +66,8 @@ test("(a) no Pod Identity association: the exact create line", () => {
   assert.match(x.cause, /No EKS Pod Identity association for ServiceAccount agent-relay-search-indexer in agent-relay/);
   assert.match(x.fix, /^aws eks create-pod-identity-association --cluster-name relay-eks --region us-west-2 --namespace agent-relay --service-account agent-relay-search-indexer --role-arn <indexer role ARN/);
   const withRole = p.classifyCredentialEnv({ ...c, roleArn: "arn:aws:iam::111122223333:role/relay/indexer" }, {});
-  assert.match(withRole.fix, /--role-arn arn:aws:iam::111122223333:role\/relay\/indexer \(--region is the EKS cluster's region; us-west-2 is OpenSearch's/);
+  // The note is a shell comment: the line still runs when pasted.
+  assert.match(withRole.fix, /--role-arn arn:aws:iam::111122223333:role\/relay\/indexer  # --region must be the EKS cluster's region \(us-west-2 is OpenSearch's/);
   // The EKS cluster's own region when OpenSearch is elsewhere.
   const cross = p.classifyCredentialEnv(p.config({ ...env, PREFLIGHT_EKS_REGION: "eu-west-1" }), {});
   assert.match(cross.fix, /--cluster-name relay-eks --region eu-west-1 --namespace/);

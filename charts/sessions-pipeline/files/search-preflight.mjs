@@ -98,7 +98,8 @@ export function createAssociationLine(c) {
   // Associations live in the EKS cluster's region; without searchPreflight.eksRegion
   // the OpenSearch region stands in (the usual single-region install), and the line says so.
   const region = c.eksRegion || c.region;
-  const note = !c.eksRegion && c.region ? ` (--region is the EKS cluster's region; ${c.region} is OpenSearch's: set searchPreflight.eksRegion if they differ)` : "";
+  // A shell comment, so the line still runs when pasted.
+  const note = !c.eksRegion && c.region ? `  # --region must be the EKS cluster's region (${c.region} is OpenSearch's; set searchPreflight.eksRegion if they differ)` : "";
   return `aws eks create-pod-identity-association --cluster-name ${c.cluster}${region ? ` --region ${region}` : ""} --namespace ${c.namespace} --service-account ${c.serviceAccount} --role-arn ${arn}${note}`;
 }
 
@@ -119,7 +120,7 @@ const r = (status, check, cause, fix = "") => ({ status, check, cause, fix });
 /** (a) Credentials the workload would get: EKS Pod Identity only (the services image ignores IRSA). */
 export function classifyCredentialEnv(c, env) {
   if (env.AWS_CONTAINER_CREDENTIALS_FULL_URI) return null;
-  const restart = `; then rerun (helm upgrade, or helm test) and restart ${c.workload}`;
+  const restart = `  # then rerun (helm upgrade, or helm test) and restart ${c.workload}`;
   if (env.AWS_WEB_IDENTITY_TOKEN_FILE || env.AWS_ROLE_ARN)
     return r("FAIL", "credentials", `ServiceAccount ${c.serviceAccount} has IRSA (eks.amazonaws.com/role-arn) but no EKS Pod Identity association; ${c.workload} signs OpenSearch requests only with Pod Identity credentials.`,
       createAssociationLine(c) + restart);

@@ -57,8 +57,11 @@ if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 fi
 export KUBECONFIG; KUBECONFIG=$(mktemp)
-trap 'kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; rm -f "$KUBECONFIG"' EXIT
+trap 'rm -f "$KUBECONFIG"' EXIT
+# The cluster is deleted on exit only once this run created it: a run that lost a
+# race for the name never removes the winner's cluster.
 kind create cluster --name "$CLUSTER" --image kindest/node:v1.33.1 --wait 120s --kubeconfig "$KUBECONFIG" >/dev/null
+trap 'kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; rm -f "$KUBECONFIG"' EXIT
 kubectl create namespace $NS >/dev/null
 
 args=(-n $NS -f charts/sessions-pipeline/ci/search-indexer-values.yaml --set hoopdb.enabled=false

@@ -58,7 +58,7 @@ helm test <release> -n <namespace> --logs                                       
 
 A failed Job and the test Pods are kept for their logs (Helm does not manage hook
 objects); after turning the preflight off, delete them with
-`kubectl -n <namespace> delete job,pod -l app.kubernetes.io/name=search-preflight`.
+`kubectl -n <namespace> delete job,pod,configmap -l app.kubernetes.io/name=search-preflight,app.kubernetes.io/instance=<release>`.
 
 | Value | Default | |
 | --- | --- | --- |
@@ -71,8 +71,11 @@ The hooks run the workload's runtime: Bun for the indexer (services image), and
 `sessionReadApi.probeRuntime` for the reader (`node` for a Node-only image).
 
 Like agent-relay's `databaseGuard`, the hooks carry
-`agentworkforce.dev/preflight: "true"`: `helm template --no-hooks` (Alchemy, or
-`agent-relay-upgrade.sh --first-install`) drops them; run `helm test` after such
+`agentworkforce.dev/preflight: "true"`: `--no-hooks` drops them.
+`agent-relay-upgrade.sh --first-install` (`helm install --no-hooks`) still creates a
+Helm release, so run `helm test` after it. `helm template` + apply (Alchemy) creates
+no release and no test Pods: check OpenSearch there with
+`scripts/support/diagnose-install.py --only search` and `--only pod-identity`. Either way, after such
 an install.
 
 ## AWS RDS native customer profile
