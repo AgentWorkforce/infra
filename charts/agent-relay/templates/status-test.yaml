@@ -2,7 +2,8 @@
 Install status: helm test <release> -n <namespace> --logs
 One table of healthy/unhealthy rows (files/db-guard/status.mjs): migration
 Jobs, Deployments, database logins (the databaseGuard check), the CA, Pod
-Identity injection, S3 and OpenSearch reachability. Test hooks run only on
+Identity injection, S3 and OpenSearch reachability, and the search indexer,
+the read API and the search preflight test Pods (area search). Test hooks run only on
 `helm test`. Its ServiceAccount and script ConfigMap are ordinary release
 objects, so the test Pod is the only test suite. With
 databaseGuard.statusTest.rbac.create, a read-only Role lets it list the
@@ -32,7 +33,18 @@ rights the documented namespace-scoped operator Role does not have.
 {{- if dig "ingestEdge" "enabled" false $sp }}{{ $lockers = append $lockers (dig "ingestEdge" dict $sp) }}{{ end -}}
 {{- $lockers = append $lockers (dig "worker" dict $sp) -}}
 {{- range $c := $lockers }}{{ if and (not $s3) (dig "locker" "bucket" "" $c) }}{{ $s3 = dict "bucket" (dig "locker" "bucket" "" $c) "region" (dig "locker" "region" "us-east-1" $c) "provider" (dig "locker" "provider" "s3" $c | toString) "endpoint" (dig "locker" "endpoint" "" $c | toString) }}{{ end }}{{ end -}}
-{{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "caSha256" $sha "search" ($search | uniq) "s3" $s3 -}}
+{{- /* The search workloads the values turn on, by Deployment name (area search
+rows), and whether the search preflight test Pods run before this one. */ -}}
+{{- $searchWorkloads := list -}}
+{{- $preflight := false -}}
+{{- if dig "sessionsPipeline" true (.Values.components | default dict) }}
+{{- $si := dig "searchIndexer" dict $sp -}}
+{{- if dig "enabled" false $si }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "indexer" "deployment" (default (printf "%s-search-indexer" .Release.Name) (dig "fullnameOverride" "" $si))) }}{{ end -}}
+{{- $ra := dig "sessionReadApi" dict $sp -}}
+{{- if dig "enabled" false $ra }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "reader" "deployment" (default (printf "%s-read-api" .Release.Name) (dig "fullnameOverride" "" $ra))) }}{{ end -}}
+{{- $preflight = and (dig "searchPreflight" "enabled" true $sp) (dig "searchPreflight" "helmTest" true $sp) (gt (len $search) 0) -}}
+{{- end -}}
+{{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "caSha256" $sha "search" ($search | uniq) "s3" $s3 "searchWorkloads" $searchWorkloads "searchPreflight" $preflight -}}
 {{- $labels := dict "app.kubernetes.io/name" "agent-relay-status" "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -81,6 +93,10 @@ metadata:
   labels: {{- toYaml $labels | nindent 4 }}
   annotations:
     helm.sh/hook: test
+    # After the sessions-pipeline search preflight test Pods (weight 0), whose
+    # results this table reads. Helm stops at the first failed test Pod, so a
+    # failed preflight still fails helm test on its own.
+    helm.sh/hook-weight: "10"
     # Kept after the run so `kubectl logs <release>-status` shows the table again.
     helm.sh/hook-delete-policy: before-hook-creation
 spec:

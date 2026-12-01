@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""helm test status table: the search rows (charts/agent-relay/templates/status-test.yaml,
+files/db-guard/status.mjs, files/db-guard/workload-health.mjs).
+
+- The status Pod runs after the sessions-pipeline search preflight test Pods
+  (hook weight 10 > 0, whatever the release name sorts to).
+- STATUS_CONFIG names the search indexer and the read API Deployments the
+  values turn on (fullnameOverride honoured; the names match the rendered
+  Deployments), and whether preflight test Pods exist.
+- Search off (components.sessionsPipeline=false, or the workloads disabled):
+  no search workload rows, no preflight.
+- The predicates pass their node unit tests (ci/agent-relay/db-guard/workload-health.test.mjs).
+Needs the chart's dependencies built (scripts/selfhost/helm-deps.sh).
+"""
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CHART = ROOT / 'charts/agent-relay'
+FILES = [CHART / 'values-eks.yaml', CHART / 'values-eks-native.yaml', ROOT / 'examples/aws/values.yaml']
+
+
+def render(*args):
+    cmd = ['helm', 'template', 'agent-relay', str(CHART), '-n', 'agent-relay']
+    for f in FILES:
+        cmd += ['-f', str(f)]
+    out = subprocess.run(cmd + list(args), capture_output=True, text=True, cwd=ROOT)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return [d for d in yaml.safe_load_all(out.stdout) if d]
+
+
+def pod(docs, name):
+    hits = [d for d in docs if d['kind'] == 'Pod' and d['metadata']['name'] == name]
+    return hits[0] if hits else None
+
+
+def config(docs):
+    p = pod(docs, 'agent-relay-status')
+    assert p is not None, 'the status test Pod renders'
+    for e in p['spec']['containers'][0]['env']:
+        if e['name'] == 'STATUS_CONFIG':
+            return json.loads(e['value'])
+    raise AssertionError('no STATUS_CONFIG')
+
+
+class StatusSearchRows(unittest.TestCase):
+    def test_status_pod_runs_after_the_preflight_test_pods(self):
+        docs = render()
+        status = pod(docs, 'agent-relay-status')
+        weight = int(status['metadata']['annotations']['helm.sh/hook-weight'])
+        tests = [d for d in docs if d['kind'] == 'Pod' and d['metadata']['name'].endswith('-test')
+                 and 'search-preflight' in d['metadata']['name']]
+        self.assertEqual(len(tests), 2, 'indexer and reader preflight test Pods on the EKS profile')
+        for t in tests:
+            self.assertLess(int(t['metadata']['annotations']['helm.sh/hook-weight']), weight, t['metadata']['name'])
+
+    def test_config_names_the_search_workloads(self):
+        cfg = config(render())
+        self.assertEqual(cfg['searchWorkloads'], [
+            {'role': 'indexer', 'deployment': 'agent-relay-search-indexer'},
+            {'role': 'reader', 'deployment': 'agent-relay-read-api'},
+        ])
+        self.assertTrue(cfg['searchPreflight'])
+
+    def test_fullname_overrides(self):
+        cfg = config(render('--set', 'sessions-pipeline.searchIndexer.fullnameOverride=idx',
+                            '--set', 'sessions-pipeline.sessionReadApi.fullnameOverride=rd'))
+        self.assertEqual([w['deployment'] for w in cfg['searchWorkloads']], ['idx', 'rd'])
+        names = {d['metadata']['name'] for d in render('--set', 'sessions-pipeline.searchIndexer.fullnameOverride=idx',
+                                                        '--set', 'sessions-pipeline.sessionReadApi.fullnameOverride=rd')
+                 if d['kind'] == 'Deployment'}
+        self.assertTrue({'idx', 'rd'} <= names, 'the names match the rendered Deployments')
+
+    def test_default_names_match_the_rendered_deployments(self):
+        docs = render()
+        names = {d['metadata']['name'] for d in docs if d['kind'] == 'Deployment'}
+        for w in config(docs)['searchWorkloads']:
+            self.assertIn(w['deployment'], names)
+
+    def test_search_off_has_no_search_rows(self):
+        cfg = config(render('--set', 'sessions-pipeline.searchIndexer.enabled=false',
+                            '--set', 'sessions-pipeline.sessionReadApi.enabled=false'))
+        self.assertEqual(cfg['searchWorkloads'], [])
+        self.assertFalse(cfg['searchPreflight'])
+
+    def test_preflight_off(self):
+        cfg = config(render('--set', 'sessions-pipeline.searchPreflight.enabled=false'))
+        self.assertFalse(cfg['searchPreflight'])
+        cfg = config(render('--set', 'sessions-pipeline.searchPreflight.helmTest=false'))
+        self.assertFalse(cfg['searchPreflight'])
+
+    def test_rbac_role_unchanged(self):
+        docs = render('--set', 'databaseGuard.statusTest.rbac.create=true')
+        role = [d for d in docs if d['kind'] == 'Role' and d['metadata']['name'] == 'agent-relay-status'][0]
+        self.assertEqual(sorted((r['resources'][0], tuple(r['verbs'])) for r in role['rules']),
+                         [('deployments', ('list',)), ('jobs', ('list',)), ('pods', ('list',))],
+                         'still list-only on jobs, deployments and pods; never Secrets')
+
+    def test_node_unit_tests(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node not installed')
+        out = subprocess.run([node, '--test', 'ci/agent-relay/db-guard/workload-health.test.mjs'],
+                             capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

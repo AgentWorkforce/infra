@@ -7,19 +7,24 @@
 //
 //   migrations     the release's Jobs (Kubernetes API; needs the optional
 //                  read-only Role, databaseGuard.statusTest.rbac.create)
-//   workloads      Deployment ready replicas
+//   workloads      Deployment ready replicas, and no pod crash-looping or
+//                  stuck (workload-health.mjs)
 //   database       every Secret's database URL: the login connects over
 //                  verify-full TLS and passes relaycast's identity rules
 //                  (lib.mjs, the same check as the databaseGuard hook)
 //   ca             the CA bundle parses and matches the configured sha256
 //   pod identity   workloads that use S3 got AWS credentials injected
 //   s3, search     the bucket endpoint and OpenSearch answer over HTTPS
+//   search         the search indexer and read API (search reader) are ready
+//                  and not crash-looping, and the sessions-pipeline search
+//                  preflight helm test Pods (run before this one) passed
 //
 // Never prints a URL, password or Secret value.
 import { readFileSync, existsSync } from "node:fs";
 import { createHash, X509Certificate } from "node:crypto";
 import https from "node:https";
 import { checkTargets, targets, caFor } from "./lib.mjs";
+import { deploymentHealth, searchWorkloadRows, preflightRows } from "./workload-health.mjs";
 
 const env = process.env;
 const cfg = JSON.parse(env.STATUS_CONFIG || "{}");
@@ -93,20 +98,15 @@ else try {
   add("migrations", "jobs", "skip", `Kubernetes API unavailable (${err.message})`);
 }
 
+// The search workloads get their own rows (area search), not a second workloads row.
+const searchDeps = new Set((cfg.searchWorkloads ?? []).map((w) => w.deployment));
+let deps = null;
 if (!rbac) add("workloads", "deployments", "skip", `${howTo}: kubectl -n ${cfg.namespace} get deployments -l app.kubernetes.io/instance=${cfg.release}`);
 else try {
-  const deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
-  for (const d of deps.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
-    const want = d.spec.replicas ?? 1;
-    const st = d.status ?? {};
-    const ready = st.readyReplicas ?? 0;
-    const updated = st.updatedReplicas ?? 0;
-    // Old pods stay ready during a stuck rollout: count only the current revision.
-    const current = (st.observedGeneration ?? 0) >= (d.metadata.generation ?? 1);
-    // Old-revision pods still count as ready/available: require that none remain.
-    const ok = current && updated >= want && (st.replicas ?? updated) === updated && ready >= want && (st.availableReplicas ?? 0) >= want;
-    add("workloads", d.metadata.name, ok ? "ok" : "FAIL",
-      ok ? `${ready}/${want} ready` : `${ready}/${want} ready, ${updated}/${want} on the current revision${current ? "" : " (rollout not observed yet)"}`);
+  deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
+  for (const d of deps.filter((x) => !searchDeps.has(x.metadata.name)).sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
+    const h = deploymentHealth(d, pods);
+    add("workloads", d.metadata.name, h.status, h.detail);
   }
 } catch (err) {
   add("workloads", "deployments", "skip", `Kubernetes API unavailable (${err.message})`);
@@ -199,6 +199,12 @@ for (const u of [...new Set(cfg.search ?? [])]) {
   add("search", host, r.error ? "FAIL" : "ok", r.error ? `cannot reach ${host} (${r.error}): check the OpenSearch security group and VPC access` : `reachable (HTTP ${r.status})`);
 }
 if (!(cfg.search ?? []).length) add("search", "opensearch", "skip", "no OpenSearch URL configured");
+
+// --- Search workloads and the search preflight -----------------------------------
+for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods, namespace: cfg.namespace, howTo }))
+  add("search", r.check, r.status, r.detail);
+if (rbac && pods.length) for (const r of preflightRows(pods, cfg.namespace)) add("search", r.check, r.status, r.detail);
+else if (!rbac && cfg.searchPreflight) add("search", "preflight", "skip", `${howTo}: kubectl -n ${cfg.namespace} logs -l app.kubernetes.io/name=search-preflight (the preflight test Pods fail helm test on their own)`);
 
 // --- Table ------------------------------------------------------------------------
 const w = (k) => Math.max(...rows.map((r) => String(r[k]).length));
