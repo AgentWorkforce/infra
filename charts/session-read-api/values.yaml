@@ -167,6 +167,9 @@ search:
   # answers a workspace search 200 with `incomplete` and leaves out sessions the
   # index lists as partial. Empty renders nothing.
   partialSessions: ""
+  # skip-bounded requires a qualified service image: exclude a bounded partial
+  # set on every page; overflow/undecided exclusion refuses with 503. Not a
+  # completeness claim or supported by the hosted Lambda. Unset/refuse/skip unchanged.
   # READ_API_SESSION_PARTIAL_RETRYABLE. false (the default) renders nothing. true
   # renders "true": the FIRST page of a session-scoped read of a partially
   # indexed session (GET /v1/sessions/:id/events, GET /v1/events?session=)

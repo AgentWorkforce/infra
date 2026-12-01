@@ -1,5 +1,8 @@
 {{- $c := mergeOverwrite (deepCopy .Values.searchIndexer) (include "sessions-pipeline.rdsCa.block" (dict "root" . "block" "searchIndexer") | fromJson) -}}
 {{- if not (kindIs "bool" $c.enabled) }}{{ fail "searchIndexer.enabled must be a boolean" }}{{ end -}}
+{{- if not (kindIs "map" $c.boundedRepair) }}{{ fail "searchIndexer.boundedRepair must be a map" }}{{ end -}}
+{{- if not (kindIs "bool" $c.boundedRepair.enabled) }}{{ fail "searchIndexer.boundedRepair.enabled must be a boolean" }}{{ end -}}
+{{- if and $c.boundedRepair.enabled (not $c.enabled) }}{{ fail "searchIndexer.boundedRepair requires searchIndexer.enabled=true" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $c.readerMaxRuleset)) (not (has (toString $c.readerMaxRuleset) (list "8" "9" "10"))) }}{{ fail "searchIndexer.readerMaxRuleset must be one of 8, 9, or 10" }}{{ end -}}
 {{- if $c.enabled -}}
 {{- $reconcile := $c.reconcile -}}
@@ -275,7 +278,7 @@ spec:
 {{- $bootstrapGuardName := printf "%s-bootstrap-guard-%s" ($name | trunc 35 | trimSuffix "-") ($bootstrapGuard | sha256sum | trunc 8) }}
 {{- /* The shared scrub contract renders into this Job outside $c. Keep it in
       the content address so each rollout phase creates a new immutable Job. */}}
-{{- $bootstrapInputs := dict "searchIndexer" (omit $c "reconcile" "outputFacts" "limits" "streaming" "stagedReconcile") "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
+{{- $bootstrapInputs := dict "searchIndexer" (omit $c "reconcile" "boundedRepair" "outputFacts" "limits" "streaming" "stagedReconcile") "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
 ---
 apiVersion: v1
 kind: ConfigMap

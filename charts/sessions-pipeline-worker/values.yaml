@@ -309,6 +309,9 @@ nativeBrief:
     windowSeconds: 120
     # Each fresh replica reserves one model call, independently of backfill.
     freshReplicas: 1
+    # Keep this many existing global attempts beyond the backfill worker's cap.
+    # Pair only; 0 preserves the existing equal caps. Must be < globalDailyCap.
+    reservedDailyAttempts: 0
   # Null preserves legacy reads; explicit 8/9/10 opts into strict checks;
   # it neither selects a writer ruleset nor enables the native worker.
   readerMaxRuleset: null
