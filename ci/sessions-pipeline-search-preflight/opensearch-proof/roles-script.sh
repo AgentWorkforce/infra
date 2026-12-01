@@ -16,7 +16,8 @@
 #   b1  a real 403 on the mapping read (a non-admin login): exit 1, no write
 #   b2  a 500 on the mapping read (a fault proxy in front): exit 1, no write
 #   b3  wrong admin password (401): exit 1, no write
-#   d   a fresh domain (the security API's 404 NOT_FOUND): role and mapping created
+#   d   an absent reader role and mapping (the security API's 404 NOT_FOUND;
+#       the indexer objects exist): both created with PUT
 #   e   a DLS-restricted reader entry: refused before any write; --check fails
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -170,7 +171,7 @@ check "c2. --check passes after apply" bash -c '[ "$1" = 0 ]' _ "$rc"
 before=$(snapshot); roles --
 check "a. a second apply is a no-op" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && ! grep -q "updated\|created" "$4"' _ "$rc" "$before" "$(snapshot)" "$WORK/out"
 
-# d: a fresh domain (the security API's own 404 NOT_FOUND) creates role and mapping.
+# d: an absent reader role and mapping (the security API's own 404 NOT_FOUND) are created.
 os DELETE /_plugins/_security/api/rolesmapping/relayhistory_reader >/dev/null
 os DELETE /_plugins/_security/api/roles/relayhistory_reader >/dev/null
 roles -- --reader-only
