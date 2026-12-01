@@ -59,7 +59,7 @@ def main():
                 s.need(status in (200, 201, 202), 'static_put_status')
             s.create(adapter, plan, store, put, armed=armed)
         else:
-            adapter = Adapter(plan, Arm(), store)
+            adapter = Adapter(plan, Arm(), store, check=True)
             observation = s.inspect_ready(adapter, plan, store)
             print(json.dumps(observation, sort_keys=True)); return
         print(json.dumps({'schema': 'guard-static-site-command/v1', 'mode': a.mode,

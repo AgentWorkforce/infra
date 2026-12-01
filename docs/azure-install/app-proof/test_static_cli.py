@@ -1,0 +1,151 @@
+"""Real CLI orchestration with in-memory public provider fixtures only."""
+from contextlib import nullcontext, redirect_stdout
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import tempfile
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import app_cleanup as cli
+import static_storage as storage
+import test_static_storage as fixtures
+
+
+class CliStore(fixtures.MemoryStore):
+    def __init__(self, folder, rows):
+        super().__init__()
+        self.folder = folder
+        for key, value in rows.items():
+            self.put(key, value)
+
+    def put(self, key, value):
+        super().put(key, value)
+        (self.folder / key).write_text(json.dumps(value))
+
+    def lock(self):
+        return nullcontext()
+
+
+class StaticCliTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.StaticTest('test_three_disk_registration_then_guard_cleanup')
+        self.fixture.setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fixture.store = CliStore(Path(self.tmp.name), self.fixture.store.rows)
+        self.fixture.check = False
+        self.fixture.static_expected = None
+
+    def run_cli(self, mode):
+        f = self.fixture
+        def adapter(plan, arm, store, check=False):
+            self.assertEqual(plan.paths(), f.plan.paths())
+            self.assertIs(store, f.store)
+            f.check = check
+            return f
+        with patch.object(cli, 'subscription', return_value=f.plan.subscription), \
+             patch.object(cli, 'Store', return_value=f.store), \
+             patch.object(cli, 'Arm', return_value=None), \
+             patch.object(cli, 'Adapter', side_effect=adapter), \
+             patch('sys.argv', ['app_cleanup.py', mode, f.plan.run]), \
+             redirect_stdout(io.StringIO()):
+            cli.main()
+
+    def crash_after_put(self):
+        f = self.fixture
+        def crash(*args):
+            f.put(*args)
+            raise RuntimeError('synthetic post-PUT crash')
+        with self.assertRaisesRegex(RuntimeError, 'post-PUT crash'):
+            f.create(crash)
+        self.assertNotIn('static-birth-pg1', f.store.rows)
+
+    def test_cli_register_three_then_seal_preserves_original_inventory(self):
+        f = self.fixture
+        original = deepcopy(f.store.read('node-inventory'))
+        f.store.put('parent-inventory', f.view['parent']['inventory'])
+        f.create()
+        self.run_cli('seal')
+        self.assertEqual(f.store.read('node-inventory'), original)
+        self.assertEqual(len(f.store.read('sealed')['nodeInventory']), 3)
+        self.assertEqual(f.store.read('sealed')['nodeInventory'], f.view['nodes']['inventory'])
+        self.assertEqual(len(f.puts), 3)
+
+    def test_cli_check_does_not_reconcile_missing_birth_by_writing(self):
+        self.crash_after_put()
+        f = self.fixture
+        before = deepcopy(f.store.rows)
+        try:
+            with self.assertRaisesRegex(ValueError, '^static_birth_reconciliation_required$'):
+                self.run_cli('check')
+        finally:
+            self.assertEqual(f.store.rows, before)
+        self.assertEqual(len(f.puts), 1)
+
+    def test_inspect_is_observational_and_requires_prior_reconciliation(self):
+        self.crash_after_put()
+        f = self.fixture
+        before = deepcopy(f.store.rows)
+        try:
+            with self.assertRaisesRegex(ValueError, '^static_birth_reconciliation_required$'):
+                storage.inspect_ready(f, f.plan, f.store, clock=lambda: 1300)
+        finally:
+            self.assertEqual(f.store.rows, before)
+
+    def test_ready_check_and_inspect_validate_without_journal_writes(self):
+        f = self.fixture
+        f.create()
+        before = deepcopy(f.store.rows)
+        expected = storage.reconcile(f, f.plan, f.store, clock=lambda: 1300, persist=False)
+        observed = storage.inspect_ready(f, f.plan, f.store, clock=lambda: 1300)
+        self.assertEqual(len(expected), 3)
+        self.assertEqual(observed['dataDiskCount'], 3)
+        self.assertFalse(observed['rootAttested'])
+        self.assertEqual(f.store.rows, before)
+
+    def test_runner_prepares_yaml_only_if_missing_using_fake_python(self):
+        # Exercise the exact runner command with an owned fake interpreter.
+        # No pip, install, network or test subprocess is actually invoked.
+        runner = Path(__file__).resolve().parents[3] / 'scripts/selfhost/tests/run-tests.sh'
+        commands = [line for line in runner.read_text().splitlines()
+                    if line.startswith('python3 -c "import yaml"')]
+        self.assertEqual(len(commands), 1)
+        root = Path(self.tmp.name)
+        fake = root / 'python3'
+        fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$CALLS"\n'
+                        'if [ "$1" = -c ]; then exit "$MISSING"; fi\n'
+                        '[ "$*" = "-m pip install --quiet --break-system-packages pyyaml==6.0.2" ]\n')
+        fake.chmod(0o700)
+        log = root / 'calls'
+        for missing in (0, 1):
+            with self.subTest(missing=missing):
+                log.write_text('')
+                result = subprocess.run(['/bin/bash', '-c', commands[0]],
+                                        env={'PATH':str(root), 'CALLS':str(log), 'MISSING':str(missing)},
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(len(log.read_text().splitlines()), 1 + missing)
+
+    def test_missing_or_mismatched_original_inventory_cannot_authorize_baseline(self):
+        f = self.fixture
+        b = f.store.read('static-baseline')
+        approval = dict(schema='root-reviewed-static-site-baseline/v1', rootApproved=True,
+                        run=f.plan.run, policySha256=storage.digest(storage.policy(f.plan)),
+                        view=b['view'], creatorEvidence=b['creatorEvidence'])
+        for original in (None, {f.n + '/providers/foreign/resource': 'birth'}):
+            with self.subTest(original=original):
+                if original is None:
+                    f.store.rows.pop('node-inventory', None)
+                else:
+                    f.store.rows['node-inventory'] = original
+                with self.assertRaisesRegex(ValueError, '^static_original_node_inventory$'):
+                    storage.baseline(f, f.plan, approval)
+                with self.assertRaisesRegex(ValueError, '^static_original_node_inventory$'):
+                    storage.reconcile(f, f.plan, f.store, clock=lambda: 1300)
+
+
+if __name__ == '__main__':
+    unittest.main()

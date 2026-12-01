@@ -28,6 +28,7 @@ class StaticTest(unittest.TestCase):
         self.store.put('parent201', {'id':p,'birth':'pb'})
         self.store.put('cluster201', {'cluster':c,'uid':'uid'})
         self.store.put('node-birth', {'birth':'nb'})
+        self.store.put('node-inventory', self.view['nodes']['inventory'])
         approval = dict(schema='root-reviewed-static-site-baseline/v1', rootApproved=True, run=self.plan.run,
                         policySha256=s.digest(s.policy(self.plan)), view=deepcopy(self.view),
                         creatorEvidence=[{'path':'/synthetic/actual-creator.json', 'sha256':'a'*64}])
@@ -167,13 +168,19 @@ class StaticTest(unittest.TestCase):
         self.assertTrue(all(p['spec']['persistentVolumeReclaimPolicy']=='Retain' for p in pvs))
         self.assertEqual(out['cnpgStorage']['pvcTemplate']['resources']['requests']['storage'],'32Gi')
         self.assertEqual(out['relaycastPvcSpec']['volumeName'],pvs[2]['metadata']['name'])
+        self.assertEqual(out['requiredPostBindChecks']['registeredDiskBirths'],
+                         [{k:d[k] for k in ('id','slot','uniqueId','createdAt','inventoryCreatedTime')}
+                          for d in r['disks']])
+        self.assertTrue(all(pv['spec']['capacity'] == {'storage':'32Gi'} and
+                            pv['spec']['nodeAffinity']['required']['nodeSelectorTerms'][0]['matchExpressions'][0]['values'] == ['eastus2-1']
+                            for pv in pvs))
         bad = deepcopy(r); bad['disks'][2] = deepcopy(bad['disks'][0])
         with self.assertRaises(ValueError): build(self.plan,bad,str(uuid4()),str(uuid4()))
 
     def test_baseline_and_managedby_only_refuse(self):
         b = self.store.read('static-baseline'); a = dict(schema='root-reviewed-static-site-baseline/v1',rootApproved=True,run=self.plan.run,policySha256=s.digest(s.policy(self.plan)),view=deepcopy(b['view']),creatorEvidence=b['creatorEvidence'])
         self.view['nodes']['birth'] = 'managedBy-only'; a['view'] = deepcopy(self.view)
-        with self.assertRaises(ValueError): s.baseline(self,self.plan,a)
+        with self.assertRaisesRegex(ValueError, '^static_baseline_identity$'): s.baseline(self,self.plan,a)
         self.assertFalse(self.puts)
 
 if __name__ == '__main__': unittest.main()

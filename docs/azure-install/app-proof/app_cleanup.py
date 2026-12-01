@@ -511,7 +511,7 @@ def main():
             return
         intent = store.read("create-intent")
         if (store.folder / "static-baseline").exists():
-            adapter.static_expected = static_storage.reconcile(adapter, plan, store)
+            adapter.static_expected = static_storage.reconcile(adapter, plan, store, persist=not adapter.check)
         elif (store.folder / "static-policy").exists():
             require(store.read("static-policy") == static_storage.policy(plan), "static policy mismatch")
             require(not any((store.folder / ("static-intent-" + name)).exists() or adapter.get(slot["id"], static_storage.DISK_API) is not None for name, slot in zip(static_storage.SLOTS, static_storage.policy(plan)["slots"])), "unregistered static disk or missing baseline")
@@ -523,7 +523,8 @@ def main():
                     view["cluster"]["uid"] == cluster["uid"], "birth mismatch")
             # Independently supplied exact ID/birth manifests from protected creator receipts.
             journal = dict(parent201=parent, intent=intent, providerBirth=dict(cluster,nodeBirth=view["nodes"]["birth"]),
-                           parentInventory=store.read("parent-inventory"), nodeInventory=store.read("node-inventory"))
+                           parentInventory=store.read("parent-inventory"),
+                           nodeInventory=adapter.static_expected if adapter.static_expected is not None else store.read("node-inventory"))
             require(view["parent"]["inventory"] == journal["parentInventory"] and
                     view["nodes"]["inventory"] == journal["nodeInventory"], "inventory mismatch")
             require(view["nodes"]["birth"] == store.read("node-birth")["birth"], "node birth mismatch")

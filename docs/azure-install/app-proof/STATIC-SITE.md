@@ -53,6 +53,10 @@ immutable creator records, non-relational managed-group birth, exact parent and
 node resource inventories, and actual AKS identity. No static disk may already
 exist in this baseline. `static-baseline` is a new append-only record; old
 inventories or sealed journals are not overwritten.
+The baseline's pre-disk node inventory must equal the protected original
+`node-inventory` creator receipt. Missing or different originals refuse at
+baseline admission and on later reconciliation/ownership sweeps; a Root flag
+or matching resource tags cannot replace that receipt.
 
 ## Guard-owned creation and registration
 
@@ -89,10 +93,18 @@ intents, changed anchors, extra/fourth disks and changed birth/profile refuse.
 `static-ready` alone is not a current health observation: a fresh successful
 `inspect` plus Root's exact source/baseline review is required by the upcoming
 proof compiler admission.
+`check` and `inspect` are observational: neither creates missing
+`static-birth-*` records. They refuse with
+`static_birth_reconciliation_required` if an existing intent needs durable
+GET-only reconciliation first. The explicitly mutating `create`/cleanup path
+retains that recovery without replaying a disk PUT. Lock bookkeeping remains
+the original protected operator exclusion.
 
 Cleanup performs GET-only pending-slot reconciliation before combining the
-closed original inventory with these exact recorded disk births. All original
-foreign/unknown resources and managedBy-only orphan refusals remain. Original
+closed original inventory with these exact recorded disk births.
+`seal` compares and records that verified union, leaving the disk-free original
+`node-inventory` immutable. It does not replace creator evidence with a live list.
+All original foreign/unknown resources and managedBy-only orphan refusals remain. Original
 resource disappearance before a recorded parent DELETE also refuses. After a
 recorded parent deletion, normal disappearing-child subsets are allowed.
 The original sealed/unsealed orchestration, DELETE once/ACK ambiguity handling
@@ -115,6 +127,11 @@ C13's old dynamic StorageClass/PV-kind contract intentionally rejects this
 configuration. A separate compiler adapter must require fresh namespace birth,
 actual guard registration/inspection and physical PV/PVC/owner checks before
 phase promotion. Requested post-bind checks are not observations or receipts.
+The candidate records each registered disk ID, slot, uniqueId, creation time and
+inventory creation time in `requiredPostBindChecks.registeredDiskBirths`.
+A future actual validator must compare fresh ARM disk birth evidence as well as
+the PV's handle with these values; Kubernetes PVs do not expose Azure uniqueId.
+This metadata supplies the comparison target, not an observed post-bind result.
 No existing envelope or false candidate can bypass the admission. The original
 full fault controller retains exactly two PVC names during primary-Pod deletion;
 its nine-roll, CNPG failover, physical rebind and application/data checks are not

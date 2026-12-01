@@ -56,6 +56,14 @@ def optional(store, name):
         return None
 
 
+def original_node_inventory(store, baseline_view):
+    # Only the immutable creator receipt authorizes the pre-disk resource set.
+    original = optional(store, 'node-inventory')
+    need(isinstance(original, dict) and original == baseline_view['nodes']['inventory'],
+         'static_original_node_inventory')
+    return dict(original)
+
+
 def baseline(adapter, plan, approval):
     """Root reviews original creator evidence, not cleanup-discovered ownership."""
     p = policy(plan)
@@ -68,6 +76,7 @@ def baseline(adapter, plan, approval):
              and re.fullmatch('[0-9a-f]{64}', r['sha256']) for r in approval['creatorEvidence']), 'static_creator_refs')
     expected = approval.get('view')
     need(isinstance(expected, dict) and set(expected) == {'parent', 'cluster', 'nodes'}, 'static_baseline_view')
+    original_node_inventory(adapter.store, expected)
     for _ in range(2):
         actual = adapter.read(plan)
         need(actual == expected, 'static_baseline_drift')
@@ -186,10 +195,12 @@ def verify_anchors(view, original):
             need(all(view[group][k] == original[group][k] for k in fields), 'static_anchor_changed')
 
 
-def reconcile(adapter, plan, store, clock=time.time):
+def reconcile(adapter, plan, store, clock=time.time, *, persist=True):
     # No creation from cleanup. Existing intents authorize GET-only reconciliation.
     p = policy(plan)
-    verify_anchors(adapter.read(plan), store.read('static-baseline')['view'])
+    original = store.read('static-baseline')['view']
+    original_node_inventory(store, original)
+    verify_anchors(adapter.read(plan), original)
     for slot in p['slots']:
         intent = optional(store, 'static-intent-'+slot['slot'])
         birth = optional(store, 'static-birth-'+slot['slot'])
@@ -203,13 +214,17 @@ def reconcile(adapter, plan, store, clock=time.time):
         if birth:
             need(all(birth[k] == v for k, v in observed.items()), 'static_registered_birth_changed')
         else:
+            # Check/inspect may validate already durable births, but cannot
+            # advance an unknown-ACK journal. An explicit mutating path must
+            # reconcile that existing intent first; never replay its PUT.
+            need(persist, 'static_birth_reconciliation_required')
             matches = [v for k, v in adapter.items(p['nodes']).items() if k.casefold() == slot['id'].casefold()]
             need(len(matches) == 1 and stamp(observed['createdAt']) == stamp(matches[0]) and Decimal(str(intent['started'])) <= stamp(matches[0]) <= Decimal(str(clock()))+60, 'static_inventory_birth')
             observed['inventoryCreatedTime'] = matches[0]
             store.put('static-birth-'+slot['slot'], observed)
     view = adapter.read(plan)
     verify_view(view, plan, store, allow_pending=True)
-    expected = dict(store.read('static-baseline')['view']['nodes']['inventory'])
+    expected = original_node_inventory(store, original)
     for slot in p['slots']:
         birth = optional(store, 'static-birth-'+slot['slot'])
         if birth:
@@ -220,7 +235,7 @@ def reconcile(adapter, plan, store, clock=time.time):
 def inspect_ready(adapter, plan, store, clock=time.time):
     need(clock()+300 < store.read('create-intent')['started']+21600, 'static_inspection_expired')
     need(not any(optional(store, k) is not None for k in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2')), 'static_cleanup_already_started')
-    reconcile(adapter, plan, store, clock=clock)
+    reconcile(adapter, plan, store, clock=clock, persist=False)
     view = adapter.read(plan)
     need(all(view[g] is not None for g in ('parent', 'cluster', 'nodes')), 'static_ready_anchors_absent')
     verify_view(view, plan, store)
@@ -247,6 +262,7 @@ def recheck_disks(adapter, plan, store, clock=time.time):
 
 def verify_view(view, plan, store, allow_pending=False):
     p = policy(plan); b = store.read('static-baseline'); original = b['view']
+    original_node_inventory(store, original)
     need(store.read('static-policy') == p and b['policySha256'] == digest(p), 'static_policy_binding')
     for group in ('parent', 'cluster', 'nodes'):
         actual = view[group]; before = original[group]
