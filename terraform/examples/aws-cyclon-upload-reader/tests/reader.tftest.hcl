@@ -5,7 +5,7 @@ variables {
   region          = "us-east-1"
   broker_role_arn = "arn:aws:iam::222222222222:role/agent-cred-broker"
   bucket = {
-    name     = "example-upload-metadata"
+    name     = "example.upload-metadata"
     key_root = "example"
   }
   tenant = {
@@ -71,7 +71,7 @@ run "broker_only_workspace_listing" {
           Sid      = "ListOneWorkspaceStagePrefix"
           Effect   = "Allow"
           Action   = "s3:ListBucket"
-          Resource = "arn:aws:s3:::example-upload-metadata"
+          Resource = "arn:aws:s3:::example.upload-metadata"
           Condition = {
             StringEquals = { "s3:ResourceAccount" = "111111111111" }
             StringLike   = { "s3:prefix" = "example/00000000-0000-0000-0000-000000000001/buffered-batches/v1/ws=00000000-0000-0000-0000-000000000002/*" }
@@ -81,20 +81,20 @@ run "broker_only_workspace_listing" {
           Sid         = "DenyOtherBuckets"
           Effect      = "Deny"
           Action      = "s3:ListBucket"
-          NotResource = "arn:aws:s3:::example-upload-metadata"
+          NotResource = "arn:aws:s3:::example.upload-metadata"
         },
         {
           Sid       = "DenyOtherPrefixes"
           Effect    = "Deny"
           Action    = "s3:ListBucket"
-          Resource  = "arn:aws:s3:::example-upload-metadata"
+          Resource  = "arn:aws:s3:::example.upload-metadata"
           Condition = { StringNotLike = { "s3:prefix" = "example/00000000-0000-0000-0000-000000000001/buffered-batches/v1/ws=00000000-0000-0000-0000-000000000002/*" } }
         },
         {
           Sid       = "DenyDifferentBucketOwner"
           Effect    = "Deny"
           Action    = "s3:ListBucket"
-          Resource  = "arn:aws:s3:::example-upload-metadata"
+          Resource  = "arn:aws:s3:::example.upload-metadata"
           Condition = { StringNotEquals = { "s3:ResourceAccount" = "111111111111" } }
         },
         {
@@ -130,4 +130,27 @@ run "reject_nonbroker_principal" {
   }
 
   expect_failures = [var.broker_role_arn]
+}
+
+run "reject_noncommercial_region" {
+  command = plan
+
+  variables {
+    region = "us-gov-west-1"
+  }
+
+  expect_failures = [var.region]
+}
+
+run "reject_adjacent_bucket_dots" {
+  command = plan
+
+  variables {
+    bucket = {
+      name     = "example..upload-metadata"
+      key_root = "example"
+    }
+  }
+
+  expect_failures = [var.bucket]
 }

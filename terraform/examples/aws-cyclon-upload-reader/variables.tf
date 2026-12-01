@@ -11,13 +11,13 @@ variable "account_id" {
 }
 
 variable "region" {
-  description = "AWS region for the reader's Terraform provider."
+  description = "Commercial AWS region for the reader's Terraform provider."
   type        = string
   nullable    = false
 
   validation {
-    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
-    error_message = "region must be one literal AWS region."
+    condition     = can(regex("^(af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-[1-9][0-9]*$", var.region))
+    error_message = "region must be one literal commercial AWS region."
   }
 }
 
@@ -44,10 +44,14 @@ variable "bucket" {
 
   validation {
     condition = (
-      can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.bucket.name)) &&
+      can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.bucket.name)) &&
+      !strcontains(var.bucket.name, "..") &&
+      !can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", var.bucket.name)) &&
+      alltrue([for prefix in ["xn--", "sthree-", "amzn-s3-demo-"] : !startswith(var.bucket.name, prefix)]) &&
+      alltrue([for suffix in ["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"] : !endswith(var.bucket.name, suffix)]) &&
       can(regex("^[a-z0-9][a-z0-9-]{0,62}$", var.bucket.key_root))
     )
-    error_message = "bucket requires one literal bucket name and writer key root."
+    error_message = "bucket requires a literal general-purpose S3 bucket name and one writer key root."
   }
 }
 

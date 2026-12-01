@@ -25,6 +25,11 @@ bucket owner and the deployed writer's key root, and review the exact saved
 plan using private variables. Keep tenant identifiers, resource names,
 and plan and state artifacts in approved private storage.
 
+The S3 backend enables native locking. Configure the private state bucket and
+key without overriding locking. The separately approved backend identity
+needs access to the state key and Get, Put, and Delete on its exact
+`.tflock` key. [Terraform S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#s3-bucket-permissions)
+
 Issuance also needs a separately reviewed exact broker target grant and
 runtime policy entry. The committed broker allowlist and source policies do
 not reference this target. The role provides storage evidence only. Admission
@@ -65,7 +70,7 @@ terraform test
 | account\_id | Account that owns both the legacy buffered-upload bucket and its reader role. | `string` | n/a | yes |
 | broker\_role\_arn | Exact layered-infra-ops credential broker role from the broker provisioning root. | `string` | n/a | yes |
 | bucket | The verified legacy buffered-upload bucket and the deployed writer's key root. | ```object({ name = string key_root = string })``` | n/a | yes |
-| region | AWS region for the reader's Terraform provider. | `string` | n/a | yes |
+| region | Commercial AWS region for the reader's Terraform provider. | `string` | n/a | yes |
 | tenant | Privately verified Cyclon organization and Default workspace IDs from the same directory binding. | ```object({ organization_id = string workspace_id = string })``` | n/a | yes |
 
 ### Outputs
