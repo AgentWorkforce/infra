@@ -268,13 +268,16 @@ _CRED_KEY = (r"(?:[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|a
              r"master[_-]?keys?|encryption[_-]?key|private[_-]?key|credential|authorization|cookie|"
              r"setup[_-]?key|client[_-]?secret|session[_-]?key)[A-Za-z0-9_.-]*)")
 _KEY = r'(?i)(["\']?' + _CRED_KEY + r'["\']?\s*'
-# key: "a b c" / key='...': the whole quoted value, spaces included.
-_KV_QUOTED = re.compile(_KEY + r'[:=]\s*)("(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'(?!\'))')
-# key: value (YAML plain scalar): the rest of the line up to a ' #' comment; commas, } and ] are part
-# of a plain value (in a one-line flow mapping the rest of the mapping is masked too: fail closed).
-_KV_COLON = re.compile(_KEY + r':[ \t]*)(?![|>][-+0-9]*[ \t]*(?:#.*)?$)([^\s"\'#](?:(?!\s#).)*)')
-# key=value (env, shell, CLI): up to whitespace (commas and braces are part of the value).
-_KV_EQ = re.compile(_KEY + r'=\s*)([^\s"\'][^\s]*)')
+# A credential-named key and its separator. The value is read after it, by form:
+#   key: "a b c" / key='...'   the whole quoted value, spaces included
+#   key: value                 a YAML plain scalar: the rest of the line up to a ' #' comment;
+#                              commas, } and ] are part of it (in a one-line flow mapping the
+#                              rest of the mapping is masked too: fail closed)
+#   key=value                  env, shell, CLI: up to whitespace
+_KV_KEY = re.compile(_KEY + r'([:=])[ \t]*)')
+_BLOCK_INDICATOR = re.compile(r'[|>][-+0-9]*[ \t]*(?:#.*)?$')
+_PLAIN_VALUE = re.compile(r'[^\s"\'#](?:(?!\s#).)*')
+_EQ_VALUE = re.compile(r'[^\s"\']\S*')
 # key: |  /  key: >-2  # note   (a YAML block scalar: the indented lines below are the value)
 _KV_BLOCK = re.compile(_KEY + r':[ \t]*)[|>][-+0-9]*[ \t]*(#.*)?$')
 # key: "first line ...   (a quoted value that continues on the next lines)
@@ -351,23 +354,39 @@ def redact_line(line):
 
 
 def _redact_key_values(text):
-    """Mask the values of credential-named keys. A harmless key (secretName) keeps its
-    value, but the scan resumes inside that value: it can run into the next key
-    ({secretName: demo, password: x}). Iterative, so a long line cannot exhaust the stack."""
-    for rx, masked in ((_KV_QUOTED, lambda v: v[0]+'REDACTED'+v[0]), (_KV_COLON, lambda v: 'REDACTED'),
-                       (_KV_EQ, lambda v: 'REDACTED')):
-        pos = 0
-        while True:
-            m = rx.search(text, pos)
-            if not m:
-                break
-            if _sensitive_key(m.group(1)):
-                value = masked(m.group(2))
-                text = text[:m.start(2)]+value+text[m.end(2):]
-                pos = m.start(2)+len(value)
+    """Mask the values of credential-named keys, in one left-to-right pass. A harmless
+    key (secretName) keeps its value, and the scan goes on inside that value: it can
+    run into the next key ({secretName: demo, password: x}). Linear in the line length."""
+    out, pos, scan = [], 0, 0
+    while True:
+        m = _KV_KEY.search(text, scan)
+        if not m:
+            break
+        scan = m.end()
+        if not _sensitive_key(m.group(1)):
+            continue
+        start = m.end()
+        if text[start:start+1] in ('"', "'"):
+            quote = text[start]
+            close = _closing_quote(text[start+1:], quote)
+            if close < 0:
+                continue   # an open quote: the multi-line state handles it
+            end, masked = start+1+close+1, quote+'REDACTED'+quote
+        else:
+            if m.group(2) == ':':
+                if _BLOCK_INDICATOR.match(text, start):
+                    continue
+                value = _PLAIN_VALUE.match(text, start)
             else:
-                pos = m.start(2)   # after the key: always progress
-    return text
+                value = _EQ_VALUE.match(text, start)
+            if not value:
+                continue
+            end, masked = value.end(), 'REDACTED'
+        out.append(text[pos:start])
+        out.append(masked)
+        pos = scan = end
+    out.append(text[pos:])
+    return ''.join(out)
 
 
 class _RedactState:

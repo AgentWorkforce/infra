@@ -1661,6 +1661,10 @@ class RedactionTests(unittest.TestCase):
         out = diag.redact_text(line)
         self.assertNotIn('short-secret', out)
         self.assertEqual(out.count('secretName: demo'), 5000)
+        # Linear, not quadratic: four times the input stays well inside a few seconds.
+        started = time.monotonic()
+        diag.redact_text('['+', '.join(['{secretName: demo}']*20000)+']')
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_diff_context_line_inside_one_sides_value(self):
         out = diag.redact_text('@@ -1,2 +1,2 @@\n-message: |\n+password: |\n   short-private-value token=abc password=def\n next: shown')
