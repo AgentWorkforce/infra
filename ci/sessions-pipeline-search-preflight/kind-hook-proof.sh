@@ -67,11 +67,14 @@ kubectl -n $NS get deploy $REL-search-indexer >/dev/null 2>&1 && bad "workloads 
 helm status $REL -n $NS 2>/dev/null | grep -q 'STATUS: failed' && ok "the failed release is kept (no uninstall)" || bad "release status"
 
 echo "== 2. retry the same helm upgrade --install (pre-upgrade, release ServiceAccount never created)"
+first=$(kubectl -n $NS get job $REL-search-preflight-indexer -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
 if out=$(upgrade); then bad "retry should still fail (Pod Identity still missing)"; else
   grep -q 'pre-upgrade' <<<"$out" && ok "failed at pre-upgrade" || bad "unexpected: $out"
   grep -qi 'serviceaccount.*not found' <<<"$out" && bad "Job could not start: $out" || true
 fi
 log=$(joblog)
+again=$(kubectl -n $NS get job $REL-search-preflight-indexer -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+[ -n "$again" ] && [ "$again" != "$first" ] && ok "the retry ran a new preflight Job" || bad "no new preflight Job on the retry"
 grep -q '^FAIL indexer credentials: No EKS Pod Identity association' <<<"$log" && ok "the Job started as the ServiceAccount and reported the cause" || bad "retry Job log: $log"
 kubectl -n $NS get sa $SA >/dev/null 2>&1 && bad "temporary ServiceAccount left behind" || ok "temporary ServiceAccount deleted"
 
