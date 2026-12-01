@@ -36,7 +36,10 @@ check "the activation Job completed" 'wait_activation "$OUT"'
 start=$SECONDS
 helm_ar upgrade --set databaseGuard.repair.enabled=true "${OVERLAY[@]}" --atomic --timeout 10m >"$OUT/helm-atomic.txt" 2>&1; rc=$?
 echo "helm upgrade --atomic took $((SECONDS - start))s (exit $rc)"
-check "helm upgrade --atomic --timeout 10m with the flag succeeds (no rollback)" '[[ $rc == 0 ]] && ! grep -qi "rolled back\|rollback" "$OUT/helm-atomic.txt"'
+# (Helm 4 prints that --atomic is deprecated for --rollback-on-failure; only an
+# actual rollback counts.)
+check "helm upgrade --atomic --timeout 10m with the flag succeeds (no rollback)" \
+  '[[ $rc == 0 ]] && grep -q "^STATUS: deployed" "$OUT/helm-atomic.txt" && ! grep -qiE "rolled back|rollback (succeeded|failed)|UPGRADE FAILED" "$OUT/helm-atomic.txt"'
 check "the activation Job of the atomic revision completed" 'wait_activation "$OUT"'
 check "the release is deployed at the new revision" '[[ "$(helm --kube-context "$KCTX" status agent-relay -n agent-relay -o json | jq -r .info.status)" == deployed ]]'
 check "no URL or password in the output" 'no_secret_logs "$OUT/helm-wait.txt" "$OUT/helm-atomic.txt"'
