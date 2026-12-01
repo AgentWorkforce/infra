@@ -267,13 +267,18 @@ while True:
 PY
 python3 "$tmp/trap.py" "$tmp/trap-got" >"$tmp/trap.out" 2>&1 & TRAP_PID=$!
 for _ in $(seq 1 50); do [[ -s "$tmp/trap.out" ]] && break; sleep 0.1; done
-# The check below means something only if the trap really holds 18787.
-grep -qx LISTENING "$tmp/trap.out" || fail "setup key: precondition: could not listen on 127.0.0.1:18787 ($(cat "$tmp/trap.out")); free it and rerun"
+# The trap proves something only when it holds 18787. When another local program
+# already does (the case the installer now handles), the suite still runs: the
+# curl lines must then show that every request went to kubectl's own port.
+TRAP_HELD=0; grep -qx LISTENING "$tmp/trap.out" && TRAP_HELD=1
+[[ "$TRAP_HELD" == 1 ]] || printf '# setup key: 127.0.0.1:18787 is in use here; checking the request target from the curl calls only\n'
 reset_mock; sec agent-relay-secrets selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
 code="$(lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
 [[ "$code" == 201 ]] || fail "setup key: HTTP $code"
 [[ "$(cat "$MOCK_STATE/relay-got")" == "Bearer BOOT-TOKEN-0003" ]] || fail "setup key: relay-control did not get the token"
 [[ ! -s "$tmp/trap-got" ]] || fail "setup key: something reached the program on 18787"
+grep -q '^curl .*127\.0\.0\.1:[0-9]' "$MOCK_LOG" || fail "setup key: no curl call names its target"
+! grep -q '^curl .*127\.0\.0\.1:18787' "$MOCK_LOG" || fail "setup key: a request went to 127.0.0.1:18787"
 grep -q 'port-forward --address 127.0.0.1 svc/agent-relay-relay-control :8787' <<<"$(sed 's/\\//g' "$MOCK_LOG")" || fail "setup key: not a kubectl-picked local port"
 ! grep -q 'BOOT-TOKEN-0003\|Qk9PVC1UT0tFTi0wMDAz' "$MOCK_LOG" || fail "setup key: the token reached argv"
 grep -q '^curl .*-H @' "$MOCK_LOG" || fail "setup key: the token was not sent from a header file"

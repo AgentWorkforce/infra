@@ -29,7 +29,7 @@ step() { # name script...
   if "$@" 2>&1 | tee "$W/log-onsite-$name.txt"; then result[$name]=PASS; else result[$name]=FAIL; fi
 }
 step infra bash "$D/01-infra.sh"
-step customer-state bash -c "bash '$D/02-customer-state.sh' >'$W/log-onsite-customer-state-02.txt' 2>&1 && bash '$D/20-master-owned-state.sh'"
+step customer-state bash -c 'bash "$1/02-customer-state.sh" >"$2/log-onsite-customer-state-02.txt" 2>&1 && bash "$1/20-master-owned-state.sh"' _ "$D" "$W"
 for s in infra customer-state; do
   [[ "${result[$s]}" == PASS ]] || { echo "######## stopped: prerequisite $s failed"; exit 1; }
 done
