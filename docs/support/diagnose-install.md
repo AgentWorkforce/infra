@@ -308,6 +308,21 @@ run against the deployed credential source proves those credentials work.
 | HoopDb owner layout | Reports whether the database and sessions schema are owned by the configured migration login. A mismatch is unknown and requires checking the release's owner/bootstrap contract. |
 | Workloads / Jobs / exit codes | Failed migrations, init waits, image pull failures, missing container configuration, unready Deployments or unbound volumes. |
 | Pod Identity (`podidentity.*`) | A ServiceAccount that reads S3 or OpenSearch has no EKS Pod Identity association, or its role's IAM policy lacks that access. |
+| Pod Identity Agent (`podidentity-agent`) | No agent serves the associations' credentials: the cluster is not EKS Auto Mode (`computeConfig.enabled`, which runs the agent on its own nodes with no add-on), the `eks-pod-identity-agent` add-on is not ACTIVE, and no ready `kube-system/eks-pod-identity-agent` DaemonSet. UNKNOWN, never PASS, when the cluster, add-on or DaemonSet cannot be read. |
+
+Report rows hold fixed text plus a few cluster-supplied strings (a Job's
+termination message, an OpenSearch error body). Those are redacted before
+they are printed or written: URL passwords, `Bearer`/`SSWS`/`Basic`
+credentials, AWS access key ids, PEM private keys, long opaque tokens and the
+value of any credential-named key (`password`, `*_SECRET*`, `*token*`,
+`*_ENCRYPTION_KEY`, `AWS_SECRET_ACCESS_KEY`, `SUMMARY_MASTER_KEYS`, setup
+keys, ...), whether the value is quoted (spaces included), continues over
+several quoted lines, or is a YAML block scalar (`key: |`, `>-2`, `|+` with a
+trailing comment). sha256 digests, git commits, hostnames and resource names
+stay. The same filter is available for other evidence, such as
+`helm test --logs` or a values diff: `... | python3
+scripts/support/diagnose-install.py --redact`. It is best effort; keep
+evidence private.
 
 One section at a time: `--only pod-identity` checks the EKS Pod Identity
 association of every ServiceAccount the release uses (add
