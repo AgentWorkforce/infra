@@ -261,12 +261,13 @@ read_current() { # kind(roles|rolesmapping) name
 # overwritten, and nothing it already has is resent or dropped. A role or
 # mapping that does not exist is created with PUT.
 #
-# Role: the missing cluster permissions; for each wanted index entry, the
-# missing actions on an existing entry with the same patterns that has no
-# document- or field-level restriction, or a new entry. A restricted entry for
-# the pattern (and no unrestricted one) is refused: adding actions there would
-# not give the workload full access, and a new unrestricted entry would widen
-# access for every other principal mapped to the role.
+# Role: the missing cluster permissions, and for each wanted index entry one
+# appended entry with the same patterns and only the actions no unrestricted
+# entry for those patterns has yet (OpenSearch grants the union of a role's
+# entries). Nothing is addressed by position, so another admin reordering the
+# entries meanwhile cannot redirect an action. Patterns whose only entries have
+# a document- or field-level restriction are refused: an unrestricted entry
+# would widen access for every other principal mapped to the role.
 # shellcheck disable=SC2016 # jq variables, not shell
 ROLE_PATCH='
   def restricted: ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []);
@@ -280,15 +281,13 @@ ROLE_PATCH='
      else [{op: "add", path: "/cluster_permissions", value: $cp}] end)
   + (if ($ip | length) == 0 then [{op: "add", path: "/index_permissions", value: $want.index_permissions}]
      else [$want.index_permissions[] as $w
-       | [range(0; $ip | length) | select(($ip[.].index_patterns // []) == $w.index_patterns)] as $hits
-       | [$hits[] | select($ip[.] | restricted | not)] as $open
-       | if ($hits | length) == 0 then {op: "add", path: "/index_permissions/-", value: $w}
-         elif ($open | length) == 0 then
-           error("has only a document- or field-level restricted entry for \($w.index_patterns | join(",")); adding actions there would not give the workload full access, and an unrestricted entry would widen access for everyone else mapped to this role. Remove the restriction or map the workload to a dedicated role, then rerun")
-         else $open[0] as $i | ($w.allowed_actions - ($ip[$i].allowed_actions // [])) as $a
+       | [$ip[] | select((.index_patterns // []) == $w.index_patterns)] as $hits
+       | [$hits[] | select(restricted | not)] as $open
+       | if ($hits | length) > 0 and ($open | length) == 0 then
+           error("has only document- or field-level restricted entries for \($w.index_patterns | join(",")); an unrestricted entry would widen access for everyone else mapped to this role. Remove the restriction or map the workload to a dedicated role, then rerun")
+         else ($w.allowed_actions - [$open[] | (.allowed_actions // [])[]]) as $a
            | if ($a | length) == 0 then empty
-             elif (($ip[$i].allowed_actions // []) | length) > 0 then $a[] | {op: "add", path: "/index_permissions/\($i)/allowed_actions/-", value: .}
-             else {op: "add", path: "/index_permissions/\($i)/allowed_actions", value: $a} end end]
+             else {op: "add", path: "/index_permissions/-", value: {index_patterns: $w.index_patterns, allowed_actions: $a}} end end]
      end)'
 # Mapping: the missing backend roles, appended.
 # shellcheck disable=SC2016
@@ -349,16 +348,18 @@ if ((CHECK == 0)); then
 fi
 
 log "Reading back"
-# Every wanted cluster permission, and for every wanted index entry one
-# unrestricted entry (no DLS/FLS/masking) with the same patterns holding every
-# wanted action (literal names: a broader grant such as indices_all is not credited).
+# Every wanted cluster permission, and for every wanted index entry every wanted
+# action in the union of the unrestricted entries (no DLS/FLS/masking) with the
+# same patterns, as OpenSearch grants it (literal names: a broader grant such as
+# indices_all is not credited).
 # shellcheck disable=SC2016
 ROLE_OK='.[$n] as $h
   | (($w.cluster_permissions // []) - ($h.cluster_permissions // []) | length == 0)
     and ([$w.index_permissions[] as $wp
-          | any(($h.index_permissions // [])[]; (.index_patterns == $wp.index_patterns)
-                and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == [])
-                and (($wp.allowed_actions - (.allowed_actions // [])) | length == 0))] | all)'
+          | [($h.index_permissions // [])[] | select(.index_patterns == $wp.index_patterns
+                and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == []))
+             | (.allowed_actions // [])[]] as $have
+          | ($wp.allowed_actions - $have) | length == 0] | all)'
 # Grants beyond what the workload needs, shown so the operator sees what the
 # mapped workload also gets (kept: the role may carry the operator's additions).
 # shellcheck disable=SC2016

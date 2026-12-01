@@ -192,7 +192,10 @@ grep -q 'WARN  role relayhistory_indexer also grants more than the workload need
 q '.rolesmapping.relayhistory_reader.users == ["dash"] and .rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "reader mapping kept, no duplicate ARN"
 q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget"]' || fail "role keeps its cluster grants and gains mget"
 q '.roles.relayhistory_indexer.index_permissions[1] == {"index_patterns":["audit-*"],"allowed_actions":["read"]}' || fail "role keeps other index patterns"
-q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions[0:2] == ["write","create_index"] and (.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*"))' || fail "role entry for the pattern gains the missing actions"
+q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions == ["write","create_index"]
+   and .roles.relayhistory_indexer.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}' ||
+  fail "existing entries untouched; one appended entry holds only the missing actions (nothing addressed by position): $(jq -c .roles.relayhistory_indexer.index_permissions "$STUB_STATE")"
+! grep -q '"path": "/index_permissions/[0-9]' "$STUB_LOG" || fail "no patch addresses an entry by position"
 q '.roles.relayhistory_indexer.description == "ops"' || fail "description kept"
 grep -q 'kept every entry it had before' "$T/out" || fail "readback asserts nothing was dropped"
 ok "existing mapping entries and role grants are preserved; mget added"
@@ -255,7 +258,7 @@ done
 # An unrestricted entry next to a restricted one is the one that gets the actions.
 state '{"roles":{"relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"],"dls":"{\"x\":1}"},{"index_patterns":["relayhistory-*"],"allowed_actions":[]}]}},"rolesmapping":{}}'
 run -- --direct --reader-only
-[[ $rc == 0 ]] && q '.roles.relayhistory_reader.index_permissions[1].allowed_actions == ["read"] and .roles.relayhistory_reader.index_permissions[0].dls == "{\"x\":1}"' ||
+[[ $rc == 0 ]] && q '.roles.relayhistory_reader.index_permissions[1].allowed_actions == [] and .roles.relayhistory_reader.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["read"]} and .roles.relayhistory_reader.index_permissions[0].dls == "{\"x\":1}"' ||
   fail "unrestricted sibling entry updated, restricted one untouched (rc $rc)"
 ok "DLS/FLS/masked entries: refused and never credited; an unrestricted sibling is used"
 
