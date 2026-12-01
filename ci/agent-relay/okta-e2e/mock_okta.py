@@ -88,6 +88,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body()
         if body is MALFORMED:
             return
+        if not isinstance(body, dict):  # recorded, then refused like Okta does
+            self.record(body)
+            return self.reply(400, {"errorCode": "E0000003", "errorSummary": "Expected a JSON object"})
         url = self.record(body)
         if not self.authed():
             return
@@ -104,6 +107,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body()
         if body is MALFORMED:
             return
+        if not isinstance(body, dict):
+            self.record(body)
+            return self.reply(400, {"errorCode": "E0000003", "errorSummary": "Expected a JSON object"})
         url = self.record(body)
         if not self.authed():
             return

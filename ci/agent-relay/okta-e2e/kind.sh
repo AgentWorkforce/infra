@@ -100,7 +100,13 @@ grep -q -- '--rawfile' "$WORK/guide-console.sh" || fail "guide console block has
 # Run only reviewed commands: the blocks must match guide-blocks.sha256. When
 # the guide changes, read the new blocks, then update that file
 # (cd "$WORK" && sha256sum guide-console.sh guide-off.sh).
-(cd "$WORK" && sha256 -c "$HERE/guide-blocks.sha256" >/dev/null 2>&1) || {
+# Strict: exactly these two well-formed lines (sha256sum -c only warns about a
+# malformed line and still passes on the others).
+grep -Eqx '[0-9a-f]{64}  guide-console\.sh' <(sed -n 1p "$HERE/guide-blocks.sha256") &&
+  grep -Eqx '[0-9a-f]{64}  guide-off\.sh' <(sed -n 2p "$HERE/guide-blocks.sha256") &&
+  [ "$(wc -l < "$HERE/guide-blocks.sha256" | tr -d ' ')" = 2 ] ||
+  fail "guide-blocks.sha256 must be exactly two lines: <sha256>  guide-console.sh / <sha256>  guide-off.sh"
+[ "$(cd "$WORK" && sha256 guide-console.sh guide-off.sh)" = "$(cat "$HERE/guide-blocks.sha256")" ] || {
   diff <(cd "$WORK" && sha256 guide-console.sh guide-off.sh) "$HERE/guide-blocks.sha256" >&2 || true
   fail "the guide's console/turn-off commands differ from the reviewed ones in guide-blocks.sha256; review them in $GUIDE and update that file"
 }
