@@ -19,6 +19,7 @@ bash "${TEST_DIR}/eks-alb-ingress-test.sh"
 # --check-backends/--apply/--verify with stub kubectl and aws (TEST_BASH applies).
 TEST_BASH="${TEST_BASH}" python3 -m unittest discover -s "${TEST_DIR}" -p 'test_eks_alb_ingress_modes.py' -v
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
+TEST_BASH="${TEST_BASH}" bash "${TEST_DIR}/opensearch-roles-test.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "${tmp_root}"' EXIT
 

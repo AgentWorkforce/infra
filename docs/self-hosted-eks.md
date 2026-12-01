@@ -59,7 +59,8 @@ namespace with AWS access, through EKS Pod Identity. Each needs an association:
 S3 is the sessions bucket (read/write: `s3:ListBucket` on the bucket and
 `s3:GetObject`/`PutObject`/`DeleteObject` on its objects; read: `s3:ListBucket`,
 `s3:GetObject`). OpenSearch is `es:ESHttp*` on the domain, plus the
-fine-grained-access role mapping for the indexer and reader roles. With a KMS
+fine-grained-access role mapping for the indexer and reader roles
+([OpenSearch roles](#opensearch-roles)). With a KMS
 key on the bucket, add `kms:Decrypt` (and `kms:GenerateDataKey` for read/write).
 
 [`terraform/examples/aws-existing-cluster`](../terraform/examples/aws-existing-cluster/main.tf)
@@ -85,6 +86,62 @@ against the ServiceAccounts the release actually renders, prints the exact
 `aws eks create-pod-identity-association` line for each missing one, and asks
 IAM whether each role allows its access
 ([EKS Pod Identity](support/diagnose-install.md#eks-pod-identity)).
+
+## OpenSearch roles
+
+With an OpenSearch domain that has fine-grained access control (FGAC), IAM
+only opens the door: OpenSearch must also map the indexer and reader roles.
+Without the mapping, the search preflight fails with `403 from fine-grained
+access control`, and an install that skipped it has a crash-looping search
+indexer. [`scripts/selfhost/opensearch-roles.sh`](../scripts/selfhost/opensearch-roles.sh)
+does it once per domain, as the domain's FGAC admin:
+
+```bash
+export INDEXER_ROLE_ARN=<indexer role ARN> READER_ROLE_ARN=<reader role ARN> \
+  OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> KUBE_CONTEXT=<cluster context>
+scripts/selfhost/opensearch-roles.sh            # apply, then verify
+scripts/selfhost/opensearch-roles.sh --check    # verify only; writes nothing
+```
+
+- **Roles.** It creates or updates `relayhistory_indexer` (write and index
+  bootstrap on `relayhistory-*`, with the cluster permissions
+  `cluster_monitor`, `indices:data/write/bulk` and `indices:data/read/mget`;
+  without `_mget` the indexer's version-conflict path fails with 403, #572) and
+  `relayhistory_reader` (read on `relayhistory-*`). These are the bodies the
+  search preflight prints. An existing role keeps every permission it already
+  has; only the missing ones are added. Set `INDEX_PREFIX` when the chart's
+  `indexPrefix` is not `relayhistory`.
+- **Mappings.** Each ARN is added with and without its IAM path (STS reports
+  the path-less form). Existing backend roles, users and hosts are kept: an
+  existing role or mapping changes only through additive JSON Patch, so a
+  grant another admin adds meanwhile is not overwritten. Only the security
+  API's own 404 `NOT_FOUND` means "not there yet": any other failed or
+  malformed read stops the script before it writes anything. A role with any
+  document- or field-level restricted entry overlapping the pattern (DLS does
+  not stop writes) is refused, and the run stops if a role or mapping changed
+  between its read and its write;
+  grants beyond what the workload needs are kept and shown as a WARN.
+- **Verify.** It reads back both roles and both mappings and exits 1 unless
+  every required permission and both ARN forms are there and nothing that was
+  mapped before was dropped. `--check` runs only this part.
+- **Sign-in.** `OS_AUTH=sigv4` (default) signs with this shell's AWS
+  credentials, which must be the FGAC master role; the keys go from
+  `aws configure export-credentials` into a private 0600 curl config and are
+  never exported. `OS_AUTH=basic` uses the FGAC internal master user
+  (`OS_ADMIN_USER`, default `admin`; the password from `OS_ADMIN_PASSWORD_FILE`,
+  `OS_ADMIN_PASSWORD_CMD` or a hidden prompt).
+- **Reaching a VPC domain.** By default a temporary non-root relay pod
+  (`RELAY_IMAGE`, default `alpine/socat:1.8.0.3`; use a mirrored copy if Docker
+  Hub is blocked) in `RELAY_NAMESPACE` (default `default`) forwards to the
+  domain through a port-forward, and is deleted on exit. TLS and the SigV4 host
+  stay the real endpoint. From a machine inside the VPC, `--direct` skips the
+  pod (and so does setting `OPENSEARCH_URL`). Without `es:DescribeDomain`, set
+  `OPENSEARCH_ENDPOINT` to the VPC endpoint host.
+
+The search indexer picks the mapping up without a restart. Afterwards
+`helm test` repeats the search preflight against the real index
+([Check the install](#check-the-install-helm-test)). The manual requests are in
+the [search module README](../terraform/modules/aws/search/README.md#after-apply).
 
 ## Mapping from the GKE profile
 
@@ -357,13 +414,19 @@ again later.
 | Area | What it checks |
 | --- | --- |
 | migrations | the newest Job of each kind completed (needs the Role below) |
-| workloads | each Deployment has its ready replicas (needs the Role below) |
+| workloads | each Deployment has its ready replicas on the current revision and no pod crash-looping or stuck (`CrashLoopBackOff`, image pull, config error, or 3+ restarts with a crash in the last 2 minutes, even while it shows Ready), with the cause line the container left (needs the Role below) |
 | database | each Secret's URL connects over verify-full TLS and passes relaycast's identity rules: the same check as the install-time `databaseGuard` (docs/self-hosted-rds-manual-setup.md §1.13) |
 | ca | each CA bundle parses and matches the `caSha256`/`sha256` values pin |
 | pod identity | every running pod that uses the S3 bucket got AWS credentials (EKS Pod Identity or IRSA) injected (needs the Role below) |
 | s3 | `s3.<region>.amazonaws.com/<bucket>` answers and the bucket exists in that region (network only, unauthenticated) |
-| search | the OpenSearch endpoint answers over HTTPS (network only) |
+| search | the OpenSearch endpoint answers over HTTPS (network only). `indexer` and `reader`: the search indexer and read API Deployments the values enable exist, are fully ready and have no crash-looping pod, with its cause (for example `error: pipeline consumer secret is not JSON`) and the `kubectl logs --previous` command (needs the Role below). `preflight indexer`/`preflight reader`: the result of the search preflight test Pods below that this release renders (a Pod kept from before a role or the preflight was turned off is ignored), which run first; a failed one is `FAIL` with its cause (needs the Role below; without it, one `preflight` row says `skip`). If the Pod list cannot be read, a Deployment that looks ready is `skip`, never `ok`, because the crash-loop check did not run. Causes are redacted (URLs, credential-named values, Authorization headers, AWS key ids, long opaque tokens) |
 | search preflight | separate test Pods (`<release>-search-preflight-indexer-test`, `-reader-test`), run as the indexer's and read API's ServiceAccounts: Pod Identity credentials, STS identity, TCP/TLS to OpenSearch (a timeout names the security group) and signed FGAC probes, with the fix for each failure. The same checks run as pre-install/pre-upgrade hooks ([sessions-pipeline README](../charts/sessions-pipeline/README.md#search-preflight-opensearch)) |
+
+`helm test` stops at the first test Pod that fails. The preflight test Pods run
+before the status Pod (hook weight), so a failed preflight fails `helm test` and
+the table is not printed; `kubectl -n agent-relay logs <release>-search-preflight-indexer-test`
+shows the fix lines. With `helm test --filter name=<release>-status` the table
+reads the preflight Pods of the last full run.
 
 The rows that read the Kubernetes API need a read-only Role (list Jobs,
 Deployments and Pods; no Secrets). Creating it needs RBAC rights that the
