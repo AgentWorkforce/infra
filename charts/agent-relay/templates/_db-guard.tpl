@@ -144,7 +144,7 @@ hoopdb
 
 {{- define "agent-relay.dbGuard.pointer" -}}
 {{- if include "agent-relay.dbRepair.enabled" . -}}
-databaseGuard.repair is on and these logins are still wrong (a missing Secret must be created first, even empty): read why with kubectl -n {{ .Release.Namespace }} logs job/{{ printf "%s-db-guard" .Release.Name | trunc 52 | trimSuffix "-" }} (and job/{{ printf "%s-db-repair" .Release.Name | trunc 52 | trimSuffix "-" }} while it exists), or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
+databaseGuard.repair is on and these logins are still wrong (a missing Secret must be created first, even empty): read why with kubectl -n {{ .Release.Namespace }} logs job/{{ printf "%s-db-guard" .Release.Name | trunc 52 | trimSuffix "-" }} (and job/{{ include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-repair" "max" 52) }} while it exists), or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
 {{- else -}}
 Fix: create any missing Secret (even empty), then run the same helm command again with --set databaseGuard.repair.enabled=true: the chart then creates one dedicated login per service with the master login these Secrets hold (or databaseGuard.repair.masterSecret) and rewrites only their database URL keys. Or run scripts/selfhost/configure-rds.sh, or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
 {{- end -}}

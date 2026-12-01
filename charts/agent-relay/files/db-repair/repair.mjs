@@ -265,7 +265,7 @@ async function main() {
     if (!allWorking) {
       refuse("no master login to repair with: no Secret URL logs in as the database master (databaseGuard.masterLogins, or a login with CREATEROLE and CREATEDB), "
         + "and databaseGuard.repair.masterSecret is unset. Create a Secret with the master's username and password "
-        + `(kubectl -n ${config.namespace} create secret generic rds-master --from-literal=username=postgres --from-literal=password=... --from-literal=host=<RDS endpoint>) `
+        + `(kubectl -n ${config.namespace} create secret generic rds-master --from-literal=username=postgres --from-literal=password=... --from-literal=host=RDS_ENDPOINT) `
         + "and set databaseGuard.repair.masterSecret.name=rds-master");
     }
     // Every login works (from its Secret or the saved plan): no database change.
@@ -318,7 +318,7 @@ async function main() {
       for (const { it, url } of want.get(name)) {
         const fresh = decode(s, it.t.key);
         if ((fresh ?? null) !== (it.cur.raw ?? null) && fresh !== url && readValue(it.t, fresh).url !== url)
-          refuse(`${it.t.secret}: ${it.t.key} changed while the repair ran; nothing more was written to it: run helm again`);
+          refuse(`${it.t.secret}: ${it.t.key} changed while the repair ran, so it was left as it is; check which value is right before running helm again (the repair then rewrites this key with its dedicated login)`);
         const v = newValue(it.t, readValue(it.t, fresh), url);
         if (v !== null) data[it.t.key] = v;
       }

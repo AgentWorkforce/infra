@@ -153,7 +153,7 @@ release names in one namespace never share these objects. */ -}}
 {{- if le (len $full) (int .max) -}}
 {{- $full -}}
 {{- else -}}
-{{- printf "%s-%s-%s" (.root.Release.Name | trunc (sub (int .max) (add (len .suffix) 8) | int) | trimSuffix "-") (.root.Release.Name | sha256sum | trunc 6) .suffix -}}
+{{- printf "%s-%s-%s" (.root.Release.Name | trunc (sub (int .max) (add (len .suffix) 14) | int) | trimSuffix "-") (.root.Release.Name | sha256sum | trunc 12) .suffix -}}
 {{- end -}}
 {{- end }}
 

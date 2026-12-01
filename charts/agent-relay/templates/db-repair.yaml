@@ -73,7 +73,7 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     resourceNames: {{ toJson . }}
-    verbs: [delete]
+    verbs: [get, delete]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
