@@ -372,12 +372,17 @@ bounded() {
   "$@" &
   pid=$!
   set +m
-  ( sleep "$t"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  rm -f "$WORK/timed-out.$pid"
+  ( sleep "$t"; : > "$WORK/timed-out.$pid"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watchdog=$!
   wait "$pid" && rc=0 || rc=$?
   kill "$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
-  (( rc != 143 && rc != 137 )) || printf '%s: timed out after %ss (the wait'"'"'s deadline)\n' "$1" "$t" >&2
+  # Blame the deadline only when the watchdog fired, not for any other signal.
+  if [[ -e "$WORK/timed-out.$pid" ]]; then
+    rm -f "$WORK/timed-out.$pid"
+    printf '%s: timed out after %ss (the wait'"'"'s deadline)\n' "$1" "$t" >&2
+  fi
   return "$rc"
 }
 DEADLINE=0

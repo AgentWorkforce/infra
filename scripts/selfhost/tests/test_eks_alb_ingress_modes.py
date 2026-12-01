@@ -413,10 +413,23 @@ class Modes(unittest.TestCase):
         self.assertIn('timed out after', r.stdout)
         self.assertLess(elapsed, 12, r.stdout)
         # The helper died with aws (the whole process group was killed).
-        helper = int((self.fix / 'helper.pid').read_text())
-        time.sleep(0.5)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(helper, 0)
+        helper = (self.fix / 'helper.pid').read_text().strip()
+
+        def alive():
+            # Gone, or a zombie waiting to be reaped, is dead.
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', helper], capture_output=True, text=True).stdout.strip()
+            return bool(state) and not state.startswith('Z')
+        for _ in range(30):
+            if not alive():
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive(), f'helper {helper} outlived the deadline')
+
+    def test_other_failures_are_not_blamed_on_the_deadline(self):
+        (self.fix / 'aws-denied').touch()
+        r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='30')
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn('timed out', r.stdout)
 
     def test_verify_unknown_load_balancer(self):
         self.write('lbs.json', {'LoadBalancers': []})
