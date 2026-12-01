@@ -214,16 +214,21 @@ class On(unittest.TestCase):
         docs = render(*ON, '--set', 'databaseGuard.repair.reownMasterObjects=true')
         cfg = json.loads(find(docs, 'ConfigMap', 'agent-relay-db-repair')['data']['config.json'])
         self.assertIs(cfg['reownMasterObjects'], True)
-        # Nothing else changes: the same objects, the same Role.
-        role = lambda d: find(d, 'Role', 'agent-relay-db-repair')['rules']
-        self.assertEqual(role(docs), role(self.docs))
+        # Nothing else changes: the same objects, the same RBAC (every Role and
+        # RoleBinding, the activation's included).
+        rbac = lambda ds: sorted((d['kind'], d['metadata']['name'], json.dumps(d.get('rules', d.get('subjects')), sort_keys=True),
+                                  json.dumps(d.get('roleRef'), sort_keys=True)) for d in ds if d['kind'] in ('Role', 'RoleBinding', 'ClusterRole', 'ClusterRoleBinding'))
+        self.assertEqual(rbac(docs), rbac(self.docs))
+        self.assertTrue(rbac(docs))
         self.assertEqual(sorted((d['kind'], d['metadata']['name']) for d in docs),
                          sorted((d['kind'], d['metadata']['name']) for d in self.docs))
 
     def test_reown_not_a_bool(self):
-        out = helm(*ON, '--set-string', 'databaseGuard.repair.reownMasterObjects=yes')
-        self.assertNotEqual(out.returncode, 0)
-        self.assertIn('databaseGuard.repair.reownMasterObjects must be true or false', out.stderr)
+        # Checked whether or not the repair is on.
+        for extra in (ON, []):
+            out = helm(*extra, '--set-string', 'databaseGuard.repair.reownMasterObjects=yes')
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn('databaseGuard.repair.reownMasterObjects must be true or false', out.stderr)
 
     def test_no_hooks_render(self):
         out = helm(*ON, '--no-hooks')

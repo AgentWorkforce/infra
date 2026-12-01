@@ -3813,9 +3813,11 @@ database-URL keys (docs/self-hosted-rds-manual-setup.md "Credential guard").
 It refuses PostgreSQL older than 16, a HoopDb already migrated by the
 master, tables another login owns and a missing Secret; it needs
 databaseGuard.repair.masterSecret once no Secret URL holds the master.
-Control or Relaycast tables the master owns (its migrations ran as the
+Control or Relaycast objects the master owns (its migrations ran as the
 master) are refused unless databaseGuard.repair.reownMasterObjects=true,
-which hands them to the dedicated owner in one transaction per database.
+which hands its schemas, tables, views, sequences, types and routines
+(not extension members) to the dedicated owner in one transaction per
+database, restoring relaycast_runtime's grants; HoopDb is never re-owned.
 
 - Default: `enabled`
 - Choices: `enabled`: lookup check + privilege hook + helm test; statusTest.rbac.create false; `enabled-with-status-rbac`: also statusTest.rbac.create=true (configure-rds.sh sets it): migrations, workloads and Pod Identity rows; `enabled-with-repair`: also repair.enabled=true: a pre-upgrade hook replaces master-login URLs with dedicated logins (rds-setup.sh pre/post in-cluster); adds hook RBAC on the named Secrets; `disabled`: databaseGuard.enabled=false: an unusual setup the checks do not understand; wrong logins then fail only in the migrate Jobs

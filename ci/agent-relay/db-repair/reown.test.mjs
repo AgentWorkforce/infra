@@ -54,6 +54,8 @@ test("one transaction: BEGIN, lock timeout, the owner as a bound parameter, the 
   const moved = await reownMasterObjects(c, "relaycontrol", "control_owner");
   assert.equal(moved, "schemas=1 relations=110 sequences=2 types=3 routines=0");
   assert.deepEqual(c.calls.map((x) => x.sql.split(" ")[0]), ["BEGIN", "SET", "SELECT", "DO", "COMMIT"]);
+  // A lock it cannot get within 30 s fails the repair instead of blocking it.
+  assert.equal(c.calls[1].sql, "SET LOCAL lock_timeout = '30s'".slice(0, 40));
   assert.deepEqual(c.calls[2].params, ["control_owner"]);
   assert.equal(c.listenerCount("notice"), 0);
 });

@@ -32,6 +32,7 @@ write, when they are unset.
 {{- $r := dig "repair" dict (.Values.databaseGuard | default dict) | default dict -}}
 {{- if hasKey $r "enabled" -}}
 {{- if not (kindIs "bool" $r.enabled) }}{{ fail "databaseGuard.repair.enabled must be true or false" }}{{ end -}}
+{{- if and (hasKey $r "reownMasterObjects") (not (kindIs "bool" $r.reownMasterObjects)) }}{{ fail "databaseGuard.repair.reownMasterObjects must be true or false" }}{{ end -}}
 {{- if $r.enabled -}}
 {{- if not (include "agent-relay.dbGuard.enabled" .) }}{{ fail "databaseGuard.repair.enabled=true needs databaseGuard.enabled=true: the guard checks every login the repair writes" }}{{ end -}}
 true
@@ -92,10 +93,6 @@ which Helm renders before every subchart, so the subcharts see the values. */ -}
 {{- end -}}
 {{- end -}}
 {{- $_ := include "agent-relay.dbRepair.sqlImage" . -}}
-{{- $r := dig "repair" dict (.Values.databaseGuard | default dict) | default dict -}}
-{{- if and (hasKey $r "reownMasterObjects") (not (kindIs "bool" $r.reownMasterObjects)) -}}
-{{- fail "databaseGuard.repair.reownMasterObjects must be true or false" -}}
-{{- end -}}
 {{- end }}
 
 {{- /* SQL files (supabase/bootstrap) from the sessions-pipeline services image:

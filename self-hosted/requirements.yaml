@@ -7428,9 +7428,11 @@ entries:
       It refuses PostgreSQL older than 16, a HoopDb already migrated by the
       master, tables another login owns and a missing Secret; it needs
       databaseGuard.repair.masterSecret once no Secret URL holds the master.
-      Control or Relaycast tables the master owns (its migrations ran as the
+      Control or Relaycast objects the master owns (its migrations ran as the
       master) are refused unless databaseGuard.repair.reownMasterObjects=true,
-      which hands them to the dedicated owner in one transaction per database.
+      which hands its schemas, tables, views, sequences, types and routines
+      (not extension members) to the dedicated owner in one transaction per
+      database, restoring relaycast_runtime's grants; HoopDb is never re-owned.
     chart: agent-relay
     values:
       - databaseGuard.enabled

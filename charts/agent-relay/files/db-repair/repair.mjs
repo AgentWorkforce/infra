@@ -428,9 +428,22 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
             AND pg_catalog.pg_get_userbyid(c.relowner) <> $1
             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
           GROUP BY 1 ORDER BY 2 DESC`, [owner])).rows);
+      // Schemas, types and routines the master owns there move with the re-own
+      // too: with no master-owned relation, they alone still need it.
+      const other = await onDb(dbs[group], async (c) => Number((await c.query(`SELECT
+          (SELECT count(*) FROM pg_catalog.pg_namespace n WHERE n.nspowner = r.oid AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%')
+        + (SELECT count(*) FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typowner = r.oid AND t.typtype IN ('e', 'd', 'r', 'm')
+             AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e'))
+        + (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proowner = r.oid
+             AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')) AS n
+        FROM pg_catalog.pg_roles r WHERE r.rolname = $1`, [master.user])).rows[0]?.n ?? 0));
+      if (other > 0 && !rows.some((r) => r.owner === master.user)) rows.push({ owner: master.user, n: other });
       const d = ownershipDecision({ db: dbs[group], owner, master: master.user, rows, reown: config.reownMasterObjects === true });
       if (d.action === "refuse") refuse(d.message);
       if (d.action === "reown") {
+        // Control's owner login is this release's only when it runs relay-control's
+        // migrations (its owner URL is a target); otherwise refuse, before any change.
+        if (!logins.has(owner)) refuse(`database ${dbs[group]} holds objects the master login owns, but this release does not run its migrations (no ${owner} URL among the targets: relay-control.migrations.enabled=false?), so it would hand them to a login it does not manage. Hand them to the login your migrations use, or turn the release's migrations on, then run helm again`);
         reown.set(group, d.n);
         log(`  ${dbs[group]}: ${d.n} table(s) owned by the master login; handed to ${owner} once it exists (reownMasterObjects)`);
       }

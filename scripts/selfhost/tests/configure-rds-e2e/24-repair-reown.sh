@@ -52,7 +52,7 @@ check "the refusal names --set databaseGuard.repair.reownMasterObjects=true" 'gr
 snapshot "$OUT/s1"; python3 "$D/compare.py" "$OUT/s0" "$OUT/s1" identical >/dev/null
 check "refused: no Secret changed" '[[ $? == 0 ]]'
 check "refused: no login created or changed" 'diff -q "$OUT/auth0.txt" <(auth_hashes) >/dev/null'
-check "refused: no owner changed" '[[ "$(master_owned_rel relaycontrol)" == "$owned0" ]]'
+check "refused: no owner changed" '[[ "$(master_owned_rel relaycontrol)" == "$owned0" && "$(master_owned_rel relaycast)" == 2 ]]'
 
 # 2. With reownMasterObjects.
 follow_job agent-relay-db-repair "$OUT/repair.log"
@@ -80,7 +80,7 @@ done
 unexpected="$(grep -E "  FAIL  " "$OUT/status.txt" | grep -vE "$KIND_EXPECTED_RED" || true)"
 check "helm test: no FAIL row beyond what kind cannot provide" '[[ -z "$unexpected" ]]'
 [[ -z "$unexpected" ]] || echo "$unexpected"
-check "no URL or password in the repair, guard or helm output" 'no_secret_logs "$OUT/repair.log" "$OUT/db-guard.log" "$OUT/helm.txt" "$OUT/repair-refused.log"'
+check "no URL or password in the repair, guard or helm output" 'no_secret_logs "$OUT/repair.log" "$OUT/db-guard.log" "$OUT/helm.txt" "$OUT/repair-refused.log" "$OUT/helm-refused.txt"'
 
 # 3. Again: nothing to do.
 snapshot "$OUT/s2"

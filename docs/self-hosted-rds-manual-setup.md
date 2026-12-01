@@ -504,10 +504,12 @@ end. It refuses, before changing anything:
   the objects the master owns in those two databases (schemas, tables, views,
   materialized views, sequences, types, routines; not extension members) become
   `control_owner`'s / `relaycast_owner`'s in one transaction per database,
-  every row kept. Anything else the master still owns there (a text search
-  configuration, an operator) rolls that transaction back and the repair
-  refuses, naming it; another login's tables are always refused; HoopDb is
-  never re-owned. Otherwise, if those databases hold no data you need,
+  every row kept. The flag check happens before anything changes; the re-own
+  itself runs while the logins are set up, so anything else the master still
+  owns there (a text search configuration, an operator) rolls back only that
+  database's transaction, after the logins (and any database already
+  re-owned) were changed: the repair refuses, naming it, and a rerun finishes.
+  Another login's tables are always refused; HoopDb is never re-owned. Otherwise, if those databases hold no data you need,
   `configure-rds.sh --reset-databases` drops them, or use a new PostgreSQL 16+
   instance;
 - a Secret that does not exist (create it empty: `kubectl -n agent-relay create
