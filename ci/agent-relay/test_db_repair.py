@@ -88,6 +88,16 @@ class Off(unittest.TestCase):
         self.assertEqual(guard('--set', 'components.sessionsPipeline=false'), '')
         self.assertEqual(guard(*ON), 'all')
 
+    def test_status_test_mounts_rds_ca(self):
+        """With the chart-managed RDS CA, only the pre-install hook carries its
+        own copy of the bundle (rds-ca does not exist yet); helm test runs after
+        the install and mounts rds-ca, keeping the release record small."""
+        docs = render('--set', 'global.rdsCa.bundle=global')
+        self.assertIn('rds-ca.crt', find(docs, 'ConfigMap', 'agent-relay-db-guard')['data'])
+        self.assertNotIn('rds-ca.crt', find(docs, 'ConfigMap', 'agent-relay-status')['data'])
+        vols = find(docs, 'Pod', 'agent-relay-status')['spec']['volumes']
+        self.assertIn('rds-ca', [v.get('configMap', {}).get('name') for v in vols if v['name'].startswith('ca-')])
+
     def test_not_a_bool(self):
         out = helm('--set-string', 'databaseGuard.repair.enabled=yes')
         self.assertNotEqual(out.returncode, 0)

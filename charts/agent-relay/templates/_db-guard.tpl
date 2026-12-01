@@ -304,7 +304,7 @@ else relaycast.runtime.postgres.image. */ -}}
 {{- $managed := include "agent-relay.rdsCa" .root -}}
 {{- range $dir, $ca := include "agent-relay.dbGuard.caSources" .root | fromJson }}
 - name: {{ printf "ca-%s" $dir }}
-  {{- if and $managed (eq $ca.kind "configMap") (eq $ca.name (fromJson $managed).configMap) }}
+  {{- if and (ne (toString $.hook) "false") $managed (eq $ca.kind "configMap") (eq $ca.name (fromJson $managed).configMap) }}
   # The chart-managed RDS CA: rds-ca itself is created after this pre-install
   # hook, so the hook carries the same bundle in its own ConfigMap.
   configMap:
@@ -338,12 +338,20 @@ else relaycast.runtime.postgres.image. */ -}}
 {{- end }}
 {{- end }}
 
-{{- define "agent-relay.dbGuard.scriptData" -}}
+{{- /* The guard's scripts and target list (no CA): what `helm test` needs;
+by then the chart-managed rds-ca exists, so the status Pod mounts it. */ -}}
+{{- define "agent-relay.dbGuard.scripts" -}}
 {{- range $path, $_ := .Files.Glob "files/db-guard/*.mjs" }}
 {{ base $path }}: |
   {{- $.Files.Get $path | nindent 2 }}
 {{- end }}
 targets.json: {{ include "agent-relay.dbGuard.targets" . | quote }}
+{{- end }}
+
+{{- /* The pre-install hook's ConfigMap: the scripts plus its own copy of the
+chart-managed RDS CA (rds-ca does not exist yet before a first install). */ -}}
+{{- define "agent-relay.dbGuard.scriptData" -}}
+{{- include "agent-relay.dbGuard.scripts" . }}
 {{- with include "agent-relay.rdsCa" . }}
 rds-ca.crt: {{ $.Files.Get (printf "files/rds-ca/%s-bundle.pem" (fromJson .).bundle) | toJson }}
 {{- end }}

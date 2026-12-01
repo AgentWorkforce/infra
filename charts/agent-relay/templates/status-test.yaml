@@ -71,7 +71,7 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels: {{- toYaml $labels | nindent 4 }}
 data:
-  {{- include "agent-relay.dbGuard.scriptData" . | nindent 2 }}
+  {{- include "agent-relay.dbGuard.scripts" . | nindent 2 }}
 ---
 apiVersion: v1
 kind: Pod
@@ -110,5 +110,6 @@ spec:
       volumeMounts:
         {{- include "agent-relay.dbGuard.volumeMounts" . | nindent 8 }}
   volumes:
-    {{- include "agent-relay.dbGuard.volumes" (dict "root" . "configMap" $name) | nindent 4 }}
+    {{- /* helm test runs after the install: it mounts the chart-managed rds-ca itself. */}}
+    {{- include "agent-relay.dbGuard.volumes" (dict "root" . "configMap" $name "hook" false) | nindent 4 }}
 {{- end }}
