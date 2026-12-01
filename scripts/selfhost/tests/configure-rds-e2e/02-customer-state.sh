@@ -38,6 +38,9 @@ CA_SHA="$(openssl dgst -sha256 -r "$TEST_CA" | cut -d' ' -f1)"
 # (ci/rds-ca/legacy-values.yaml, the pre-global.rdsCa layout), in its own file
 # passed before values-poc.yaml.
 sed "s/9f2c4e1ab7d03586e2f1c9a47b0d6e3851fa2c94d7e60b13a8c5f27e4d91b06a/$CA_SHA/g" "$INFRA/ci/rds-ca/legacy-values.yaml" > values-ca.yaml
+# kind has no Pod Identity or OpenSearch domain: the search preflight hook
+# (sessions-pipeline.searchPreflight) would refuse every install here.
+yq -i '.["sessions-pipeline"].searchPreflight.enabled = false' values-ca.yaml
 sed -e "s/9f2c4e1ab7d03586e2f1c9a47b0d6e3851fa2c94d7e60b13a8c5f27e4d91b06a/$CA_SHA/g" -e 's/^  rds: true/  rds: false/' "$INFRA/examples/aws/values.yaml" > values-poc.yaml
 
 cd "$INFRA"
