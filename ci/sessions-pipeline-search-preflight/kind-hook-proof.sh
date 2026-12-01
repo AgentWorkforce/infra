@@ -31,7 +31,8 @@
 # Bun); the workloads themselves are not expected to start.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-HELM=${HELM:-helm}
+# A path, so the helm() wrapper below never calls itself.
+HELM=${HELM:-$(command -v helm)}
 helm() { "$HELM" "$@"; }
 CLUSTER=${CLUSTER:-spf-hooks}
 NS=agent-relay
@@ -103,7 +104,7 @@ st=$(sa_state); [ "$st" != other ] && ok "temporary ServiceAccount: $st" || bad 
 echo "== 3. cause fixed (warnOnly stands in for Pod Identity): the same retry succeeds"
 if out=$(upgrade --set searchPreflight.warnOnly=true); then ok "helm upgrade --install succeeded"; else bad "retry: $out"; fi
 [ "$(sa_state)" = adoptable ] && helm get manifest $REL -n $NS | grep -Eq "^  name: \"?$SA\"?$" \
-  && ok "the release owns the ServiceAccount (in its manifest, with its ownership metadata)" || bad "ServiceAccount ownership"
+  && ok "the release owns the ServiceAccount (in its manifest, with its ownership metadata)" || bad "ServiceAccount ownership: state=$(sa_state) in-manifest=$(helm get manifest $REL -n $NS | grep -Ec "^  name: \"?$SA\"?$") sa=$(kubectl -n $NS get sa $SA -o jsonpath="{.metadata.uid} {.metadata.annotations}" 2>&1)"
 kubectl -n $NS get deploy $REL-search-indexer >/dev/null 2>&1 && ok "workloads created" || bad "no indexer Deployment"
 kubectl -n $NS get job $REL-search-preflight-indexer >/dev/null 2>&1 && bad "succeeded hook Job kept" || ok "succeeded hook Job deleted"
 kubectl -n $NS get configmap $REL-search-preflight >/dev/null 2>&1 && bad "hook ConfigMap kept" || ok "hook ConfigMap deleted"
