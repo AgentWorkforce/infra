@@ -35,7 +35,8 @@ while True:
     open(sys.argv[1], 'ab').write(data or b'<connect>'); c.close()
 PY
 TRAP=$!
-trap 'kill $TRAP 2>/dev/null; docker exec "$PG_CONTAINER" psql -X -q -U rdsadmin -d postgres -c "ALTER ROLE postgres NOSUPERUSER" >/dev/null 2>&1' EXIT
+WATCHER=""
+trap 'kill $TRAP 2>/dev/null; if [[ -n "$WATCHER" ]]; then kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null; fi; docker exec "$PG_CONTAINER" psql -X -q -U rdsadmin -d postgres -c "ALTER ROLE postgres NOSUPERUSER" >/dev/null 2>&1' EXIT
 for _ in $(seq 1 30); do grep -q LISTENING "$OUT/port-18787.out" && break; sleep 0.2; done
 check "precondition: another program listens on 127.0.0.1:18787" 'grep -q LISTENING "$OUT/port-18787.out"'
 

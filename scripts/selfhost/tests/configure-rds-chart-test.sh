@@ -94,7 +94,7 @@ case "$*" in
     if [[ " ${MOCK_SECRET_FORBIDDEN:-} " == *" $n "* ]]; then
       echo "Error from server (Forbidden): secrets \"$n\" is forbidden: User \"u\" cannot get resource \"secrets\"" >&2; exit 1
     fi
-    if [[ "$n" == agent-relay-secrets && "${MOCK_KEY_RACE:-}" == before-read ]] && grep -q '^pre ran' "$MOCK_LOG"; then
+    if [[ "$n" == "${MOCK_RACE_SECRET:-agent-relay-secrets}" && "${MOCK_KEY_RACE:-}" == before-read ]] && grep -q '^pre ran' "$MOCK_LOG"; then
       jq '.data["selfhost-bootstrap-token"]="bmV3"' "$MOCK_SECRET_DIR/$n.json"; exit 0
     fi
     if [[ -n "${MOCK_SECRET_DIR:-}" && -f "$MOCK_SECRET_DIR/$n.json" ]]; then cat "$MOCK_SECRET_DIR/$n.json"; exit 0; fi
@@ -107,7 +107,12 @@ case "$*" in
     [[ -n "${MOCK_SECRET_DIR:-}" && -f "$MOCK_SECRET_DIR/agent-relay-secrets.json" ]] || exit 1
     jq -j --arg k "$k" '.data[$k] // empty' "$MOCK_SECRET_DIR/agent-relay-secrets.json" ;;
   *"create secret generic agent-relay-secrets "*" --dry-run=client -o json") echo '{"data":{"database-url":"eA=="}}' ;;
-  *"patch secret agent-relay-secrets "*)
+  *"create secret generic agent-relay-ingest-edge-runtime "*" --dry-run=client -o json") echo '{"data":{"introspect-secret":"eA=="}}' ;;
+  # MOCK_CREATE_CONFLICT=<name>: another writer created that Secret after the backup.
+  *"create secret generic ${MOCK_CREATE_CONFLICT:-none} "*)
+    [[ "$*" == *--dry-run* ]] && exit 0
+    echo "Error from server (AlreadyExists): secrets \"$MOCK_CREATE_CONFLICT\" already exists" >&2; exit 1 ;;
+  *"patch secret ${MOCK_RACE_SECRET:-agent-relay-secrets} "*)
     if [[ "${MOCK_KEY_RACE:-}" == at-patch ]]; then
       jq -e '.metadata.resourceVersion == "1"' "${!#}" >/dev/null && exit 1
     fi
@@ -627,6 +632,23 @@ for race in before-read at-patch; do
   ! grep -q '^helm .*upgrade' "$log" || fail "key race: reached helm"
 done
 pass "a key added before the live reread or during the conditional patch prevents overwriting it"
+# Every install Secret the backup holds is written the same way (here the ingest
+# edge's, which this run writes); one absent from it is created, never patched.
+sec agent-relay-ingest-edge-runtime database-url=postgresql://ingest
+for race in before-read at-patch; do
+  if guard_run MOCK_KEY_RACE="$race" MOCK_RACE_SECRET=agent-relay-ingest-edge-runtime; then fail "ingest race: went on"; fi
+  case "$race" in
+    before-read) expect_out "agent-relay-ingest-edge-runtime changed after backup" "ingest $race" ;;
+    at-patch) expect_out "conditional update of agent-relay-ingest-edge-runtime failed" "ingest $race" ;;
+  esac
+  ! grep -q '^helm .*upgrade' "$log" || fail "ingest race: reached helm"
+done
+rm -f "$tmp/secrets/agent-relay-ingest-edge-runtime.json"
+if guard_run MOCK_CREATE_CONFLICT=agent-relay-ingest-edge-runtime; then fail "create conflict: went on"; fi
+expect_out "could not create agent-relay-ingest-edge-runtime (it appeared after the backup?)" "create conflict"
+! grep -q 'patch secret agent-relay-ingest-edge-runtime' "$log" || fail "create conflict: the Secret was patched instead"
+! grep -q '^helm .*upgrade' "$log" || fail "create conflict: reached helm"
+pass "any install Secret that changed after the backup, or during its conditional patch, is not overwritten; one created after the backup stops the run"
 
 # 31. Master-owned tables in relaycontrol stop the run before step 2, naming the flags.
 OWNED=$'SERVER 170007\nDB relaycontrol owner=postgres master_owned=110 tables=104 views=0 sequences=6 types=0 routines=0 schemas=0 other=0 rows=users:1,organizations:1,workspaces:0\nDB relaycast owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDB hoopdb owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDONE'

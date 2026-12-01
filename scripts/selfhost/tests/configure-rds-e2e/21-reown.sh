@@ -46,6 +46,7 @@ check "in place without a flag: no login changed" 'diff -q "$OUT/auth0.txt" <(au
 check "in place without a flag: a verified backup was taken first" 'ls "$STATE"/backups/*-before-*/secrets.json >/dev/null 2>&1'
 
 # 3. --reown-master-objects.
+backups0="$(ls -d "$STATE"/backups/*/ 2>/dev/null | sort)"
 start=$SECONDS
 cfg "$STATE" "$OUT/reown.log" --reown-master-objects; rc=$?
 echo "configure-rds.sh --reown-master-objects: exit $rc after $((SECONDS - start))s"
@@ -57,7 +58,10 @@ check "relaycontrol: no relation owned by the master" '[[ "$(master_owned_rel re
 check "relaycontrol: the seed admin and organization are kept" '[[ "$(rdsq relaycontrol "select count(*) from public.users")" -ge "$users0" && "$(rdsq relaycontrol "select count(*) from public.organizations")" -ge "$orgs0" ]]'
 not_control_owned="$(rdsq relaycontrol "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) <> 'control_owner'")"
 check "relaycontrol: every public table is control_owner's" '[[ "$not_control_owned" == 0 ]]'
-check "the before-and-after Secret backups exist (0600)" 'b="$(ls "$STATE"/backups/*-after-secrets-*/secrets.json | tail -n1)" && [[ "$(file_mode "$b")" == 600 ]]'
+# Backups this --reown-master-objects run made (not the plain run's): one before, one after.
+new_backups="$(comm -13 <(printf '%s\n' "$backups0") <(ls -d "$STATE"/backups/*/ 2>/dev/null | sort))"
+nb="$(grep -- '-before-' <<<"$new_backups" | tail -n1)"; na="$(grep -- '-after-secrets-' <<<"$new_backups" | tail -n1)"
+check "the re-own run took its own before and after Secret backups (0600)" '[[ -n "$nb" && -n "$na" && "$(file_mode "${nb}secrets.json")" == 600 && "$(file_mode "${na}secrets.json")" == 600 ]]'
 release_ok "$OUT"
 check "no master URL left in the Secrets" 'snapshot "$OUT/s3"; ! grep -q "login=postgres" "$OUT"/s3/*.txt'
 check "no generated password or the master password in the output" 'no_secret_output <(grep -v -A1 "Setup key (single use" "$OUT/reown.log")'

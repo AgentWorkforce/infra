@@ -184,9 +184,11 @@ JOB_POLL_SECONDS="${JOB_POLL_SECONDS:-5}"
 # the time is up. (kubectl wait --for=condition=complete keeps waiting on a
 # failed Job until its timeout, then says only "timed out waiting for the condition".)
 wait_job() {
-  local job="${1#job/}" deadline=$((SECONDS + $2)) state
+  local job="${1#job/}" deadline=$((SECONDS + $2)) state left
   while (( SECONDS < deadline )); do
-    state="$(k get job "$job" -o json 2>/dev/null | jq -r '[.status.conditions[]? | select(.status == "True") | .type] | map(select(. == "Complete" or . == "Failed")) | first // empty')"
+    # Each status request is bounded by the time left (at most 30s, at least 1s).
+    left=$((deadline - SECONDS)); (( left > 30 )) && left=30; (( left < 1 )) && left=1
+    state="$(k get job "$job" -o json --request-timeout="${left}s" 2>/dev/null | jq -r '[.status.conditions[]? | select(.status == "True") | .type] | map(select(. == "Complete" or . == "Failed")) | first // empty')"
     [[ "$state" == Complete ]] && return 0
     [[ "$state" == Failed ]] && return 1
     sleep "$JOB_POLL_SECONDS"
@@ -856,6 +858,14 @@ rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then rm -rf "$REKEY_LOCK_HELD"; fi
   REKEY_LOCK_HELD=""
 }
+# rekey_retire_journal <pend>: one rename takes the finished journal out of the
+# pending path (interrupted before it, the complete journal replays; after it,
+# none is pending); the renamed copy is then deleted.
+rekey_retire_journal() {
+  local done_dir="$STATE_DIR/rekey-pending/.done-$$-$RANDOM$RANDOM"
+  mv "$1" "$done_dir" || die "every password is saved and read back, but the journal $1 could not be retired; remove it, then rerun"
+  rm -rf "$done_dir"
+}
 rekey_logins() {
   local pend roles=() r master job=agent-relay-rekey-logins sd ok_all=1 state
   rekey_lock_acquire
@@ -913,7 +923,7 @@ rekey_logins() {
     cmp -s "$pend/pw-$r" "$STATE_DIR/passwords/$r" \
       || die "the saved password of $r does not read back as written: the journal $pend is kept; rerun with --rekey-missing-logins"
   done
-  rm -rf "$pend"
+  rekey_retire_journal "$pend"
   rekey_lock_release
   info "${#roles[@]} login(s) re-keyed: each signed in with its new password; saved in $STATE_DIR/passwords (read back), journal removed"
 }
@@ -1628,18 +1638,22 @@ for dir in "${secret_dirs[@]}"; do
     args+=(--from-file="$(basename "$f")=$f")
   done
   [[ ${#args[@]} -gt 0 ]] || continue
-  if [[ "$secret" == agent-relay-secrets ]]; then
+  # An install Secret is written only against the state the backup holds: in the
+  # backup, its live data must still equal it and the patch carries its
+  # resourceVersion; absent from it, it is created (a conflict stops the run).
+  if in_list "$secret" "${INSTALL_SECRETS[@]}"; then
     if [[ -n "$BEFORE_BACKUP" ]] && jq -e --arg n "$secret" '.items[] | select(.metadata.name == $n)' "$BEFORE_BACKUP" >/dev/null; then
       k get secret "$secret" -o json >"$WORK/live.json" || die "could not reread $secret"
-      jq -e --slurpfile live "$WORK/live.json" --arg n "$secret" '.items[] | select(.metadata.name == $n) | .data == ($live[0].data // {})' "$BEFORE_BACKUP" >/dev/null || die "$secret changed after backup; rerun to preserve its application keys"
+      jq -e --slurpfile live "$WORK/live.json" --arg n "$secret" '.items[] | select(.metadata.name == $n) | .data == ($live[0].data // {})' "$BEFORE_BACKUP" >/dev/null || die "$secret changed after backup (another writer?); nothing of it was written. Rerun to take a fresh backup"
       rv="$(jq -er '.metadata.resourceVersion | strings | select(length > 0)' "$WORK/live.json")" || die "missing resourceVersion on $secret"
       k create secret generic "$secret" "${args[@]}" --dry-run=client -o json | jq --arg rv "$rv" '{metadata:{resourceVersion:$rv}, data}' >"$WORK/patch.json"
-      k patch secret "$secret" --type merge --patch-file "$WORK/patch.json" >/dev/null || die "conditional update of $secret failed; rerun with a fresh backup"
+      k patch secret "$secret" --type merge --patch-file "$WORK/patch.json" >/dev/null || die "conditional update of $secret failed (it changed after the backup?); rerun with a fresh backup"
       rm -f "$WORK/live.json" "$WORK/patch.json"
+      info "updated $secret (${#args[@]} key(s); other keys kept)"
     else
-      k create secret generic "$secret" "${args[@]}" >/dev/null || die "could not create $secret; rerun with a fresh backup"
+      k create secret generic "$secret" "${args[@]}" >/dev/null || die "could not create $secret (it appeared after the backup?); rerun with a fresh backup"
+      info "created $secret"
     fi
-    info "wrote $secret (${#args[@]} keys)"
   elif k get secret "$secret" >/dev/null 2>&1; then
     k create secret generic "$secret" "${args[@]}" --dry-run=client -o json | jq '{data}' > "$WORK/patch.json"
     k patch secret "$secret" --type merge --patch-file "$WORK/patch.json" >/dev/null

@@ -11,7 +11,8 @@ TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$(cd -- "${TEST_DIR}/.." && pwd)/configure-rds.sh"
 TEST_BASH="${TEST_BASH:-bash}"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+LIVE=""
+trap '{ [[ -z "$LIVE" ]] || kill "$LIVE" 2>/dev/null; } || true; rm -rf "$tmp"' EXIT
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$*"; }
 bin="$tmp/bin"; mkdir -p "$bin" "$tmp/secrets" "$tmp/state"
@@ -283,7 +284,9 @@ lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" ]] || fail "re
 race() { # <round>: three runs at once; prints how many won and the journal's writers
   local i d="$tmp/lock-race-$1"; rm -rf "$d"; mkdir -p "$d"
   for i in 1 2 3; do
-    ( lib 'rekey_lock_acquire || exit 1; printf "%s\n" "$$" >>"$WORK/../lock-race-'"$1"'/journal"; sleep 2; rekey_lock_release' >"$d/out-$i" 2>&1; echo "$?" >"$d/rc-$i" ) &
+    # The winner keeps the lock until both others have tried (their rc files), at most 30s.
+    ( lib 'rekey_lock_acquire || exit 1; d="$WORK/../lock-race-'"$1"'"; printf "%s\n" "$$" >>"$d/journal"
+           for _ in $(seq 1 300); do [[ "$(ls "$d" | grep -c "^rc-")" -ge 2 ]] && break; sleep 0.1; done; rekey_lock_release' >"$d/out-$i" 2>&1; echo "$?" >"$d/rc-$i" ) &
   done
   wait
   printf '%s %s\n' "$(cat "$d"/rc-* | grep -cx 0)" "$(wc -l <"$d/journal" 2>/dev/null | tr -d ' ')"
@@ -298,6 +301,20 @@ for round in fresh stale-1 stale-2 stale-3; do
   [[ "$r" == "1 1" ]] || fail "rekey lock race ($round): winners and journal writers '$r': $(cat "$tmp/lock-race-$round"/out-*)"
   [[ ! -e "$lock" && ! -e "$lock.takeover" ]] || fail "rekey lock race ($round): a lock was left behind"
 done
+# Each Job status request is bounded by the time left.
+out="$(lib 'k() { printf "%s\n" "$*" >>"$WORK/k-args"; echo "{\"status\":{\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}"; }; rm -f "$WORK/k-args"; wait_job agent-relay-db-reset 7 && cat "$WORK/k-args"' 2>&1)" || fail "wait_job: $out"
+[[ "$out" == *"get job agent-relay-db-reset -o json --request-timeout=7s"* || "$out" == *"--request-timeout=6s"* ]] || fail "wait_job: the request is not bounded by the time left: $out"
+out="$(lib 'k() { printf "%s\n" "$*" >>"$WORK/k-args"; echo "{\"status\":{\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}"; }; rm -f "$WORK/k-args"; wait_job x 45 && cat "$WORK/k-args"' 2>&1)" || fail "wait_job long: $out"
+[[ "$out" == *"--request-timeout=30s"* ]] || fail "wait_job: a long wait must cap each request at 30s: $out"
+pass "wait_job: every status request has a request timeout, capped by the time left (at most 30s)"
+# The finished journal leaves the pending path in one rename; a failed rename keeps it whole.
+pend="$(lib 'rekey_dir')"; rm -rf "$tmp/state/rekey-pending"; mkdir -p "$pend"; printf 'state=pending\n' >"$pend/journal"; printf x >"$pend/pw-control_owner"
+lib "mv() { return 1; }; rekey_retire_journal '$pend'" >/dev/null 2>&1 && fail "journal: a failed rename was not an error"
+[[ -s "$pend/journal" && -s "$pend/pw-control_owner" ]] || fail "journal: a failed retirement changed the journal"
+lib "rekey_retire_journal '$pend'" || fail "journal: retirement failed"
+[[ -z "$(ls -A "$tmp/state/rekey-pending")" ]] || fail "journal: left $(ls -A "$tmp/state/rekey-pending")"
+pass "re-key journal: retired by one rename (a failed rename keeps it whole for the replay), nothing left behind"
+
 pass "re-key lock: one run per STATE_DIR (a second is refused before the journal or a Job); another host's or an unwritten lock is never broken; a displaced owner's release keeps the replacement's lock; of three concurrent runs, fresh or recovering a dead run's lock, exactly one writes the journal"
 
 # --- 4. The re-key Job script: one transaction, then a strict sign-in each ----------
