@@ -162,10 +162,10 @@ grep -qxE "REOWNED relaycontrol -> control_owner: schemas=1 relations=8 sequence
 grep -qx 'REOWNED relaycast -> relaycast_owner: schemas=0 relations=0 sequences=0 types=0 routines=0' <<<"$rout" || fail "PG$major re-own: relaycast (moved by the first run): $rout"
 # The relaycast runtime contract the chart's guard checks.
 contract="$(su relaycast <<'SQL'
-SELECT has_table_privilege('relaycast_runtime', 'public.notes', 'SELECT,INSERT,UPDATE,DELETE')
+SELECT (SELECT bool_and(has_table_privilege('relaycast_runtime', 'public.notes', p)) FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) p)
    AND has_table_privilege('relaycast_runtime', 'public._engine_migrations', 'SELECT')
    AND NOT has_table_privilege('relaycast_runtime', 'public._engine_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')
-   AND has_sequence_privilege('relaycast_runtime', 'public.notes_id_seq', 'SELECT,USAGE,UPDATE')
+   AND (SELECT bool_and(has_sequence_privilege('relaycast_runtime', 'public.notes_id_seq', p)) FROM unnest(ARRAY['SELECT','USAGE','UPDATE']) p)
    AND (SELECT count(*) FROM public.notes) = 1
    AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
                    WHERE c.relnamespace = 'public'::regnamespace AND a.grantee = 0)

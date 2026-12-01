@@ -673,7 +673,9 @@ run_login_job() {
   REKEY_SECRET_LIVE="$job"
   if ! k create secret generic "$job" --from-file="$sd" >/dev/null; then rm -rf "$sd"; REKEY_SECRET_LIVE=""; return 1; fi
   rm -rf "$sd"
-  k create configmap "$job" --from-file=run.sh="$WORK/$job-run.sh" >/dev/null || { k delete secret "$job" --ignore-not-found >/dev/null 2>&1; REKEY_SECRET_LIVE=""; return 1; }
+  # The cleanup flag stays set until the Secret is really gone (the EXIT trap retries).
+  k create configmap "$job" --from-file=run.sh="$WORK/$job-run.sh" >/dev/null \
+    || { k delete secret "$job" --ignore-not-found >/dev/null 2>&1 && REKEY_SECRET_LIVE=""; return 1; }
   if jq -n --arg ns "$NAMESPACE" --arg n "$job" --arg img "$PSQL_IMAGE" --arg host "$RDS_HOST" --arg verify "$verify" '
    { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n, namespace: $ns, labels: { "app.kubernetes.io/name": "configure-rds" } },
      spec: { backoffLimit: 0, ttlSecondsAfterFinished: 1800, template: { spec: {
@@ -695,9 +697,8 @@ run_login_job() {
   # Only connection strings are filtered: psql's errors never print a password, and
   # "password authentication failed" must stay to name the login that failed.
   k logs "job/$job" 2>/dev/null | grep -v -E 'postgres(ql)?://' >"$WORK/$job.log" || true
-  REKEY_SECRET_LIVE=""
-  k delete secret "$job" --ignore-not-found >/dev/null 2>&1 \
-    || info "could not remove Secret $job (passwords); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $job"
+  if k delete secret "$job" --ignore-not-found >/dev/null 2>&1; then REKEY_SECRET_LIVE=""
+  else info "could not remove Secret $job (passwords); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $job"; fi
   k delete configmap "$job" --ignore-not-found >/dev/null 2>&1 || true
   sed 's/^/    /' "$WORK/$job.log"
   return "$state"
@@ -712,7 +713,8 @@ verify_saved_logins() {
   printf '%s\n' "${DEDICATED_LOGINS[@]}" >"$sd/roles"
   for r in "${DEDICATED_LOGINS[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
   run_login_job "$job" "$sd" 1 >&2 || true
-  grep -qE '^AUTH_(OK|FAIL) ' "$WORK/$job.log" || return 1
+  # Every login needs an explicit result; a Job that stopped part way checked nothing.
+  for r in "${DEDICATED_LOGINS[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
   for r in "${DEDICATED_LOGINS[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
   printf '%s' "${bad# }"
 }

@@ -94,7 +94,9 @@ case "$*" in
   *"create secret generic agent-relay-verify-logins --from-file="*)
     d="$(sed "s/.*--from-file=//" <<<"$*")"; rm -rf "$MOCK_LOG.verify"; cp -R "$d" "$MOCK_LOG.verify" ;;
   *"logs job/agent-relay-verify-logins"*)
-    while read -r r; do if [[ " ${MOCK_STALE:-} " == *" $r "* ]]; then echo "AUTH_FAIL $r: password authentication failed"; else echo "AUTH_OK $r"; fi; done <"$MOCK_LOG.verify/roles" ;;
+    # MOCK_VERIFY_PARTIAL=1: the Job stopped after three logins.
+    n=0; while read -r r; do n=$((n + 1)); [[ "${MOCK_VERIFY_PARTIAL:-0}" == 1 && $n -gt 3 ]] && break
+      if [[ " ${MOCK_STALE:-} " == *" $r "* ]]; then echo "AUTH_FAIL $r: password authentication failed"; else echo "AUTH_OK $r"; fi; done <"$MOCK_LOG.verify/roles" ;;
   *"create secret generic agent-relay-rekey-logins --from-file="*)
     d="$(sed "s/.*--from-file=//" <<<"$*")"; n=$(ls -d "$MOCK_LOG".rekey-* 2>/dev/null | wc -l | tr -d ' '); cp -R "$d" "$MOCK_LOG.rekey-$n" ;;
   *"get job agent-relay-rekey-logins -o json"*) [[ "${MOCK_REKEY_OK:-0}" == 1 ]] && t=Complete || t=Failed
@@ -679,3 +681,10 @@ guard_run MOCK_LAYOUT=dedicated || true
 expect_out "every saved dedicated-login password signs in" "fresh passwords"
 expect_out "==> 4/8" "fresh passwords: did not go on"
 pass "saved passwords that no longer sign in (re-keyed from another machine) stop the run before any Secret; --rekey-missing-logins re-keys exactly those"
+
+# 43. A verification Job that stopped part way checked nothing: stop, and re-key nobody.
+rm -rf "$tmp/state" "$log".rekey-*
+if SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_LAYOUT=dedicated MOCK_VERIFY_PARTIAL=1 MOCK_REKEY_OK=1; then fail "partial verify: went on"; fi
+expect_out "could not check the saved passwords" "partial verify"
+! ls "$log".rekey-* >/dev/null 2>&1 || fail "partial verify: re-keyed logins that were never checked"
+pass "a sign-in check that did not report every login stops the run and re-keys nobody"
