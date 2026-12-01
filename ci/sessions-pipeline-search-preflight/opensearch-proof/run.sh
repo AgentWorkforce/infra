@@ -4,7 +4,9 @@
 #
 #   ci/sessions-pipeline-search-preflight/opensearch-proof/run.sh
 #
-# Needs Docker, openssl and curl; about 1.5 GB of images. Nothing touches AWS.
+# Needs Docker, openssl, curl and python3; about 1.5 GB of images. Nothing
+# touches AWS. Every name is run-scoped (spf-<pid>-*) and the OpenSearch port is
+# picked by Docker, so concurrent runs and unrelated containers are left alone.
 # proxy.py stands in for the AWS side: the Pod Identity agent, STS and the
 # OpenSearch Service front end, which checks every SigV4 signature with botocore
 # (independent of the probe's signer) and forwards to OpenSearch as the internal
@@ -19,7 +21,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 HERE=$(pwd)
 ROOT=$(cd ../../.. && pwd)
-P=spf
+P=spf-$$
 OS_IMAGE=${OS_IMAGE:-opensearchproject/opensearch:2.19.1}
 PY_IMAGE=${PY_IMAGE:-python:3.12.8-slim}
 BUN_IMAGE=${BUN_IMAGE:-oven/bun:1.2.19}
@@ -42,7 +44,7 @@ echo wrong-token >"$WORK/wrong-token"
 chmod 644 "$WORK"/*
 
 docker network create $P-net >/dev/null
-docker run -d --name $P-os --network $P-net --network-alias opensearch -p 127.0.0.1:19200:9200 \
+docker run -d --name $P-os --network $P-net --network-alias opensearch -p 127.0.0.1::9200 \
   -e discovery.type=single-node -e OPENSEARCH_INITIAL_ADMIN_PASSWORD="$ADMIN_PW" \
   -e OPENSEARCH_JAVA_OPTS='-Xms512m -Xmx512m' -e DISABLE_INSTALL_DEMO_CONFIG=false "$OS_IMAGE" >/dev/null
 docker run -d --name $P-proxy --network $P-net \
@@ -51,7 +53,8 @@ docker run -d --name $P-proxy --network $P-net \
   -e USER_PASSWORD="$USER_PW" -v "$WORK:/certs:ro" -v "$HERE/proxy.py:/proxy.py:ro" "$PY_IMAGE" \
   sh -c 'pip install -q --root-user-action=ignore botocore==1.35.99 && exec python3 -u /proxy.py' >/dev/null
 
-os() { curl -sk -u "admin:$ADMIN_PW" -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:19200$2" ${3:+-d "$3"}; }
+OS_PORT=$(docker port $P-os 9200/tcp | head -1 | sed 's/.*://')
+os() { curl -sk -u "admin:$ADMIN_PW" -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:$OS_PORT$2" ${3:+-d "$3"}; }
 for _ in $(seq 1 90); do os GET /_cluster/health 2>/dev/null | grep -q '"status"' && break; sleep 2; done
 os GET /_cluster/health | grep -q '"status"' || { echo "OpenSearch did not start"; docker logs $P-os | tail -20; exit 1; }
 for _ in $(seq 1 60); do docker logs $P-proxy 2>&1 | grep -q 'proxy ready' && break; sleep 2; done
@@ -66,6 +69,8 @@ roles=$(docker run --rm -v "$ROOT/charts/sessions-pipeline/files:/f:ro" "$NODE_I
   'import * as p from "/f/search-preflight.mjs"; console.log(JSON.stringify(p.indexerRoleBody("relayhistory"))); console.log(JSON.stringify(p.readerRoleBody("relayhistory")))')
 INDEXER_ROLE=$(sed -n 1p <<<"$roles"); READER_ROLE=$(sed -n 2p <<<"$roles")
 NO_MGET_ROLE=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); r["cluster_permissions"].remove("indices:data/read/mget"); r["index_permissions"][0]["allowed_actions"].remove("indices:data/read/mget*"); print(json.dumps(r))' "$INDEXER_ROLE")
+# The #572 regression exactly: the index-level mget* stays, only the cluster permission is missing.
+NO_CLUSTER_MGET_ROLE=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); r["cluster_permissions"].remove("indices:data/read/mget"); print(json.dumps(r))' "$INDEXER_ROLE")
 map() { os PUT "/_plugins/_security/api/rolesmapping/$1" "{\"backend_roles\":[\"$2\"]}" >/dev/null; }
 unmap() { os DELETE "/_plugins/_security/api/rolesmapping/$1" >/dev/null || true; }
 
@@ -128,6 +133,12 @@ scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "
   'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
   '^PASS indexer bulk' '^RESULT indexer: FAIL \(mget\)'
 
+os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE" >/dev/null
+scenario "d. #572 exactly: index-level mget* kept, cluster indices:data/read/mget missing" $BUN indexer 1 "" \
+  '^PASS indexer health' '^FAIL indexer mget: .*403 from fine-grained access control.*#572' \
+  'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
+  '^RESULT indexer: FAIL \(mget\)'
+
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null
 scenario "d. after the documented mapping (Bun)" $BUN indexer 0 "" \
   '^PASS indexer mget: _mget on relayhistory-transcript-events allowed' '^PASS indexer bulk: _bulk write on relayhistory-transcript-events allowed' '^RESULT indexer: PASS'
@@ -155,8 +166,9 @@ scenario "c. DNS" $BUN indexer 1 "-e PREFLIGHT_OPENSEARCH_URL=missing.preflight.
 scenario "c. connection refused" $BUN indexer 1 "-e PREFLIGHT_OPENSEARCH_URL=proxy:9" '^FAIL indexer network: .*refused the connection'
 # A security group drops packets: a TCP-dropping firewall rule in the probe's own network namespace.
 docker run -d --name $P-drop --network $P-net --network-alias dropped.preflight.test --cap-add NET_ADMIN alpine:3.20 \
-  sh -c 'apk add -q iptables >/dev/null 2>&1 && iptables -A INPUT -p tcp --dport 443 -j DROP && sleep 600' >/dev/null
-sleep 8
+  sh -c 'apk add -q iptables >/dev/null 2>&1 && iptables -A INPUT -p tcp --dport 443 -j DROP && echo drop-ready && sleep 600' >/dev/null
+for _ in $(seq 1 60); do docker logs $P-drop 2>&1 | grep -q drop-ready && break; sleep 1; done
+docker logs $P-drop 2>&1 | grep -q drop-ready || { echo "FAILED: the DROP rule never became ready"; fail=$((fail+1)); }
 scenario "c. security group drops 443 (timeout)" $BUN indexer 1 "-e PREFLIGHT_OPENSEARCH_URL=dropped.preflight.test" \
   '^FAIL indexer network: TCP to OpenSearch dropped.preflight.test:443 timed out: a security group' 'Allow inbound TCP 443 on the OpenSearch domain'
 docker rm -f $P-drop >/dev/null

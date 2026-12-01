@@ -36,9 +36,11 @@ containers:
     image: {{ $t.image | quote }}
     imagePullPolicy: {{ $t.pullPolicy }}
     {{- if .inline }}
-    command: [/bin/sh, -c, 'printf "%s" "$PREFLIGHT_SCRIPT" > /tmp/search-preflight.mjs && exec bun run /tmp/search-preflight.mjs']
+    command: [/bin/sh, -c, 'printf "%s" "$PREFLIGHT_SCRIPT" > /tmp/search-preflight.mjs && exec {{ $t.runtime }} /tmp/search-preflight.mjs']
     {{- else }}
-    command: [bun, run, /preflight/search-preflight.mjs]
+    # The workload's own runtime: Bun in the services image, or the read API's
+    # probeRuntime (node for a Node-only image). The script needs only node: builtins.
+    command: [{{ $t.runtime }}, /preflight/search-preflight.mjs]
     {{- end }}
     terminationMessagePolicy: FallbackToLogsOnError
     env:
@@ -53,6 +55,7 @@ containers:
         valueFrom:
           fieldRef: { fieldPath: metadata.namespace }
       - { name: PREFLIGHT_EKS_CLUSTER, value: {{ dig "eksClusterName" "" $p | quote }} }
+      - { name: PREFLIGHT_EKS_REGION, value: {{ dig "eksRegion" "" $p | quote }} }
       - { name: PREFLIGHT_ROLE_ARN, value: {{ $t.roleArn | quote }} }
       - { name: PREFLIGHT_RELEASE, value: {{ .root.Release.Name | quote }} }
       - { name: PREFLIGHT_WARN_ONLY, value: {{ dig "warnOnly" false $p | toString | quote }} }

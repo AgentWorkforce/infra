@@ -51,10 +51,14 @@ sa_state() {
 }
 ok() { echo "OK   $*"; pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=$((fail+1)); }
-kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
-kind create cluster --name "$CLUSTER" --image kindest/node:v1.33.1 --wait 120s >/dev/null
-trap 'kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true' EXIT
-export KUBECONFIG; KUBECONFIG=$(mktemp); kind get kubeconfig --name "$CLUSTER" >"$KUBECONFIG"
+# Never replace a cluster this script did not create (SPF_REPLACE_CLUSTER=1 to allow).
+if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+  [ "${SPF_REPLACE_CLUSTER:-0}" = 1 ] || { echo "kind cluster $CLUSTER exists; set CLUSTER=<another name> or SPF_REPLACE_CLUSTER=1" >&2; exit 2; }
+  kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+fi
+export KUBECONFIG; KUBECONFIG=$(mktemp)
+trap 'kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; rm -f "$KUBECONFIG"' EXIT
+kind create cluster --name "$CLUSTER" --image kindest/node:v1.33.1 --wait 120s --kubeconfig "$KUBECONFIG" >/dev/null
 kubectl create namespace $NS >/dev/null
 
 args=(-n $NS -f charts/sessions-pipeline/ci/search-indexer-values.yaml --set hoopdb.enabled=false

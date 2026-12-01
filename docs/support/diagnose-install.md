@@ -320,11 +320,14 @@ group), no AWS credentials, 403 from fine-grained access control (with the exact
 `relayhistory_indexer` role and rolesmapping bodies, the role ARN in its path and
 pathless forms), 403 from the domain access policy, or a Postgres permission in
 the bootstrap. A full run includes the search section; `--no-search` skips it.
-The chart runs the same checks in the cluster before every install and upgrade
-(sessions-pipeline `searchPreflight`): as the indexer's and read API's own
-ServiceAccounts, with the same `create-pod-identity-association` line and the
-same `relayhistory_indexer`/`relayhistory_reader` bodies (a test keeps them
-equal), plus STS, TLS, `_mget`, `_bulk` and reader search probes.
+The chart runs the OpenSearch half of this in the cluster (sessions-pipeline
+`searchPreflight`): as pre-install/pre-upgrade hooks on installs that run hooks
+and use OpenSearch (`--no-hooks`, Alchemy and Postgres search skip them; `helm test`
+runs them on demand), as the indexer's and read API's own ServiceAccounts, with
+the same `create-pod-identity-association` line and the same
+`relayhistory_indexer`/`relayhistory_reader` bodies (a test keeps them equal),
+plus STS, TLS, `_mget`, `_bulk` and reader search probes. It does not check the
+search bootstrap Job or its Postgres permissions; `--only search` still does.
 
 The report uses `PASS`, `FAIL` and `UNKNOWN` with a next step for failures and
 unknowns. Exit status: **0** means all requested checks passed, **1** means at

@@ -8,9 +8,10 @@ description: >
   The sessions pipeline in one release: the sessions-pipeline-worker and
   session-ingest-api app charts, plus optional Postgres (CloudNativePG Cluster),
   session-object-storage (MinIO) and an OpenTelemetry collector. Hook-free
-  apart from advisory preflights (searchPreflight, annotated
-  agentworkforce.dev/preflight), so `helm install` and Alchemy's `helm
-  template --no-hooks` + server-side apply install the same resources.
+  apart from the search preflight (searchPreflight: pre-install/pre-upgrade
+  checks that block a failing install, annotated agentworkforce.dev/preflight),
+  so `helm template --no-hooks` + server-side apply (Alchemy) installs the same
+  workloads without those checks; run `helm test` there instead.
   Requires the CloudNativePG operator when hoopdb.enabled (see deps/PINS.md).
 annotations:
   artifacthub.io/license: Apache-2.0

@@ -6479,14 +6479,14 @@ entries:
     title: Search preflight (OpenSearch)
     description: Advisory pre-install/pre-upgrade hook Jobs and helm test Pods that run as the search indexer and read API ServiceAccounts, with their own images, and check EKS Pod Identity credentials, sts:GetCallerIdentity, TCP/TLS to OpenSearch and signed FGAC probes (cluster health, _mget, _bulk for the indexer; search for the reader). Each failure prints one line with its cause and fix. Nothing is created in OpenSearch. Renders only for an OpenSearch (SigV4) backend; helm template --no-hooks drops it.
     chart: sessions-pipeline
-    values: [searchPreflight.enabled, searchPreflight.warnOnly, searchPreflight.helmTest, searchPreflight.eksClusterName, searchPreflight.indexerRoleArn, searchPreflight.readerRoleArn, searchPreflight.activeDeadlineSeconds]
-    env: [PREFLIGHT_WARN_ONLY, PREFLIGHT_EKS_CLUSTER, PREFLIGHT_ROLE_ARN]
+    values: [searchPreflight.enabled, searchPreflight.warnOnly, searchPreflight.helmTest, searchPreflight.eksClusterName, searchPreflight.eksRegion, searchPreflight.indexerRoleArn, searchPreflight.readerRoleArn, searchPreflight.activeDeadlineSeconds]
+    env: [PREFLIGHT_WARN_ONLY, PREFLIGHT_EKS_CLUSTER, PREFLIGHT_EKS_REGION, PREFLIGHT_ROLE_ARN]
     profiles: [aws-rds-native, external-rds, aws-cnpg]
     status: shipped
     provided_by: chart
     default: true
     choices: [{ value: true, note: Blocks install/upgrade on a failed check. }, { value: false, note: No preflight objects. }]
-    verify: helm test <release> --logs prints PASS/WARN/FAIL lines per check; kubectl logs job/<release>-search-preflight-indexer after a failed install or upgrade.
+    verify: helm test <release> -n <namespace> --logs prints PASS/WARN/FAIL lines per check; kubectl -n <namespace> logs -l app.kubernetes.io/name=search-preflight --prefix after a failed install or upgrade.
     sources: [charts/sessions-pipeline/templates/search-preflight.yaml, charts/sessions-pipeline/templates/_search-preflight.tpl, charts/sessions-pipeline/files/search-preflight.mjs, charts/sessions-pipeline/values.yaml, ci/sessions-pipeline-search-preflight/test_chart.py, ci/sessions-pipeline-search-preflight/preflight.test.mjs]
 
   - id: opt.sessions-pipeline.bounded-consumer-repair

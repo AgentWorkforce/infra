@@ -582,6 +582,8 @@ searchPreflight:
   helmTest: true
   # Optional: fill the printed create-pod-identity-association lines.
   eksClusterName: ""
+  # The EKS cluster's region, when it differs from the OpenSearch region.
+  eksRegion: ""
   indexerRoleArn: ""
   readerRoleArn: ""
   activeDeadlineSeconds: 180

@@ -26,6 +26,24 @@ test("bare host becomes https; anything else stays refused", () => {
   assert.equal(c.index, "relayhistory-transcript-events");
 });
 
+test("mixed-case hosts are checked, bad ports are a config failure", async () => {
+  assert.equal(p.normalizeUrl("https://VPC-X.us-east-1.es.amazonaws.com"), "https://vpc-x.us-east-1.es.amazonaws.com");
+  assert.equal(p.normalizeUrl("Search.Example.com:8443"), "https://search.example.com:8443");
+  for (const bad of ["search.example.com:0", "search.example.com:65536", "https://search.example.com:99999"]) assert.equal(p.normalizeUrl(bad), "", bad);
+  const lines = [];
+  const out = await p.run({ ...env, PREFLIGHT_OPENSEARCH_URL: "https://search.example.com:65536" }, (l) => lines.push(l));
+  assert.equal(out.code, 1);
+  assert.match(lines.join("\n"), /^FAIL indexer config: The OpenSearch URL "https:\/\/search.example.com:65536" is not a base https origin/m);
+});
+
+test("a denied or unproven _mget never leads to an index-creating _bulk", () => {
+  assert.match(p.bulkProbe(c, { status: "PASS" }, "x"), /^\{"update":/);
+  for (const m of [{ status: "FAIL" }, { status: "WARN" }]) {
+    const body = p.bulkProbe(c, m, "x");
+    assert.match(body, /^\{"delete":\{"_index":"relayhistory-transcript-events","_id":"agent-relay-preflight-x"\}\}\n$/);
+  }
+});
+
 test("SigV4 matches the AWS test suite (get-vanilla)", () => {
   const h = p.sign({
     method: "GET", url: "https://example.amazonaws.com/", region: "us-east-1", service: "service",
@@ -38,7 +56,10 @@ test("SigV4 matches the AWS test suite (get-vanilla)", () => {
 test("es requests sign the payload hash and the session token", () => {
   const h = p.sign({ method: "POST", url: "https://h.example/relayhistory-*/_search?b=2&a=1", body: "{}", region: "us-west-2", service: "es",
     credentials: { accessKeyId: "A", secretAccessKey: "S", sessionToken: "T" }, date: new Date("2026-01-01T00:00:00Z") });
-  assert.match(h.authorization, /SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token,/);
+  // The whole header, as botocore 1.35.99 SigV4Auth computes it for these inputs
+  // (wildcard path segment, unsorted query, payload hash, session token).
+  assert.equal(h.authorization, "AWS4-HMAC-SHA256 Credential=A/20260101/us-west-2/es/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=f5e177924db1e3b0e3cbd9c754b46eef514f181054b1bb403c32dcd2e8396b48");
+  assert.equal(h["x-amz-content-sha256"], "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a");
   assert.equal(h["x-amz-security-token"], "T");
 });
 
@@ -48,7 +69,11 @@ test("(a) no Pod Identity association: the exact create line", () => {
   assert.match(x.cause, /No EKS Pod Identity association for ServiceAccount agent-relay-search-indexer in agent-relay/);
   assert.match(x.fix, /^aws eks create-pod-identity-association --cluster-name relay-eks --region us-west-2 --namespace agent-relay --service-account agent-relay-search-indexer --role-arn <indexer role ARN/);
   const withRole = p.classifyCredentialEnv({ ...c, roleArn: "arn:aws:iam::111122223333:role/relay/indexer" }, {});
-  assert.match(withRole.fix, /--role-arn arn:aws:iam::111122223333:role\/relay\/indexer;/);
+  assert.match(withRole.fix, /--role-arn arn:aws:iam::111122223333:role\/relay\/indexer \(--region is the EKS cluster's region; us-west-2 is OpenSearch's/);
+  // The EKS cluster's own region when OpenSearch is elsewhere.
+  const cross = p.classifyCredentialEnv(p.config({ ...env, PREFLIGHT_EKS_REGION: "eu-west-1" }), {});
+  assert.match(cross.fix, /--cluster-name relay-eks --region eu-west-1 --namespace/);
+  assert.doesNotMatch(cross.fix, /us-west-2/);
   assert.equal(p.classifyCredentialEnv(c, { AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials" }), null);
 });
 
@@ -133,7 +158,13 @@ test("(d) a 2xx that is not the OpenSearch answer never passes", () => {
   assert.match(p.classifyOpenSearch(c, "health", ok200("<html>x</html>")).fix, /domain endpoint itself, not a proxy/);
   assert.equal(p.classifyOpenSearch(c, "health", ok200('{"cluster_name":"x","status":"red"}')).status, "FAIL");
   assert.equal(p.classifyOpenSearch(c, "health", ok200('{"cluster_name":"x","status":"yellow"}')).status, "PASS");
-  assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"took":1,"hits":{"total":{"value":0},"hits":[]}}')).status, "PASS");
+  assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"took":1,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}')).status, "PASS");
+  assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"hits":{"total":{"value":0}}}')).status, "FAIL");
+  // allow_no_indices over no matching index: 200 with zero shards proves nothing.
+  const none = p.classifyOpenSearch({ ...reader, release: "ar" }, "search", ok200('{"took":0,"_shards":{"total":0,"successful":0,"failed":0},"hits":{"total":{"value":0},"hits":[]}}'));
+  assert.equal(none.status, "WARN");
+  assert.match(none.cause, /read permission is not proven yet/);
+  assert.match(none.fix, /helm test ar \(its ar-search-preflight-reader-test Pod/);
 });
 
 test("(d) item-level results inside a 200 bulk/_mget", () => {
@@ -161,20 +192,32 @@ test("(d) signature and domain-policy 403s", () => {
 });
 
 test("(e) reader: read-only role body", () => {
-  const x = p.classifyOpenSearch(reader, "search", fgac("indices:data/read/search", "arn:aws:iam::111122223333:role/relay-reader"), {});
+  const x = p.classifyOpenSearch(reader, "search", fgac("indices:data/read/search", "arn:aws:iam::111122223333:role/relay-reader"), { user: "arn:aws:iam::111122223333:role/relay-reader" });
   assert.ok(x.fix.includes('PUT _plugins/_security/api/roles/relayhistory_reader {"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"]}]}'));
   assert.match(x.cause, /the read API's search/);
+  assert.ok(x.fix.includes('PUT _plugins/_security/api/rolesmapping/relayhistory_reader {"backend_roles":["arn:aws:iam::111122223333:role/relay-reader"]}'));
 });
 
+// A local port this test bound and released: nothing listens on it.
+async function closedPort() {
+  const net = await import("node:net");
+  const srv = net.createServer();
+  await new Promise((ok) => srv.listen(0, "127.0.0.1", ok));
+  const { port } = srv.address();
+  await new Promise((ok) => srv.close(ok));
+  return port;
+}
+
 test("run: nothing to check is a clean skip; warnOnly never blocks", async () => {
+  const closed = `https://127.0.0.1:${await closedPort()}`;
   const lines = [];
   const skip = await p.run({}, (l) => lines.push(l));
   assert.equal(skip.code, 0);
   assert.match(lines.join("\n"), /SKIP indexer opensearch/);
-  const warn = await p.run({ ...env, PREFLIGHT_OPENSEARCH_URL: "https://127.0.0.1:9", PREFLIGHT_WARN_ONLY: "true" }, () => {});
+  const warn = await p.run({ ...env, PREFLIGHT_OPENSEARCH_URL: closed, PREFLIGHT_WARN_ONLY: "true" }, () => {});
   assert.equal(warn.code, 0);
   assert.ok(warn.results.some((x) => x.status === "FAIL"));
-  const block = await p.run({ ...env, PREFLIGHT_OPENSEARCH_URL: "https://127.0.0.1:9" }, () => {});
+  const block = await p.run({ ...env, PREFLIGHT_OPENSEARCH_URL: closed }, () => {});
   assert.equal(block.code, 1);
   assert.deepEqual(block.results.filter((x) => x.status === "FAIL").map((x) => x.check), ["credentials", "network"]);
 });

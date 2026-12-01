@@ -80,7 +80,7 @@ checks below skip them, so one bad site value is one problem. */ -}}
 becomes https://<host>: in site.opensearchUrl and in the subchart values it
 fills, so the derive below and every subchart see one corrected URL. Anything
 else that is not a base https origin (http://, a path) is still refused. */ -}}
-{{- $bareHost := "^[a-z0-9.-]+(:[0-9]{1,5})?/?$" -}}
+{{- $bareHost := "^[a-z0-9.-]+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/?$" -}}
 {{- $opensearch := $site.opensearchUrl | default "" -}}
 {{- if and $opensearch (not (has "opensearchUrl" $typeBad)) (regexMatch $bareHost $opensearch) -}}
 {{- $opensearch = printf "https://%s" (trimSuffix "/" $opensearch) -}}
@@ -88,7 +88,7 @@ else that is not a base https origin (http://, a path) is still refused. */ -}}
 {{- end -}}
 {{- range $k := list "searchIndexer" "sessionReadApi" -}}
 {{- $os := dig $k "search" "opensearch" nil (index $V "sessions-pipeline" | default dict) -}}
-{{- if and (kindIs "map" $os) (regexMatch $bareHost (toString (get $os "url"))) -}}
+{{- if and (kindIs "map" $os) (kindIs "string" (get $os "url")) (regexMatch $bareHost (toString (get $os "url"))) -}}
 {{- $_ := set $os "url" (printf "https://%s" (trimSuffix "/" (toString (get $os "url")))) -}}
 {{- end -}}
 {{- end -}}

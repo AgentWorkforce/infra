@@ -29,7 +29,7 @@ UID.
 {{- $si := .Values.searchIndexer | default dict -}}
 {{- if and (dig "enabled" false $si) (eq (toString (dig "search" "backend" "" $si)) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) -}}
 {{- $targets = append $targets (dict
-  "role" "indexer" "workload" "the search indexer"
+  "role" "indexer" "workload" "the search indexer" "runtime" "bun"
   "sa" (dig "serviceAccount" "name" "" $si) "createSa" (dig "serviceAccount" "create" false $si) "saAnnotations" (dig "serviceAccount" "annotations" dict $si)
   "image" (printf "%s@%s" $si.image.repository $si.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $si)
   "pullSecrets" ($si.imagePullSecrets | default list) "nodeSelector" ($si.nodeSelector | default dict) "tolerations" ($si.tolerations | default list) "affinity" ($si.affinity | default dict)
@@ -38,7 +38,7 @@ UID.
 {{- $ra := .Values.sessionReadApi | default dict -}}
 {{- if and (dig "enabled" false $ra) (eq (toString (dig "search" "backend" "" $ra)) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) -}}
 {{- $targets = append $targets (dict
-  "role" "reader" "workload" "the read API"
+  "role" "reader" "workload" "the read API" "runtime" ($ra.probeRuntime | default "bun")
   "sa" ($ra.serviceAccountName | default "default") "createSa" (dig "serviceAccountCreate" false $ra) "saAnnotations" dict
   "image" (printf "%s@%s" $ra.image.repository $ra.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $ra)
   "pullSecrets" ($ra.imagePullSecrets | default list) "nodeSelector" ($ra.nodeSelector | default dict) "tolerations" ($ra.tolerations | default list) "affinity" ($ra.affinity | default dict)

@@ -143,8 +143,15 @@ class SessionsPipelineHook(unittest.TestCase):
             self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {want}, raw)
             self.assertEqual(set(all_env(objs, 'PREFLIGHT_OPENSEARCH_URL')), {want}, raw)
 
+    def test_non_string_urls_are_not_converted(self):
+        # true or 123 must fail the URL check, never become https://true.
+        for raw in ('true', '123'):
+            err = fails(SP, '--set', f'searchIndexer.search.opensearch.url={raw}', files=SP_INDEXER)
+            self.assertNotIn('https://' + raw, err)
+
     def test_other_bad_urls_still_fail(self):
-        for raw in ('http://' + BARE, 'https://' + BARE + '/_dashboards', 'https://' + BARE + '/', 'https://user@' + BARE):
+        for raw in ('http://' + BARE, 'https://' + BARE + '/_dashboards', 'https://' + BARE + '/', 'https://user@' + BARE,
+                    'https://' + BARE + '?foo=bar', BARE + '?foo=bar', BARE + ':0', BARE + ':65536'):
             err = fails(SP, '--set', f'searchIndexer.search.opensearch.url={raw}', files=SP_INDEXER)
             self.assertIn('searchIndexer.search.opensearch.url must be an https endpoint with no path, credentials or query', err)
 
@@ -170,12 +177,28 @@ class ReadApi(unittest.TestCase):
         self.assertEqual(env(job['containers'][0])['PREFLIGHT_ROLE'], 'reader')
         self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {'https://' + BARE})
 
+    def test_reader_runs_its_own_probe_runtime(self):
+        vals = {'sessionReadApi': {**self.VALUES['sessionReadApi'], 'probeRuntime': 'node'}}
+        p = preflight(render(SP, files=SP_INDEXER + [SP / 'ci/read-api-values.yaml', self.values_file(vals)]))
+        self.assertEqual(p['Job/ci-search-preflight-reader']['spec']['template']['spec']['containers'][0]['command'],
+                         ['node', '/preflight/search-preflight.mjs'])
+        self.assertIn('exec node /tmp/search-preflight.mjs', p['Pod/ci-search-preflight-reader-test']['spec']['containers'][0]['command'][2])
+        self.assertEqual(p['Job/ci-search-preflight-indexer']['spec']['template']['spec']['containers'][0]['command'],
+                         ['bun', '/preflight/search-preflight.mjs'])
+
     def test_standalone_read_api_chart(self):
         base = yaml.safe_load((SP / 'ci/read-api-values.yaml').read_text())['sessionReadApi']
         base = {**base, **self.VALUES['sessionReadApi']}
         base.pop('enabled', None)
         objs = render(RA, files=[self.values_file(base)])
         self.assertEqual(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL'), ['https://' + BARE])
+        # The read API's own https check is case-insensitive; so is the bare-host rule.
+        base['search']['opensearch']['url'] = 'VPC-Relay.us-west-2.es.amazonaws.com'
+        self.assertEqual(all_env(render(RA, files=[self.values_file(base)]), 'SEARCH_INDEX_OPENSEARCH_URL'),
+                         ['https://VPC-Relay.us-west-2.es.amazonaws.com'])
+        for raw in (True, 123, BARE + ':65536'):
+            base['search']['opensearch']['url'] = raw
+            self.assertIn('search.opensearch.url must be a base https origin', fails(RA, files=[self.values_file(base)]))
         base['search']['opensearch']['url'] = 'http://' + BARE
         err = fails(RA, files=[self.values_file(base)])
         self.assertIn('search.opensearch.url must be a base https origin', err)
@@ -231,9 +254,9 @@ class Profiles(unittest.TestCase):
         self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {'https://' + BARE})
         self.assertEqual(set(all_env(objs, 'PREFLIGHT_OPENSEARCH_URL')), {'https://' + BARE})
         status = [o for o in objs if o['kind'] == 'Pod' and o['metadata']['name'] == 'ci-status']
-        if status:
-            cfg = json.loads(env(status[0]['spec']['containers'][0])['STATUS_CONFIG'])
-            self.assertEqual(cfg['search'], ['https://' + BARE])
+        self.assertEqual(len(status), 1, 'the agent-relay status test Pod renders in this profile')
+        cfg = json.loads(env(status[0]['spec']['containers'][0])['STATUS_CONFIG'])
+        self.assertEqual(cfg['search'], ['https://' + BARE])
 
     def test_site_http_still_fails(self):
         files = [AR / 'values-eks.yaml', AR / 'values-eks-native.yaml', ROOT / 'examples/aws/values.yaml']
@@ -241,6 +264,10 @@ class Profiles(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn('must be a base HTTPS origin', out.stderr)
         out = helm(AR, '--set', f'site.opensearchUrl=https://{BARE}/x', files=files)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('must be a base HTTPS origin', out.stderr)
+        out = helm(AR, '--set', f'site.opensearchUrl={BARE}:65536', files=files)
+        self.assertNotEqual(out.returncode, 0)
         self.assertIn('must be a base HTTPS origin', out.stderr)
 
 

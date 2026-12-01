@@ -21,9 +21,9 @@ names the cause and the fix (`searchPreflight` in `values.yaml`, on by default):
 | --- | --- | --- |
 | `credentials` | Pod Identity credentials from the agent | no association: `aws eks create-pod-identity-association --cluster-name <c> --region <r> --namespace <ns> --service-account <sa> --role-arn <ROLE>`; IRSA only (the services sign only with Pod Identity); the agent refused (role trust policy must allow `pods.eks.amazonaws.com` `sts:AssumeRole` + `sts:TagSession`); agent not running |
 | `identity` | `sts:GetCallerIdentity`, the role ARN | invalid credentials. STS unreachable is a WARN (the workloads never call STS) |
-| `network`, `tls` | TCP and verified TLS to the endpoint on 443 | timeout: the domain's security group (or a NetworkPolicy) drops 443 from the pods; DNS (a VPC endpoint resolves only in its VPC); refused; certificate does not name the host |
+| `network`, `tls` | TCP and verified TLS to the endpoint's port (443 unless the URL names one) | timeout: the domain's security group (or a NetworkPolicy) drops that port from the pods; DNS (a VPC endpoint resolves only in its VPC); refused; certificate does not name the host |
 | `health`, `mget`, `bulk` (indexer) | signed cluster health, `_mget` and a `_bulk` probe on `<prefix>-transcript-events` | FGAC 403: the `relayhistory_indexer` role body and `rolesmapping` (role ARN with and without its IAM path) to `PUT`, naming the missing permission (`indices:data/read/mget`, #572); domain access policy 403; SigV4 scope/region |
-| `search` (reader) | signed read-only search on `<prefix>-*` | FGAC 403 with the `relayhistory_reader` body and mapping; the same policy/region cases |
+| `search` (reader) | signed read-only search on `<prefix>-*` | FGAC 403 with the `relayhistory_reader` body and mapping; the same policy/region cases. Before any index exists the search covers no shard, so it is a `WARN index` (not proven) |
 
 The probe creates nothing in OpenSearch: `_mget` and `_search` are reads, and
 the `_bulk` probe is an update without upsert of an id that does not exist. On a
@@ -46,17 +46,29 @@ name the ServiceAccount, not its UID). So after a failed install, fix the cause
 and run the same command again as `helm upgrade` (or `helm upgrade --install`):
 the failed release is kept, and no uninstall is needed.
 
+Installs and upgrades run the hooks themselves; there is no separate command.
+Read their result (both workloads; the Job names are
+`<release>-search-preflight-indexer` and `-reader`, with `<release>-search-preflight`
+cut to 45 characters for long release names, so select them by label):
+
 ```sh
-kubectl -n <namespace> logs job/<release>-search-preflight-indexer   # after a failed install/upgrade
-helm test <release> -n <namespace> --logs                            # again, after the index exists
+kubectl -n <namespace> logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1   # after a failed install/upgrade
+helm test <release> -n <namespace> --logs                                                # again, after the index exists
 ```
+
+A failed Job and the test Pods are kept for their logs (Helm does not manage hook
+objects); after turning the preflight off, delete them with
+`kubectl -n <namespace> delete job,pod -l app.kubernetes.io/name=search-preflight`.
 
 | Value | Default | |
 | --- | --- | --- |
 | `searchPreflight.enabled` | `true` | Renders only for an OpenSearch backend (SigV4, so AWS); Postgres search (GKE, AKS, kind) renders nothing. |
 | `searchPreflight.warnOnly` | `false` | Report failures without blocking the install. |
 | `searchPreflight.helmTest` | `true` | The same checks as `helm test` Pods. |
-| `searchPreflight.eksClusterName`, `indexerRoleArn`, `readerRoleArn` | empty | Fill the printed `create-pod-identity-association` lines. |
+| `searchPreflight.eksClusterName`, `eksRegion`, `indexerRoleArn`, `readerRoleArn` | empty | Fill the printed `create-pod-identity-association` lines (`eksRegion`: the cluster's region when OpenSearch is in another; empty uses the OpenSearch region and says so). |
+
+The hooks run the workload's runtime: Bun for the indexer (services image), and
+`sessionReadApi.probeRuntime` for the reader (`node` for a Node-only image).
 
 Like agent-relay's `databaseGuard`, the hooks carry
 `agentworkforce.dev/preflight: "true"`: `helm template --no-hooks` (Alchemy, or

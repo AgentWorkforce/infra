@@ -41,6 +41,8 @@ export function config(env = process.env) {
     namespace: env.PREFLIGHT_NAMESPACE || "<namespace>",
     serviceAccount: env.PREFLIGHT_SERVICE_ACCOUNT || "<service account>",
     cluster: env.PREFLIGHT_EKS_CLUSTER || "<cluster>",
+    eksRegion: env.PREFLIGHT_EKS_REGION || "",
+    urlRaw: String(env.PREFLIGHT_OPENSEARCH_URL || "").trim(),
     roleArn: env.PREFLIGHT_ROLE_ARN || "",
     workload: env.PREFLIGHT_WORKLOAD || (role === "reader" ? "the read API" : "the search indexer"),
     urlValue: env.PREFLIGHT_URL_VALUE || "site.opensearchUrl or searchIndexer.search.opensearch.url",
@@ -52,8 +54,12 @@ export function config(env = process.env) {
 /** The chart's rule: a bare host becomes https://<host>; anything else must already be a base https origin. */
 export function normalizeUrl(raw) {
   const v = String(raw || "").trim();
-  if (/^[a-z0-9.-]+(:[0-9]{1,5})?\/?$/.test(v)) return `https://${v.replace(/\/$/, "")}`;
-  return /^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/.test(v) ? v : "";
+  const port = (p) => !p || (Number(p.slice(1)) >= 1 && Number(p.slice(1)) <= 65535);
+  const bare = /^([A-Za-z0-9.-]+)(:[0-9]{1,5})?\/?$/.exec(v);
+  if (bare) return port(bare[2]) ? `https://${bare[1].toLowerCase()}${bare[2] || ""}` : "";
+  // The read API accepts a mixed-case host; DNS does not care, so check it too.
+  const https = /^https:\/\/([A-Za-z0-9.-]+)(:[0-9]{1,5})?$/.exec(v);
+  return https && port(https[2]) ? `https://${https[1].toLowerCase()}${https[2] || ""}` : "";
 }
 
 // ---- the role bodies (terraform/modules/aws/search/README.md) ----------------
@@ -89,7 +95,11 @@ export function roleForms(roleArn = "", assumed = "") {
 
 export function createAssociationLine(c) {
   const arn = c.roleArn || (c.role === "reader" ? "<reader role ARN (terraform output reader_role_arn)>" : "<indexer role ARN (terraform output indexer_role_arn)>");
-  return `aws eks create-pod-identity-association --cluster-name ${c.cluster}${c.region ? ` --region ${c.region}` : ""} --namespace ${c.namespace} --service-account ${c.serviceAccount} --role-arn ${arn}`;
+  // Associations live in the EKS cluster's region; without searchPreflight.eksRegion
+  // the OpenSearch region stands in (the usual single-region install), and the line says so.
+  const region = c.eksRegion || c.region;
+  const note = !c.eksRegion && c.region ? ` (--region is the EKS cluster's region; ${c.region} is OpenSearch's: set searchPreflight.eksRegion if they differ)` : "";
+  return `aws eks create-pod-identity-association --cluster-name ${c.cluster}${region ? ` --region ${region}` : ""} --namespace ${c.namespace} --service-account ${c.serviceAccount} --role-arn ${arn}${note}`;
 }
 
 export function fgacFix(c, who = {}) {
@@ -186,6 +196,20 @@ function missingPermission(body) {
 }
 
 /** The index does not exist yet: _mget and _bulk cannot be proven without creating it. */
+/** The _bulk probe body: an update without upsert only after _mget proved the index exists;
+ * otherwise a delete, which never auto-creates an index. Neither writes a document. */
+export function bulkProbe(c, mgetResult, id) {
+  return mgetResult.status === "PASS"
+    ? `{"update":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n{"doc":{}}\n`
+    : `{"delete":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n`;
+}
+
+/** The reader: no index matches the pattern yet, so a 200 search proves no read permission. */
+export function readerIndexMissing(c) {
+  return r("WARN", "index", `No index matches ${c.pattern} yet (the search bootstrap Job creates ${c.index}), so the read API's read permission is not proven yet.`,
+    `After the install, run: helm test ${c.release} (its ${c.release}-search-preflight-reader-test Pod repeats this check against the created index); every helm upgrade runs it again.`);
+}
+
 export function indexMissing(c) {
   return r("WARN", "index", `${c.index} does not exist yet (the search bootstrap Job creates it), and OpenSearch lets _mget and _bulk on a missing index through, so the indexer's _mget (#572) and bulk write permissions are not proven yet.`,
     `After the install, run: helm test ${c.release} (its ${c.release}-search-preflight-indexer-test Pod repeats these checks against the created index); every helm upgrade runs them again.`);
@@ -234,7 +258,9 @@ export function classifyOpenSearch(c, op, res, who = {}) {
       return r("PASS", op, `Signed cluster health as ${who.user || c.serviceAccount}: ${j.status}.`);
     }
     if (op === "search") {
-      if (!j.hits || typeof j.hits !== "object") return notOpenSearch("JSON without hits");
+      if (!j.hits || typeof j.hits !== "object" || Array.isArray(j.hits) || !Array.isArray(j.hits.hits)) return notOpenSearch("JSON without hits.hits");
+      // allow_no_indices answers 200 over zero shards when nothing matches: nothing was checked.
+      if (j._shards && j._shards.total === 0) return readerIndexMissing(c);
       return r("PASS", op, `Signed read of ${c.pattern} accepted.`);
     }
     if (op === "mget") {
@@ -368,6 +394,11 @@ export async function run(env = process.env, print = console.log) {
   const c = config(env);
   const results = [];
   const emit = (x) => { results.push(x); print(`${x.status} ${c.role} ${x.check}: ${x.cause}${x.fix ? ` | fix: ${x.fix}` : ""}`); };
+  if (c.urlRaw && !c.url) {
+    emit(r("FAIL", "config", `The OpenSearch URL ${JSON.stringify(c.urlRaw)} is not a base https origin (or a bare host) with a port from 1 to 65535.`,
+      `Set ${c.urlValue} to https://<the OpenSearch domain endpoint>.`));
+    return finish(c, results, print);
+  }
   if (!c.url || !c.region) {
     emit(r("SKIP", "opensearch", "No OpenSearch URL and region for this workload; nothing to check."));
     return finish(c, results, print);
@@ -412,9 +443,13 @@ export async function run(env = process.env, print = console.log) {
         // neither proves a permission until the bootstrap Job has created the index.
         emit(indexMissing(c));
       } else {
-        emit(classifyOpenSearch(c, "mget", mget, who));
-        // An update without upsert of a missing id writes nothing (item 404 document_missing).
-        const action = `{"update":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n{"doc":{}}\n`;
+        const m = classifyOpenSearch(c, "mget", mget, who);
+        emit(m);
+        // Only an _mget that answered for the existing index proves it exists. Then an update
+        // without upsert of a missing id writes nothing (item 404 document_missing). Otherwise
+        // (a denied _mget) a delete: it never auto-creates a missing index, and on an existing
+        // one a delete of an id that does not exist writes no document (item 404 not_found).
+        const action = bulkProbe(c, m, id);
         emit(classifyOpenSearch(c, "bulk", await signed(c, credentials, "POST", "/_bulk", action, "application/x-ndjson"), who));
       }
     } else {

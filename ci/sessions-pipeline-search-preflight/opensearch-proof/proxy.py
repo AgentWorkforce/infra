@@ -44,8 +44,14 @@ def verify(handler, body, service):
     auth = handler.headers.get('Authorization', '')
     if not auth.startswith('AWS4-HMAC-SHA256 '):
         return None, {'message': 'Missing Authentication Token'}
-    parts = dict(p.strip().split('=', 1) for p in auth[len('AWS4-HMAC-SHA256 '):].split(','))
-    key, day, region, svc, _ = parts['Credential'].split('/')
+    try:
+        parts = dict(p.strip().split('=', 1) for p in auth[len('AWS4-HMAC-SHA256 '):].split(','))
+        key, day, region, svc, terminator = parts['Credential'].split('/')
+        parts['SignedHeaders'], parts['Signature']
+    except (KeyError, ValueError):
+        return None, {'message': 'Authorization header requires Credential, SignedHeaders and Signature.'}
+    if svc != service or terminator != 'aws4_request':
+        return None, {'message': f'Credential should be scoped to correct service: {service!r}.'}
     if key not in KEYS:
         return None, {'message': 'The security token included in the request is invalid.'}
     if service == 'es' and region != REGION:

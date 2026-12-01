@@ -741,6 +741,9 @@ if [[ -n "${HELM_CHART:-}" ]]; then
     info "An AR_DB_LOGIN message above names each Secret key whose login is wrong. If it says"
     info "a pre-install/pre-upgrade hook failed, read why with:"
     info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs job/$RELEASE-db-guard"
+    info "and, for OpenSearch (Pod Identity, security group, FGAC), the search preflight:"
+    info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1"
+    info "  (POD_IDENTITY_ROLES=\"<sa>=<role ARN>,...\" creates missing associations before Helm, also on a fresh install)"
     die "helm upgrade did not complete; nothing after it ran"
   fi
 else
