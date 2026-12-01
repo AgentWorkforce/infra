@@ -267,6 +267,8 @@ while True:
 PY
 python3 "$tmp/trap.py" "$tmp/trap-got" >"$tmp/trap.out" 2>&1 & TRAP_PID=$!
 for _ in $(seq 1 50); do [[ -s "$tmp/trap.out" ]] && break; sleep 0.1; done
+# The check below means something only if the trap really holds 18787.
+grep -qx LISTENING "$tmp/trap.out" || fail "setup key: precondition: could not listen on 127.0.0.1:18787 ($(cat "$tmp/trap.out")); free it and rerun"
 reset_mock; sec agent-relay-secrets selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
 code="$(lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
 [[ "$code" == 201 ]] || fail "setup key: HTTP $code"
@@ -280,4 +282,4 @@ rm -f "$MOCK_STATE/relay-got"; : >"$MOCK_LOG"
 code="$(MOCK_PF=fail lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
 [[ -z "$code" && ! -e "$MOCK_STATE/relay-got" && ! -s "$tmp/trap-got" ]] || fail "setup key: a failed port-forward still sent the token (code '$code')"
 ! grep -q '^curl .*setup-key' "$MOCK_LOG" || fail "setup key: curl ran without a forward"
-pass "setup key: the token goes only to the port our own kubectl bound ($(head -n1 "$tmp/trap.out") on 18787 got nothing), from a header file, never argv; no forward, no request"
+pass "setup key: the token goes only to the port our own kubectl bound (a listener on 18787 got nothing), from a header file, never argv; no forward, no request"

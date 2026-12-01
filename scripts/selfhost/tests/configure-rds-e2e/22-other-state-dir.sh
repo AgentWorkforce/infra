@@ -69,10 +69,11 @@ pend="$(ls -d "$STATE"/rekey-pending/*)"
 ( for _ in $(seq 1 1800); do [[ -e "$pend" ]] || break; sleep 0.5; done
   docker exec "$PG_CONTAINER" psql -X -q -U rdsadmin -d postgres -c "ALTER ROLE postgres NOSUPERUSER" >/dev/null
   echo "master made NOSUPERUSER again at $(date -u +%T)" >"$OUT/nosuper.txt" ) &
+WATCHER=$!
 start=$SECONDS
 cfg "$STATE" "$OUT/rekey.log" --rekey-missing-logins; rc=$?
 echo "configure-rds.sh --rekey-missing-logins: exit $rc after $((SECONDS - start))s"
-wait
+wait "$WATCHER"   # only the watcher: the 18787 listener runs until exit
 grep -E "resuming|re-keyed|ALTER_EXIT|AUTH_FAIL|==> [0-9]/8|restarted the release|HEALTHY|UNHEALTHY|INCOMPLETE|Setup key|already signed in" "$OUT/rekey.log" | sed 's/^/    rekey| /'
 check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper from pg_roles where rolname = current_user or rolname = \$\$postgres\$\$" | tail -n1)" == f ]]'
 check "re-key: the pending journal was resumed (same passwords)" 'grep -q "resuming the pending re-key" "$OUT/rekey.log" && [[ "$(cat "$STATE/passwords/control_owner")" == "$pw1" ]]'

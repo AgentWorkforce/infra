@@ -75,11 +75,31 @@ sed -n '/Backing up/,$p' "$OUT/run.log" | head -8 | sed 's/^/    run| /'
 check "the run stops (exit $rc)" '[[ $rc != 0 ]]'
 check "it names the Secret it could not read, and that nothing changed" 'grep -q "could not read Secret search-indexer-owner for the backup" "$OUT/run.log" && grep -q "no verified backup of the install Secrets (above), so nothing was changed" "$OUT/run.log"'
 check "it stopped before step 0" '! grep -q "==> 0/8" "$OUT/run.log"'
-snapshot "$OUT/s1"; python3 "$D/compare.py" "$OUT/s0" "$OUT/s1" identical >/dev/null
+snapshot "$OUT/s1"; python3 "$D/compare.py" "$OUT/s0" "$OUT/s1" identical
 check "every Secret identical (every key, every value)" '[[ $? == 0 ]]'
 inventory >"$OUT/inv1.txt"
 check "no Secret, ConfigMap or Job added or removed; same Helm revision; no password, database owner or table owner changed" 'diff "$OUT/inv0.txt" "$OUT/inv1.txt"'
 check "no backup file was left that could pass for one" '[[ -z "$(find "$STATE/backups" -name secrets.json 2>/dev/null)" ]]'
+rm -f "$LIMITED"   # it holds the ServiceAccount token
+
+# The other half: a verified backup restores. configure-rds.sh's own backup of
+# the live install (this kind cluster's synthetic keys), then every Secret
+# replaced from it, and one deleted and created from it: identical, every key
+# and value (the encryption and summary keys included).
+BK="$(CONFIGURE_RDS_LIB_ONLY=1 KUBE_CONTEXT="$KCTX" NAMESPACE=agent-relay STATE_DIR="$W/state-23-restore" \
+  bash -c 'S="$1"; set --; source "$S"; backup_install_secrets restore-proof >/dev/null && printf %s "$BACKUP_FILE"' _ "$INFRA/scripts/selfhost/configure-rds.sh")"
+check "a verified backup of the five install Secrets" '[[ -s "$BK" && "$(jq ".items | length" "$BK")" == 5 ]]'
+check "it holds the encryption and summary keys" '[[ "$(jq -r "[.items[] | select(.metadata.name==\"agent-relay-secrets\") | .data | has(\"selfhost-encryption-key\") and has(\"SUMMARY_MASTER_KEYS\")] | first" "$BK")" == true ]]'
+snapshot "$OUT/r0"
+k replace -f "$BK" >"$OUT/restore-replace.txt" 2>&1; check "kubectl replace -f <backup> restores all five" '[[ $? == 0 ]]'
+k delete secret agent-relay-read-api >/dev/null
+jq '{apiVersion: "v1", kind: "List", items: [.items[] | select(.metadata.name == "agent-relay-read-api")]}' "$BK" | k create -f - >/dev/null
+check "a deleted Secret comes back with kubectl create -f from the backup" '[[ $? == 0 ]]'
+snapshot "$OUT/r1"; python3 "$D/compare.py" "$OUT/r0" "$OUT/r1" identical
+check "after the restore: every Secret identical (every key, every value)" '[[ $? == 0 ]]'
+k get secret agent-relay-secrets -o json | jq -S -c .data >"$OUT/live.json"; jq -S -c '.items[] | select(.metadata.name=="agent-relay-secrets") | .data' "$BK" >"$OUT/saved.json"
+check "the encryption and summary keys byte for byte" 'cmp -s "$OUT/live.json" "$OUT/saved.json"'
+rm -f "$OUT/live.json" "$OUT/saved.json"; rm -rf "$W/state-23-restore"
 k delete rolebinding,role,serviceaccount cfgrds-no-secret-read --ignore-not-found >/dev/null
 kubectl --context "$KCTX" delete clusterrolebinding,clusterrole cfgrds-no-secret-read-ns --ignore-not-found >/dev/null
 exit $fail

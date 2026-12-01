@@ -129,14 +129,21 @@ m relaycontrol <<<"INSERT INTO public.workspaces (org_id, name) VALUES (1, 'w')"
 out2="$(job /t/check.sh -e PGOPTIONS='-c default_transaction_read_only=on')"
 [[ "$(lib db_decision <<<"$out2")" == "data present: STOP."* ]] || fail "PG$major check: a workspace row is not data: $out2"
 m relaycontrol <<<"DELETE FROM public.workspaces"
-# Read-only for real: the same check with a write in it fails.
-if docker exec -e PGHOST="$IP" -e PGUSER=postgres -e PGPASSWORD="$MASTER_PW" -e PGSSLMODE=disable -e PGOPTIONS='-c default_transaction_read_only=on' \
-     "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -d relaycontrol -c 'INSERT INTO public.workspaces (name) VALUES (1)' >/dev/null 2>&1; then
-  fail "PG$major check: default_transaction_read_only=on did not stop a write"
-fi
+# Read-only for real: the same session refuses a write, for that reason.
+ro="$(docker exec -e PGHOST="$IP" -e PGUSER=postgres -e PGPASSWORD="$MASTER_PW" -e PGSSLMODE=disable -e PGOPTIONS='-c default_transaction_read_only=on' \
+     "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -d relaycontrol -c "INSERT INTO public.workspaces (name) VALUES ('w')" 2>&1)" \
+  && fail "PG$major check: default_transaction_read_only=on did not stop a write"
+[[ "$ro" == *"cannot execute INSERT in a read-only transaction"* ]] || fail "PG$major check: the write failed for another reason: $ro"
 pass "PG$major check: every master-owned object counted by kind (extension members excluded), the seed read, 'reset needed' then 'data present: STOP'; the session is read-only"
 
 # --- The re-own ----------------------------------------------------------------
+# relaycast: two tables the master made (one the migration ledger), with no
+# grant to relaycast_runtime: the re-own must also restore its runtime contract.
+m relaycast <<'SQL'
+CREATE TABLE public.notes (id serial PRIMARY KEY, body text);
+CREATE TABLE public._engine_migrations (id int PRIMARY KEY);
+INSERT INTO public.notes (body) VALUES ('kept');
+SQL
 before="$(m relaycontrol <<<"SELECT (SELECT count(*) FROM public.users)||','||(SELECT count(*) FROM public.organizations)||','||(SELECT count(*) FROM drizzle.__drizzle_migrations)||','||(SELECT n FROM public.org_counts)")"
 # An object kind the re-own does not move: the whole transaction rolls back.
 m relaycontrol <<<"CREATE TEXT SEARCH CONFIGURATION public.plain (COPY = pg_catalog.simple)"
@@ -152,7 +159,21 @@ set +e; bad="$(job /t/reown.sh -e REOWN_SQL=/t/reown.sql -e REOWN_TARGETS='relay
 [[ "$brc" != 0 && "$bad" == *"is not a dedicated owner login"* ]] || fail "PG$major re-own: the master as target was not refused: $bad"
 rout="$(job /t/reown.sh -e REOWN_SQL=/t/reown.sql -e REOWN_TARGETS="$REOWN_TARGETS" 2>&1)" || fail "PG$major re-own: $rout"
 grep -qxE "REOWNED relaycontrol -> control_owner: schemas=1 relations=8 sequences=1 types=(4|5) routines=4" <<<"$rout" || fail "PG$major re-own: counts: $rout"
-grep -qx 'REOWNED relaycast -> relaycast_owner: schemas=0 relations=0 sequences=0 types=0 routines=0' <<<"$rout" || fail "PG$major re-own: relaycast: $rout"
+grep -qx 'REOWNED relaycast -> relaycast_owner: schemas=0 relations=0 sequences=0 types=0 routines=0' <<<"$rout" || fail "PG$major re-own: relaycast (moved by the first run): $rout"
+# The relaycast runtime contract the chart's guard checks.
+contract="$(su relaycast <<'SQL'
+SELECT has_table_privilege('relaycast_runtime', 'public.notes', 'SELECT,INSERT,UPDATE,DELETE')
+   AND has_table_privilege('relaycast_runtime', 'public._engine_migrations', 'SELECT')
+   AND NOT has_table_privilege('relaycast_runtime', 'public._engine_migrations', 'INSERT,UPDATE,DELETE,TRUNCATE')
+   AND has_sequence_privilege('relaycast_runtime', 'public.notes_id_seq', 'SELECT,USAGE,UPDATE')
+   AND (SELECT count(*) FROM public.notes) = 1
+   AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+                   WHERE c.relnamespace = 'public'::regnamespace AND a.grantee = 0)
+   AND (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','S')
+          AND pg_get_userbyid(relowner) <> 'relaycast_owner') = 0
+SQL
+)"
+[[ "$contract" == t ]] || fail "PG$major re-own: relaycast_runtime's contract after the re-own (DML, ledger read-only, sequences, no PUBLIC): $contract"
 after="$(m relaycontrol <<<"SELECT (SELECT count(*) FROM public.users)||','||(SELECT count(*) FROM public.organizations)||','||(SELECT count(*) FROM drizzle.__drizzle_migrations)||','||(SELECT n FROM public.org_counts)")"
 [[ "$before" == "$after" ]] || fail "PG$major re-own: data changed ($before -> $after)"
 left="$(job /t/check.sh -e PGOPTIONS='-c default_transaction_read_only=on')"
@@ -176,7 +197,7 @@ INSERT INTO public.events (at) VALUES ('2026-06-01');
 SQL
 again="$(job /t/reown.sh -e REOWN_SQL=/t/reown.sql -e REOWN_TARGETS="$REOWN_TARGETS" 2>&1)" || fail "PG$major re-own rerun: $again"
 grep -qx 'REOWNED relaycontrol -> control_owner: schemas=0 relations=0 sequences=0 types=0 routines=0' <<<"$again" || fail "PG$major re-own rerun is not a no-op: $again"
-pass "PG$major re-own: an unhandled object rolls the database's transaction back; then every kind moves to control_owner in one transaction, rows unchanged, the extension untouched, control_owner can migrate, and a rerun is a no-op"
+pass "PG$major re-own: an unhandled object rolls the database's transaction back; then every kind moves to control_owner in one transaction, rows unchanged, the extension untouched, control_owner can migrate, a rerun is a no-op; relaycast's re-owned tables get relaycast_runtime's contract (DML, ledger read-only, sequences)"
 
 # --- The re-key ------------------------------------------------------------------
 # Dedicated logins the master created (it holds ADMIN on them, PG16+), the

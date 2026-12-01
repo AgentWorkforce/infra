@@ -39,10 +39,10 @@ runs the full diagnostic, including the search bootstrap and one signed
 OpenSearch request from inside the cluster as the search indexer, and prints one
 table: migrations, Secrets, database logins and CA, Pod Identity, S3, search
 bootstrap, OpenSearch auth, every Deployment, and helm test. It exits 0 only
-when every row passes. Two UNKNOWNs a healthy new install always has are
-counted as passes and noted under the table: an installer login that may not
-call `iam:SimulatePrincipalPolicy` (the associations themselves were read), and
-no sessions ingested yet.
+when every row passes. Two UNKNOWNs a healthy new install often has are, when
+present, counted as passes and noted under the table: an installer login that
+may not call `iam:SimulatePrincipalPolicy` (the associations themselves were
+read), and no sessions ingested yet.
 
 Before anything changes on an existing install it writes a private backup of
 the five install Secrets, every key and value (the encryption keys included),
@@ -56,8 +56,10 @@ rewritten, and a local copy of it is never deleted.
 It then checks, read-only and as the master, what the master login owns in
 `relaycontrol`, `relaycast` and `hoopdb` and the rows in their key tables, and
 prints one decision: `in place OK`, `reset needed` (only the install seed: one
-bootstrap admin, one organization, no workspace), or `data present: STOP`.
-`--check-databases` runs only that check (exit 0 for in place OK). Tables the
+bootstrap admin, one organization, no workspace), `data present: STOP`, or
+`UNKNOWN` when not every database could be checked (the run stops then).
+`--check-databases` runs only that check (exit 0 for in place OK, 2 for another
+decision, 1 when it could not check). Tables the
 master owns in `relaycontrol` or `relaycast` (an install whose migrations ran
 as the master) stop the run unless you choose:
 
@@ -66,7 +68,7 @@ as the master) stop the run unless you choose:
   `relaycast_owner` in one transaction per database, nothing dropped, every row
   kept; anything else the master still owns there rolls it back;
 - `--reset-databases`: only when nothing is stored (refused whenever a key
-  table holds rows beyond the install seed).
+  table holds rows beyond the install seed, or a count cannot be read).
 
 If the dedicated logins exist but this machine has none of their saved
 passwords (the install ran from another machine), it stops before writing any
