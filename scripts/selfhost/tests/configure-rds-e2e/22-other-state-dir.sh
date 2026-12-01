@@ -78,7 +78,7 @@ echo "configure-rds.sh --rekey-missing-logins: exit $rc after $((SECONDS - start
 docker exec "$PG_CONTAINER" psql -X -q -U rdsadmin -d postgres -c "ALTER ROLE postgres NOSUPERUSER" >/dev/null
 kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
 grep -E "resuming|re-keyed|ALTER_EXIT|AUTH_FAIL|==> [0-9]/8|restarted the release|HEALTHY|UNHEALTHY|INCOMPLETE|Setup key|already signed in" "$OUT/rekey.log" | sed 's/^/    rekey| /'
-check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper from pg_roles where rolname = current_user or rolname = \$\$postgres\$\$" | tail -n1)" == f ]]'
+check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper from pg_roles where rolname = \$\$postgres\$\$")" == f ]]'
 check "re-key: the pending journal was resumed (same passwords)" 'grep -q "resuming the pending re-key" "$OUT/rekey.log" && [[ "$(cat "$STATE/passwords/control_owner")" == "$pw1" ]]'
 check "re-key: all 17 dedicated logins signed in with their new passwords" '[[ "$(grep "^    AUTH_OK " "$OUT/rekey.log" | sort -u | wc -l | tr -d " ")" == 17 ]] && grep -q "17 login(s) re-keyed" "$OUT/rekey.log"'
 check "re-key: the journal is gone" '[[ -z "$(ls -A "$STATE/rekey-pending" 2>/dev/null)" ]]'

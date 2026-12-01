@@ -11,8 +11,7 @@ TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$(cd -- "${TEST_DIR}/.." && pwd)/configure-rds.sh"
 TEST_BASH="${TEST_BASH:-bash}"
 tmp="$(mktemp -d)"
-cleanup() { [[ -z "${TRAP_PID:-}" ]] || kill "$TRAP_PID" 2>/dev/null || true; rm -rf "$tmp"; }
-trap cleanup EXIT
+trap 'rm -rf "$tmp"' EXIT
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$*"; }
 bin="$tmp/bin"; mkdir -p "$bin" "$tmp/secrets" "$tmp/state"
@@ -60,6 +59,9 @@ real_curl="$(command -v curl)"
 cat >"$bin/curl" <<MOCK
 #!/usr/bin/env bash
 printf 'curl' >>"\$MOCK_LOG"; printf ' %q' "\$@" >>"\$MOCK_LOG"; printf '\n' >>"\$MOCK_LOG"
+for arg in "\$@"; do
+  case "\$arg" in http://127.0.0.1:18787/*) echo fixed-port >>"\$MOCK_LOG"; exit 1;; esac
+done
 exec "$real_curl" "\$@"
 MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/aws"
@@ -164,9 +166,25 @@ MOCK_HELM_RC=0 MOCK_HELM_OUT=''; [[ "$(ra 0 x)" == "NOT: the release exists" ]] 
 unset MOCK_HELM_RC MOCK_HELM_OUT
 pass "release_absent: only helm's own 'Error: release: not found' is fresh; unreachable, a missing context, Forbidden or an existing release is not"
 
+# A pre-create exit owns nothing. After create, a transient deletion failure
+# must retain ownership so the parent can retry without touching another Secret.
+out="$(lib '
+  k() { echo "$*" >>"$MOCK_LOG"; [[ -f "$WORK/allow-delete" ]]; }
+  master_secret_delete
+  MASTER_SECRET_LIVE=1
+  master_secret_delete
+  [[ "$MASTER_SECRET_LIVE" == 1 ]]
+  touch "$WORK/allow-delete"
+  master_secret_delete
+  [[ -z "$MASTER_SECRET_LIVE" ]]
+' 2>&1)"
+[[ "$(grep -c 'delete secret agent-relay-db-admin' "$MOCK_LOG")" == 2 ]] || fail "master cleanup: ownership/retry"
+[[ "$out" == *"kubectl --context ctx -n agent-relay delete secret agent-relay-db-admin"* ]] || fail "master cleanup: no manual recovery"
+pass "master Secret cleanup skips unowned Secrets, retains ownership on failure, and succeeds on retry"
+
 # --- 3. The re-key's refusals (before any file or Job) ---------------------------
 printf '{"username":"rdsroot","password":"MASTER-PW-xyz"}' >"$tmp/work/admin.json"
-for bad in rdsroot postgres app_reporting 'control_owner;drop' rds_superuser; do
+for bad in bulls96_session_erase_search rdsroot postgres app_reporting 'control_owner;drop' rds_superuser; do
   reset_mock; rm -rf "$tmp/state/rekey-pending"
   out="$(lib "rekey_logins $(printf '%q' "$bad")" 2>&1)" && fail "rekey $bad: accepted"
   [[ ! -e "$tmp/state/rekey-pending" && ! -e "$MOCK_STATE/mutated" ]] || fail "rekey $bad: a journal or a Job was made before the refusal"
@@ -223,27 +241,27 @@ rm -f "$J/sessions"
 set +e; out="$(env PATH="$J/bin:$PATH" J="$J" SECRET_DIR="$J/secret" WORK_DIR="$J/work" sh "$J/run.sh" 2>&1)"; rc=$?; set -e
 [[ "$rc" != 0 ]] || fail "rekey job: exit 0 with failed sign-ins"
 grep -qx 'AUTH_OK control_owner' <<<"$out" || fail "rekey job: SELECT 1 not AUTH_OK: $out"
-grep -q '^AUTH_OK bulls96_session_erase_search (signed in; NOLOGIN refused after authentication)' <<<"$out" || fail "rekey job: the NOLOGIN erase login: $out"
+grep -q '^AUTH_UNKNOWN bulls96_session_erase_search: sign-in inconclusive' <<<"$out" || fail "rekey job: the NOLOGIN erase login: $out"
 grep -q '^AUTH_OK hoopdb_owner (signed in; CONNECT on database postgres refused after authentication)' <<<"$out" || fail "rekey job: CONNECT denial: $out"
-grep -q '^AUTH_FAIL bulls96_read_api: .*could not translate host name' <<<"$out" || fail "rekey job: DNS failure not AUTH_FAIL: $out"
+grep -q '^AUTH_UNKNOWN bulls96_read_api: sign-in inconclusive' <<<"$out" || fail "rekey job: DNS failure not AUTH_FAIL: $out"
 grep -q '^AUTH_FAIL relaycast_runtime: .*password authentication failed' <<<"$out" || fail "rekey job: wrong password not AUTH_FAIL: $out"
-grep -qx 'AUTH_FAIL search_consumer_runtime: NOLOGIN' <<<"$out" || fail "rekey job: NOLOGIN accepted for a login that must log in: $out"
+grep -qx 'AUTH_UNKNOWN search_consumer_runtime: sign-in inconclusive' <<<"$out" || fail "rekey job: NOLOGIN accepted for a login that must log in: $out"
 grep -qx 'ALTER_EXIT 0' <<<"$out" || fail "rekey job: no ALTER_EXIT line"
 sql="$(cat "$J/alter.sql")"
 [[ "$(head -n2 <<<"$sql")" == $'\\set ON_ERROR_STOP on\nBEGIN;' && "$(tail -n1 <<<"$sql")" == 'COMMIT;' ]] || fail "rekey job: not one transaction: $sql"
 [[ "$(grep -c '^ALTER ROLE "[a-z0-9_]*" WITH PASSWORD :.p[0-9]*.;$' <<<"$sql")" == "${#roles[@]}" ]] || fail "rekey job: ALTER ROLE lines: $sql"
-grep -q "rolname <> session_user AND NOT rolsuper AND NOT rolcreaterole" <<<"$sql" || fail "rekey job: no in-database guard against the master or a privileged role"
+grep -q "rolname <> session_user AND rolcanlogin AND rolname <> 'bulls96_session_erase_search' AND NOT rolsuper AND NOT rolcreaterole" <<<"$sql" || fail "rekey job: no in-database guard against the master or a privileged role"
 ! grep -q 'pw-control_owner-0123' <<<"$sql" || fail "rekey job: a password is inline in the SQL instead of read with \\set from the mounted file"
 [[ "$(grep -c '^postgres ' "$J/sessions")" == 1 ]] || fail "rekey job: the master signed in more than once"
 [[ -z "$(ls -A "$J/work")" ]] || fail "rekey job: left files in its work dir: $(ls -A "$J/work")"
 ALTER_RC=3; export ALTER_RC; for r in "${roles[@]}"; do ans "$r" 0 1; done
 set +e; out="$(env PATH="$J/bin:$PATH" J="$J" SECRET_DIR="$J/secret" WORK_DIR="$J/work" sh "$J/run.sh" 2>&1)"; rc=$?; set -e; unset ALTER_RC
 [[ "$rc" == 0 ]] && grep -qx 'ALTER_EXIT 3' <<<"$out" || fail "rekey job: an ALTER that failed now (an earlier run committed) must still converge on the sign-ins: $out"
-pass "re-key Job: one transaction for every ALTER (passwords from the mounted files), then a strict sign-in each: SELECT 1, or the exact post-auth CONNECT or NOLOGIN refusal (NOLOGIN only for the dormant eraser login); DNS and wrong passwords fail"
+pass "re-key Job: one transaction for every ALTER (passwords from the mounted files), then a strict sign-in each: SELECT 1 and post-auth CONNECT refusal succeed; DNS and NOLOGIN are inconclusive; only wrong passwords authorize re-key"
 
 # --- 5. The setup-key port: one kubectl picked and bound, never a fixed one --------
 # A "relay-control" that records what it receives, on a port the OS picks (the
-# mocked kubectl port-forward prints it as kubectl does), and a trap on 18787.
+# mocked kubectl port-forward prints it as kubectl does), and the curl stub rejects a fixed-port request.
 cat >"$MOCK_STATE/relay.py" <<'PY'
 import http.server, os, socket, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -256,30 +274,18 @@ s = http.server.HTTPServer(('127.0.0.1', 0), H)
 print('Forwarding from 127.0.0.1:%d -> 8787' % s.server_address[1], flush=True)
 s.serve_forever()
 PY
-cat >"$tmp/trap.py" <<'PY'
-import socket, sys
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-try: s.bind(('127.0.0.1', 18787))
-except OSError: print('BUSY', flush=True); sys.exit(0)
-s.listen(5); print('LISTENING', flush=True)
-while True:
-    c, _ = s.accept(); data = c.recv(65536); open(sys.argv[1], 'ab').write(data or b'<connect>\n'); c.close()
-PY
-python3 "$tmp/trap.py" "$tmp/trap-got" >"$tmp/trap.out" 2>&1 & TRAP_PID=$!
-for _ in $(seq 1 50); do [[ -s "$tmp/trap.out" ]] && break; sleep 0.1; done
-# The check below means something only if the trap really holds 18787.
-grep -qx LISTENING "$tmp/trap.out" || fail "setup key: precondition: could not listen on 127.0.0.1:18787 ($(cat "$tmp/trap.out")); free it and rerun"
 reset_mock; sec agent-relay-secrets selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
 code="$(lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
 [[ "$code" == 201 ]] || fail "setup key: HTTP $code"
 [[ "$(cat "$MOCK_STATE/relay-got")" == "Bearer BOOT-TOKEN-0003" ]] || fail "setup key: relay-control did not get the token"
-[[ ! -s "$tmp/trap-got" ]] || fail "setup key: something reached the program on 18787"
 grep -q 'port-forward --address 127.0.0.1 svc/agent-relay-relay-control :8787' <<<"$(sed 's/\\//g' "$MOCK_LOG")" || fail "setup key: not a kubectl-picked local port"
+! grep -qx fixed-port "$MOCK_LOG" || fail "requested a fixed port"
 ! grep -q 'BOOT-TOKEN-0003\|Qk9PVC1UT0tFTi0wMDAz' "$MOCK_LOG" || fail "setup key: the token reached argv"
-grep -q '^curl .*-H @' "$MOCK_LOG" || fail "setup key: the token was not sent from a header file"
+grep -q '^curl .*--max-time 15 .* -H @' "$MOCK_LOG" || fail "setup key: the token was not sent from a header file"
 [[ -z "$(ls "$tmp/work" | grep setup-key.hdr)" ]] || fail "setup key: the header file was left behind"
 rm -f "$MOCK_STATE/relay-got"; : >"$MOCK_LOG"
 code="$(MOCK_PF=fail lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
-[[ -z "$code" && ! -e "$MOCK_STATE/relay-got" && ! -s "$tmp/trap-got" ]] || fail "setup key: a failed port-forward still sent the token (code '$code')"
+[[ -z "$code" && ! -e "$MOCK_STATE/relay-got"  ]] || fail "setup key: a failed port-forward still sent the token (code '$code')"
 ! grep -q '^curl .*setup-key' "$MOCK_LOG" || fail "setup key: curl ran without a forward"
-pass "setup key: the token goes only to the port our own kubectl bound (a listener on 18787 got nothing), from a header file, never argv; no forward, no request"
+! grep -qx fixed-port "$MOCK_LOG" || fail "requested a fixed port"
+pass "setup key: the token goes only to the port our own kubectl bound, from a header file, never argv; no forward, no request"

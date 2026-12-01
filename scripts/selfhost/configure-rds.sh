@@ -173,7 +173,7 @@ ENCRYPTION_KEYS=(selfhost-encryption-key SUMMARY_MASTER_KEYS)
 # The dedicated logins rds-setup.sh pre creates with a password (its
 # password_roles): the only roles --rekey-missing-logins may change.
 DEDICATED_LOGINS=(control_owner control_api_runtime hoopdb_owner sessions_pipeline_runtime relaycast_owner
-  relaycast_runtime bulls96_read_api bulls96_session_ingest search_consumer_runtime bulls96_session_erase_search
+  relaycast_runtime bulls96_read_api bulls96_session_ingest search_consumer_runtime
   buffered_search_feed_runtime bulls96_acquisition_installer bulls96_analysis_admit
   bulls96_digest_narrative bulls96_legacy_export_privacy bulls96_privacy_eraser bulls96_project_events)
 # Database -> its dedicated owner (--reown-master-objects; HoopDb is never re-owned).
@@ -305,24 +305,25 @@ guard_backup() {
 # from $WORK/admin.json through the short-lived Secret MASTER_JOB_SECRET (created,
 # never applied; deleted after each Job). A ConfigMap named <configmap>, when
 # given, is mounted at /job.
+MASTER_SECRET_LIVE=""
+REKEY_SECRET_LIVE=""
 MASTER_JOB_SECRET=agent-relay-db-admin
 master_secret_create() {
   local d="$WORK/master-secret"
   rm -rf "$d"; mkdir -p "$d"
   jq -jr .username "$WORK/admin.json" >"$d/PGUSER" && jq -jr .password "$WORK/admin.json" >"$d/PGPASSWORD" || return 1
-  k delete secret "$MASTER_JOB_SECRET" --ignore-not-found >/dev/null 2>&1 || true
-  MASTER_SECRET_LIVE=1
   k create secret generic "$MASTER_JOB_SECRET" --from-file="$d" >/dev/null || { rm -rf "$d"; return 1; }
+  MASTER_SECRET_LIVE=1
   rm -rf "$d"
 }
 master_secret_delete() {
-  MASTER_SECRET_LIVE=""
-  k delete secret "$MASTER_JOB_SECRET" --ignore-not-found >/dev/null 2>&1 \
-    || info "could not remove Secret $MASTER_JOB_SECRET (the master login); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $MASTER_JOB_SECRET"
+  [[ -n "${MASTER_SECRET_LIVE:-}" ]] || return 0
+  if k delete secret "$MASTER_JOB_SECRET" --ignore-not-found >/dev/null 2>&1; then MASTER_SECRET_LIVE=""
+  else info "could not remove Secret $MASTER_JOB_SECRET (the master login); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $MASTER_JOB_SECRET" >&2; fi
 }
 master_job() {
   local name="$1" script="$2" pgopts="${3:-}" cm="${4:-}"
-  k delete job "$name" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k delete job "$name" --ignore-not-found --wait=true >/dev/null || return 1
   jq -n --arg ns "$NAMESPACE" --arg name "$name" --arg img "$PSQL_IMAGE" --arg host "$RDS_HOST" --arg script "$script" \
         --arg pgopts "$pgopts" --arg secret "$MASTER_JOB_SECRET" --arg cm "$cm" '
     { apiVersion: "batch/v1", kind: "Job", metadata: { name: $name, namespace: $ns, labels: { "app.kubernetes.io/name": "configure-rds" } },
@@ -456,10 +457,13 @@ db_decision() {
 # seed, else "unknown" when a count could not be read, else nothing (check lines on stdin).
 key_table_data() {
   awk '$1 == "DB" && $3 != "ERROR" && $3 != "absent" {
-         for (i = 3; i <= NF; i++) if ($i ~ /^rows=/) { r = substr($i, 6); n = split(r, t, ",")
+         found = 0
+         for (i = 3; i <= NF; i++) if ($i ~ /^rows=/) { found = 1; r = substr($i, 6); n = split(r, t, ",")
            for (j = 1; j <= n; j++) { if (t[j] == "none") continue; split(t[j], kv, ":")
              lim = ($2 == "relaycontrol" && (kv[1] == "users" || kv[1] == "organizations")) ? 1 : 0
-             if (kv[2] == "unknown") unk = 1; else if (kv[2] + 0 > lim) data = 1 } } }
+             if (t[j] !~ /^[[:alnum:]_]+:[0-9]+[+]?$/) unk = 1; else if (kv[2] + 0 > lim) data = 1 }
+           if (n == 0) unk = 1 }
+         if (!found) unk = 1 }
        END { if (data) print "data"; else if (unk) print "unknown" }'
 }
 master_owned() { awk -v db="$1" '$1 == "DB" && $2 == db { for (i = 3; i <= NF; i++) if ($i ~ /^master_owned=/) { sub(/^master_owned=/, "", $i); print $i; exit } } END {}' | { read -r n || true; echo "${n:-0}"; }; }
@@ -613,9 +617,9 @@ rekey_pending() { [[ -s "$(rekey_dir)/journal" ]]; }
 #      sign-in as each login with its journal password:
 #        AUTH_OK <role>     SELECT 1 returned 1, or the exact refusal PostgreSQL
 #                           gives only after the password was accepted (no CONNECT
-#                           on database postgres; NOLOGIN for the one login that is
-#                           NOLOGIN on the dedicated layout)
-#        AUTH_FAIL <role>   anything else: a wrong password, DNS, TLS, a timeout
+#                           on database postgres)
+#        AUTH_FAIL <role>   password authentication explicitly failed for this user
+#        AUTH_UNKNOWN        another error, including DNS, TLS or NOLOGIN
 # Exit 0 only when every login is AUTH_OK.
 rekey_job_sh() { cat <<'SH'
 set -u
@@ -624,7 +628,7 @@ if [ "${VERIFY_ONLY:-0}" != 1 ]; then
 n=0; in_list=""
 while read -r r; do [ -n "$r" ] && { n=$((n + 1)); in_list="$in_list${in_list:+,}'$r'"; }; done <"$S/roles"
 { echo '\set ON_ERROR_STOP on'; echo 'BEGIN;'
-  echo "DO \$\$BEGIN IF (SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ($in_list) AND rolname <> session_user AND NOT rolsuper AND NOT rolcreaterole) <> $n THEN RAISE EXCEPTION 'REKEY: not every login exists as a plain login'; END IF; END\$\$;"
+  echo "DO \$\$BEGIN IF (SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ($in_list) AND rolname <> session_user AND rolcanlogin AND rolname <> 'bulls96_session_erase_search' AND NOT rolsuper AND NOT rolcreaterole) <> $n THEN RAISE EXCEPTION 'REKEY: not every login exists as a plain login'; END IF; END\$\$;"
 } >"$W/rekey.sql"
 i=0
 while read -r r; do
@@ -649,15 +653,20 @@ while read -r r; do
     case "$out" in
       *'FATAL:  permission denied for database "postgres"'*)
         echo "AUTH_OK $r (signed in; CONNECT on database postgres refused after authentication)" ;;
-      *"FATAL:  role \"$r\" is not permitted to log in"*)
-        if [ "$r" = bulls96_session_erase_search ]; then echo "AUTH_OK $r (signed in; NOLOGIN refused after authentication)"
-        else echo "AUTH_FAIL $r: NOLOGIN"; fail=1; fi ;;
-      *) echo "AUTH_FAIL $r: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"; fail=1 ;;
+      *"FATAL:  password authentication failed for user \"$r\""*)
+        echo "AUTH_FAIL $r: password authentication failed"; fail=1 ;;
+      *) echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fail=1 ;;
     esac
   fi
 done <"$S/roles"
 exit "$fail"
 SH
+}
+login_secret_delete() {
+  [[ -n "${REKEY_SECRET_LIVE:-}" ]] || return 0
+  if k delete secret "$REKEY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1; then REKEY_SECRET_LIVE=""; return 0; fi
+  info "could not remove Secret $REKEY_SECRET_LIVE (passwords); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $REKEY_SECRET_LIVE" >&2
+  return 1
 }
 # run_login_job <name> <secret-dir> <verify-only>: runs rekey_job_sh in a Job with
 # <secret-dir> (roles, pw-<role>, and the master login unless verify-only) as a
@@ -666,16 +675,15 @@ SH
 run_login_job() {
   local job="$1" sd="$2" verify="$3" state=1
   printf '%s' "$(rekey_job_sh)" >"$WORK/$job-run.sh"
-  k delete job "$job" --ignore-not-found --wait=true >/dev/null 2>&1 || true
-  k delete secret "$job" --ignore-not-found >/dev/null 2>&1 || true
-  k delete configmap "$job" --ignore-not-found >/dev/null 2>&1 || true
   # create, never apply: no last-applied copy of the passwords
+  if ! k create secret generic "$job" --from-file="$sd" >/dev/null; then rm -rf "$sd"; return 1; fi
   REKEY_SECRET_LIVE="$job"
-  if ! k create secret generic "$job" --from-file="$sd" >/dev/null; then rm -rf "$sd"; REKEY_SECRET_LIVE=""; return 1; fi
   rm -rf "$sd"
+  k delete job "$job" --ignore-not-found --wait=true >/dev/null || return 1
+  k delete configmap "$job" --ignore-not-found >/dev/null || return 1
   # The cleanup flag stays set until the Secret is really gone (the EXIT trap retries).
   k create configmap "$job" --from-file=run.sh="$WORK/$job-run.sh" >/dev/null \
-    || { k delete secret "$job" --ignore-not-found >/dev/null 2>&1 && REKEY_SECRET_LIVE=""; return 1; }
+    || { login_secret_delete || true; return 1; }
   if jq -n --arg ns "$NAMESPACE" --arg n "$job" --arg img "$PSQL_IMAGE" --arg host "$RDS_HOST" --arg verify "$verify" '
    { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n, namespace: $ns, labels: { "app.kubernetes.io/name": "configure-rds" } },
      spec: { backoffLimit: 0, ttlSecondsAfterFinished: 1800, template: { spec: {
@@ -697,8 +705,7 @@ run_login_job() {
   # Only connection strings are filtered: psql's errors never print a password, and
   # "password authentication failed" must stay to name the login that failed.
   k logs "job/$job" 2>/dev/null | grep -v -E 'postgres(ql)?://' >"$WORK/$job.log" || true
-  if k delete secret "$job" --ignore-not-found >/dev/null 2>&1; then REKEY_SECRET_LIVE=""
-  else info "could not remove Secret $job (passwords); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $job"; fi
+  login_secret_delete || state=1
   k delete configmap "$job" --ignore-not-found >/dev/null 2>&1 || true
   sed 's/^/    /' "$WORK/$job.log"
   return "$state"
@@ -711,11 +718,12 @@ run_login_job() {
 # pre creates it NOLOGIN with no password (no Secret uses its file).
 verify_saved_logins() {
   local job=agent-relay-verify-logins sd="$WORK/verify-secret" r bad="" roles=()
-  for r in "${DEDICATED_LOGINS[@]}"; do [[ "$r" == bulls96_session_erase_search ]] || roles+=("$r"); done
+  roles=("${DEDICATED_LOGINS[@]}")
   rm -rf "$sd"; mkdir -p "$sd"
   printf '%s\n' "${roles[@]}" >"$sd/roles"
   for r in "${roles[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
   run_login_job "$job" "$sd" 1 >&2 || true
+  [[ -z "${REKEY_SECRET_LIVE:-}" ]] || return 1
   # Every login needs an explicit result; a Job that stopped part way checked nothing.
   for r in "${roles[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
   for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
@@ -812,7 +820,7 @@ mint_setup_key() {
       sleep 1
     done
     if kill -0 "$pf" 2>/dev/null; then
-      code="$(curl -sS -o "$out" -w '%{http_code}' -X POST -H "@$hdr" "http://127.0.0.1:$lp/api/v1/installation/setup-key" 2>/dev/null || true)"
+      code="$(curl -sS --max-time 15 -o "$out" -w '%{http_code}' -X POST -H "@$hdr" "http://127.0.0.1:$lp/api/v1/installation/setup-key" 2>/dev/null || true)"
     fi
   fi
   rm -f "$hdr"
@@ -897,7 +905,7 @@ database_check() {
 }
 
 if [[ "$CHECK_ONLY" == 1 ]]; then
-  WORK="$(mktemp -d)"; trap 'master_secret_delete >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+  WORK="$(mktemp -d)"; trap 'master_secret_delete; rm -rf "$WORK"' EXIT
   log "Database check (read-only; --check-databases)"
   info "kube context: $KUBE_CONTEXT, namespace $NAMESPACE, RDS host $RDS_HOST"
   ns_err="$(kubectl --context "$KUBE_CONTEXT" get namespace "$NAMESPACE" -o name 2>&1)" \
@@ -1007,8 +1015,8 @@ case "$ADMIN_EMAIL" in
     read -r -p "    Continue anyway? [y/N] " ok; [[ "$ok" == y || "$ok" == Y ]] || die "set ADMIN_EMAIL first";;
 esac
 WORK="$(mktemp -d)"
-# The master login's and the re-key's short-lived Secrets never outlive the run.
-trap '[[ -z "${MASTER_SECRET_LIVE:-}" ]] || master_secret_delete; [[ -z "${REKEY_SECRET_LIVE:-}" ]] || k delete secret "$REKEY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1 || true; [[ -z "${VERIFY_SECRET_LIVE:-}" ]] || k delete secret "$VERIFY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1 || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+# Retry cleanup of any short-lived Secret this run still owns.
+trap 'master_secret_delete; login_secret_delete || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
 
 # The install diagnostic (scripts/support/diagnose-install.py): the copy next to
 # this script (a release checkout), else the release's own, else the old pin.
@@ -1162,6 +1170,7 @@ database_check
 REOWN_NEEDED=0
 cast_ctl_owned=$(( $(master_owned relaycontrol <<<"$DB_CHECK") + $(master_owned relaycast <<<"$DB_CHECK") ))
 hoop_owned="$(master_owned hoopdb <<<"$DB_CHECK")"
+[[ "$REOWN" != 1 || "$hoop_owned" == 0 ]] || die "hoopdb holds $hoop_owned object(s) owned by the master; --reown-master-objects applies only to relaycontrol and relaycast"
 case "$DB_DECISION" in
   "in place OK"*) ;;
   UNKNOWN*) die "the database check could not decide (above). Nothing was changed. Rerun once the check Job can reach the database (--check-databases runs only the check)" ;;
@@ -1171,8 +1180,6 @@ case "$DB_DECISION" in
     elif [[ "$RESET" == 1 ]]; then
       info "--reset-databases: step 2 drops these databases"
     elif [[ "$REOWN" == 1 ]]; then
-      [[ "$hoop_owned" == 0 ]] \
-        || die "hoopdb holds $hoop_owned object(s) owned by the master (the legacy administrator-owned HoopDb layout); --reown-master-objects re-owns relaycontrol and relaycast only. Nothing was changed"
       REOWN_NEEDED=1
       info "--reown-master-objects: after step 3 they become control_owner's / relaycast_owner's, in place (nothing dropped)"
     else
@@ -1271,7 +1278,29 @@ echo PREFLIGHT_OK" "-c default_transaction_read_only=on"; then
     info "restored the release's deployments to their earlier replica counts"
   }
   info "Scaling the release's deployments to 0 so nothing reconnects"
-  k scale deployment -l "app.kubernetes.io/instance=$RELEASE" --replicas=0 >/dev/null 2>&1 || true
+  reset_refuse() {
+    drop_reset_secret
+    restore_replicas || true
+    die "$1; nothing was dropped"
+  }
+  if [[ -n "$REPLICAS" ]]; then
+    k scale deployment -l "app.kubernetes.io/instance=$RELEASE" --replicas=0 >/dev/null || reset_refuse "scale-down failed"
+  fi
+  # Include terminating pods and Jobs. A live writer must finish before the final check.
+  for attempt in $(seq 1 60); do
+    scaled="$(k get deployments -l "app.kubernetes.io/instance=$RELEASE" -o json)" || reset_refuse "could not check deployment replicas"
+    jq -e '(.items | type == "array") and all(.items[]; .spec.replicas == 0)' <<<"$scaled" >/dev/null || reset_refuse "a deployment is not scaled down"
+    pods="$(k get pods -l "app.kubernetes.io/instance=$RELEASE" -o json)" || reset_refuse "could not check release pods"
+    if jq -e '(.items | type == "array") and all(.items[]; .status.phase == "Succeeded" or .status.phase == "Failed")' <<<"$pods" >/dev/null; then break; fi
+    [[ "$attempt" != 60 ]] || reset_refuse "release pods did not stop"
+    sleep 2
+  done
+  db_job agent-relay-db-check "$(dbcheck_job_sh)" "-c default_transaction_read_only=on" || reset_refuse "final database check failed"
+  final_check="$(job_log agent-relay-db-check 50)"
+  if ! grep -qx DONE <<<"$final_check" || [[ "$(db_decision <<<"$final_check")" == UNKNOWN* ]] ||
+     [[ -n "$(key_table_data <<<"$final_check")" ]]; then
+    reset_refuse "final database check found data or unreadable counts"
+  fi
   if ! db_job agent-relay-db-reset "$(db_checks_sh)
 $(db_drop_sh)" ""; then
     out="$(job_log agent-relay-db-reset 20)"
@@ -1321,8 +1350,16 @@ if ! run_pre; then
   if [[ "$REKEY" != 1 ]]; then
     die "the dedicated logins exist but $STATE_DIR/passwords has no saved password for: $missing (the install ran from another machine). Nothing was changed. Either run this script on that machine, or copy its $STATE_DIR/passwords here (mode 0600 files), or rerun with --rekey-missing-logins: new passwords for exactly those logins, verified by signing in, then every Secret is rewritten with them"
   fi
-  # shellcheck disable=SC2086
-  rekey_logins $missing
+  read -r -a missing_roles <<<"$missing"
+  rekey_roles=()
+  for r in "${missing_roles[@]}"; do
+    if [[ "$r" == bulls96_session_erase_search ]]; then
+      mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
+      # The pinned pre helper requires a local file even for this NOLOGIN role.
+      (set -o noclobber; umask 077; openssl rand -hex 24 >"$STATE_DIR/passwords/$r") || die "could not prepare the unused eraser password file"
+    else rekey_roles+=("$r"); fi
+  done
+  (( ${#rekey_roles[@]} == 0 )) || rekey_logins "${rekey_roles[@]}"
   run_pre || die "rds-setup.sh pre failed after the re-key (above); the new passwords are saved in $STATE_DIR/passwords"
 fi
 # Saved passwords another machine has since re-keyed would overwrite working
@@ -1330,10 +1367,8 @@ fi
 if [[ "$(cat "$STATE_DIR/hoopdb-layout" 2>/dev/null)" == dedicated-owner ]]; then
   info "checking that every saved dedicated-login password signs in"
   ensure_rds_ca
-  # verify_saved_logins runs in a subshell, so its cleanup flag never reaches this
-  # shell's EXIT trap: name its Secret here (the trap's delete is idempotent).
-  VERIFY_SECRET_LIVE=agent-relay-verify-logins
-  stale="$(verify_saved_logins)" || die "could not check the saved passwords (the sign-in Job did not run; above). Nothing after step 3 ran"
+  verify_saved_logins >"$WORK/stale" || die "could not check the saved passwords (sign-in inconclusive or cleanup failed; above). Nothing after step 3 ran"
+  stale="$(cat "$WORK/stale")"
   if [[ -n "$stale" ]]; then
     [[ "$REKEY" == 1 ]] || die "the saved passwords of these logins no longer sign in: $stale (another machine re-keyed them, or they were changed by hand). No Secret was written. Copy that machine's $STATE_DIR/passwords here, or rerun with --rekey-missing-logins to give exactly those logins new passwords"
     # shellcheck disable=SC2086
@@ -1403,8 +1438,17 @@ log "4/8 Writing the install Secrets (examples/aws/secrets 01-05)"
 # Secret owes the release's Deployments a restart. It is recorded before any
 # Secret is written and cleared only once the restart succeeded: a run that
 # stops in between (a failed helm upgrade) leaves it to the next run.
-SECRET_RESTART_FILE="$STATE_DIR/pending-secret-restart"
-RESTART_OWED=0; [[ -s "$SECRET_RESTART_FILE" ]] && RESTART_OWED=1
+restart_target="$(printf '%s\n' "$KUBE_CONTEXT" "$NAMESPACE" "$RELEASE" | sha256_stdin)"
+SECRET_RESTART_FILE="$STATE_DIR/pending-secret-restart-$restart_target"
+legacy_restart="$STATE_DIR/pending-secret-restart"
+# Old markers lack a cluster identity. Conservatively restart matching releases
+# and leave the legacy marker for the operator to retire after migration.
+legacy_owed=0
+if [[ "$legacy_restart" -nt "$SECRET_RESTART_FILE.legacy-handled" ]] && grep -Fxq "release=$RELEASE namespace=$NAMESPACE" "$legacy_restart"; then
+  legacy_owed=1
+  printf 'legacy restart owed\n' >"$SECRET_RESTART_FILE"
+fi
+RESTART_OWED=$legacy_owed; [[ -s "$SECRET_RESTART_FILE" ]] && RESTART_OWED=1
 [[ -z "$BEFORE_BACKUP" ]] || printf 'release=%s namespace=%s\n' "$RELEASE" "$NAMESPACE" >"$SECRET_RESTART_FILE"
 # Application keys (the install guide's step 10). A key the cluster holds is
 # never replaced, and never written at all: data encrypted under
@@ -1443,7 +1487,10 @@ else
   die "no relaycontrol-introspect-secret (the ingest edge's introspect-secret must equal it)"
 fi
 chmod 600 "$FILES/agent-relay-ingest-edge-runtime/introspect-secret"
-for dir in "$FILES"/*/; do
+# Commit the shared application keys before copying their dependent values.
+secret_dirs=("$FILES/agent-relay-secrets/")
+for dir in "$FILES"/*/; do [[ "$dir" == "${secret_dirs[0]}" ]] || secret_dirs+=("$dir"); done
+for dir in "${secret_dirs[@]}"; do
   secret="$(basename "$dir")"
   [[ "$secret" == session-erase-search-runtime ]] && continue   # optional feature, not mounted
   args=()
@@ -1454,7 +1501,19 @@ for dir in "$FILES"/*/; do
     args+=(--from-file="$(basename "$f")=$f")
   done
   [[ ${#args[@]} -gt 0 ]] || continue
-  if k get secret "$secret" >/dev/null 2>&1; then
+  if [[ "$secret" == agent-relay-secrets ]]; then
+    if [[ -n "$BEFORE_BACKUP" ]] && jq -e --arg n "$secret" '.items[] | select(.metadata.name == $n)' "$BEFORE_BACKUP" >/dev/null; then
+      k get secret "$secret" -o json >"$WORK/live.json" || die "could not reread $secret"
+      jq -e --slurpfile live "$WORK/live.json" --arg n "$secret" '.items[] | select(.metadata.name == $n) | .data == ($live[0].data // {})' "$BEFORE_BACKUP" >/dev/null || die "$secret changed after backup; rerun to preserve its application keys"
+      rv="$(jq -er '.metadata.resourceVersion | strings | select(length > 0)' "$WORK/live.json")" || die "missing resourceVersion on $secret"
+      k create secret generic "$secret" "${args[@]}" --dry-run=client -o json | jq --arg rv "$rv" '{metadata:{resourceVersion:$rv}, data}' >"$WORK/patch.json"
+      k patch secret "$secret" --type merge --patch-file "$WORK/patch.json" >/dev/null || die "conditional update of $secret failed; rerun with a fresh backup"
+      rm -f "$WORK/live.json" "$WORK/patch.json"
+    else
+      k create secret generic "$secret" "${args[@]}" >/dev/null || die "could not create $secret; rerun with a fresh backup"
+    fi
+    info "wrote $secret (${#args[@]} keys)"
+  elif k get secret "$secret" >/dev/null 2>&1; then
     k create secret generic "$secret" "${args[@]}" --dry-run=client -o json | jq '{data}' > "$WORK/patch.json"
     k patch secret "$secret" --type merge --patch-file "$WORK/patch.json" >/dev/null
     rm -f "$WORK/patch.json"
@@ -1638,7 +1697,7 @@ if [[ -n "${HELM_CHART:-}" ]]; then
   # this release's failed Jobs (never a running or completed one) so the
   # upgrade creates them again with the Secrets just written.
   failed_jobs="$(k get jobs -l "app.kubernetes.io/instance=$RELEASE" -o json 2>/dev/null \
-    | jq -r '.items[] | select((.status.succeeded // 0) == 0 and (.status.active // 0) == 0 and (.status.failed // 0) > 0) | .metadata.name' || true)"
+    | jq -r '.items[] | select(any(.status.conditions[]?; .type == "Failed" and .status == "True")) | .metadata.name' || true)"
   for j in $failed_jobs; do
     if k delete job "$j" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1; then
       info "deleted the failed Job $j: helm runs it again with the Secrets above"
@@ -1678,6 +1737,7 @@ if [[ -n "$BEFORE_BACKUP" && -z "${SECRETS_CHANGED// /}" && "$RESTART_OWED" == 0
 fi
 if [[ -s "$SECRET_RESTART_FILE" && ( -n "${SECRETS_CHANGED// /}" || "$RESTART_OWED" == 1 || "$AFTER_BACKUP_FAILED" == 1 ) ]]; then
   if k rollout restart deployment -l "app.kubernetes.io/instance=$RELEASE" >/dev/null 2>&1; then
+    [[ "$legacy_owed" == 0 ]] || touch "$SECRET_RESTART_FILE.legacy-handled"
     rm -f "$SECRET_RESTART_FILE"
     why="${SECRETS_CHANGED:+this run changed Secret(s)$SECRETS_CHANGED}"
     [[ "$RESTART_OWED" == 0 ]] || why="${why:+$why; }an earlier run changed Secrets and stopped before restarting them"

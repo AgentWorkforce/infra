@@ -55,7 +55,7 @@ check "relaycontrol: no relation owned by the master" '[[ "$(master_owned_rel re
 check "relaycontrol: the seed admin and organization are kept" '[[ "$(rdsq relaycontrol "select count(*) from public.users")" -ge "$users0" && "$(rdsq relaycontrol "select count(*) from public.organizations")" -ge "$orgs0" ]]'
 not_control_owned="$(rdsq relaycontrol "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) <> 'control_owner'")"
 check "relaycontrol: every public table is control_owner's" '[[ "$not_control_owned" == 0 ]]'
-check "the before-and-after Secret backups exist (0600)" 'b="$(ls "$STATE"/backups/*-after-secrets-*/secrets.json | tail -n1)" && [[ "$(stat -c %a "$b")" == 600 ]]'
+check "the before-and-after Secret backups exist (0600)" 'b="$(ls "$STATE"/backups/*-after-secrets-*/secrets.json | tail -n1)" && [[ "$(stat -c %a "$b" 2>/dev/null || stat -f %Lp "$b")" == 600 ]]'
 release_ok "$OUT"
 check "no master URL left in the Secrets" 'snapshot "$OUT/s3"; ! grep -q "login=postgres" "$OUT"/s3/*.txt'
 check "no generated password or the master password in the output" 'no_secret_output <(grep -v -A1 "Setup key (single use" "$OUT/reown.log")'

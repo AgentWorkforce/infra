@@ -202,7 +202,7 @@ pass "PG$major re-own: an unhandled object rolls the database's transaction back
 # --- The re-key ------------------------------------------------------------------
 # Dedicated logins the master created (it holds ADMIN on them, PG16+), the
 # dormant eraser (NOLOGIN on the dedicated layout), and one the master may not alter.
-m <<<"CREATE ROLE bulls96_session_erase_search NOLOGIN PASSWORD 'old-$(openssl rand -hex 8)'"
+m <<<"CREATE ROLE bulls96_session_erase_search NOLOGIN"
 su <<<"CREATE ROLE hoopdb_owner LOGIN PASSWORD 'hoop-old-pw'"
 rk() { # <roles...>: runs the re-key Job with fresh passwords; echoes its output; sets RK_RC and RK_DIR
   RK_DIR="$(docker exec "$CONTAINER" mktemp -d)"
@@ -218,20 +218,16 @@ rk() { # <roles...>: runs the re-key Job with fresh passwords; echoes its output
   set -e
 }
 pw_of() { docker exec "$CONTAINER" cat "$RK_DIR/pw-$1"; }
-rk control_owner relaycast_runtime bulls96_session_erase_search
+rk control_owner relaycast_runtime
 [[ "$RK_RC" == 0 ]] || fail "PG$major re-key: exit $RK_RC: $RK_OUT"
-grep -qx 'ALTER_EXIT 0' <<<"$RK_OUT" && grep -qx 'AUTH_OK control_owner' <<<"$RK_OUT" && grep -qx 'AUTH_OK relaycast_runtime' <<<"$RK_OUT" \
-  && grep -qx 'AUTH_OK bulls96_session_erase_search (signed in; NOLOGIN refused after authentication)' <<<"$RK_OUT" || fail "PG$major re-key: $RK_OUT"
+grep -qx 'ALTER_EXIT 0' <<<"$RK_OUT" && grep -qx 'AUTH_OK control_owner' <<<"$RK_OUT" && grep -qx 'AUTH_OK relaycast_runtime' <<<"$RK_OUT" || fail "PG$major re-key: $RK_OUT"
 [[ "$(as control_owner "$(pw_of control_owner)" <<<'SELECT 1')" == 1 ]] || fail "PG$major re-key: the new password does not work"
 if as control_owner "$CTL_PW" <<<'SELECT 1' >/dev/null 2>&1; then fail "PG$major re-key: the old password still works"; fi
 NEW_CTL="$(pw_of control_owner)"
-# NOLOGIN is only accepted after the password was: a wrong one fails.
-set +e
-nl="$(docker exec -e PGHOST="$IP" -e PGSSLMODE=disable -e PGCONNECT_TIMEOUT=5 "$CONTAINER" sh -c \
-  "PGUSER=bulls96_session_erase_search PGPASSWORD=wrong-password-0000000000000000000000000000000000 psql -X -A -t -d postgres -c 'select 1' 2>&1")"
-set -e
-[[ "$nl" == *'password authentication failed for user "bulls96_session_erase_search"'* ]] \
-  || fail "PG$major re-key: a wrong password for a NOLOGIN role did not fail authentication first: $nl"
+# Even a malformed journal passed directly to the Job cannot give the eraser a password.
+rk bulls96_session_erase_search
+[[ "$RK_RC" != 0 ]] && grep -q 'not every login exists as a plain login' <<<"$RK_OUT" || fail "PG$major: NOLOGIN guard"
+[[ "$(su <<<"select rolpassword is null from pg_authid where rolname='bulls96_session_erase_search'")" == t ]] || fail "PG$major: eraser acquired a password"
 # One login the master may not alter: the transaction rolls back; nothing changed, every sign-in fails.
 rk control_owner hoopdb_owner
 [[ "$RK_RC" != 0 ]] && ! grep -qx 'ALTER_EXIT 0' <<<"$RK_OUT" && grep -q '^AUTH_FAIL control_owner' <<<"$RK_OUT" && grep -q '^AUTH_FAIL hoopdb_owner' <<<"$RK_OUT" \
@@ -247,9 +243,9 @@ rk control_owner
 [[ "$RK_RC" == 0 ]] && grep -qx 'AUTH_OK control_owner (signed in; CONNECT on database postgres refused after authentication)' <<<"$RK_OUT" \
   || fail "PG$major re-key: the post-auth CONNECT refusal: $RK_OUT"
 RK_HOST=no-such-host.invalid rk control_owner
-[[ "$RK_RC" != 0 ]] && grep -q '^AUTH_FAIL control_owner: ' <<<"$RK_OUT" || fail "PG$major re-key: a DNS failure passed: $RK_OUT"
+[[ "$RK_RC" != 0 ]] && grep -q '^AUTH_UNKNOWN control_owner: ' <<<"$RK_OUT" || fail "PG$major re-key: a DNS failure passed: $RK_OUT"
 su <<<"GRANT CONNECT ON DATABASE postgres TO PUBLIC"
-pass "PG$major re-key: one transaction (all or nothing, never the master), new passwords proven by a fresh sign-in; NOLOGIN and CONNECT refusals count only after the password; DNS fails closed"
+pass "PG$major re-key: one transaction (all or nothing, never the master), new passwords proven by a fresh sign-in; NOLOGIN eraser stays passwordless; post-auth CONNECT denial succeeds; DNS is inconclusive"
 
 docker rm -fv "$CONTAINER" >/dev/null; CONTAINER=""
 }
