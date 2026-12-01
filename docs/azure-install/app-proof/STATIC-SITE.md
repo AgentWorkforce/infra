@@ -181,3 +181,13 @@ before PUT. An expired window leaves the intent for reconciliation. A final
 inspection GET revalidates each registered birth/profile. Cleanup accepts a
 registered disk's typed absence only after an exact parent-delete record exists;
 a pre-delete list/GET disagreement refuses before deletion.
+
+A durable static intent without a matching birth must not be sealed, even if
+its current exact GET is 404 after a pre-PUT cutoff or an unknown ACK. `seal`
+refuses with `static_birth_reconciliation_required`; the intent is preserved.
+GET-only mutating cleanup reconciliation remains available to check the closed
+original inventory, and an observed matching disk can acquire its durable
+birth without re-PUT. There is no implicit abandoned-static outcome.
+Registered disk disappearance is accepted only after exact path-matching
+parent- or node-group deletion records. Each key is bound to its corresponding
+group; a foreign or cross-group path cannot authorize that disappearance.

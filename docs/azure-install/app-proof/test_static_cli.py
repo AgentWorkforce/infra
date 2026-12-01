@@ -74,6 +74,40 @@ class StaticCliTest(unittest.TestCase):
         self.assertEqual(f.store.read('sealed')['nodeInventory'], f.view['nodes']['inventory'])
         self.assertEqual(len(f.puts), 3)
 
+    def test_cli_seal_refuses_durable_pending_intent_after_cutoff_without_put(self):
+        f = self.fixture
+        f.store.put('parent-inventory', f.view['parent']['inventory'])
+        clock = [1300]; original = f.store.put
+        def persist(key, value):
+            original(key, value)
+            if key == 'static-intent-pg1':
+                clock[0] = f.store.read('create-intent')['started'] + 21600 - 299
+        f.store.put = persist
+        with self.assertRaisesRegex(ValueError, '^static_creation_window$'):
+            storage.create(f, f.plan, f.store, f.put, clock=lambda:clock[0], armed=lambda:True)
+        f.store.put = original
+        before = deepcopy(f.store.rows)
+        self.assertIn('static-intent-pg1', before); self.assertEqual(f.puts, [])
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, '^static_birth_reconciliation_required$'):
+                self.run_cli('seal')
+            self.assertEqual(f.store.rows, before)
+            self.assertNotIn('sealed', f.store.rows)
+        # GET-only cleanup still accepts the unchanged original inventory; it
+        # cannot abandon the intent, invent a birth or issue the missed PUT.
+        self.assertEqual(storage.reconcile(f,f.plan,f.store,clock=lambda:1300), {})
+        self.assertEqual(f.store.rows, before); self.assertEqual(f.puts, [])
+
+    def test_cli_seal_reconciles_observed_pending_birth_without_second_put(self):
+        f = self.fixture
+        f.store.put('parent-inventory', f.view['parent']['inventory'])
+        self.crash_after_put()
+        self.run_cli('seal')
+        self.assertEqual(len(f.puts), 1)
+        self.assertIn('static-birth-pg1', f.store.rows)
+        self.assertEqual(f.store.read('sealed')['nodeInventory'], f.view['nodes']['inventory'])
+        self.assertEqual(len(f.store.read('sealed')['nodeInventory']), 1)
+
     def test_cli_check_does_not_reconcile_missing_birth_by_writing(self):
         self.crash_after_put()
         f = self.fixture

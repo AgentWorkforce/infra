@@ -517,6 +517,8 @@ def main():
             require(not any((store.folder / ("static-intent-" + name)).exists() or adapter.get(slot["id"], static_storage.DISK_API) is not None for name, slot in zip(static_storage.SLOTS, static_storage.policy(plan)["slots"])), "unregistered static disk or missing baseline")
         parent = store.read("parent201")
         if args.mode == "seal":
+            if adapter.static_expected is not None:
+                static_storage.require_reconciled_intents(store)
             cluster = cluster_identity(store)
             view = adapter.read(plan)
             require(view["parent"]["birth"] == parent["birth"] and

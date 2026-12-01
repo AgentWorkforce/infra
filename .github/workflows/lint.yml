@@ -88,11 +88,11 @@ jobs:
       - name: relaycast PostgreSQL backend render assertions
         run: ci/relaycast/render.sh
 
-      # Offline tests for scripts/selfhost (every external command mocked),
-      # including eks-actors-install.sh's actor credential mode and role ARN.
       - name: Install self-hosted operator test dependencies
         run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
 
+      # Offline tests for scripts/selfhost (every external command mocked),
+      # including eks-actors-install.sh's actor credential mode and role ARN.
       - name: Self-hosted operator script tests
         run: scripts/selfhost/tests/run-tests.sh
 

@@ -235,6 +235,14 @@ def reconcile(adapter, plan, store, clock=time.time, *, persist=True):
     return expected
 
 
+def require_reconciled_intents(store):
+    # A durable intent may have failed before PUT or may still have an unknown
+    # ACK. Neither absence nor cleanup reconciliation is an abandonment record.
+    need(all(optional(store, 'static-intent-'+slot) is None
+             or optional(store, 'static-birth-'+slot) is not None for slot in SLOTS),
+         'static_birth_reconciliation_required')
+
+
 def inspect_ready(adapter, plan, store, clock=time.time):
     need(clock()+300 < store.read('create-intent')['started']+21600, 'static_inspection_expired')
     need(not any(optional(store, k) is not None for k in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2')), 'static_cleanup_already_started')
@@ -263,9 +271,13 @@ def recheck_disks(adapter, plan, store, clock=time.time):
         obj = adapter.get(slot['id'], DISK_API)
         if obj is None:
             birth = optional(store, 'static-birth-'+slot['slot'])
-            deleting = [optional(store, key) for key in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2')]
-            deleting = [record for record in deleting if record is not None]
-            need(birth is None or (deleting and all(record == {'path':plan.paths()[0]} for record in deleting)),
+            parent, _, nodes = plan.paths()
+            targets = {'delete-parent':parent, 'delete-nodes':nodes}
+            targets.update({f'partial-delete-{group}-{i}':path
+                            for group,path in (('parent',parent),('nodes',nodes)) for i in range(3)})
+            deleting = [(optional(store, key), path) for key,path in targets.items()]
+            deleting = [(record, path) for record,path in deleting if record is not None]
+            need(birth is None or (deleting and all(record == {'path':path} for record,path in deleting)),
                  'static_registered_disk_missing')
             continue
         birth = store.read('static-birth-'+slot['slot'])

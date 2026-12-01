@@ -198,17 +198,29 @@ class StaticTest(unittest.TestCase):
                 self.assertEqual(self.store.rows,before);self.assertEqual(len(self.puts),3)
                 self.get=original
 
-    def test_registered_disk_404_requires_recorded_parent_delete(self):
+    def test_registered_disk_404_requires_exact_recorded_parent_or_nodes_delete(self):
         self.create();path=self.puts[0];self.objects.pop(path);before=deepcopy(self.store.rows)
         with self.assertRaisesRegex(ValueError,'^static_registered_disk_missing$'):
             s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
         self.assertEqual(self.store.rows,before)
-        for key in ('delete-parent','partial-delete-parent-0','partial-delete-parent-1','partial-delete-parent-2'):
+        targets = {'delete-parent':self.p, 'delete-nodes':self.n}
+        targets.update({f'partial-delete-{group}-{i}':path for group,path in (('parent',self.p),('nodes',self.n)) for i in range(3)})
+        for key, target in targets.items():
             with self.subTest(key=key):
-                self.store.rows=deepcopy(before);self.store.put(key,{'path':self.p})
+                self.store.rows=deepcopy(before);self.store.put(key,{'path':target})
                 s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
-        self.store.rows=deepcopy(before);self.store.put('delete-parent',{'path':'/foreign'})
-        with self.assertRaises(ValueError):s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        self.store.rows=deepcopy(before)
+        self.store.put('delete-parent',{'path':self.p});self.store.put('partial-delete-nodes-0',{'path':self.n})
+        s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        for key, target in list(targets.items()) + [('partial-delete-nodes-3',self.n)]:
+            for bad_path in ('/foreign', self.p if target==self.n else self.n):
+                with self.subTest(key=key,bad_path=bad_path):
+                    self.store.rows=deepcopy(before);self.store.put(key,{'path':bad_path})
+                    with self.assertRaisesRegex(ValueError,'^static_registered_disk_missing$'):
+                        s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        self.store.rows=deepcopy(before);self.store.put('delete-parent',{'path':self.p});self.store.put('delete-nodes',{'path':self.p})
+        with self.assertRaisesRegex(ValueError,'^static_registered_disk_missing$'):
+            s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
 
     def test_static_manifest_candidate_maps_exact_claims_no_dynamic_provisioner(self):
         from static_manifests import build
