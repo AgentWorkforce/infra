@@ -71,9 +71,20 @@ cat >"$BIN/openssl" <<'MOCK'
 #!/usr/bin/env bash
 [ "$1" = rand ] || exit 1
 [ -n "${MOCK_OPENSSL_FAIL:-}" ] && exit 1
+if [ -n "${MOCK_OPENSSL_FAIL_AFTER:-}" ]; then
+  n=$(( $(cat "$MOCK_OPENSSL_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$MOCK_OPENSSL_COUNT"
+  [ "$n" -gt "$MOCK_OPENSSL_FAIL_AFTER" ] && exit 1
+fi
 printf '%064d\n' "$RANDOM$$$RANDOM"
 MOCK
-chmod +x "$BIN/kubectl" "$BIN/openssl"
+# mktemp under $MOCK_TMP when set (TMPDIR is not honored everywhere), so a
+# test can see temporary folders a script leaves behind.
+REAL_MKTEMP="$(command -v mktemp)"
+cat >"$BIN/mktemp" <<MOCK
+#!/usr/bin/env bash
+if [ -n "\${MOCK_TMP:-}" ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
+MOCK
+chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp"
 export PATH="$BIN:$PATH"
 
 NAMES="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
@@ -91,6 +102,18 @@ set +e; MOCK_OPENSSL_FAIL=1 run_cs "$O"; rc=$?; set -e
 [ "$rc" = 1 ] && [ "$osum" = "$(cd "$O" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
   || fail "openssl failure: expected exit 1, folder and cluster unchanged"
 pass "a failed openssl rand stops the first install before anything is saved"
+
+E="$ROOT/empty"; folder "$E"; : >"$E/agent-relay-secrets/selfhost-encryption-key"
+run_cs "$E" || { cat "$ROOT/out" >&2; fail "first install with an empty key file: exited non-zero"; }
+[ "$(wc -c <"$E/agent-relay-secrets/selfhost-encryption-key" | tr -d ' ')" = 64 ] && snap | grep -q '^agent-relay-secrets selfhost-encryption-key ' \
+  || fail "first install with an empty key file: the key was not generated and saved"
+python3 - "$MOCK_STORE/agent-relay-secrets.json" "$E/agent-relay-secrets/selfhost-encryption-key" <<'PY' || fail "first install with an empty key file: folder and cluster differ"
+import base64, json, sys
+sys.exit(0 if json.load(open(sys.argv[1]))["data"]["selfhost-encryption-key"] == base64.b64encode(open(sys.argv[2], "rb").read()).decode() else 1)
+PY
+run_cs "$E" && [ "$(grep -c ' unchanged$' "$ROOT/out")" = 5 ] || fail "rerun after the empty key file: expected five unchanged"
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+pass "an empty key file left by an interrupted write is replaced on a first install, and a rerun is unchanged"
 
 F="$ROOT/first"; folder "$F"; printf 'SYNTHETIC-hidden' >"$F/agent-relay-read-api/.hidden"
 run_cs "$F" || fail "first install exited non-zero"
@@ -213,3 +236,17 @@ while read -r f; do
   if grep -qF -- "$v" "$ROOT/all-out"; then fail "create-secrets.sh printed the value of ${f#"$ROOT"/}"; fi
 done <"$ROOT/value-files"
 pass "create-secrets.sh output never contains a secret value"
+
+HE="$ROOT/helper-empty"; folder "$HE"; : >"$HE/agent-relay-secrets/SUMMARY_MASTER_KEYS"
+SECRET_FILES="$HE" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1 || { cat "$ROOT/out" >&2; fail "helper with an empty key file: exited non-zero"; }
+for k in $GEN; do [ -s "$HE/agent-relay-secrets/$k" ] || fail "helper with an empty key file: $k empty"; done
+grep -q '^k1:' "$HE/agent-relay-secrets/SUMMARY_MASTER_KEYS" || fail "helper with an empty key file: SUMMARY_MASTER_KEYS not replaced"
+pass "helper: an empty key file left by an interrupted write is replaced on a first install"
+
+HT="$ROOT/helper-midfail"; folder "$HT"; hts="$(tree_sum "$HT")"; mkdir -p "$ROOT/tmp-helper"
+set +e; MOCK_OPENSSL_FAIL_AFTER=3 MOCK_OPENSSL_COUNT="$ROOT/openssl-count" MOCK_TMP="$ROOT/tmp-helper" SECRET_FILES="$HT" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" != 0 ] && [ "$hts" = "$(tree_sum "$HT")" ] || fail "helper openssl failure after 3 keys: expected a failure with the folder unchanged"
+[ "$(cat "$ROOT/openssl-count")" = 4 ] || fail "helper openssl failure after 3 keys: the failure was not reached"
+[ -z "$(ls -A "$ROOT/tmp-helper")" ] || fail "helper openssl failure after 3 keys: temporary key copies were left in TMPDIR"
+pass "helper: an openssl failure partway through leaves no temporary key copies and no saved key"
+

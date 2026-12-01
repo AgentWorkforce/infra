@@ -136,14 +136,16 @@ done
 # Every check passed: save what this run made in the copy (generated keys, the
 # introspect copy) to $S before the cluster gets it, so the folder never lacks
 # a key the cluster has.
-# A generated key is written only if the file still doesn't exist (noclobber);
-# only the derived introspect copy may replace an existing file.
+# A generated key is written only if the file still doesn't exist (noclobber),
+# or exists but is empty (an interrupted earlier write: it holds no key, and
+# the lock means no other run is writing it). Only the derived introspect copy
+# may replace a file that has content.
 for n in $NAMES; do
   for f in "$STAGE/$n"/*; do
     [ -f "$f" ] || continue
     dest="$S/$n/${f##*/}"
     cmp -s "$f" "$dest" 2>/dev/null && continue
-    if [ -e "$dest" ] && [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; then
+    if [ -e "$dest" ] && { [ ! -s "$dest" ] || [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; }; then
       cp "$f" "$dest"
     else
       ( set -C; cat "$f" >"$dest" ) 2>/dev/null \

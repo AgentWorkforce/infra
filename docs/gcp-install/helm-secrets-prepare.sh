@@ -47,14 +47,21 @@ fi
 if [ -z "$have" ]; then
   # Generate every key first, and save them only if all succeeded.
   T="$(mktemp -d)"
+  trap 'rm -rf "$T"' EXIT
   for k in $GENERATED; do
     v="$(openssl rand -hex 32)"
-    [ "${#v}" = 64 ] || { echo "openssl rand returned no key for $k; nothing written" >&2; rm -rf "$T"; exit 1; }
+    [ "${#v}" = 64 ] || { echo "openssl rand returned no key for $k; nothing written" >&2; exit 1; }
     if [ "$k" = SUMMARY_MASTER_KEYS ]; then v="k1:$v"; fi
     printf '%s' "$v" > "$T/$k"
   done
-  for k in $GENERATED; do ( set -C; cat "$T/$k" > "$S/agent-relay-secrets/$k" ); done
-  rm -rf "$T"
+  for k in $GENERATED; do
+    # An empty file (an interrupted earlier write) holds no key: replace it.
+    if [ -e "$S/agent-relay-secrets/$k" ] && [ ! -s "$S/agent-relay-secrets/$k" ]; then
+      cat "$T/$k" > "$S/agent-relay-secrets/$k"
+    else
+      ( set -C; cat "$T/$k" > "$S/agent-relay-secrets/$k" )
+    fi
+  done
 fi
 cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" )
 
