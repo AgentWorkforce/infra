@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { ownershipDecision, reownMasterObjects, REOWN_DO, RELAYCAST_RUNTIME_GRANTS } from "../../../charts/agent-relay/files/db-repair/reown.mjs";
+import { ownershipDecision, reownMasterObjects, REOWN_DO, RELAYCAST_RUNTIME_GRANTS, FOREIGN_OWNED_RELATIONS_SQL, MASTER_OTHER_OBJECTS_SQL } from "../../../charts/agent-relay/files/db-repair/reown.mjs";
 import { RepairError } from "../../../charts/agent-relay/files/db-repair/shape.mjs";
 
 const base = { db: "relaycontrol", owner: "control_owner", master: "postgres" };
@@ -105,4 +105,15 @@ test("the SQL never drops, refuses the master or a privileged owner, needs Postg
   assert.match(REOWN_DO, /e\.deptype = 'e'/u); // extension members are left alone
   // The schema pattern reaches PostgreSQL as pg\_toast (a literal underscore).
   assert.ok(REOWN_DO.includes("NOT LIKE 'pg\\_toast%'"));
+});
+
+test("the decision counts standalone composite types the master owns, as REOWN_DO moves them", () => {
+  // CREATE TYPE ... AS (...): typtype 'c' backed by a relkind 'c' class. The
+  // relation count leaves relkind 'c' out, so the type count must include it,
+  // or a composite-only database reads as nothing to do and stays the master's.
+  // reown-postgres-test.sh runs this against real PostgreSQL 16-18.
+  const composite = "(t.typtype = 'c' AND (SELECT relkind FROM pg_catalog.pg_class WHERE oid = t.typrelid) = 'c')";
+  assert.ok(MASTER_OTHER_OBJECTS_SQL.includes(composite));
+  assert.ok(REOWN_DO.includes(composite));
+  assert.doesNotMatch(FOREIGN_OWNED_RELATIONS_SQL, /'c'/u);
 });

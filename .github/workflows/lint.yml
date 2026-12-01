@@ -110,6 +110,9 @@ jobs:
       - name: RDS eraser role with a non-superuser owner
         run: scripts/selfhost/tests/rds-erase-search-postgres-test.sh
 
+      - name: db-repair re-own on PostgreSQL 16-18 (composite-only master objects)
+        run: ci/agent-relay/db-repair/reown-postgres-test.sh
+
       # The development-preview customer handoff builds, verifies, extracts,
       # and its umbrella resolves every file:// dependency and renders.
       - name: Customer handoff package smoke

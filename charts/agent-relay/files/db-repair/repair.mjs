@@ -29,7 +29,7 @@ import { randomBytes } from "node:crypto";
 import { targets, parse, connect, connectProblem, pgTooOldMessage, MIN_SERVER_VERSION_NUM } from "./lib.mjs";
 import { config, run, log, kube, nsPath, restartReaders, deleteFailedJobs } from "./common.mjs";
 import { refuse, readValue, urlParts, buildUrl, newValue, loadSql } from "./shape.mjs";
-import { ownershipDecision, reownMasterObjects, RELAYCAST_RUNTIME_GRANTS } from "./reown.mjs";
+import { ownershipDecision, reownMasterObjects, RELAYCAST_RUNTIME_GRANTS, FOREIGN_OWNED_RELATIONS_SQL, MASTER_OTHER_OBJECTS_SQL } from "./reown.mjs";
 
 const MASTERS = new Set(JSON.parse(process.env.DB_GUARD_MASTER_LOGINS || "[]").map((m) => String(m).toLowerCase()));
 
@@ -421,22 +421,10 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
     const reown = new Map(); // group -> number of master-owned relations
     for (const [group, owner] of [["control", "control_owner"], ["relaycast", "relaycast_owner"]]) {
       if (!groups.includes(group) || !Object.hasOwn(dbOwner, dbs[group])) continue;
-      const rows = await onDb(dbs[group], async (c) => (await c.query(`SELECT pg_catalog.pg_get_userbyid(c.relowner) AS owner, count(*)::int AS n
-          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
-            AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
-            AND pg_catalog.pg_get_userbyid(c.relowner) <> $1
-            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
-          GROUP BY 1 ORDER BY 2 DESC`, [owner])).rows);
+      const rows = await onDb(dbs[group], async (c) => (await c.query(FOREIGN_OWNED_RELATIONS_SQL, [owner])).rows);
       // Schemas, types and routines the master owns there move with the re-own
       // too: with no master-owned relation, they alone still need it.
-      const other = await onDb(dbs[group], async (c) => Number((await c.query(`SELECT
-          (SELECT count(*) FROM pg_catalog.pg_namespace n WHERE n.nspowner = r.oid AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%')
-        + (SELECT count(*) FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typowner = r.oid AND t.typtype IN ('e', 'd', 'r', 'm')
-             AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e'))
-        + (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proowner = r.oid
-             AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')) AS n
-        FROM pg_catalog.pg_roles r WHERE r.rolname = $1`, [master.user])).rows[0]?.n ?? 0));
+      const other = await onDb(dbs[group], async (c) => Number((await c.query(MASTER_OTHER_OBJECTS_SQL, [master.user])).rows[0]?.n ?? 0));
       if (other > 0 && !rows.some((r) => r.owner === master.user)) rows.push({ owner: master.user, n: other, kind: "schema/type/routine object(s)" });
       const d = ownershipDecision({ db: dbs[group], owner, master: master.user, rows, reown: config.reownMasterObjects === true });
       if (d.action === "refuse") refuse(d.message);

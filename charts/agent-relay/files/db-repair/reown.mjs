@@ -124,6 +124,33 @@ BEGIN
 END
 $reown$`;
 
+// Relations (tables, views, materialized views, sequences, foreign tables) in
+// the connected database not owned by $1 (the dedicated owner), by owner;
+// extension members left out. A standalone composite type (relkind 'c') is
+// no relation: MASTER_OTHER_OBJECTS_SQL counts it as a type.
+export const FOREIGN_OWNED_RELATIONS_SQL = `SELECT pg_catalog.pg_get_userbyid(c.relowner) AS owner, count(*)::int AS n
+  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND pg_catalog.pg_get_userbyid(c.relowner) <> $1
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+  GROUP BY 1 ORDER BY 2 DESC`;
+
+// The master's schemas, types and routines in the connected database ($1: the
+// master login), counted for the re-own decision: with no master-owned relation,
+// they alone still need the re-own. The same object kinds REOWN_DO moves:
+// enum, domain, range and multirange types, and standalone composite types
+// (CREATE TYPE ... AS (...): typtype 'c' backed by a relkind 'c' class, which the
+// relation count leaves out); a table's own row type moves with its table.
+export const MASTER_OTHER_OBJECTS_SQL = `SELECT
+    (SELECT count(*) FROM pg_catalog.pg_namespace n WHERE n.nspowner = r.oid AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%')
+  + (SELECT count(*) FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typowner = r.oid
+       AND (t.typtype IN ('e', 'd', 'r', 'm') OR (t.typtype = 'c' AND (SELECT relkind FROM pg_catalog.pg_class WHERE oid = t.typrelid) = 'c'))
+       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e'))
+  + (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proowner = r.oid
+       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')) AS n
+  FROM pg_catalog.pg_roles r WHERE r.rolname = $1`;
+
 // Run after REOWN_DO, in the same transaction, for relaycast only.
 export const RELAYCAST_RUNTIME_GRANTS = [
   "SET LOCAL ROLE relaycast_owner",
