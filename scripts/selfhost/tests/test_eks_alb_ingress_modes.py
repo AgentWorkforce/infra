@@ -425,6 +425,13 @@ class Modes(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(alive(), f'helper {helper} outlived the deadline')
 
+    def test_no_stray_watchdog_sleeps(self):
+        # Each bounded call that finishes early must take its watchdog's sleep with it.
+        r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='4242')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        stray = subprocess.run(['pgrep', '-f', '^sleep 424[0-2]$'], capture_output=True, text=True).stdout.split()
+        self.assertEqual(stray, [], 'watchdog sleeps outlived their calls')
+
     def test_other_failures_are_not_blamed_on_the_deadline(self):
         (self.fix / 'aws-denied').touch()
         r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='30')

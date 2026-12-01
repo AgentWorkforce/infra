@@ -367,16 +367,17 @@ bounded() {
   shift
   # Job control puts the command in its own process group, so the watchdog
   # kills the command and anything it started (a credential helper) together:
-  # TERM, then KILL 2 s later.
+  # TERM, then KILL 2 s later. The watchdog has its own group too, so its
+  # sleep goes with it when the command finishes first.
   set -m
   "$@" &
   pid=$!
-  set +m
   rm -f "$WORK/timed-out.$pid"
   ( sleep "$t"; : > "$WORK/timed-out.$pid"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
   watchdog=$!
+  set +m
   wait "$pid" && rc=0 || rc=$?
-  kill "$watchdog" 2>/dev/null || true
+  kill -- "-$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
   # Blame the deadline only when the watchdog fired, not for any other signal.
   if [[ -e "$WORK/timed-out.$pid" ]]; then
