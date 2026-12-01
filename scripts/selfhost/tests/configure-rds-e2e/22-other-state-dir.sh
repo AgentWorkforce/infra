@@ -82,7 +82,12 @@ check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper f
 check "re-key: the pending journal was resumed (same passwords)" 'grep -q "resuming the pending re-key" "$OUT/rekey.log" && [[ "$(cat "$STATE/passwords/control_owner")" == "$pw1" ]]'
 check "re-key: all 17 dedicated logins signed in with their new passwords" '[[ "$(grep "^    AUTH_OK " "$OUT/rekey.log" | sort -u | wc -l | tr -d " ")" == 17 ]] && grep -q "17 login(s) re-keyed" "$OUT/rekey.log"'
 check "re-key: the journal is gone" '[[ -z "$(ls -A "$STATE/rekey-pending" 2>/dev/null)" ]]'
-check "re-key: every password changed in the database" '[[ "$(LC_ALL=C comm -12 <(LC_ALL=C sort "$OUT/auth0.txt") <(auth_hashes | LC_ALL=C sort) | grep -cE "^(control_|relaycast_|hoopdb_owner|sessions_pipeline_runtime|search_consumer_runtime|bulls96_)")" == 0 ]]'
+# Exactly the logins the run named as re-keyed (passwordless NOLOGIN bulls96_*
+# roles it never touches keep their empty verifier and are not counted).
+rekeyed="$(grep -m1 -E '^==> Re-keying [0-9]+ dedicated login\(s\) on ' "$OUT/rekey.log" | sed 's/.*: //')"
+same="$(LC_ALL=C comm -12 <(LC_ALL=C sort "$OUT/auth0.txt") <(auth_hashes | LC_ALL=C sort) | awk -v r=" $rekeyed " 'index(r, " " $1 " ") { print $1 }')"
+[[ -z "$same" ]] || echo "    unchanged: $same"
+check "re-key: every password changed in the database" '[[ "$(wc -w <<<"$rekeyed" | tr -d " ")" == 17 && -z "$same" ]]'
 check "re-key: the run went on to helm and the HoopDb activation" 'grep -q "==> 6/8" "$OUT/rekey.log" && grep -q "post done" "$OUT/rekey.log"'
 check "the release's Deployments were restarted onto the new passwords" 'grep -q "restarted the release'"'"'s Deployments: this run changed Secret(s)" "$OUT/rekey.log"'
 release_ok "$OUT"
