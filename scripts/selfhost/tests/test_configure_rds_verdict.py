@@ -80,6 +80,24 @@ class Verdict(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('HEALTHY: every area passed.', out)
 
+    def test_unreadable_association_role_is_not_benign(self):
+        rc, out = verdict(CLEAN + [{'check': 'podidentity.agent-relay-search-indexer.os-w', 'status': 'UNKNOWN',
+                                    'detail': 'OpenSearch write: not simulated (role not readable: timeout).'}], diag_rc='2')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('INCOMPLETE', out)
+
+    def test_warn_only_findings_are_reported_not_blocking(self):
+        # searchPreflight.warnOnly: the Pod exits 0 and its RESULT line says so.
+        rc, out = verdict(CLEAN, helm_rc='0', preflight=[READER_FAIL, 'RESULT reader: FAIL (search) (warnOnly: not blocking)'])
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'search preflight +PASS +1 warning\(s\): reader search')
+        # A blocking role next to a warn-only one still fails.
+        indexer_fail = 'FAIL indexer health: OpenSearch vpc-x refused the search indexer\'s cluster health (403 ...). | fix: PUT ...'
+        rc, out = verdict(CLEAN, helm_rc='1', preflight=[READER_FAIL, 'RESULT reader: FAIL (search) (warnOnly: not blocking)',
+                                                         indexer_fail, 'RESULT indexer: FAIL (health)'])
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r'search preflight +FAIL +indexer health')
+
     def test_other_unknowns_still_count(self):
         rc, out = verdict(CLEAN + [{'check': 'ingest.s3-object', 'status': 'UNKNOWN', 'detail': 'timeout'}], diag_rc='2')
         self.assertEqual(rc, 1, out)

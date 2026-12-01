@@ -915,10 +915,12 @@ except (OSError, ValueError):
 
 def benign(c):
     """Known-benign UNKNOWNs on a healthy fresh install: nothing ingested yet, and an
-    installer identity without iam:SimulatePrincipalPolicy. They never fail the run."""
+    installer identity that may not call iam:SimulatePrincipalPolicy (the association
+    itself was read). Any other cause (an unreadable association or role, a timeout)
+    stays UNKNOWN."""
     return c['status'] == 'UNKNOWN' and (
         (c['check'] == 'ingest.pointers' and 'No sessions ingested yet' in c.get('detail', ''))
-        or (c['check'].startswith('podidentity.') and 'not simulated' in c.get('detail', '')))
+        or (c['check'].startswith('podidentity.') and c.get('detail', '').endswith(': not simulated (aws-access-denied).')))
 for c in checks:
     if benign(c):
         c['status'], c['detail'] = 'PASS', c['detail'] + ' (expected; not a failure)'
@@ -953,11 +955,15 @@ try:
     pre = [l.rstrip('\n') for l in open(os.environ.get('PREFLIGHT_LINES', '')) if l.strip()]
 except OSError:
     pre = []
-pre_fail = [l for l in pre if l.startswith('FAIL ')]
+# searchPreflight.warnOnly: that role's Pod passed and its RESULT line says so; its
+# FAIL lines are reported, not blocking.
+warn_only = {l.split()[1].rstrip(':') for l in pre if l.startswith('RESULT ') and '(warnOnly: not blocking)' in l}
+pre_fail = [l for l in pre if l.startswith('FAIL ') and l.split()[1] not in warn_only]
+pre_reported = [l for l in pre if l.startswith('FAIL ') and l.split()[1] in warn_only]
 if pre_fail:
     rows.append(('search preflight', 'FAIL', '; '.join(l.split(' | fix:')[0][5:] for l in pre_fail[:2])[:220]))
 elif pre:
-    warns = [l for l in pre if l.startswith('WARN ')]
+    warns = pre_reported + [l for l in pre if l.startswith('WARN ')]
     rows.append(('search preflight', 'PASS', (str(len(warns)) + ' warning(s): ' + warns[0][5:].split(' | fix:')[0] if warns else 'every check passed')[:220]))
 if diag_rc in ('none', '3') or not checks:
     rows.append(('diagnostic', 'UNKNOWN', 'skipped or could not reach the cluster: workload checks did not run'))
