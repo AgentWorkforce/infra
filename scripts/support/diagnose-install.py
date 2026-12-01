@@ -357,6 +357,9 @@ def _shell_token_end(text, start):
     closing quote (credentials={"password":"a b"}); an unclosed one runs to the end."""
     i = start
     while i < len(text) and not text[i].isspace():
+        if text[i] == '\\':   # an escaped character (foo\ bar) is part of the value
+            i += 2
+            continue
         if text[i] in ('"', "'"):
             close = _closing_quote(text[i+1:], text[i])
             if close < 0:
@@ -364,7 +367,7 @@ def _shell_token_end(text, start):
             i += close+2
             continue
         i += 1
-    return i
+    return min(i, len(text))
 
 
 def _redact_key_values(text):

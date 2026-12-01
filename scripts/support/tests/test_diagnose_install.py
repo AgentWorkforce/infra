@@ -1658,7 +1658,7 @@ class RedactionTests(unittest.TestCase):
 
     def test_quoted_parts_inside_an_assignment(self):
         cases = ('credentials={"password":"short secret"}', 'password= token="SYNTH_FIRST SYNTH_SECOND"',
-                 "PASSWORD=pre'mid dle'post", 'secret=x"unclosed tail SYNTH_TAIL')
+                 "PASSWORD=pre'mid dle'post", 'secret=x"unclosed tail SYNTH_TAIL', 'PASSWORD=foo\\ SYNTH_SECOND\\')
         for text in cases:
             out = diag.redact_text(text+' after')
             for secret in ('short', 'secret"', 'SYNTH_FIRST', 'SYNTH_SECOND', 'mid', 'dle', 'SYNTH_TAIL'):
