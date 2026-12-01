@@ -36,6 +36,14 @@ case "${args[0]} ${args[1]}" in
     f="$FIX/svc-${args[2]}.json"
     [[ -f "$f" ]] || { echo "Error from server (NotFound): services \"${args[2]}\" not found" >&2; exit 1; }
     cat "$f" ;;
+  "get ingressclass")
+    f="$FIX/ingressclass-${args[2]}.json"
+    [[ -f "$f" ]] || { echo "Error from server (Forbidden): ingressclasses.networking.k8s.io \"${args[2]}\" is forbidden" >&2; exit 1; }
+    cat "$f" ;;
+  "get ingressclassparams."*)
+    f="$FIX/params-${args[2]}.json"
+    [[ -f "$f" ]] || { echo "Error from server (NotFound): not found" >&2; exit 1; }
+    cat "$f" ;;
   "get ingress") cat "$FIX/ingress-host" 2>/dev/null || true ;;
   "apply -f") cp "${args[2]}" "$FIX/applied.yaml"; echo 'ingress.networking.k8s.io/agent-relay configured' ;;
   *) echo "unexpected kubectl $*" >&2; exit 3 ;;
@@ -44,6 +52,7 @@ esac
 
 AWS = r'''#!/usr/bin/env bash
 printf 'aws %s\n' "$*" >> "$FIX/calls.log"
+if [[ -e "$FIX/aws-stall" ]]; then sleep 30; fi
 if [[ -e "$FIX/aws-denied" ]]; then
   echo 'An error occurred (AccessDenied) when calling the DescribeLoadBalancers operation: not authorized' >&2; exit 254
 fi
@@ -52,6 +61,11 @@ prev=""; for a in "$@"; do [[ "$prev" == --target-group-arn ]] && arn="$a"; prev
 case "$op" in
   describe-load-balancers) cat "$FIX/lbs.json" ;;
   describe-target-groups) cat "$FIX/tgs.json" ;;
+  describe-tags)
+    if [[ -e "$FIX/tags-denied" ]]; then echo 'An error occurred (AccessDenied) when calling the DescribeTags operation' >&2; exit 254; fi
+    k="$(cat "$FIX/tag-calls" 2>/dev/null || echo 0)"; k=$((k + 1)); echo "$k" > "$FIX/tag-calls"
+    printf '%s\n' "$@" | grep '^arn:' > "$FIX/tag-arns.$(printf '%04d' "$k")"
+    python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print(json.dumps({"TagDescriptions":[{"ResourceArn":a,"Tags":[{"Key":"ingress.k8s.aws/resource","Value":t[a]},{"Key":"elbv2.k8s.aws/cluster","Value":"c"}] if a in t else []} for a in sys.argv[2:]]}))' "$FIX/tags.json" $(printf '%s\n' "$@" | grep '^arn:') ;;
   describe-target-health)
     name="${arn##*:targetgroup/}"; name="${name%%/*}"
     n="$(cat "$FIX/count-$name" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$FIX/count-$name"
@@ -78,10 +92,10 @@ class Modes(unittest.TestCase):
         for svc, port in BACKENDS:
             self.service(svc, port)
         (self.fix / 'ingress-host').write_text(HOST)
-        self.write('lbs.json', {'LoadBalancers': [
-            {'DNSName': 'other.us-west-2.elb.amazonaws.com', 'LoadBalancerArn': 'arn:other'},
-            {'DNSName': HOST, 'LoadBalancerArn': LB_ARN}]})
+        self.write('ingressclass-alb.json', {'kind': 'IngressClass', 'spec': {'controller': 'eks.amazonaws.com/alb'}})
+        self.load_balancer(HOST, 'internet-facing')
         self.target_groups(TG_NAMES)
+        self.tags({n: f'{NS}/agent-relay-{svc}:{port}' for n, (svc, port) in zip(TG_NAMES, BACKENDS)})
         for name in TG_NAMES:
             self.health(name, 'healthy', 'healthy')
 
@@ -97,8 +111,20 @@ class Modes(unittest.TestCase):
 
     def target_groups(self, names):
         self.write('tgs.json', {'TargetGroups': [
-            {'TargetGroupName': n, 'TargetGroupArn': f'arn:aws:elasticloadbalancing:us-west-2:111111111111:targetgroup/{n}/abc{i}'}
-            for i, n in enumerate(names)]})
+            {'TargetGroupName': n, 'TargetGroupArn': self.arn(n)} for n in names]})
+
+    def load_balancer(self, host, scheme):
+        self.write('lbs.json', {'LoadBalancers': [
+            {'DNSName': 'other.us-west-2.elb.amazonaws.com', 'LoadBalancerArn': 'arn:other', 'Scheme': 'internal'},
+            {'DNSName': host, 'LoadBalancerArn': LB_ARN, 'Scheme': scheme}]})
+
+    @staticmethod
+    def arn(name):
+        return f'arn:aws:elasticloadbalancing:us-west-2:111111111111:targetgroup/{name}/abc'
+
+    def tags(self, by_name):
+        # {target group name: ingress.k8s.aws/resource value}
+        self.write('tags.json', {self.arn(n): v for n, v in by_name.items()})
 
     def health(self, name, *states, poll=None):
         self.write(f'health-{name}.json' if poll is None else f'health-{name}.{poll}.json', health(*states))
@@ -154,6 +180,54 @@ class Modes(unittest.TestCase):
         self.assertNotIn('agent-relay-ingest-edge', r.stdout)
         self.assertNotIn('edge-deny', self.calls())
 
+    def class_params(self, spec, api_group='eks.amazonaws.com'):
+        self.write('ingressclass-alb.json', {'kind': 'IngressClass', 'spec': {
+            'controller': 'eks.amazonaws.com/alb',
+            'parameters': {'apiGroup': api_group, 'kind': 'IngressClassParams', 'name': 'alb-params'}}})
+        self.write('params-alb-params.json', {'kind': 'IngressClassParams', 'spec': spec})
+
+    def test_class_params_scheme_override_refuses_apply(self):
+        self.class_params({'scheme': 'internet-facing'})
+        r = self.run_script('--apply', EKS_ALB_SCHEME='internal')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL IngressClass alb sets scheme internet-facing in ingressclassparams.eks.amazonaws.com alb-params, '
+                      'which overrides EKS_ALB_SCHEME=internal', r.stdout)
+        self.assertNotIn('apply -f', self.calls())
+
+    def test_class_params_cidr_override_fails_check(self):
+        self.class_params({'inboundCIDRs': ['0.0.0.0/0']}, api_group='elbv2.k8s.aws')
+        r = self.run_script('--check-backends', EKS_ALB_INBOUND_CIDRS='10.0.0.0/8')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('sets inbound CIDRs 0.0.0.0/0 in ingressclassparams.elbv2.k8s.aws alb-params', r.stdout)
+
+    def test_class_params_that_agree_pass(self):
+        self.class_params({'scheme': 'internal', 'inboundCIDRs': ['10.0.0.0/8', 'fd00::/8'], 'group': {'name': 'g'}})
+        r = self.run_script('--check-backends', EKS_ALB_SCHEME='internal', EKS_ALB_INBOUND_CIDRS='10.0.0.0/8,fd00::/8')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('PASS IngressClass alb params', r.stdout)
+        self.class_params({'group': {'name': 'g'}})
+        r = self.run_script('--check-backends', EKS_ALB_SCHEME='internal')
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_unreadable_ingress_class_warns(self):
+        (self.fix / 'ingressclass-alb.json').unlink()
+        r = self.run_script('--check-backends')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("WARN can't read IngressClass alb", r.stdout)
+
+    def test_apply_needs_the_aws_cli_before_writing(self):
+        import shutil
+        if shutil.which('aws', path='/usr/bin:/bin'):
+            self.skipTest('an aws CLI in /usr/bin or /bin')
+        only = self.fix / 'only'
+        only.mkdir()
+        (only / 'kubectl').symlink_to(self.fix / 'bin' / 'kubectl')
+        (only / 'jq').symlink_to(shutil.which('jq'))
+        r = self.run_script('--apply', PATH=f'{only}:/usr/bin:/bin')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('aws is required for --apply', r.stderr)
+        self.assertEqual(self.calls(), '')
+
     # --apply -----------------------------------------------------------------
     def test_apply_refuses_with_a_missing_backend(self):
         (self.fix / 'svc-agent-relay-read-api.json').unlink()
@@ -164,6 +238,7 @@ class Modes(unittest.TestCase):
         self.assertFalse((self.fix / 'applied.yaml').exists())
 
     def test_apply_then_verify(self):
+        self.load_balancer(HOST, 'internal')
         r = self.run_script('--apply', EKS_ALB_SCHEME='internal', EKS_ALB_KUBE_CONTEXT='ctx-a')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         applied = (self.fix / 'applied.yaml').read_text()
@@ -187,7 +262,7 @@ class Modes(unittest.TestCase):
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
         self.assertIn('0 target group(s) for 5 backend(s)', r.stdout)
-        self.assertIn('FAIL not every target is healthy after 0s', r.stdout)
+        self.assertIn('FAIL not ready after 0s', r.stdout)
 
     def test_verify_group_with_no_targets_is_not_healthy(self):
         self.health(TG_NAMES[0])
@@ -205,8 +280,56 @@ class Modes(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertIn(f'FAIL target group {TG_NAMES[2]}: healthy {state}', r.stdout)
 
-    def test_verify_each_backend_needs_its_own_group(self):
-        # Two History Services share the k8s-relayeks-agentrel- prefix: one group is not enough.
+    def test_verify_each_backend_needs_its_own_tagged_group(self):
+        # The controller tag names the exact Service and port: a missing read-API group fails
+        # even though the ingest edge's group shares its k8s-relayeks-agentrel- name prefix.
+        self.target_groups(TG_NAMES[:4])
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('FAIL agent-relay-read-api:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertNotIn('WARN', r.stdout)
+
+    def test_verify_renamed_backend_with_old_groups_is_not_ready(self):
+        # A new ingest Service shares the old one's 8-character prefix; the old Service's healthy
+        # groups must not count for it until the controller has made its own group.
+        self.service('agent-relay-ingest-v2', 80)
+        r = self.run_script('--apply', EKS_ALB_INGEST_SERVICE='agent-relay-ingest-v2')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL agent-relay-ingest-v2:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        # Once its group exists and is healthy, it passes.
+        self.target_groups(TG_NAMES + ['k8s-relayeks-agentrel-6666666666'])
+        self.tags({**{n: f'{NS}/agent-relay-{svc}:{port}' for n, (svc, port) in zip(TG_NAMES, BACKENDS)},
+                   'k8s-relayeks-agentrel-6666666666': f'{NS}/agent-relay-agent-relay-ingest-v2:80'})
+        self.health('k8s-relayeks-agentrel-6666666666', 'healthy')
+        r = self.run_script('--verify', EKS_ALB_INGEST_SERVICE='agent-relay-ingest-v2')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_verify_tag_names_the_ingress_and_port(self):
+        # A group for the same Service on another Ingress or port is not this backend's.
+        tags = {n: f'{NS}/agent-relay-{svc}:{port}' for n, (svc, port) in zip(TG_NAMES, BACKENDS)}
+        tags[TG_NAMES[0]] = f'{NS}/other-ingress-relay-control:80'
+        self.tags(tags)
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        tags[TG_NAMES[0]] = f'{NS}/agent-relay-relay-control:8080'
+        self.tags(tags)
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+
+    def test_verify_ignores_untagged_groups_of_other_ingresses(self):
+        self.target_groups(TG_NAMES + ['k8s-other-thing-7777777777'])
+        self.health('k8s-other-thing-7777777777', 'unhealthy')
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_verify_untagged_groups_fall_back_to_name_prefix(self):
+        self.tags({})
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('WARN no target group carries the controller tag', r.stdout)
+        # Both History Services share the k8s-relayeks-agentrel- prefix: one group is not enough.
         self.target_groups(TG_NAMES[:4])
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
@@ -217,6 +340,22 @@ class Modes(unittest.TestCase):
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
         self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+
+    def test_verify_tags_unreadable_fails(self):
+        (self.fix / 'tags-denied').touch()
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL can't read target group tags", r.stdout)
+
+    def test_verify_tags_read_20_arns_at_a_time(self):
+        names = TG_NAMES + [f'k8s-other-thing-{i:010d}' for i in range(20)]
+        self.target_groups(names)
+        for n in names[5:]:
+            self.health(n, 'healthy')
+        r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pages = sorted(self.fix.glob('tag-arns.*'))
+        self.assertEqual([len(p.read_text().split()) for p in pages], [20, 5])
 
     def test_verify_waits_until_healthy(self):
         self.health(TG_NAMES[1], 'initial', poll=1)
@@ -230,8 +369,44 @@ class Modes(unittest.TestCase):
         (self.fix / 'ingress-host').write_text('')
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
-        self.assertIn(f'FAIL Ingress {NS}/agent-relay has no ALB address after 0s', r.stdout)
+        self.assertIn(f'FAIL Ingress {NS}/agent-relay has no ALB address yet', r.stdout)
+        self.assertIn('FAIL not ready after 0s', r.stdout)
         self.assertNotIn('aws ', self.calls())
+
+    def test_verify_old_alb_with_another_scheme_is_not_ready(self):
+        # After a scheme change the Ingress still shows the old, healthy internet-facing ALB.
+        r = self.run_script('--verify', EKS_ALB_SCHEME='internal')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f'FAIL load balancer {HOST} is internet-facing, not the requested internal', r.stdout)
+        self.assertNotIn('PASS', r.stdout)
+
+    def test_verify_follows_a_replaced_alb(self):
+        # The address is read on every pass: the replacement ALB (new DNS name) is the one checked.
+        new_host = 'internal-k8s-relayeks-agentrel-9999999999-1.us-west-2.elb.amazonaws.com'
+        self.load_balancer(new_host, 'internal')
+        hosts = self.fix / 'bin' / 'hosts.sh'
+        (self.fix / 'ingress-host').write_text(HOST)
+        kubectl = (self.fix / 'bin' / 'kubectl').read_text().replace(
+            '"get ingress") cat "$FIX/ingress-host" 2>/dev/null || true ;;',
+            '"get ingress") n="$(cat "$FIX/ing-n" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$FIX/ing-n"; '
+            'if (( n == 1 )); then cat "$FIX/ingress-host"; else printf %s ' + new_host + '; fi ;;')
+        (self.fix / 'bin' / 'kubectl').write_text(kubectl)
+        r = self.run_script('--verify', EKS_ALB_SCHEME='internal', EKS_ALB_WAIT_SECONDS='60')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f'FAIL no load balancer named {HOST}', r.stdout)
+        self.assertIn(f'PASS ALB address {new_host} (internal)', r.stdout)
+        self.assertFalse(hosts.exists())
+
+    def test_verify_stalled_call_is_bounded_by_the_wait(self):
+        import time
+        (self.fix / 'aws-stall').touch()
+        start = time.monotonic()
+        r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='3', EKS_ALB_POLL_SECONDS='1')
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL can't list load balancers", r.stdout)
+        self.assertIn('timed out after', r.stdout)
+        self.assertLess(elapsed, 12, r.stdout)
 
     def test_verify_unknown_load_balancer(self):
         self.write('lbs.json', {'LoadBalancers': []})
@@ -248,12 +423,13 @@ class Modes(unittest.TestCase):
 
     def test_verify_unrecognised_group_names_fall_back_to_count_and_health(self):
         names = [f'custom-tg-{i}' for i in range(5)]
+        self.tags({})
         self.target_groups(names)
         for n in names:
             self.health(n, 'healthy')
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('WARN no target group is named k8s-<namespace>-<service>-', r.stdout)
+        self.assertIn('WARN no target group carries ingress.k8s.aws/resource or a k8s-<namespace>-<service>- name', r.stdout)
         self.target_groups(names[:4])
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)

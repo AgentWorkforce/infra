@@ -71,8 +71,11 @@
 # Modes (default: print the Ingress, nothing else):
 #
 #   --check-backends  read-only: every backend Service and port the Ingress
-#                     routes to exists in the namespace (an Ingress whose
-#                     Service or port is missing gets an empty target group).
+#                     routes to exists in the namespace (otherwise that route
+#                     has no working targets, or the controller refuses to
+#                     reconcile the Ingress), and the IngressClass's
+#                     IngressClassParams, if any, do not override the scheme
+#                     or inbound CIDRs asked for.
 #   --apply           --check-backends, then kubectl apply, then --verify.
 #   --verify          read-only: wait for the ALB address, then until every
 #                     backend has a target group and every target in them is
@@ -104,8 +107,20 @@ SCHEME="${EKS_ALB_SCHEME:-internet-facing}"
 [[ "$SCHEME" == internet-facing || "$SCHEME" == internal ]] ||
   { printf '%s\n' 'EKS_ALB_SCHEME must be internet-facing or internal' >&2; exit 2; }
 INBOUND_CIDRS="${EKS_ALB_INBOUND_CIDRS:-}"
-CIDR='([0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-fA-F:]*:[0-9a-fA-F:]*/[0-9]{1,3})'
-[[ -z "$INBOUND_CIDRS" || "$INBOUND_CIDRS" =~ ^$CIDR(,$CIDR)*$ ]] ||
+# One CIDR: IPv4 with octets 0-255 and a /0-32 prefix, or IPv6 (compressed
+# forms included) with a /0-128 prefix. The chart uses the same expressions.
+V4='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])'
+H='[0-9a-fA-F]{1,4}'
+V6="(($H:){7}$H|($H:){1,7}:|($H:){1,6}:$H|($H:){1,5}(:$H){1,2}|($H:){1,4}(:$H){1,3}|($H:){1,3}(:$H){1,4}|($H:){1,2}(:$H){1,5}|$H:(:$H){1,6}|:((:$H){1,7}|:))/(12[0-8]|1[01][0-9]|[1-9]?[0-9])"
+cidrs_ok() { # comma-separated list, no spaces, no empty entries
+  local rest="$1," one
+  [[ -n "$1" ]] || return 1
+  while [[ -n "$rest" ]]; do
+    one="${rest%%,*}"; rest="${rest#*,}"
+    [[ "$one" =~ ^$V4$ || "$one" =~ ^$V6$ ]] || return 1
+  done
+}
+[[ -z "$INBOUND_CIDRS" ]] || cidrs_ok "$INBOUND_CIDRS" ||
   { printf '%s\n' 'EKS_ALB_INBOUND_CIDRS must be comma-separated CIDRs (e.g. 10.0.0.0/8,192.168.0.0/16), no spaces' >&2; exit 2; }
 INBOUND_ANNOTATION=""
 [[ -z "$INBOUND_CIDRS" ]] ||
@@ -329,7 +344,9 @@ if [[ "$MODE" == print ]]; then
 fi
 
 # --check-backends, --apply and --verify ------------------------------------
-for tool in kubectl jq; do
+TOOLS="kubectl jq"
+[[ "$MODE" == check-backends ]] || TOOLS="$TOOLS aws"   # checked before --apply writes anything
+for tool in $TOOLS; do
   command -v "$tool" >/dev/null || { printf '%s is required for --%s\n' "$tool" "$MODE" >&2; exit 2; }
 done
 WAIT_SECONDS="${EKS_ALB_WAIT_SECONDS:-600}"
@@ -340,6 +357,52 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/eks-alb.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 RENDERED="$WORK/ingress.yaml"
 render_ingress > "$RENDERED"
+
+# bounded SECONDS command...: run an external command, killed after SECONDS
+# (no coreutils timeout on macOS). Inside the wait every kubectl and aws call
+# gets only the time left before the deadline (at least 1 s), so a stalled
+# API server or credential helper cannot outlast EKS_ALB_WAIT_SECONDS.
+bounded() {
+  local t="$1" pid watchdog rc
+  shift
+  "$@" &
+  pid=$!
+  ( sleep "$t"; kill -TERM "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$pid" && rc=0 || rc=$?
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  (( rc != 143 )) || printf '%s: timed out after %ss (the wait'"'"'s deadline)\n' "$1" "$t" >&2
+  return "$rc"
+}
+DEADLINE=0
+left() { # seconds left before the deadline, at least 1
+  local n=$(( DEADLINE - $(date +%s) ))
+  (( n >= 1 )) || n=1
+  printf '%s' "$n"
+}
+awsb() { bounded "$(left)" aws "$@"; }
+kubeb() {
+  if [[ -n "${EKS_ALB_KUBE_CONTEXT:-}" ]]; then
+    bounded "$(left)" kubectl --context "$EKS_ALB_KUBE_CONTEXT" -n "$NS" "$@"
+  else
+    bounded "$(left)" kubectl -n "$NS" "$@"
+  fi
+}
+pause() { # sleep the poll interval, never past the deadline
+  local n=$(( DEADLINE - $(date +%s) ))
+  (( n > POLL_SECONDS )) && n=$POLL_SECONDS
+  (( n > 0 )) && sleep "$n"
+  return 0
+}
+
+kubectl_c() { # cluster-scoped
+  if [[ -n "${EKS_ALB_KUBE_CONTEXT:-}" ]]; then
+    kubectl --context "$EKS_ALB_KUBE_CONTEXT" "$@"
+  else
+    kubectl "$@"
+  fi
+}
 
 kube() {
   if [[ -n "${EKS_ALB_KUBE_CONTEXT:-}" ]]; then
@@ -379,20 +442,67 @@ check_backends() {
   return "$missing"
 }
 
-# The verdict over one snapshot: {namespace, backends: [{service, port}],
-# targetGroups: [{name, states: [...]}]}. First line READY or NOTREADY, then
-# one line per finding. The controller names a target group
-# k8s-<namespace, 8 alphanumerics>-<service, 8>-<hash>, so each backend's
-# groups are found by that prefix (Services that share the prefix are counted
-# together). If no group follows that pattern, the count and health of every
-# group on the ALB are checked instead. A group with no targets is not healthy.
+# An IngressClassParams on the IngressClass overrides the Ingress's scheme and
+# inbound-cidrs annotations (AWS Load Balancer Controller elbv2.k8s.aws, and
+# EKS Auto Mode eks.amazonaws.com). Refuse a class that would publish another
+# scheme or other CIDRs than asked for. A class that cannot be read is a WARN
+# (reading it needs cluster-scope get); --verify still checks the live scheme.
+check_class_params() {
+  local class params kind name pscheme pcidrs bad=0
+  class="$(sed -n 's/^  ingressClassName: //p' "$RENDERED" | head -n1)"
+  if ! kubectl_c get ingressclass "$class" -o json > "$WORK/class.json" 2> "$WORK/class.err"; then
+    printf "WARN can't read IngressClass %s (%s): its IngressClassParams could override the scheme or inbound CIDRs\n" \
+      "$class" "$(head -c 200 "$WORK/class.err" | tr '\n' ' ')"
+    return 0
+  fi
+  kind="$(jq -r '.spec.parameters.kind // ""' "$WORK/class.json")"
+  name="$(jq -r '.spec.parameters.name // ""' "$WORK/class.json")"
+  [[ "$kind" == IngressClassParams && -n "$name" ]] || { printf 'PASS IngressClass %s has no IngressClassParams\n' "$class"; return 0; }
+  params="ingressclassparams.$(jq -r '.spec.parameters.apiGroup // "elbv2.k8s.aws"' "$WORK/class.json")"
+  if ! kubectl_c get "$params" "$name" -o json > "$WORK/params.json" 2> "$WORK/class.err"; then
+    printf "WARN can't read %s %s (%s): it could override the scheme or inbound CIDRs\n" \
+      "$params" "$name" "$(head -c 200 "$WORK/class.err" | tr '\n' ' ')"
+    return 0
+  fi
+  pscheme="$(jq -r '.spec.scheme // ""' "$WORK/params.json")"
+  pcidrs="$(jq -r '(.spec.inboundCIDRs // []) | join(",")' "$WORK/params.json")"
+  if [[ -n "$pscheme" && "$pscheme" != "$SCHEME" ]]; then
+    printf 'FAIL IngressClass %s sets scheme %s in %s %s, which overrides EKS_ALB_SCHEME=%s\n' "$class" "$pscheme" "$params" "$name" "$SCHEME"
+    bad=1
+  fi
+  if [[ -n "$pcidrs" && "$pcidrs" != "$INBOUND_CIDRS" ]]; then
+    printf 'FAIL IngressClass %s sets inbound CIDRs %s in %s %s, which override EKS_ALB_INBOUND_CIDRS=%s\n' \
+      "$class" "$pcidrs" "$params" "$name" "${INBOUND_CIDRS:-<empty>}"
+    bad=1
+  fi
+  (( bad == 0 )) && printf 'PASS IngressClass %s params (%s %s) keep the scheme and inbound CIDRs\n' "$class" "$params" "$name"
+  return "$bad"
+}
+
+# The verdict over one snapshot: {namespace, ingress, backends: [{service,
+# port}], targetGroups: [{name, resource, states: [...]}]}. First line READY or
+# NOTREADY, then one line per finding. The controller tags each target group
+# ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port> (resource
+# here), so each backend needs a group with exactly its tag. Only if no group
+# on the ALB carries that tag does it fall back to the name the controller
+# gives a group, k8s-<namespace, 8 alphanumerics>-<service, 8>-<hash>
+# (Services that share a prefix are counted together, so it says so), and if
+# no group follows that pattern either, to the count and health of every group
+# on the ALB. A group with no targets is not healthy.
 # shellcheck disable=SC2016 # a jq program: $names are jq variables
 TG_VERDICT='
 def san: gsub("[^A-Za-z0-9]"; "");
 .namespace as $ns
+| .ingress as $ing
 | .targetGroups as $tgs
+| ([$tgs[] | select((.resource // "") != "")] | length > 0) as $tagged
 | ([$tgs[] | select(.name | startswith("k8s-"))] | length > 0) as $named
-| (if $named then
+| (if $tagged then
+     [.backends[]
+      | "\($ns)/\($ing)-\(.service):\(.port)" as $r
+      | {backends: ["\(.service):\(.port)"], want: 1,
+         groups: [$tgs[] | select(.resource == $r)]}]
+   elif $named then
      [.backends | group_by("k8s-" + ($ns | san)[0:8] + "-" + (.service | san)[0:8] + "-")[]
       | ("k8s-" + ($ns | san)[0:8] + "-" + (.[0].service | san)[0:8] + "-") as $p
       | {backends: map("\(.service):\(.port)"), want: length,
@@ -408,82 +518,111 @@ def san: gsub("[^A-Za-z0-9]"; "");
        | if (.states | length) == 0 then "FAIL target group \(.name): no targets"
          elif all(.states[]; . == "healthy") then "PASS target group \(.name): \(.states | length) healthy"
          else "FAIL target group \(.name): \(.states | join(" "))" end) ] as $lines
-| ((if $named then [] else ["WARN no target group is named k8s-<namespace>-<service>-...: checked the count and health of every target group on this ALB"] end) + $lines) as $all
+| ((if $tagged then []
+    elif $named then ["WARN no target group carries the controller tag ingress.k8s.aws/resource: matched groups to backends by name prefix k8s-<namespace>-<service>- (Services sharing a prefix are counted together)"]
+    else ["WARN no target group carries ingress.k8s.aws/resource or a k8s-<namespace>-<service>- name: checked the count and health of every target group on this ALB"] end) + $lines) as $all
 | (if any($all[]; startswith("FAIL")) then "NOTREADY" else "READY" end), $all[]'
 
 # One snapshot of the ALB's target groups; prints the verdict lines, or
-# "NOTREADY" and the AWS error.
-tg_snapshot() { # hostname region
-  local lb tgs name arn states doc="$WORK/doc.json" err="$WORK/aws.err"
-  if ! lb="$(aws elbv2 describe-load-balancers --region "$2" --output json 2> "$err" |
-        jq -r --arg h "$1" '[.LoadBalancers[]? | select((.DNSName | ascii_downcase) == ($h | ascii_downcase)) | .LoadBalancerArn][0] // empty')"; then
-    printf "NOTREADY\nFAIL can't list load balancers in %s: %s\n" "$2" "$(head -c 300 "$err" | tr '\n' ' ')"; return
+# "NOTREADY" and the AWS error. Every bounded call writes to a file, never a
+# pipe: a killed command's leftover child (a credential helper) could hold a
+# pipe open past the deadline.
+tg_snapshot() { # hostname region ingress-name
+  local lbs lb scheme name arn states out="$WORK/aws.out" doc="$WORK/doc.json" err="$WORK/aws.err" arns=() names=() i
+  aws_error() { printf "NOTREADY\nFAIL can't %s: %s\n" "$1" "$(head -c 300 "$err" | tr '\n' ' ')"; }
+  awsb elbv2 describe-load-balancers --region "$2" --output json > "$out" 2> "$err" ||
+    { aws_error "list load balancers in $2"; return; }
+  lbs="$(jq -c --arg h "$1" '[.LoadBalancers[]? | select((.DNSName | ascii_downcase) == ($h | ascii_downcase))][0] // empty' "$out")" ||
+    { printf 'NOTREADY\nFAIL unreadable describe-load-balancers output\n'; return; }
+  [[ -n "$lbs" ]] || { printf 'NOTREADY\nFAIL no load balancer named %s in %s yet\n' "$1" "$2"; return; }
+  lb="$(jq -r '.LoadBalancerArn' <<< "$lbs")"
+  # The live ALB must have the requested scheme: after a scheme change the
+  # Ingress still shows the old ALB until the controller has replaced it.
+  scheme="$(jq -r '.Scheme // "unknown"' <<< "$lbs")"
+  if [[ "$scheme" != "$SCHEME" ]]; then
+    printf 'NOTREADY\nFAIL load balancer %s is %s, not the requested %s (the controller replaces it; the DNS name will change)\n' "$1" "$scheme" "$SCHEME"
+    return
   fi
-  [[ -n "$lb" ]] || { printf 'NOTREADY\nFAIL no load balancer named %s in %s yet\n' "$1" "$2"; return; }
-  if ! tgs="$(aws elbv2 describe-target-groups --region "$2" --load-balancer-arn "$lb" --output json 2> "$err" |
-        jq -r '.TargetGroups[]? | "\(.TargetGroupName) \(.TargetGroupArn)"')"; then
-    printf "NOTREADY\nFAIL can't list target groups: %s\n" "$(head -c 300 "$err" | tr '\n' ' ')"; return
-  fi
-  : > "$WORK/tgs.jsonl"
+  awsb elbv2 describe-target-groups --region "$2" --load-balancer-arn "$lb" --output json > "$out" 2> "$err" ||
+    { aws_error "list target groups"; return; }
   while read -r name arn; do
-    [[ -n "$name" ]] || continue
-    if ! states="$(aws elbv2 describe-target-health --region "$2" --target-group-arn "$arn" --output json 2> "$err" |
-          jq -c '[.TargetHealthDescriptions[]?.TargetHealth.State]')"; then
-      printf "NOTREADY\nFAIL can't read target health of %s: %s\n" "$name" "$(head -c 300 "$err" | tr '\n' ' ')"; return
-    fi
-    jq -cn --arg n "$name" --argjson s "$states" '{name: $n, states: $s}' >> "$WORK/tgs.jsonl"
-  done <<< "$tgs"
+    [[ -n "$arn" ]] || continue
+    names+=("$name"); arns+=("$arn")
+  done < <(jq -r '.TargetGroups[]? | "\(.TargetGroupName) \(.TargetGroupArn)"' "$out")
+  # The controller's resource tag of each group (describe-tags takes 20 ARNs).
+  echo '{}' > "$WORK/tags.json"
+  for (( i = 0; i < ${#arns[@]}; i += 20 )); do
+    awsb elbv2 describe-tags --region "$2" --resource-arns "${arns[@]:i:20}" --output json > "$out" 2> "$err" ||
+      { aws_error "read target group tags"; return; }
+    jq -s '.[0] + ([.[1].TagDescriptions[]? | {(.ResourceArn): ([.Tags[]? | select(.Key == "ingress.k8s.aws/resource") | .Value][0] // "")}] | add // {})' \
+      "$WORK/tags.json" "$out" > "$WORK/tags.next" && mv "$WORK/tags.next" "$WORK/tags.json"
+  done
+  : > "$WORK/tgs.jsonl"
+  for (( i = 0; i < ${#arns[@]}; i++ )); do
+    awsb elbv2 describe-target-health --region "$2" --target-group-arn "${arns[i]}" --output json > "$out" 2> "$err" ||
+      { aws_error "read target health of ${names[i]}"; return; }
+    states="$(jq -c '[.TargetHealthDescriptions[]?.TargetHealth.State]' "$out")"
+    jq -cn --arg n "${names[i]}" --arg a "${arns[i]}" --argjson s "$states" --slurpfile t "$WORK/tags.json" \
+      '{name: $n, resource: ($t[0][$a] // ""), states: $s}' >> "$WORK/tgs.jsonl"
+  done
   backends | jq -R 'split(" ") | {service: .[0], port: (.[1] | tonumber)}' | jq -s . > "$WORK/backends.json"
-  jq -n --arg ns "$NS" --slurpfile b "$WORK/backends.json" --slurpfile t "$WORK/tgs.jsonl" \
-    '{namespace: $ns, backends: $b[0], targetGroups: $t}' > "$doc"
+  jq -n --arg ns "$NS" --arg ing "$3" --slurpfile b "$WORK/backends.json" --slurpfile t "$WORK/tgs.jsonl" \
+    '{namespace: $ns, ingress: $ing, backends: $b[0], targetGroups: $t}' > "$doc"
   jq -r "$TG_VERDICT" "$doc"
 }
 
 verify() {
-  local name host="" region deadline out
+  local name host="" region out
   command -v aws >/dev/null || { printf '%s\n' 'the AWS CLI is required for --verify' >&2; return 2; }
   name="$(sed -n 's/^  name: //p' "$RENDERED" | head -n1)"
-  deadline=$(( $(date +%s) + WAIT_SECONDS ))
-  printf 'Waiting for the ALB address of Ingress %s/%s (up to %ss)\n' "$NS" "$name" "$WAIT_SECONDS"
+  DEADLINE=$(( $(date +%s) + WAIT_SECONDS ))
+  printf 'Waiting for a %s ALB for Ingress %s/%s, a target group per backend and every target healthy (up to %ss)\n' \
+    "$SCHEME" "$NS" "$name" "$WAIT_SECONDS"
   while :; do
-    host="$(kube get ingress "$name" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
-    [[ -n "$host" ]] && break
-    if (( $(date +%s) >= deadline )); then
-      printf 'FAIL Ingress %s/%s has no ALB address after %ss: kubectl -n %s describe ingress %s (controller events)\n' \
-        "$NS" "$name" "$WAIT_SECONDS" "$NS" "$name"
-      return 1
+    # Read the address on every pass: a replaced ALB has a new one.
+    host=""
+    if kubeb get ingress "$name" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' > "$WORK/host" 2>/dev/null; then
+      host="$(cat "$WORK/host")"
     fi
-    sleep "$POLL_SECONDS"
-  done
-  printf 'PASS ALB address %s\n' "$host"
-  region="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
-  if [[ -z "$region" && "$host" =~ \.([a-z0-9-]+)\.elb\.amazonaws\.com$ ]]; then region="${BASH_REMATCH[1]}"; fi
-  [[ -n "$region" ]] || { printf 'FAIL no AWS region: set AWS_REGION\n'; return 1; }
-  printf 'Waiting for a target group per backend and every target healthy (up to %ss in all)\n' "$WAIT_SECONDS"
-  while :; do
-    out="$(tg_snapshot "$host" "$region")"
+    if [[ -z "$host" ]]; then
+      out=$'NOTREADY\nFAIL Ingress '"$NS/$name"' has no ALB address yet: kubectl -n '"$NS"' describe ingress '"$name"' (controller events)'
+    else
+      region="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
+      if [[ -z "$region" && "$host" =~ \.([a-z0-9-]+)\.elb\.amazonaws\.com$ ]]; then region="${BASH_REMATCH[1]}"; fi
+      if [[ -z "$region" ]]; then
+        printf 'FAIL no AWS region in %s: set AWS_REGION\n' "$host"; return 1
+      fi
+      out="$(tg_snapshot "$host" "$region" "$name")"
+    fi
     if [[ "$(head -n1 <<< "$out")" == READY ]]; then
+      printf 'PASS ALB address %s (%s)\n' "$host" "$SCHEME"
       tail -n +2 <<< "$out"
       printf 'PASS every backend has a target group and every target is healthy\n'
       return 0
     fi
-    if (( $(date +%s) >= deadline )); then
+    if (( $(date +%s) >= DEADLINE )); then
       tail -n +2 <<< "$out"
-      printf 'FAIL not every target is healthy after %ss (above): kubectl -n %s describe ingress %s, and check the backends'"'"' endpoints and health-check paths\n' \
+      printf 'FAIL not ready after %ss (above): kubectl -n %s describe ingress %s, and check the backends'"'"' endpoints and health-check paths\n' \
         "$WAIT_SECONDS" "$NS" "$name"
       return 1
     fi
     printf '  waiting: %s\n' "$(grep '^FAIL' <<< "$out" | head -n 3 | tr '\n' ' ' | head -c 300)"
-    sleep "$POLL_SECONDS"
+    pause
   done
 }
 
 case "$MODE" in
   check-backends)
-    check_backends || { printf 'FAIL a backend is missing: install or fix it before applying the Ingress\n'; exit 1; }
+    rc=0
+    check_backends || rc=1
+    check_class_params || rc=1
+    (( rc == 0 )) || { printf 'FAIL fix the above before applying the Ingress\n'; exit 1; }
     ;;
   apply)
-    check_backends || { printf 'FAIL a backend is missing: not applying the Ingress (an ALB would get empty target groups)\n'; exit 1; }
+    rc=0
+    check_backends || rc=1
+    check_class_params || rc=1
+    (( rc == 0 )) || { printf 'FAIL not applying the Ingress: fix the above first\n'; exit 1; }
     kube apply -f "$RENDERED"
     verify
     ;;

@@ -165,18 +165,25 @@ EKS_ALB_SCHEME=internal \
 
 | Mode | What it does |
 | --- | --- |
-| `--check-backends` | Read-only. Every backend Service and port the Ingress routes to must exist in the namespace. A missing Service or port gives the ALB an empty target group, which shows up only as 502/503s. |
-| `--apply` | `--check-backends` (nothing is applied if a backend is missing), then `kubectl apply`, then `--verify`. |
-| `--verify` | Read-only. Waits for the ALB address, then until every backend has a target group and every target in every group is exactly `healthy`. No target group, or a group with no targets, is not healthy; `initial`, `unhealthy`, `draining`, `unused` and `unavailable` are not either. After `EKS_ALB_WAIT_SECONDS` (default 600; polled every `EKS_ALB_POLL_SECONDS`, default 15) it prints the state of each group and exits 1. |
+| `--check-backends` | Read-only. Every backend Service and port the Ingress routes to must exist in the namespace (otherwise that route has no working targets, or the controller refuses to reconcile the Ingress). If the IngressClass has IngressClassParams that set another `scheme` or other `inboundCIDRs`, which override the Ingress's annotations, it fails; if they cannot be read (cluster-scope `get`), it warns. |
+| `--apply` | `--check-backends` (nothing is applied if it fails, or if the AWS CLI is missing), then `kubectl apply`, then `--verify`. |
+| `--verify` | Read-only. Waits until the Ingress's ALB has the requested scheme (after a scheme change the old ALB stays in the Ingress status until the controller replaces it; the address is re-read on every pass), every backend has a target group and every target in every group is exactly `healthy`. No target group, or a group with no targets, is not healthy; `initial`, `unhealthy`, `draining`, `unused` and `unavailable` are not either. After `EKS_ALB_WAIT_SECONDS` (default 600; polled every `EKS_ALB_POLL_SECONDS`, default 15) it prints the state of each group and exits 1. |
 
 `--apply` and `--verify` need `kubectl`, `jq` and the AWS CLI with
-`elasticloadbalancing:DescribeLoadBalancers`, `DescribeTargetGroups` and
-`DescribeTargetHealth`; `EKS_ALB_KUBE_CONTEXT` selects the kubectl context and
-`AWS_REGION` the region (default: the one in the ALB's DNS name). Target
-groups are matched to backends by the controller's name pattern
-`k8s-<namespace>-<service>-<hash>` (8 characters of each). If no group follows
-it, the script says so and checks the count and health of every group on the
-ALB instead. A failed AWS call is a failure, never a pass.
+`elasticloadbalancing:DescribeLoadBalancers`, `DescribeTargetGroups`,
+`DescribeTags` and `DescribeTargetHealth`; `EKS_ALB_KUBE_CONTEXT` selects the kubectl context and
+`AWS_REGION` the region (default: the one in the ALB's DNS name). Each
+backend needs a target group with the controller's tag
+`ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port>` (read with
+`elasticloadbalancing:DescribeTags`), so an old Service's or port's healthy
+group never stands in for a new one. If no group carries that tag, it falls
+back, with a WARN, to the controller's name prefix
+`k8s-<namespace>-<service>-` (Services sharing 8 characters are counted
+together), then to the count of all groups. Every AWS and kubectl call inside
+the wait gets only the time left, so a stalled call cannot outlast it. A
+failed call is a failure, never a pass. `--verify` does not read the ALB's
+security group, so the inbound CIDRs are checked only against the
+IngressClassParams, before apply.
 
 ## Images used
 
