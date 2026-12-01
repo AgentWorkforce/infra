@@ -34,6 +34,30 @@ and the gate refuses that plan.
 Not yet: the function itself (phase 2, once the pipeline publishes a pinned artifact for Terraform to deploy),
 the upload-inbox stack, the Cloudflare ingest Worker and the rest of `stacks/aws`.
 
+## Overlap alerts (off by default)
+
+Mirrors `stacks/aws/session-pipeline.ts` at relayhistory-pipeline `00bef884960f5b9f792c75202be3f22ea30ca594`.
+Omitting `optional_schedules.overlapAlerts` adds no rule, target or invoke permission. Setting it to `false`
+declares a disabled minute schedule and its invoke permission, without adding object grants. The rule uses
+`<name_prefix>-session-overlap-alerts`, target `session-pipeline` and input `{"overlapAlerts":true}`. Its private
+live permission statement id uses the `overlap_alerts` key in `import_ids.permission_statement_ids`; active invoke
+statement ids must be unique for this function. Its
+per-resource tags use `schedule_overlap_alerts`.
+
+Set both `overlap_alerts = true` and `optional_schedules.overlapAlerts = true` to mirror the enabled source
+setting. This adds the pipeline role's S3 GetObject/PutObject grant only on `overlap-alerts/v1/*`, and its
+KMS GenerateDataKey/Decrypt grant restricted to the same object encryption context, regional S3 ViaService
+and caller account. The existing unconditional bucket ListBucket grant remains unchanged. No delete or
+tenant-session object grant is added. The function's `OVERLAP_ALERTS_*` settings remain in the existing
+private environment map or its current writer; this switch does not populate them.
+
+This is composition support, not activation. Inputs must match live for an import-only adoption. If these
+resources do not exist yet, their import blocks fail during planning before the gate receives a saved plan.
+The adoption gate also refuses any plan proposing resource creation. Only include groups that already exist
+for import; creating missing resources requires a separate approved workflow.
+Enabling the lane or adding its policy statements needs a separate reviewed plan and owner approval;
+the CI workflow, IAM executor permissions and gate allowances are unchanged.
+
 ## Session read API outcome alarm (off by default)
 
 Ported from relayhistory-pipeline `stacks/aws/session-read-api.ts` (518696c5), where it never landed. The read API
@@ -234,8 +258,9 @@ checks its GitHub environment (see the bootstrap README).
 | log\_group | The function's log group, if it exists and should be managed. null leaves it alone. | ```object({ retention_in_days = number tags = optional(map(string), {}) })``` | `null` | no |
 | manage\_function\_environment | Own the session-pipeline function's environment variables here (import as-is first). Requires the pipeline deploy to be code-only; see function\_environment.tf. | `bool` | `false` | no |
 | max\_concurrency | Event source mapping MaximumConcurrency. Self-host's module default is 4; the hosted value is set in the private tfvars, equal to live. | `number` | `4` | no |
-| optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
+| optional\_schedules | Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete, overlapAlerts): key => enabled. Absent keys plan nothing. | `map(bool)` | `{}` | no |
 | other\_notifications | Every other live notification on the transcripts bucket, verbatim (for example the upload-inbox queue). aws\_s3\_bucket\_notification owns the bucket's WHOLE notification configuration, so anything live that is missing here would be removed (the gate refuses that plan). | ```object({ queues = optional(list(object({ id = string queue_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) lambda_functions = optional(list(object({ id = string lambda_function_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) topics = optional(list(object({ id = string topic_arn = string events = list(string) filter_prefix = optional(string) filter_suffix = optional(string) })), []) eventbridge = optional(bool, false) })``` | `{}` | no |
+| overlap\_alerts | Mirror the old stack's overlapAlerts settings: add its object-root S3/KMS grants. Must equal the overlapAlerts schedule's enabled state. Default off; private environment settings and production activation have separate gates. | `bool` | `false` | no |
 | queue\_max\_message\_size | MaximumMessageSize (bytes) of the events queue and DLQ, as live. | `number` | `null` | no |
 | read\_api\_outcome\_alarm | The session read API's replay outcome alarm (ported from relayhistory-pipeline stacks/aws/session-read-api.ts at 518696c5): three log metric filters on the read API function's log group, one metric-math alarm on the share of replay requests (GET /v1/sessions/:sessionId/events) answered 501 or 503, and one alarm on handled init failures ("read api init failed", which the share cannot see). null (the default) plans nothing, so the import-only adoption plan is unchanged; setting it is its own reviewed create plan, never part of an import. Neither alarm has an action (no approved destination): they expose ALARM state only. function\_name is the live read API function (private tfvars); the log group must exist. Defaults: more than 50% over one 30-minute window, with at least 20 replay requests in it. | ```object({ function_name = string threshold_percent = optional(number, 50) window_minutes = optional(number, 30) min_requests = optional(number, 20) })``` | `null` | no |
 | reconcile\_minutes | Reconcile schedule period. | `number` | `30` | no |
