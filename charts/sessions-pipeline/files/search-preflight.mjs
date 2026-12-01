@@ -5,9 +5,11 @@
 // then "RESULT <role>: PASS|FAIL". Exit 1 on any FAIL (0 with PREFLIGHT_WARN_ONLY).
 //
 // Self-contained (node: builtins only), so it runs under the services image's
-// Bun and under Node. Nothing is created in OpenSearch: the bulk probe is a
-// delete (or an update without upsert) of an id that does not exist, which
-// never auto-creates an index; _mget and _search are reads.
+// Bun and under Node. Nothing is created in OpenSearch: _mget and _search are
+// reads, and the bulk probe (sent only when the index exists) is an update
+// without upsert of an id that does not exist, which writes nothing. Before the
+// bootstrap has created the index, OpenSearch lets _mget/_bulk on it through
+// unchecked, so the preflight says so (WARN) and `helm test` checks it later.
 //
 // The messages and the relayhistory_indexer / relayhistory_reader role bodies
 // match scripts/support/diagnose-install.py (--only search, --only pod-identity)
@@ -43,6 +45,7 @@ export function config(env = process.env) {
     workload: env.PREFLIGHT_WORKLOAD || (role === "reader" ? "the read API" : "the search indexer"),
     urlValue: env.PREFLIGHT_URL_VALUE || "site.opensearchUrl or searchIndexer.search.opensearch.url",
     warnOnly: env.PREFLIGHT_WARN_ONLY === "true",
+    release: env.PREFLIGHT_RELEASE || "<release>",
   };
 }
 
@@ -182,6 +185,12 @@ function missingPermission(body) {
   return m ? m[1] : "";
 }
 
+/** The index does not exist yet: _mget and _bulk cannot be proven without creating it. */
+export function indexMissing(c) {
+  return r("WARN", "index", `${c.index} does not exist yet (the search bootstrap Job creates it), and OpenSearch lets _mget and _bulk on a missing index through, so the indexer's _mget (#572) and bulk write permissions are not proven yet.`,
+    `After the install, run: helm test ${c.release} (its ${c.release}-search-preflight-indexer-test Pod repeats these checks against the created index); every helm upgrade runs them again.`);
+}
+
 /** (d)/(e) One signed request. op: health | bulk | mget | search. */
 export function classifyOpenSearch(c, op, res, who = {}) {
   const host = c.host;
@@ -219,15 +228,15 @@ export function classifyOpenSearch(c, op, res, who = {}) {
       const err = ((j.docs || [])[0] || {}).error || {};
       if (/security_exception/.test(JSON.stringify(err)))
         return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(err) }, who);
-      return r("PASS", op, `_mget on ${c.index} allowed (indices:data/read/mget)${err.type === "index_not_found_exception" ? "; the index does not exist yet (the bootstrap creates it)" : ""}.`);
+      if (err.type === "index_not_found_exception") return indexMissing(c);
+      return r("PASS", op, `_mget on ${c.index} allowed (indices:data/read/mget).`);
     }
     if (op === "bulk") {
       const item = Object.values(((j.items || [])[0]) || {})[0] || {};
       const ie = item.error || {};
       if (item.status === 403 || /security_exception/.test(JSON.stringify(ie)))
         return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(ie) }, who);
-      if (ie.type === "index_not_found_exception")
-        return r("PASS", op, `_bulk allowed (indices:data/write/bulk); ${c.index} does not exist yet, so the index-level write is checked by the bootstrap and the next preflight.`);
+      if (ie.type === "index_not_found_exception") return indexMissing(c);
       return r("PASS", op, `_bulk write on ${c.index} allowed (probe touched no document).`);
     }
   }
@@ -263,6 +272,8 @@ export function sign({ method, url, headers = {}, body = "", region, service, cr
 
 // ---- I/O -------------------------------------------------------------------------
 function request(url, { method = "GET", headers = {}, body = "" } = {}) {
+  // An explicit length: Node would otherwise send the body chunked.
+  if (body) headers = { ...headers, "content-length": Buffer.byteLength(body) };
   return new Promise((resolve) => {
     const u = new URL(url);
     const req = https.request({ method, hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, headers, servername: u.hostname, timeout: TIMEOUT_MS }, (res) => {
@@ -372,15 +383,18 @@ export async function run(env = process.env, print = console.log) {
     if (c.role === "indexer") {
       emit(classifyOpenSearch(c, "health", await signed(c, credentials, "GET", "/_cluster/health"), who));
       const mget = await signed(c, credentials, "POST", `/${c.index}/_mget?realtime=true&_source=false`, JSON.stringify({ ids: [`agent-relay-preflight-${id}`] }));
-      emit(classifyOpenSearch(c, "mget", mget, who));
-      let exists = false;
-      try { exists = mget.status === 200 && ((JSON.parse(mget.body).docs || [])[0] || {}).error?.type !== "index_not_found_exception"; } catch { /* unknown */ }
-      // An update without upsert of a missing id writes nothing on an existing index; a
-      // delete never auto-creates a missing one. Either way the index is unchanged.
-      const action = exists
-        ? `{"update":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n{"doc":{}}\n`
-        : `{"delete":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n`;
-      emit(classifyOpenSearch(c, "bulk", await signed(c, credentials, "POST", "/_bulk", action, "application/x-ndjson"), who));
+      let missing = false;
+      try { missing = mget.status === 200 && ((JSON.parse(mget.body).docs || [])[0] || {}).error?.type === "index_not_found_exception"; } catch { /* unknown */ }
+      if (missing) {
+        // Fine-grained access control lets _mget and _bulk on a missing index through, so
+        // neither proves a permission until the bootstrap Job has created the index.
+        emit(indexMissing(c));
+      } else {
+        emit(classifyOpenSearch(c, "mget", mget, who));
+        // An update without upsert of a missing id writes nothing (item 404 document_missing).
+        const action = `{"update":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n{"doc":{}}\n`;
+        emit(classifyOpenSearch(c, "bulk", await signed(c, credentials, "POST", "/_bulk", action, "application/x-ndjson"), who));
+      }
     } else {
       emit(classifyOpenSearch(c, "search", await signed(c, credentials, "POST", `/${c.pattern}/_search?ignore_unavailable=true&allow_no_indices=true`, JSON.stringify({ size: 0, query: { match_none: {} } })), who));
     }

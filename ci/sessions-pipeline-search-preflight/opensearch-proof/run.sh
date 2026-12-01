@@ -103,6 +103,19 @@ scenario "a. no Pod Identity association" $BUN indexer 1 "-e AWS_CONTAINER_CREDE
   '^PASS indexer network' '^PASS indexer tls' '^SKIP indexer opensearch'
 scenario "a. agent refuses the token" $BUN indexer 1 "-e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/certs/wrong-token" \
   '^FAIL indexer credentials: The EKS Pod Identity agent refused credentials \(http 400'
+# Fresh install: the bootstrap has not created the index yet.
+os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null; map relayhistory_indexer $INDEXER_ARN
+scenario "d. documented role, index not created yet (fresh install)" $BUN indexer 0 "" \
+  '^PASS indexer health' '^WARN indexer index: relayhistory-transcript-events does not exist yet' 'fix: After the install, run: helm test' '^RESULT indexer: PASS'
+if os GET '/_cat/indices/relayhistory*,*preflight*?h=index' | grep -q .; then echo "FAILED: the probe created an index"; fail=$((fail+1)); fi
+
+# The bootstrap has created the index (helm test after install, or an upgrade).
+os PUT /relayhistory-transcript-events '{"settings":{"number_of_replicas":0}}' >/dev/null
+os PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"kept"}' >/dev/null
+snapshot() { os GET '/_cat/indices/relayhistory*,*preflight*?h=index,docs.count,docs.deleted&s=index'; os GET '/relayhistory-transcript-events/_count'; }
+before=$(snapshot)
+
+unmap relayhistory_indexer
 scenario "b+d. role not mapped (FGAC 403)" $BUN indexer 1 "" \
   '^PASS indexer credentials' "^PASS indexer identity: Signed in as arn:aws:sts::111122223333:assumed-role/relay-indexer/" \
   '^FAIL indexer health: .*403 from fine-grained access control\): its role is not mapped' \
@@ -116,18 +129,9 @@ scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "
   '^PASS indexer bulk' '^RESULT indexer: FAIL \(mget\)'
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null
-scenario "d. documented role, index not created yet" $BUN indexer 0 "" \
-  '^PASS indexer health' '^PASS indexer mget: .*does not exist yet' '^PASS indexer bulk: .*does not exist yet' '^RESULT indexer: PASS'
-if os GET '/_cat/indices/relayhistory*,*preflight*?h=index' | grep -q .; then echo "FAILED: the probe created an index"; fail=$((fail+1)); fi
-
-# The index exists (an upgrade): the bulk probe becomes an update without upsert.
-os PUT /relayhistory-transcript-events '{"settings":{"number_of_replicas":0}}' >/dev/null
-os PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"kept"}' >/dev/null
-snapshot() { os GET '/_cat/indices/relayhistory*,*preflight*?h=index,docs.count,docs.deleted&s=index'; os GET '/relayhistory-transcript-events/_count'; }
-before=$(snapshot)
-scenario "d. documented role, existing index (Node)" "$NODE_IMAGE" indexer 0 "" \
+scenario "d. after the documented mapping (Bun)" $BUN indexer 0 "" \
   '^PASS indexer mget: _mget on relayhistory-transcript-events allowed' '^PASS indexer bulk: _bulk write on relayhistory-transcript-events allowed' '^RESULT indexer: PASS'
-scenario "d. documented role, existing index (Bun)" $BUN indexer 0 "" '^RESULT indexer: PASS'
+scenario "d. after the documented mapping (Node)" "$NODE_IMAGE" indexer 0 "" '^PASS indexer identity' '^RESULT indexer: PASS'
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer '{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/read/mget*"]}]}' >/dev/null
 scenario "d. cluster bulk but no index write" $BUN indexer 1 "" '^FAIL indexer bulk: .*fine-grained access control'

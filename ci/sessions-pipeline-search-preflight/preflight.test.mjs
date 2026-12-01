@@ -108,8 +108,12 @@ test("(d) unmapped role, bulk item 403, missing index", () => {
   assert.equal(item.status, "FAIL");
   assert.match(item.cause, /lacks indices:data\/write\/update/);
   const missing = p.classifyOpenSearch(c, "bulk", { kind: "http", status: 200, body: JSON.stringify({ errors: true, items: [{ delete: { status: 404, error: { type: "index_not_found_exception" } } }] }) });
-  assert.equal(missing.status, "PASS");
-  assert.match(missing.cause, /does not exist yet/);
+  assert.equal(missing.status, "WARN");
+  assert.match(missing.cause, /does not exist yet .* not proven yet/);
+  assert.match(missing.fix, /helm test <release>/);
+  const mgetMissing = p.classifyOpenSearch({ ...c, release: "ar" }, "mget", { kind: "http", status: 200, body: JSON.stringify({ docs: [{ _index: c.index, _id: "x", error: { type: "index_not_found_exception" } }] }) });
+  assert.equal(mgetMissing.status, "WARN");
+  assert.match(mgetMissing.fix, /helm test ar \(its ar-search-preflight-indexer-test Pod/);
   const mgetOk = p.classifyOpenSearch(c, "mget", { kind: "http", status: 200, body: JSON.stringify({ docs: [{ _index: c.index, _id: "x", found: false }] }) });
   assert.equal(mgetOk.status, "PASS");
 });

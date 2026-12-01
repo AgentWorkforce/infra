@@ -50,6 +50,7 @@ containers:
           fieldRef: { fieldPath: metadata.namespace }
       - { name: PREFLIGHT_EKS_CLUSTER, value: {{ dig "eksClusterName" "" $p | quote }} }
       - { name: PREFLIGHT_ROLE_ARN, value: {{ $t.roleArn | quote }} }
+      - { name: PREFLIGHT_RELEASE, value: {{ .root.Release.Name | quote }} }
       - { name: PREFLIGHT_WARN_ONLY, value: {{ dig "warnOnly" false $p | toString | quote }} }
       - { name: HOME, value: /tmp }
     securityContext:
