@@ -49,13 +49,16 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 k() { kubectl --context "$CTX" -n "$NS" "$@"; }
 MOCK_PID=
 LIVE_CLEANUP=()
+RUN_ID=
 CREATED=0   # delete only a cluster this run created
 OWNER_MARK=okta-e2e-owner  # ConfigMap in kube-system on clusters this harness created
 cleanup() {
   local rc=$? c
   # Every step runs; any failure fails the run (bash 3.2-safe empty expansion).
   for c in ${LIVE_CLEANUP[@]+"${LIVE_CLEANUP[@]}"}; do
-    eval "$c" || { echo "not ok - live cleanup failed, remove by hand in Okta: $c" | sed 's/live -X [A-Z]* //g' >&2; [ "$rc" != 0 ] || rc=1; }
+    eval "$c" || {
+      echo "not ok - live cleanup failed (run ${RUN_ID:-unknown}); remove by hand in Okta: $c" | sed 's/live -X [A-Z]* //g' >&2
+      [ "$rc" != 0 ] || rc=1; }
   done
   [ -z "$MOCK_PID" ] || kill "$MOCK_PID" 2>/dev/null || true
   if [[ "$CREATED" == 1 && "${KEEP_CLUSTER:-0}" != 1 ]]; then kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; fi

@@ -52,7 +52,9 @@ OIDC_FILE="$STATE/google-oidc.json"
 cleanup() {
   local rc=$? i
   for ((i = ${#CLEANUP[@]} - 1; i >= 0; i--)); do
-    eval "${CLEANUP[$i]}" || { echo "not ok - cleanup step failed: ${CLEANUP[$i]%% *}" >&2; [ "$rc" != 0 ] || rc=1; }
+    eval "${CLEANUP[$i]}" || {
+      echo "not ok - cleanup step failed: ${CLEANUP[$i]%% *} (run $RUN_ID: in $ORG remove any app labelled \"Agent Relay e2e $RUN_ID\", and the group, users and authentication policy named $RUN_ID*)" >&2
+      [ "$rc" != 0 ] || rc=1; }
   done
   rm -rf "$WORK"
   exit "$rc"
