@@ -270,16 +270,30 @@ read_current() { # kind(roles|rolesmapping) name
 # entry for those patterns has yet (OpenSearch grants the union of a role's
 # entries). Nothing is addressed by position, so another admin reordering the
 # entries meanwhile cannot redirect an action. A role with any document- or
-# field-level restricted entry overlapping the pattern is refused: an unrestricted entry
-# would widen access for every other principal mapped to the role.
+# field-level restricted entry whose patterns are not proven disjoint from the
+# pattern is refused: an unrestricted entry would widen access for every other
+# principal mapped to the role.
 # shellcheck disable=SC2016 # jq variables, not shell
 ROLE_PATCH='
   def restricted: ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []);
-  # A glob as a regex; two pattern lists overlap when either side matches the
-  # other (or the release index, <prefix>-transcript-events, which $idx names).
+  # Two pattern lists overlap unless every pair is proven disjoint (or the
+  # release index, <prefix>-transcript-events, which $idx names, is covered).
+  # Proof: two literals differ; a literal is not matched by a plain glob (only
+  # * and ?, as an exact regex); otherwise the literal prefixes before the first
+  # wildcard or other special syntax (comma, /regex/, <date math>, ${var},
+  # backslash) diverge, since every match of a pattern starts with its prefix.
+  # Anything else counts as an overlap: refusing is safe, appending is not.
   def rx: "^" + (gsub("(?<c>[.+()\\[\\]{}^$|\\\\])"; "\\\(.c)") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$";
-  def overlaps($w): any(.[]; . as $p | any($w[]; . as $q | ($p == $q) or ($q | test($p | rx)) or ($p | test($q | rx)))
-                        or ($idx | test($p | rx)));
+  def lead: [match("[*?,/<\\\\]|\\$\\{"; "g").offset] | first;
+  def literal: lead == null;
+  def plainglob: test("[,/<\\\\]|\\$\\{") | not;
+  def disjoint($q): . as $p
+    | if ($p | literal) and ($q | literal) then $p != $q
+      elif ($p | literal) and ($q | plainglob) then $p | test($q | rx) | not
+      elif ($q | literal) and ($p | plainglob) then $q | test($p | rx) | not
+      else ($p[0:($p | lead)]) as $a | ($q[0:($q | lead)]) as $b
+        | (($a | startswith($b)) or ($b | startswith($a))) | not end;
+  def overlaps($w): any(.[]; . as $p | any(($w + [$idx])[]; . as $q | $p | disjoint($q) | not));
   . as $cur
   | if ($cur.reserved == true or $cur.static == true or $cur.hidden == true)
     then error("is reserved, static or hidden, which OpenSearch does not let change") else . end
@@ -294,7 +308,7 @@ ROLE_PATCH='
        | [$hits[] | select(restricted | not)] as $open
        | [$ip[] | select(restricted and ((.index_patterns // []) | overlaps($w.index_patterns)))] as $fenced
        | if ($fenced | length) > 0 then
-           error("has a document- or field-level restricted entry covering \($w.index_patterns | join(",")) (\($fenced | map(.index_patterns | join(",")) | join("; "))); an unrestricted entry would widen access for everyone else mapped to this role (DLS does not stop writes). Remove the restriction or map the workload to a dedicated role, then rerun")
+           error("has a document- or field-level restricted entry covering \($w.index_patterns | join(",")) or not provably disjoint from it (\($fenced | map(tojson) | join("; "))); an unrestricted entry would widen access for everyone else mapped to this role (DLS does not stop writes). Remove the restriction or map the workload to a dedicated role, then rerun")
          else ($w.allowed_actions - [$open[] | (.allowed_actions // [])[]]) as $a
            | if ($a | length) == 0 then empty
              else {op: "add", path: "/index_permissions/-", value: {index_patterns: $w.index_patterns, allowed_actions: $a}} end end]

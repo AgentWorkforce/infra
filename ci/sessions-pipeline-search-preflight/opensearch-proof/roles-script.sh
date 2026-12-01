@@ -19,6 +19,8 @@
 #   d   an absent reader role and mapping (the security API's 404 NOT_FOUND;
 #       the indexer objects exist): both created with PUT
 #   e   a DLS-restricted reader entry: refused before any write; --check fails
+#   e2  a DLS entry on relay*-private (overlapping, neither glob matching the
+#       other): refused before any write; one on audit-* (provably disjoint): applied
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(cd ../../.. && pwd)
@@ -188,6 +190,18 @@ check "e. a DLS-restricted reader entry is refused, nothing written" \
   bash -c '[ "$1" = 1 ] && grep -q "document- or field-level restricted" "$2" && [ "$3" = "$4" ]' _ "$rc" "$WORK/out" "$before" "$(snapshot)"
 roles -- --reader-only --check
 check "e. --check does not credit the restricted entry" bash -c '[ "$1" = 1 ]' _ "$rc"
+
+# e2: a restricted entry is refused unless its patterns are proven disjoint from relayhistory-*.
+osw PUT /_plugins/_security/api/roles/relayhistory_reader '{"index_permissions":[{"index_patterns":["relay*-private"],"allowed_actions":["read"],"dls":"{\"term\":{\"project\":\"demo\"}}"}]}'
+before=$(snapshot)
+roles -- --reader-only
+check "e2. a DLS entry on relay*-private is refused (named), nothing written" \
+  bash -c '[ "$1" = 1 ] && grep -qF "\"index_patterns\":[\"relay*-private\"]" "$2" && [ "$3" = "$4" ]' _ "$rc" "$WORK/out" "$before" "$(snapshot)"
+osw PUT /_plugins/_security/api/roles/relayhistory_reader '{"index_permissions":[{"index_patterns":["audit-*"],"allowed_actions":["read"],"dls":"{\"term\":{\"project\":\"demo\"}}"}]}'
+roles -- --reader-only
+check "e2. a DLS entry on audit-* does not block; the role keeps it and gains relayhistory-*" \
+  jq -e --arg rc "$rc" '$rc == "0" and (.relayhistory_reader.index_permissions | any(.index_patterns == ["audit-*"] and .dls != "") and any(.index_patterns == ["relayhistory-*"]))' \
+  <<<"$(os GET /_plugins/_security/api/roles/relayhistory_reader)"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -278,18 +278,23 @@ run -- --direct --reader-only
 [[ $rc == 1 && "$(puts)" == 0 ]] || fail "restricted entry with an unrestricted sibling still refused (rc $rc)"
 ok "DLS/FLS/masked entries: refused before any write and never credited"
 
-# A restricted entry that only overlaps the pattern (a multi-pattern or wider glob) is refused too.
-for pats in '["relayhistory-*","audit-*"]' '["relayhistory*"]' '["*"]'; do
+# A restricted entry that only overlaps the pattern (a multi-pattern or wider glob, or
+# one whose disjointness cannot be proven) is refused too, naming the entry.
+# shellcheck disable=SC2016 # an OpenSearch ${user.name} pattern, not shell
+for pats in '["relayhistory-*","audit-*"]' '["relayhistory*"]' '["*"]' \
+  '["relay*-private"]' '["*-private"]' '["relay*"]' '["r*y-*"]' '["relayhistory-?ecret"]' \
+  '["/relay.*/"]' '["relayhistory-${user.name}"]'; do
   state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":'"$pats"',"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
   run -- --direct --indexer-only
-  [[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'restricted entry covering relayhistory-\*' "$T/out" || fail "[$pats] overlapping restricted entry refused (rc $rc)"
+  [[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'restricted entry covering relayhistory-\*' "$T/out" &&
+    grep -qF "\"index_patterns\":$pats" "$T/out" || fail "[$pats] overlapping restricted entry refused, naming it (rc $rc)"
 done
-for pats in '["audit-*"]' '["audit(-*","a+b[1]{2}|c$^"]'; do
+for pats in '["audit-*"]' '["other-index"]' '["audit(-*","a+b[1]{2}|c$^"]'; do
   state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":'"$pats"',"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
   run -- --direct --indexer-only
   [[ $rc == 0 ]] || fail "[$pats] a restricted entry on an unrelated pattern (regex characters included) does not block (rc $rc)"
 done
-ok "restricted entries that overlap the pattern (multi-pattern, wider glob, *) are refused; unrelated ones are not"
+ok "restricted entries not proven disjoint from the pattern (overlapping or unprovable globs, regex, variables) are refused; disjoint ones are not"
 
 # The object changes between the plan and the write: stop.
 state '{"roles":{},"rolesmapping":{"relayhistory_indexer":{"backend_roles":["arn:aws:iam::111122223333:role/first"],"users":[],"hosts":[]}}}'
