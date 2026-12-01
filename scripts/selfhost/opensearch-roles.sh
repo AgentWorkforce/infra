@@ -19,7 +19,12 @@
 #                         conflict; without it that stage fails with 403)
 #   relayhistory_reader   read on <prefix>-*
 # An existing role keeps every permission it already has; the missing ones are
-# added. A reserved, static or hidden role is refused.
+# added. A reserved, static or hidden role is refused, and so is a role whose
+# only entry for the pattern has a document- or field-level restriction.
+# Existing roles and mappings change only through additive JSON Patch "add"
+# operations, so a concurrent change by someone else is never overwritten;
+# missing ones are created with PUT. Grants beyond what the workload needs
+# are kept and shown as a WARN.
 #
 # Mappings: each ARN is added in both forms, with and without its IAM path
 # (STS reports the path-less form; FGAC matches backend roles exactly). Every
@@ -185,10 +190,11 @@ else
   "${KC[@]}" port-forward "pod/$POD" "$LPORT:9443" >/dev/null 2>&1 &
   CLEANUPS+=("kill $!")
   for _ in $(seq 30); do
-    curl -sk -o /dev/null --max-time 2 "https://127.0.0.1:$LPORT/" && break
+    curl -sk --noproxy '*' -o /dev/null --max-time 2 "https://127.0.0.1:$LPORT/" && break
     sleep 1
   done
-  CONNECT=(--connect-to "$HOST:$PORT:127.0.0.1:$LPORT")
+  # The TCP connection must go to the local port-forward, never to an HTTPS proxy.
+  CONNECT=(--noproxy '*' --connect-to "$HOST:$PORT:127.0.0.1:$LPORT")
 fi
 
 # os METHOD PATH [JSON]: writes the body to $PRIV/body and the HTTP status (or
@@ -217,52 +223,73 @@ RD_ROLE="$(jq -cn --arg p "$PATTERN" '{index_permissions:[{index_patterns:[$p],a
 # The ARN as given and the path-less form STS reports.
 arn_forms() { jq -cn --arg a "$1" '[$a, ($a | sub(":role/.*/(?<n>[^/]+)$"; ":role/\(.n)"))] | if .[0] == .[1] then [.[0]] else . end'; }
 
-# The current object of a role or mapping, as JSON, in $PRIV/cur-<kind>-<name>:
-# {} when OpenSearch says it does not exist (404 "not found"), the object when
-# it does; any other answer returns 1 so nothing is written.
+# The current object of a role or mapping in $PRIV/cur-<kind>-<name>, or the
+# marker $PRIV/absent-<kind>-<name> when OpenSearch's security API says it does
+# not exist (404 with its own {"status":"NOT_FOUND"} body). Any other answer
+# (another status, an empty or non-JSON body, a proxy's 404, a wrong shape)
+# returns 1 so nothing is written. -s: an empty body is zero documents, never a
+# pass (jq 1.6 exits 0 on empty input without -s).
 read_current() { # kind(roles|rolesmapping) name
   local body c
   body="$(os GET "/_plugins/_security/api/$1/$2" 2>/dev/null)" || true
   c="$(code)"
-  if [[ "$c" == 404 ]] && jq -e '((.status // "") | ascii_upcase) == "NOT_FOUND" or ((.message // "") | test("not found"; "i"))' \
-      <<<"$body" >/dev/null 2>&1; then
-    printf '{}' >"$PRIV/cur-$1-$2"
-  elif [[ "$c" == 200 ]] && jq -e --arg n "$2" '.[$n] | type == "object"' <<<"$body" >/dev/null 2>&1; then
+  rm -f "$PRIV/cur-$1-$2" "$PRIV/absent-$1-$2"
+  if [[ "$c" == 404 ]] && jq -se 'length == 1 and (.[0] | type == "object" and .status == "NOT_FOUND")' <<<"$body" >/dev/null 2>&1; then
+    : >"$PRIV/absent-$1-$2"
+  elif [[ "$c" == 200 ]] && jq -se --arg n "$2" 'length == 1 and (.[0][$n] | type == "object")' <<<"$body" >/dev/null 2>&1; then
     jq -c --arg n "$2" '.[$n]' <<<"$body" >"$PRIV/cur-$1-$2"
   else
-    printf '    reading %s %s failed (HTTP %s%s); not replacing it\n' "$1" "$2" "$c" \
+    printf '    reading %s %s failed (HTTP %s%s); not changing it\n' "$1" "$2" "$c" \
       "$( [[ "$c" == ERR ]] && printf ': %s' "$(head -c 200 "$PRIV/curl.err" | tr '\n' ' ')" || printf ': %s' "$(head -c 200 <<<"$body" | tr '\n' ' ')")" >&2
     return 1
   fi
 }
 
-# The role to PUT: the current role plus every wanted permission. Permissions
-# it already has (other index patterns, DLS/FLS, tenants, a description) stay.
+# An existing role or mapping is changed only with additive JSON Patch "add"
+# operations (PATCH applies them to the security config as it is then), so a
+# grant someone else adds between this script's read and its write is never
+# overwritten, and nothing it already has is resent or dropped. A role or
+# mapping that does not exist is created with PUT.
+#
+# Role: the missing cluster permissions; for each wanted index entry, the
+# missing actions on an existing entry with the same patterns that has no
+# document- or field-level restriction, or a new entry. A restricted entry for
+# the pattern (and no unrestricted one) is refused: adding actions there would
+# not give the workload full access, and a new unrestricted entry would widen
+# access for every other principal mapped to the role.
 # shellcheck disable=SC2016 # jq variables, not shell
-MERGE_ROLE='
-  def addall($have; $want): ($have // []) + (($want // []) - ($have // []));
+ROLE_PATCH='
+  def restricted: ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []);
   . as $cur
-  | if ($cur.reserved == true or $cur.static == true or $cur.hidden == true) then error("reserved, static or hidden role")
-    else . end
+  | if ($cur.reserved == true or $cur.static == true or $cur.hidden == true)
+    then error("is reserved, static or hidden, which OpenSearch does not let change") else . end
   | ($cur.index_permissions // []) as $ip
-  | reduce ($want.index_permissions[]) as $w ($ip;
-      if any(.[]; (.index_patterns // []) == $w.index_patterns)
-      then map(if (.index_patterns // []) == $w.index_patterns
-               then .allowed_actions = addall(.allowed_actions; $w.allowed_actions) else . end)
-      else . + [$w] end)
-  | {cluster_permissions: addall($cur.cluster_permissions; $want.cluster_permissions // []),
-     index_permissions: .}
-    + (if $cur.tenant_permissions then {tenant_permissions: $cur.tenant_permissions} else {} end)
-    + (if $cur.description then {description: $cur.description} else {} end)'
-# The mapping to PUT: the current mapping plus the wanted backend roles.
+  | (($want.cluster_permissions // []) - ($cur.cluster_permissions // [])) as $cp
+  | (if ($cp | length) == 0 then []
+     elif (($cur.cluster_permissions // []) | length) > 0 then [$cp[] | {op: "add", path: "/cluster_permissions/-", value: .}]
+     else [{op: "add", path: "/cluster_permissions", value: $cp}] end)
+  + (if ($ip | length) == 0 then [{op: "add", path: "/index_permissions", value: $want.index_permissions}]
+     else [$want.index_permissions[] as $w
+       | [range(0; $ip | length) | select(($ip[.].index_patterns // []) == $w.index_patterns)] as $hits
+       | [$hits[] | select($ip[.] | restricted | not)] as $open
+       | if ($hits | length) == 0 then {op: "add", path: "/index_permissions/-", value: $w}
+         elif ($open | length) == 0 then
+           error("has only a document- or field-level restricted entry for \($w.index_patterns | join(",")); adding actions there would not give the workload full access, and an unrestricted entry would widen access for everyone else mapped to this role. Remove the restriction or map the workload to a dedicated role, then rerun")
+         else $open[0] as $i | ($w.allowed_actions - ($ip[$i].allowed_actions // [])) as $a
+           | if ($a | length) == 0 then empty
+             elif (($ip[$i].allowed_actions // []) | length) > 0 then $a[] | {op: "add", path: "/index_permissions/\($i)/allowed_actions/-", value: .}
+             else {op: "add", path: "/index_permissions/\($i)/allowed_actions", value: $a} end end]
+     end)'
+# Mapping: the missing backend roles, appended.
 # shellcheck disable=SC2016
-MERGE_MAPPING='
+MAP_PATCH='
   . as $cur
-  | if ($cur.reserved == true or $cur.hidden == true) then error("reserved or hidden mapping") else . end
-  | {backend_roles: (($cur.backend_roles // []) + ($want - ($cur.backend_roles // []))),
-     users: ($cur.users // []), hosts: ($cur.hosts // [])}
-    + (if ($cur.and_backend_roles // []) != [] then {and_backend_roles: $cur.and_backend_roles} else {} end)
-    + (if $cur.description then {description: $cur.description} else {} end)'
+  | if ($cur.reserved == true or $cur.hidden == true) then error("is reserved or hidden, which OpenSearch does not let change") else . end
+  | if (($cur.backend_roles // []) | length) > 0 then [($want - $cur.backend_roles)[] | {op: "add", path: "/backend_roles/-", value: .}]
+    else [{op: "add", path: "/backend_roles", value: $want}] end'
+# (OpenSearch stores an empty list as an absent field, so "/-" has nothing to
+# append to there: an empty list is set whole. Only that case could race with
+# another admin adding the first entry at the same moment.)
 
 # Roles this run handles: name, wanted role body, ARN.
 NAMES=(); BODIES=(); ARNS=()
@@ -273,50 +300,80 @@ who="$(os GET /_plugins/_security/authinfo 2>/dev/null)" ||
   die "OpenSearch refused this login on $HOST (HTTP $(code)): not the FGAC admin, the domain access policy denies it, or it is unreachable$( [[ "$(code)" == ERR ]] && printf ' (%s)' "$(head -c 200 "$PRIV/curl.err" | tr '\n' ' ')")"
 info "signed in as $(jq -r '.user_name // "?"' <<<"$who" 2>/dev/null) (backend roles: $(jq -c '.backend_roles // []' <<<"$who" 2>/dev/null))"
 
+# plan kind name wantJSON program: writes $PRIV/req-<kind>-<name> as "PUT <body>",
+# "PATCH <ops>" or nothing (already right); returns 1 on a refusal.
+plan() {
+  local kind=$1 n=$2 want=$3 prog=$4 ops
+  if [[ -e "$PRIV/absent-$kind-$n" ]]; then
+    if [[ "$kind" == roles ]]; then printf 'PUT %s' "$want" >"$PRIV/req-$kind-$n"
+    else printf 'PUT %s' "$(jq -cn --argjson w "$want" '{backend_roles: $w}')" >"$PRIV/req-$kind-$n"; fi
+    return 0
+  fi
+  ops="$(jq -c --argjson want "$want" "$prog" "$PRIV/cur-$kind-$n" 2>"$PRIV/jq.err")" || {
+    sed -E 's/^jq: error \(at [^)]*\): //' "$PRIV/jq.err" >&2; return 1; }
+  [[ "$ops" =~ ^\[.*\]$ ]] || { echo "could not build the change" >&2; return 1; }
+  if [[ "$ops" == '[]' ]]; then : >"$PRIV/req-$kind-$n"; else printf 'PATCH %s' "$ops" >"$PRIV/req-$kind-$n"; fi
+}
+
 if ((CHECK == 0)); then
   log "Reading the current roles and mappings (nothing is written unless every read is safe)"
   for i in "${!NAMES[@]}"; do
     n="${NAMES[$i]}"
     read_current roles "$n" || die "could not read role $n safely; nothing written"
     read_current rolesmapping "$n" || die "could not read mapping $n safely; nothing written"
-    jq -c --argjson want "${BODIES[$i]}" "$MERGE_ROLE" "$PRIV/cur-roles-$n" >"$PRIV/put-roles-$n" 2>"$PRIV/jq.err" ||
-      die "role $n: $(cat "$PRIV/jq.err"); nothing written"
-    jq -c --argjson want "$(arn_forms "${ARNS[$i]}")" "$MERGE_MAPPING" "$PRIV/cur-rolesmapping-$n" >"$PRIV/put-rolesmapping-$n" 2>"$PRIV/jq.err" ||
-      die "mapping $n: $(cat "$PRIV/jq.err"); nothing written"
-    info "$n: role $([[ "$(cat "$PRIV/cur-roles-$n")" == '{}' ]] && echo new || echo exists), mapping $([[ "$(cat "$PRIV/cur-rolesmapping-$n")" == '{}' ]] && echo new || echo exists)"
+    plan roles "$n" "${BODIES[$i]}" "$ROLE_PATCH" 2>"$PRIV/plan.err" || die "role $n $(cat "$PRIV/plan.err"); nothing written"
+    plan rolesmapping "$n" "$(arn_forms "${ARNS[$i]}")" "$MAP_PATCH" 2>"$PRIV/plan.err" || die "mapping $n $(cat "$PRIV/plan.err"); nothing written"
   done
   log "Writing roles and mappings"
   for n in "${NAMES[@]}"; do
-    os PUT "/_plugins/_security/api/roles/$n" "$(cat "$PRIV/put-roles-$n")" >/dev/null ||
-      die "PUT role $n failed (HTTP $(code)): $(head -c 300 "$PRIV/body")"
-    ok "role $n written"
-    os PUT "/_plugins/_security/api/rolesmapping/$n" "$(cat "$PRIV/put-rolesmapping-$n")" >/dev/null ||
-      die "PUT mapping $n failed (HTTP $(code)): $(head -c 300 "$PRIV/body")"
-    ok "mapping $n written"
+    for kind in roles rolesmapping; do
+      what="$([[ "$kind" == roles ]] && echo role || echo mapping) $n"
+      req="$(cat "$PRIV/req-$kind-$n")"
+      if [[ -z "$req" ]]; then ok "$what already has everything; not written"; continue; fi
+      os "${req%% *}" "/_plugins/_security/api/$kind/$n" "${req#* }" >/dev/null ||
+        die "${req%% *} $what failed (HTTP $(code)): $(head -c 300 "$PRIV/body")"
+      if [[ "${req%% *}" == PUT ]]; then ok "$what created"
+      else ok "$what updated (added: $(jq -r '[.[] | .value | if type == "string" then . else ((.index_patterns // .) | tostring) end] | join(", ")' <<<"${req#* }"))"; fi
+    done
   done
 fi
 
 log "Reading back"
-# Every wanted cluster permission, and for every wanted index entry one entry
-# with the same patterns holding every wanted action (literal names: a broader
-# grant such as indices_all is not credited).
+# Every wanted cluster permission, and for every wanted index entry one
+# unrestricted entry (no DLS/FLS/masking) with the same patterns holding every
+# wanted action (literal names: a broader grant such as indices_all is not credited).
 # shellcheck disable=SC2016
 ROLE_OK='.[$n] as $h
   | (($w.cluster_permissions // []) - ($h.cluster_permissions // []) | length == 0)
     and ([$w.index_permissions[] as $wp
           | any(($h.index_permissions // [])[]; (.index_patterns == $wp.index_patterns)
+                and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == [])
                 and (($wp.allowed_actions - (.allowed_actions // [])) | length == 0))] | all)'
+# Grants beyond what the workload needs, shown so the operator sees what the
+# mapped workload also gets (kept: the role may carry the operator's additions).
+# shellcheck disable=SC2016
+ROLE_EXTRA='.[$n] as $h
+  | (($h.cluster_permissions // []) - ($w.cluster_permissions // [])) as $c
+  | [($h.index_permissions // [])[] as $e
+     | ($w.index_permissions | map(select(.index_patterns == $e.index_patterns)) | .[0]) as $m
+     | (($e.allowed_actions // []) - ($m.allowed_actions // [])) as $x
+     | select(($x | length) > 0) | "\($e.index_patterns | join(",")): \($x | join(","))"] as $i
+  | ([if ($c | length) > 0 then "cluster: \($c | join(","))" else empty end] + $i) | join("; ")'
+# body_has <name> <<<body: exactly one JSON document with an object under <name>.
+body_has() { jq -se --arg n "$1" 'length == 1 and (.[0][$n] | type == "object")' >/dev/null 2>&1; }
 for i in "${!NAMES[@]}"; do
   n="${NAMES[$i]}"
-  if ! r="$(os GET "/_plugins/_security/api/roles/$n" 2>/dev/null)"; then
+  if ! r="$(os GET "/_plugins/_security/api/roles/$n" 2>/dev/null)" || ! body_has "$n" <<<"$r"; then
     bad "role $n missing or unreadable (HTTP $(code))"
   elif jq -e --arg n "$n" --argjson w "${BODIES[$i]}" "$ROLE_OK" <<<"$r" >/dev/null 2>&1; then
     ok "role $n has every required permission"
+    extra="$(jq -r --arg n "$n" --argjson w "${BODIES[$i]}" "$ROLE_EXTRA" <<<"$r" 2>/dev/null || true)"
+    [[ -z "$extra" ]] || info "WARN  role $n also grants more than the workload needs ($extra); kept, review it"
   else
-    bad "role $n lacks required permissions; has $(jq -c --arg n "$n" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null); needs ${BODIES[$i]}"
+    bad "role $n lacks required permissions (or has them only under a document/field restriction); has $(jq -c --arg n "$n" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null); needs ${BODIES[$i]}"
   fi
   want="$(arn_forms "${ARNS[$i]}")"
-  if ! m="$(os GET "/_plugins/_security/api/rolesmapping/$n" 2>/dev/null)"; then
+  if ! m="$(os GET "/_plugins/_security/api/rolesmapping/$n" 2>/dev/null)" || ! body_has "$n" <<<"$m"; then
     bad "mapping $n missing or unreadable (HTTP $(code))"
     continue
   fi
@@ -326,7 +383,7 @@ for i in "${!NAMES[@]}"; do
     bad "mapping $n lacks $(jq -r --arg n "$n" --argjson w "$want" '$w - (.[$n].backend_roles // []) | join(", ")' <<<"$m" 2>/dev/null) (has $(jq -c --arg n "$n" '.[$n].backend_roles' <<<"$m" 2>/dev/null))"
   fi
   # A write must not have dropped anything the mapping had before.
-  if ((CHECK == 0)); then
+  if ((CHECK == 0)) && [[ -e "$PRIV/cur-rolesmapping-$n" ]]; then
     if jq -e --arg n "$n" --slurpfile c "$PRIV/cur-rolesmapping-$n" '
         .[$n] as $m | $c[0] as $c
         | all(["backend_roles","users","hosts","and_backend_roles"][]; . as $k | (($c[$k] // []) - ($m[$k] // [])) | length == 0)' \

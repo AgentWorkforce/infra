@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC1003 # "cond && check || fail" lines; a literal backslash in a password
 # Offline tests for scripts/selfhost/opensearch-roles.sh. curl, aws and kubectl
 # are stubs: curl answers as a small OpenSearch security API backed by a JSON
 # state file, with injected faults; nothing contacts a cluster or AWS.
@@ -68,11 +69,36 @@ if method == 'GET':
     if name in state[kind]:
         reply(200, {name: state[kind][name]})
     reply(404, {'status': 'NOT_FOUND', 'message': "Resource '%s' not found." % name})
-if method == 'PUT':
-    state[kind][name] = json.loads(data)
+if method in ('PUT', 'PATCH'):
+    # STUB_RACE="kind/name=value": another admin adds a backend role between
+    # this script's read and its write.
+    race = os.environ.get('STUB_RACE', '')
+    if race:
+        target, value = race.split('=', 1)
+        if target == kind + '/' + name and name in state[kind]:
+            state[kind][name].setdefault('backend_roles', []).append(value)
+    if method == 'PUT':
+        state[kind][name] = json.loads(data)
+    else:
+        if name not in state[kind]:
+            reply(404, {'status': 'NOT_FOUND', 'message': 'not found'})
+        obj = state[kind][name]
+        for op in json.loads(data):
+            assert op['op'] == 'add', op
+            parts = op['path'].lstrip('/').split('/')
+            tgt = obj
+            for p in parts[:-1]:
+                tgt = tgt[int(p)] if isinstance(tgt, list) else tgt[p]
+            last = parts[-1]
+            if last == '-':
+                tgt.append(op['value'])
+            elif isinstance(tgt, list):
+                tgt.insert(int(last), op['value'])
+            else:
+                tgt[last] = op['value']
     json.dump(state, open(state_file, 'w'))
     with open(log, 'a') as f:
-        f.write(json.dumps({'put': kind + '/' + name}) + '\n')
+        f.write(json.dumps({'put': kind + '/' + name, 'method': method, 'body': json.loads(data)}) + '\n')
     reply(200, {'status': 'OK'})
 reply(405, '{}')
 PY
@@ -148,13 +174,18 @@ state '{"roles":{"relayhistory_indexer":{"reserved":false,"hidden":false,"static
   "relayhistory_reader":{"backend_roles":["'"$RD"'"],"users":["dash"],"hosts":[]}}}'
 run -- --direct
 [[ $rc == 0 ]] || fail "update exits 0 (rc $rc)"
-q '.rolesmapping.relayhistory_indexer == {"backend_roles":["arn:aws:iam::111122223333:role/other-team","'"$IDX"'","'"$IDX_SHORT"'"],"users":["ops-user"],"hosts":["10.0.0.0/8"]}' ||
+q '.rolesmapping.relayhistory_indexer | {backend_roles, users, hosts} == {"backend_roles":["arn:aws:iam::111122223333:role/other-team","'"$IDX"'","'"$IDX_SHORT"'"],"users":["ops-user"],"hosts":["10.0.0.0/8"]}' ||
   fail "existing backend roles, users and hosts kept: $(jq -c .rolesmapping.relayhistory_indexer "$STUB_STATE")"
+grep '"method": "PATCH"' "$STUB_LOG" | grep -q '"put": "rolesmapping/relayhistory_indexer"' || fail "an existing mapping is changed with PATCH"
+[[ "$(grep '"method": "PUT"' "$STUB_LOG" | grep -o '"put": "[^"]*"')" == '"put": "roles/relayhistory_reader"' ]] ||
+  fail "only the absent reader role is PUT; nothing existing is replaced"
+grep -q 'not written' "$T/out" && grep -q 'mapping relayhistory_reader already has everything' "$T/out" || fail "a mapping that is already right is not written"
+grep -q 'WARN  role relayhistory_indexer also grants more than the workload needs (cluster: cluster_composite_ops_ro; audit-\*: read)' "$T/out" || fail "extra grants shown as WARN"
 q '.rolesmapping.relayhistory_reader.users == ["dash"] and .rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "reader mapping kept, no duplicate ARN"
 q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget"]' || fail "role keeps its cluster grants and gains mget"
 q '.roles.relayhistory_indexer.index_permissions[1] == {"index_patterns":["audit-*"],"allowed_actions":["read"]}' || fail "role keeps other index patterns"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions[0:2] == ["write","create_index"] and (.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*"))' || fail "role entry for the pattern gains the missing actions"
-q '.roles.relayhistory_indexer.description == "ops" and (.roles.relayhistory_indexer | has("reserved") | not)' || fail "description kept, read-only fields not sent"
+q '.roles.relayhistory_indexer.description == "ops"' || fail "description kept"
 grep -q 'kept every entry it had before' "$T/out" || fail "readback asserts nothing was dropped"
 ok "existing mapping entries and role grants are preserved; mget added"
 
@@ -168,6 +199,11 @@ for fault in 'GET rolesmapping/relayhistory_reader=500|{"error":"boom"}' \
              'GET rolesmapping/relayhistory_reader=200|<html>sign in</html>' \
              'GET rolesmapping/relayhistory_reader=200|{"other":{}}' \
              'GET rolesmapping/relayhistory_reader=404|<html>not here</html>' \
+             'GET rolesmapping/relayhistory_reader=404|{"message":"Not Found"}' \
+             'GET rolesmapping/relayhistory_reader=404|' \
+             'GET rolesmapping/relayhistory_reader=404|   ' \
+             'GET rolesmapping/relayhistory_reader=200|   ' \
+             'GET rolesmapping/relayhistory_reader=200|{"relayhistory_reader":{}}{"relayhistory_reader":{}}' \
              'GET roles/relayhistory_indexer=502|' \
              'GET roles/relayhistory_reader=200|{"relayhistory_reader":"x"}'; do
   state "$existing"
@@ -177,7 +213,47 @@ for fault in 'GET rolesmapping/relayhistory_reader=500|{"error":"boom"}' \
   grep -q 'nothing written' "$T/out" || fail "[$fault] says nothing was written"
   [[ "$(cat "$STUB_STATE")" == "$existing" ]] || fail "[$fault] state unchanged"
 done
-ok "500/403/401/timeout/empty/non-JSON/wrong-shape/non-OpenSearch-404 reads abort before any PUT"
+ok "500/403/401/timeout/empty/blank/non-JSON/wrong-shape/two-document/proxy-404 reads abort before any write"
+
+# Another admin adds a backend role between this run's read and its write: kept.
+state '{"roles":{},"rolesmapping":{"relayhistory_indexer":{"backend_roles":["arn:aws:iam::111122223333:role/first"],"users":[],"hosts":[]}}}'
+run "STUB_RACE=rolesmapping/relayhistory_indexer=arn:aws:iam::111122223333:role/late-arrival" -- --direct --indexer-only
+[[ $rc == 0 ]] || fail "race run exits 0 (rc $rc)"
+q '.rolesmapping.relayhistory_indexer.backend_roles == ["arn:aws:iam::111122223333:role/first","arn:aws:iam::111122223333:role/late-arrival","'"$IDX"'","'"$IDX_SHORT"'"]' ||
+  fail "a backend role added after the read is kept: $(jq -c .rolesmapping.relayhistory_indexer "$STUB_STATE")"
+ok "concurrent change between read and write is kept (additive PATCH)"
+
+# OpenSearch stores an empty list as an absent field: "/backend_roles/-" would be
+# refused (400 Missing field), so an empty list is set whole.
+state '{"roles":{},"rolesmapping":{"relayhistory_reader":{"backend_roles":[],"users":["dash"],"hosts":[]}}}'
+run -- --direct --reader-only
+[[ $rc == 0 ]] || fail "empty backend_roles run exits 0 (rc $rc)"
+grep '"put": "rolesmapping/relayhistory_reader"' "$STUB_LOG" | grep -q '"path": "/backend_roles", "value": \["'"$RD"'"\]' ||
+  fail "an empty backend_roles list is set whole"
+q '.rolesmapping.relayhistory_reader.users == ["dash"]' || fail "users kept when backend_roles was empty"
+ok "empty backend_roles: set whole (OpenSearch has no list to append to), users kept"
+
+# A document- or field-restricted entry for the pattern is refused, and never credited.
+for restriction in '"dls":"{\"term\":{\"project\":\"demo\"}}"' '"fls":["~secret"]' '"masked_fields":["user"]'; do
+  restricted='{"roles":{"relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"],'"$restriction"'}]}},"rolesmapping":{}}'
+  state "$restricted"
+  run -- --direct --reader-only
+  [[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'document- or field-level restricted' "$T/out" ||
+    fail "[$restriction] restricted entry refused before any write (rc $rc)"
+  run -- --direct --reader-only --check
+  [[ $rc == 1 ]] && grep -q 'FAIL  role relayhistory_reader lacks required permissions' "$T/out" || fail "[$restriction] --check does not credit a restricted entry"
+done
+# An unrestricted entry next to a restricted one is the one that gets the actions.
+state '{"roles":{"relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"],"dls":"{\"x\":1}"},{"index_patterns":["relayhistory-*"],"allowed_actions":[]}]}},"rolesmapping":{}}'
+run -- --direct --reader-only
+[[ $rc == 0 ]] && q '.roles.relayhistory_reader.index_permissions[1].allowed_actions == ["read"] and .roles.relayhistory_reader.index_permissions[0].dls == "{\"x\":1}"' ||
+  fail "unrestricted sibling entry updated, restricted one untouched (rc $rc)"
+ok "DLS/FLS/masked entries: refused and never credited; an unrestricted sibling is used"
+
+# A second apply writes nothing.
+run -- --direct --reader-only
+[[ $rc == 0 && "$(puts)" == 0 ]] || fail "a second apply writes nothing (rc $rc)"
+ok "second apply: no writes"
 
 # A reserved role is refused without writing.
 state '{"roles":{"relayhistory_reader":{"reserved":true,"index_permissions":[]}},"rolesmapping":{}}'
@@ -243,7 +319,7 @@ state '{"roles":{},"rolesmapping":{}}'
 run OS_AUTH=sigv4 OPENSEARCH_URL= OPENSEARCH_ENDPOINT=vpc-relay-abc123.us-west-2.es.amazonaws.com KUBE_CONTEXT=stub-ctx --
 [[ $rc == 0 ]] || fail "sigv4 relay run exits 0 (rc $rc)"
 grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--aws-sigv4", "aws:amz:us-west-2:es"' || fail "SigV4 scope from the endpoint's region"
-grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--connect-to", "vpc-relay-abc123.us-west-2.es.amazonaws.com:443:127.0.0.1:19443"' || fail "--connect-to the port-forward"
+grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--noproxy", "\*", "--connect-to", "vpc-relay-abc123.us-west-2.es.amazonaws.com:443:127.0.0.1:19443"' || fail "--connect-to the port-forward, never through a proxy"
 ! grep '"argv"' "$STUB_LOG" | grep -q 'STUB-SECRET-ACCESS-KEY\|STUB-SESSION-TOKEN' || fail "keys not in argv"
 ! grep -q '"secret_in_env": true' "$STUB_LOG" || fail "keys not exported"
 grep -q 'x-amz-security-token: STUB-SESSION-TOKEN' "$STUB_LOG" || fail "session token in the config file"

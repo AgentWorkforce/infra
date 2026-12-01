@@ -166,7 +166,25 @@ check "a. reader role keeps its drifted relayhistory* entry and gains relayhisto
 roles -- --check
 check "c2. --check passes after apply" bash -c '[ "$1" = 0 ]' _ "$rc"
 before=$(snapshot); roles --
-check "a. a second apply is a no-op" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$rc" "$before" "$(snapshot)"
+check "a. a second apply is a no-op" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && ! grep -q "updated\|created" "$4"' _ "$rc" "$before" "$(snapshot)" "$WORK/out"
+
+# d: a fresh domain (the security API's own 404 NOT_FOUND) creates role and mapping.
+os DELETE /_plugins/_security/api/rolesmapping/relayhistory_reader >/dev/null
+os DELETE /_plugins/_security/api/roles/relayhistory_reader >/dev/null
+roles -- --reader-only
+check "d. absent reader role and mapping are created (404 NOT_FOUND read as absent)" \
+  bash -c '[ "$1" = 0 ] && grep -q "role relayhistory_reader created" "$2" && grep -q "mapping relayhistory_reader created" "$2"' _ "$rc" "$WORK/out"
+check "d. created mapping holds the reader ARN" \
+  jq -e --arg r "$RD" '.relayhistory_reader.backend_roles == [$r]' <<<"$(os GET /_plugins/_security/api/rolesmapping/relayhistory_reader)"
+
+# e: a document-level restricted entry for the pattern is refused before any write.
+osw PUT /_plugins/_security/api/roles/relayhistory_reader '{"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"],"dls":"{\"term\":{\"project\":\"demo\"}}"}]}'
+before=$(snapshot)
+roles -- --reader-only
+check "e. a DLS-restricted reader entry is refused, nothing written" \
+  bash -c '[ "$1" = 1 ] && grep -q "document- or field-level restricted" "$2" && [ "$3" = "$4" ]' _ "$rc" "$WORK/out" "$before" "$(snapshot)"
+roles -- --reader-only --check
+check "e. --check does not credit the restricted entry" bash -c '[ "$1" = 1 ]' _ "$rc"
 
 echo "RESULT: $pass passed, $fail failed"
 [ "$fail" = 0 ]
