@@ -104,6 +104,7 @@ else try {
 // The search workloads get their own rows (area search), not a second workloads row.
 const searchDeps = new Set((cfg.searchWorkloads ?? []).map((w) => w.deployment));
 let deps = null;
+let depsError = "";
 if (!rbac) add("workloads", "deployments", "skip", `${howTo}: kubectl -n ${cfg.namespace} get deployments -l app.kubernetes.io/instance=${cfg.release}`);
 else try {
   deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
@@ -112,6 +113,7 @@ else try {
     add("workloads", d.metadata.name, h.status, h.detail);
   }
 } catch (err) {
+  depsError = err.message || String(err);
   add("workloads", "deployments", "skip", `Kubernetes API unavailable (${err.message})`);
 }
 
@@ -164,6 +166,7 @@ if (cfg.s3?.bucket && cfg.s3.provider === "s3") {
     bySa.set(sa, e);
   }
   if (!rbac) add("pod identity", "s3 workloads", "skip", `${howTo}: kubectl -n ${cfg.namespace} get pods -o yaml | grep AWS_CONTAINER_CREDENTIALS_FULL_URI`);
+  else if (podsError) add("pod identity", "s3 workloads", "skip", `Kubernetes API unavailable (${podsError}): pods not read`);
   else if (bySa.size === 0) add("pod identity", "s3 workloads", "skip", "no running pod uses the S3 bucket yet");
   for (const [sa, e] of [...bySa].sort())
     add("pod identity", `serviceaccount/${sa}`, e.ok === e.total ? "ok" : "FAIL",
@@ -204,7 +207,8 @@ for (const u of [...new Set(cfg.search ?? [])]) {
 if (!(cfg.search ?? []).length) add("search", "opensearch", "skip", "no OpenSearch URL configured");
 
 // --- Search workloads and the search preflight -----------------------------------
-for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods: podsError ? null : pods, podsError, namespace: cfg.namespace, howTo }))
+for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods: podsError ? null : pods, podsError, namespace: cfg.namespace,
+    howTo: depsError ? `Kubernetes API unavailable (${depsError}); run` : howTo }))
   add("search", r.check, r.status, r.detail);
 // cfg.searchPreflight: the roles whose preflight test Pod this release renders;
 // a Pod kept from before a role or the preflight was turned off is not read.
