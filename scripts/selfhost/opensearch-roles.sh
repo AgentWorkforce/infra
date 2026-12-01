@@ -277,7 +277,7 @@ ROLE_PATCH='
   def restricted: ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []);
   # A glob as a regex; two pattern lists overlap when either side matches the
   # other (or the release index, <prefix>-transcript-events, which $idx names).
-  def rx: "^" + (gsub("\\."; "\\.") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$";
+  def rx: "^" + (gsub("(?<c>[.+()\\[\\]{}^$|\\\\])"; "\\\(.c)") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$";
   def overlaps($w): any(.[]; . as $p | any($w[]; . as $q | ($p == $q) or ($q | test($p | rx)) or ($p | test($q | rx)))
                         or ($idx | test($p | rx)));
   . as $cur

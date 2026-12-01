@@ -284,9 +284,11 @@ for pats in '["relayhistory-*","audit-*"]' '["relayhistory*"]' '["*"]'; do
   run -- --direct --indexer-only
   [[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'restricted entry covering relayhistory-\*' "$T/out" || fail "[$pats] overlapping restricted entry refused (rc $rc)"
 done
-state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":["audit-*"],"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
-run -- --direct --indexer-only
-[[ $rc == 0 ]] || fail "a restricted entry on an unrelated pattern does not block (rc $rc)"
+for pats in '["audit-*"]' '["audit(-*","a+b[1]{2}|c$^"]'; do
+  state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":'"$pats"',"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
+  run -- --direct --indexer-only
+  [[ $rc == 0 ]] || fail "[$pats] a restricted entry on an unrelated pattern (regex characters included) does not block (rc $rc)"
+done
 ok "restricted entries that overlap the pattern (multi-pattern, wider glob, *) are refused; unrelated ones are not"
 
 # The object changes between the plan and the write: stop.
