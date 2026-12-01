@@ -180,7 +180,13 @@ async function main() {
     logins.set(it.spec.login, L);
   }
   for (const L of logins.values()) {
-    for (const password of [...(saved[L.login] ? [saved[L.login]] : []), ...L.candidates]) {
+    // A login an earlier repair kept for later (hoopdb-login-url-<login>, e.g.
+    // the read API before it was enabled) is tried with its saved password:
+    // on the dedicated layout the master cannot reset it.
+    const kept = decode(secrets.get(planSecret), `hoopdb-login-url-${L.login}`);
+    const kc = kept ? parse(kept.trim()) : null;
+    const keptPw = kc && kc.user === L.login && kc.password ? [kc.password] : [];
+    for (const password of [...(saved[L.login] ? [saved[L.login]] : []), ...keptPw, ...L.candidates]) {
       if ((await tryLogin(L.items[0].t, { ...server, user: L.login, password, database: dbs[L.group] })).ok) {
         L.working = password;
         break;
