@@ -25,13 +25,17 @@ follow_job() {
     done ) &
   FOLLOW_PIDS+=($!)
 }
-# join_follows: wait (up to 60s) for every follower to have its Job's whole log.
+# join_follows: wait for every follower to have its Job's whole log (its
+# `kubectl logs -f` ends with the Pod); after 10 minutes, fail loudly.
 join_follows() {
-  local p
+  local p rc=0 done
   for p in "${FOLLOW_PIDS[@]}"; do
-    for _ in $(seq 1 60); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+    done=0
+    for _ in $(seq 1 600); do kill -0 "$p" 2>/dev/null || { done=1; break; }; sleep 1; done
+    [[ "$done" == 1 ]] || { echo "FAIL a hook log follower did not finish in 10 minutes"; fail=1; rc=1; }
   done
   FOLLOW_PIDS=()
+  return $rc
 }
 
 # wait_activation <out-dir>: the activation Job of the release's current

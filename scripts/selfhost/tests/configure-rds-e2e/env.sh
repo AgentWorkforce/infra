@@ -44,7 +44,7 @@ snapshot() {
   local s
   for s in $SECRETS; do
     # A Secret that cannot be read is recorded as such; compare.py fails on it.
-    if ! k get secret "$s" -o json >"$1/.$s.json" 2>/dev/null; then echo "SNAPSHOT-ERROR could not read Secret $s" >"$1/$s.txt"; continue; fi
+    if ! k get secret "$s" -o json >"$1/.$s.json" 2>/dev/null; then rm -f "$1/.$s.json"; echo "SNAPSHOT-ERROR could not read Secret $s" >"$1/$s.txt"; continue; fi
     DB_KEYS="$DB_KEYS" python3 "$E2E_DIR/snapshot.py" <"$1/.$s.json" >"$1/$s.txt" || echo "SNAPSHOT-ERROR could not parse Secret $s" >"$1/$s.txt"
     rm -f "$1/.$s.json"
   done

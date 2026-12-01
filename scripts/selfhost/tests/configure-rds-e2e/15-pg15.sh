@@ -73,5 +73,5 @@ echo "c3: helm exit $lrc"; sed 's/^/    guard| /' "$OUT/db-guard-legacy.log" | h
 check "c3: legacy master-owner layout, flag off: no PostgreSQL 16 refusal" '! grep -qF "HoopDb needs 16+" "$OUT/db-guard-legacy.log" "$OUT/helm-legacy.txt"'
 check "c3: the db-guard hook ran and judged each login (its table), as before this change" \
   'grep -q "^Agent Relay database privilege check" "$OUT/db-guard-legacy.log" && grep -qE "^  (ok|FAIL|skip) " "$OUT/db-guard-legacy.log"'
-check "no URL or password in the output" 'no_secret_logs "$OUT/repair.log" "$OUT/db-guard.log" "$OUT/helm-repair.txt" "$OUT/helm-guard.txt"'
+check "no URL or password in the output" 'no_secret_logs "$OUT/repair.log" "$OUT/db-guard.log" "$OUT/helm-repair.txt" "$OUT/helm-guard.txt" "$OUT/db-guard-legacy.log" "$OUT/helm-legacy.txt"'
 exit $fail
