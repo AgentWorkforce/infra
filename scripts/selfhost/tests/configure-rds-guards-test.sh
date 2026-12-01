@@ -212,6 +212,7 @@ quiet() {
   lib 'k() { cat "$WORK/controllers.json"; }; reset_controllers_quiet'
 }
 quiet "$CRON $JOB $DEP" || fail "suspended schedule, terminal Job and zero replicas should permit reset"
+quiet "$(jq '.status.active=[{uid:"pending"}]' <<<"$CRON")" && fail "suspended schedule still reports active work"
 quiet "$CRON $JOB $POD" && fail "unlabelled running pod was ignored"
 quiet "$DEP $HPA" && fail "unlabelled release autoscaler was ignored"
 quiet "$CRON $(jq 'del(.status)' <<<"$JOB")" && fail "unlabelled pending Job was ignored"

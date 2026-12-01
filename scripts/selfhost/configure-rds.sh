@@ -502,11 +502,12 @@ reset_controllers_quiet() {
       .metadata.labels["app.kubernetes.io/instance"] == $release or
       .metadata.annotations["meta.helm.sh/release-name"] == $release or
       .spec.template.metadata.labels["app.kubernetes.io/instance"] == $release or
+      .spec.jobTemplate.metadata.labels["app.kubernetes.io/instance"] == $release or
       .spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/instance"] == $release;
     def owned_by($parents): any(.metadata.ownerReferences[]?; .uid as $uid |
       any($parents[]; .metadata.uid == $uid));
     def quiet:
-      if .kind == "CronJob" then .spec.suspend == true
+      if .kind == "CronJob" then .spec.suspend == true and ((.status.active // []) | length == 0)
       elif .kind == "Job" then any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True")
       elif .kind == "Pod" then .status.phase == "Succeeded" or .status.phase == "Failed"
       elif (.kind == "Deployment" or .kind == "StatefulSet" or .kind == "ReplicaSet" or .kind == "ReplicationController") then .spec.replicas == 0
