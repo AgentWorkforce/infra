@@ -11,7 +11,7 @@ mkdir -p "$W/customer" "$W/before"
 cd "$W/customer"
 
 for db in agentrelaypoc relaycontrol relaycast hoopdb; do
-  docker exec cfgrds-pg psql -U postgres -d postgres -qc "CREATE DATABASE $db" 2>&1 | grep -v 'already exists' || true
+  docker exec "$PG_CONTAINER" psql -U postgres -d postgres -qc "CREATE DATABASE $db" 2>&1 | grep -v 'already exists' || true
 done
 
 kubectl --context "$KCTX" create namespace agent-relay --dry-run=client -o yaml | kubectl --context "$KCTX" apply -f - >/dev/null
@@ -32,8 +32,13 @@ PY
 for f in secrets/0[1-5]-*.yaml; do k apply -f "$f" >/dev/null; done
 echo "secrets applied:"; k get secrets -o name | grep -v helm | sed 's/^/  /'
 
-CA_SHA="$(shasum -a 256 "$TEST_CA" | cut -d' ' -f1)"
-sed "s/9f2c4e1ab7d03586e2f1c9a47b0d6e3851fa2c94d7e60b13a8c5f27e4d91b06a/$CA_SHA/g" "$INFRA/examples/aws/values.yaml" > values-poc.yaml
+CA_SHA="$(openssl dgst -sha256 -r "$TEST_CA" | cut -d' ' -f1)"
+# The test CA is a hand-made rds-ca (as the customer has), so the example's
+# chart-managed RDS CA (site.rds) is off and each component pins the test CA
+# (ci/rds-ca/legacy-values.yaml, the pre-global.rdsCa layout), in its own file
+# passed before values-poc.yaml.
+sed "s/9f2c4e1ab7d03586e2f1c9a47b0d6e3851fa2c94d7e60b13a8c5f27e4d91b06a/$CA_SHA/g" "$INFRA/ci/rds-ca/legacy-values.yaml" > values-ca.yaml
+sed -e "s/9f2c4e1ab7d03586e2f1c9a47b0d6e3851fa2c94d7e60b13a8c5f27e4d91b06a/$CA_SHA/g" -e 's/^  rds: true/  rds: false/' "$INFRA/examples/aws/values.yaml" > values-poc.yaml
 
 cd "$INFRA"
 helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/null 2>&1 || true
@@ -44,13 +49,15 @@ helm dependency build charts/sessions-pipeline >/dev/null && helm dependency bui
 # Since databaseGuard (chart 0.7.84) this install is refused before anything is
 # applied, with one message naming every Secret key that logs in as the master.
 if helm --kube-context "$KCTX" upgrade --install agent-relay charts/agent-relay -n agent-relay \
-  -f charts/agent-relay/values-eks.yaml -f charts/agent-relay/values-eks-native.yaml -f "$W/customer/values-poc.yaml" \
+  -f charts/agent-relay/values-eks.yaml -f charts/agent-relay/values-eks-native.yaml -f "$W/customer/values-ca.yaml" -f "$W/customer/values-poc.yaml" \
   --timeout 2m >"$W/before/helm.txt" 2>&1; then
   echo "FAIL: helm installed the customer's master-login Secrets" >&2; exit 1
 fi
 sed -n '/AR_DB_LOGIN/,$p' "$W/before/helm.txt"
 grep -q 'logs in as "postgres" (the RDS master user)' "$W/before/helm.txt" || { cat "$W/before/helm.txt" >&2; echo "FAIL: no master-login refusal" >&2; exit 1; }
 grep -q 'search-indexer-runtime: RELAYHISTORY_PIPELINE_CONSUMER_SECRET holds a bare URL' "$W/before/helm.txt" || { echo "FAIL: bare URL in 04 not reported" >&2; exit 1; }
+grep -q 'run the same helm command again with --set databaseGuard.repair.enabled=true' "$W/before/helm.txt" || { echo "FAIL: the refusal does not name databaseGuard.repair.enabled" >&2; exit 1; }
+echo "PASS the refusal names the fix: --set databaseGuard.repair.enabled=true"
 [[ -z "$(k get deploy -o name 2>/dev/null)" ]] || { echo "FAIL: workloads exist after a refused install" >&2; exit 1; }
 echo "PASS databaseGuard refused the customer's install before anything was applied"
 k get jobs -o wide > "$W/before/jobs.txt" 2>&1 || true

@@ -71,6 +71,10 @@ spec:
               value: /opt/relaycast/db-guard/targets.json
             - name: DB_GUARD_MASTER_LOGINS
               value: {{ toJson ($g.masterLogins | default list) | quote }}
+            - name: DB_GUARD_POINTER
+              value: {{ include "agent-relay.dbGuard.pointer" . | quote }}
+            - name: DB_GUARD_REQUIRE_PG16
+              value: {{ include "agent-relay.dbGuard.requirePg16" . | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

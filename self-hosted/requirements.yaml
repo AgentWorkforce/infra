@@ -2783,9 +2783,22 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.106
+    - id: agent-relay-0.7.108
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.108, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.77, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.106 (0.7.107 is left to the concurrent search preflight change). databaseGuard.repair (off by default): with --set databaseGuard.repair.enabled=true one helm upgrade heals Secrets that log in as the database master. A pre-install/pre-upgrade hook (<release>-db-repair, relaycast image, before the db-guard check) does what rds-setup.sh pre does with the dedicated hoopdb_owner layout only: the master login from databaseGuard.repair.masterSecret (pinned to its host) or the offending URLs, one owner and one runtime login per service, then a merge patch of only the database-URL keys (bare-URL JSON keys rewritten to the JSON the services read); an ordinary Job (<release>-db-activate-r<revision>) waits for that revision''s HoopDb migrate Job and does what rds-setup.sh post does. Every RBAC write names its objects. When on, the chart sets the HoopDb layout values configure-rds.sh writes. The repair, and the guard on the dedicated layout, refuse PostgreSQL older than 16 in one line, and the guard message names the flag. Off, manifests are unchanged apart from the guard messages and chart version.'
+    - id: agent-relay-0.7.106
+      status: planned
       charts: { agent-relay: 0.7.106, relay-control: 0.4.27, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -5214,6 +5227,14 @@ internal_env:
   - { name: POD_NAMESPACE, chart: sessions-pipeline, why: "Downward API metadata.namespace for the search indexer's startup hint (kubectl -n <namespace> ...); never a credential." }
   - { name: STATUS_CONFIG, chart: agent-relay, why: "Non-secret JSON for the helm test status Pod (release, namespace, CA sha256 pins, S3 bucket/region, OpenSearch URLs) derived from values." }
   - { name: DB_GUARD_MASTER_LOGINS, chart: agent-relay, why: "Derived from databaseGuard.masterLogins: login names the hook refuses; never a credential." }
+  - { name: DB_GUARD_POINTER, chart: agent-relay, why: "Fixed fix-it text the databaseGuard hook prints after a refusal (it names databaseGuard.repair); never a credential." }
+  - { name: DB_GUARD_REQUIRE_PG16, chart: agent-relay, why: "Derived scope of the hook's PostgreSQL 16+ refusal (all with databaseGuard.repair, hoopdb for the dedicated layout, empty otherwise); never a credential." }
+  - { name: DB_REPAIR_CONFIG, chart: agent-relay, why: "Fixed path of the databaseGuard.repair Jobs' non-secret JSON (release, namespace, revision, masterSecret name and keys)." }
+  - { name: HOOPDB_MIGRATION_URL, chart: agent-relay, why: "The default Secret key databaseGuard.repair sets for sessions-pipeline.worker.migrations.hoopdb.key (the dedicated HoopDb owner URL); a key name, not an env var of the chart." }
+  - { name: HOOPDB_OWNER_URL, chart: agent-relay, why: "secretKeyRef to the HoopDb owner URL for the databaseGuard.repair activation Job only; read from the operator Secret, never a value." }
+  - { name: READ_API_LOGIN, chart: agent-relay, why: "secretKeyRef (optional) to the read API Secret for the activation Job's login check; never a value." }
+  - { name: INGEST_LOGIN, chart: agent-relay, why: "secretKeyRef (optional) to the ingest edge Secret for the activation Job's login check; never a value." }
+  - { name: SEARCH_LOGIN, chart: agent-relay, why: "secretKeyRef (optional) to the search indexer Secret for the activation Job's login check; never a value." }
   - { name: LEDGER_PATH, chart: slack-relay, why: fixed /data/ledger.sqlite on the router's ledger PVC }
   - { name: DATA_DIR, chart: slack-relay, why: fixed /data on the agent host's sessions volume }
   - { name: REPOS_DIR, chart: slack-relay, why: "fixed /repos, the repo-sync sidecar's checkout volume (mounted read-only in the host)" }
@@ -7302,6 +7323,13 @@ entries:
       the guard checks, pins the CA and image digests, runs helm and helm test.
       Hand-written Secrets (examples/aws/secrets) are the bring-your-own option
       and must pass the guard.
+      databaseGuard.repair (off by default) heals hand-written Secrets that log in
+      as the master: one helm upgrade with --set databaseGuard.repair.enabled=true
+      creates the dedicated logins in-cluster and merge-patches only the
+      database-URL keys (docs/self-hosted-rds-manual-setup.md "Credential guard").
+      It refuses PostgreSQL older than 16, a HoopDb already migrated by the
+      master, tables another login owns and a missing Secret; it needs
+      databaseGuard.repair.masterSecret once no Secret URL holds the master.
     chart: agent-relay
     values:
       - databaseGuard.enabled
@@ -7310,6 +7338,12 @@ entries:
       - databaseGuard.privilegeCheck.image
       - databaseGuard.statusTest.enabled
       - databaseGuard.statusTest.rbac.create
+      - databaseGuard.repair.enabled
+      - databaseGuard.repair.masterSecret
+      - databaseGuard.repair.host
+      - databaseGuard.repair.sqlImage
+      - databaseGuard.repair.imagePullSecrets
+      - databaseGuard.repair.activate.enabled
     profiles: [agent-relay]
     status: shipped
     provided_by: operator
@@ -7317,10 +7351,13 @@ entries:
     choices:
       - { value: enabled, note: "lookup check + privilege hook + helm test; statusTest.rbac.create false" }
       - { value: enabled-with-status-rbac, note: "also statusTest.rbac.create=true (configure-rds.sh sets it): migrations, workloads and Pod Identity rows" }
+      - { value: enabled-with-repair, note: "also repair.enabled=true: a pre-upgrade hook replaces master-login URLs with dedicated logins (rds-setup.sh pre/post in-cluster); adds hook RBAC on the named Secrets" }
       - { value: disabled, note: "databaseGuard.enabled=false: an unusual setup the checks do not understand; wrong logins then fail only in the migrate Jobs" }
     verify: helm install --dry-run=server with a Secret URL logging in as postgres fails with "AR_DB_LOGIN"; helm test <release> --logs prints the status table
     sources:
       - "charts/agent-relay/templates/_db-guard.tpl:1"
+      - "charts/agent-relay/templates/_db-repair.tpl:1"
+      - "charts/agent-relay/templates/db-repair.yaml:1"
       - "charts/agent-relay/templates/db-guard.yaml:1"
       - "charts/agent-relay/templates/status-test.yaml:1"
       - "scripts/selfhost/configure-rds.sh:1"

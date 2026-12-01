@@ -4,7 +4,7 @@ set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 source "$D/env.sh"
 if [[ "${FRESH:-1}" == 1 ]]; then
-  docker rm -f cfgrds-pg >/dev/null 2>&1 || true
+  docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
   kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1 || true
   rm -rf "$W/state" "$W/secretsmanager" "$W/before" "$W/after" "$W/customer" "$W/certs" "$W/pg"
 fi

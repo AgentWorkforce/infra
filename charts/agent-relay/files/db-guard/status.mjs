@@ -209,5 +209,5 @@ for (const r of rows) console.log(`  ${r.area.padEnd(wa)}  ${r.check.padEnd(wc)}
 const failed = rows.filter((r) => r.status === "FAIL");
 console.log(failed.length ? `UNHEALTHY: ${failed.length} check(s) failed` : `HEALTHY: ${rows.filter((r) => r.status === "ok").length} check(s) ok`);
 if (failed.some((r) => r.area === "database"))
-  console.log("Database logins: run scripts/selfhost/configure-rds.sh, or see https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins");
+  console.log("Database logins: run the same helm upgrade again (with all its -f files) plus --set databaseGuard.repair.enabled=true, or run scripts/selfhost/configure-rds.sh; see https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins");
 process.exit(failed.length ? 1 : 0);

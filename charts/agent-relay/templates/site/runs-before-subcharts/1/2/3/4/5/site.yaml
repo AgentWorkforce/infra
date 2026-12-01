@@ -5,6 +5,8 @@ every subchart template, fills what `site:` derives, and fails once with every
 problem it finds. templates/_site.tpl has the details; README "Site values" the
 operator view. It renders no object.
 */ -}}
+{{- /* databaseGuard.repair: the HoopDb layout values (templates/_db-repair.tpl). */ -}}
+{{- include "agent-relay.dbRepair.layout" . -}}
 {{- $st := dict "problems" (list) "profiles" (list) -}}
 {{- range $file, $_ := .Files.Glob "values-*.yaml" -}}
 {{- $parsed := $.Files.Get $file | fromYaml -}}
