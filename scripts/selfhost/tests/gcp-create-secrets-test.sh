@@ -83,6 +83,7 @@ REAL_MKTEMP="$(command -v mktemp)"
 cat >"$BIN/mktemp" <<MOCK
 #!/usr/bin/env bash
 if [ -n "\${MOCK_MKTEMP_FAIL:-}" ]; then exit 1; fi
+if [ -n "\${MOCK_MKTEMP_RETURN:-}" ] && [ "\${1:-}" != -d ]; then echo "\$MOCK_MKTEMP_RETURN"; exit 0; fi
 if [ -n "\${MOCK_TMP:-}" ] && [ "\${1:-}" = -d ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
 MOCK
 # cp that, with MOCK_CP_FAIL set, writes half the source and then fails, as
@@ -157,11 +158,13 @@ rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
 pass "a directory where a key belongs stops the run before the cluster is touched"
 
 SL="$ROOT/symlinks"; folder "$SL"; mkdir -p "$ROOT/elsewhere"
-ln -s "$ROOT/elsewhere" "$SL/agent-relay-secrets/.selfhost-setup-key.tmp.AAAAAA"
-set +e; run_cs "$SL"; rc=$?; set -e
-[ "$rc" = 0 ] && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ -s "$SL/agent-relay-secrets/selfhost-setup-key" ] && [ ! -L "$SL/agent-relay-secrets/selfhost-setup-key" ] \
-  || fail "a planted link with a temporary-looking name: expected the key written to its own file only"
-rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+planted="$SL/agent-relay-secrets/.planted.tmp.AAAAAA"; ln -s "$ROOT/elsewhere" "$planted"
+set +e; MOCK_MKTEMP_RETURN="$planted" run_cs "$SL"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'could not create a temporary file' "$ROOT/out" && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ -L "$planted" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
+  || fail "mktemp handing back a planted link: expected exit 1, nothing written through it, nothing in the cluster"
+set +e; (cd "$ROOT" && MOCK_MKTEMP_RETURN="$planted" SECRET_FILES="$SL" "$TEST_BASH" "$HP") >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 1 ] && [ -z "$(ls -A "$ROOT/elsewhere")" ] || fail "helper with mktemp handing back a planted link: expected exit 1, nothing written through it"
+rm -f "$planted"; rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
 SD="$ROOT/linkdir"; folder "$SD"; mv "$SD/search-indexer-owner" "$ROOT/real-owner"; ln -s "$ROOT/real-owner" "$SD/search-indexer-owner"; rs="$(tree_sum "$ROOT/real-owner")"
 set +e; run_cs "$SD"; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q 'not a regular file: search-indexer-owner/' "$ROOT/out" && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] && [ "$rs" = "$(tree_sum "$ROOT/real-owner")" ] \

@@ -62,6 +62,9 @@ install_file() { # install_file SRC DEST REPLACE(0|1): never leaves a partial ke
   # mktemp creates a new file and refuses an existing path, so a stale or
   # planted link with a temporary-looking name can't redirect the key.
   tmp="$(mktemp "$(dirname "$dest")/.${dest##*/}.tmp.XXXXXX")" || { echo "could not write $dest; nothing written" >&2; return 1; }
+  if [ ! -f "$tmp" ] || [ -L "$tmp" ] || [ -s "$tmp" ]; then  # must be the new, empty, regular file
+    echo "could not create a temporary file for $dest; nothing written" >&2; return 1
+  fi
   cp "$src" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
   if [ "$replace" = 1 ] && [ -f "$dest" ]; then
     mv -f "$tmp" "$dest" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
