@@ -338,9 +338,15 @@ compatibility:
       status: shipped
       charts: { telemetry-collector: 0.1.0 }
       notes: 'Default-off umbrella analytics file collector. Requires accepted immutable collector and TLS-proxy images, producer and TLS Secrets and an exclusive persistent volume. Source rendering does not prove image entrypoint, TLS, durable acknowledgement, power-loss recovery or whole-application analytics coverage. The currently reviewed collector CLI registers relaycontrol events only.'
-    - id: session-read-api-0.2.20
+    - id: session-read-api-0.2.21
       status: unreleased
       current: true
+      charts: { session-read-api: 0.2.21 }
+      images:
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      notes: 'Carries 0.2.20. A bare search.opensearch.url host (a string, port 1-65535) is corrected to https://<host>; http://, a path, credentials or a non-string are still refused. No other render change.'
+    - id: session-read-api-0.2.20
+      status: planned
       charts: { session-read-api: 0.2.20 }
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
@@ -457,9 +463,37 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.77
+    - id: sessions-pipeline-0.8.78
       status: unreleased
       current: true
+      charts: { sessions-pipeline: 0.8.78, sessions-pipeline-worker: 0.7.22, session-ingest-api: 0.4.6, session-read-api: 0.2.21 }
+      depends:
+        sessions-pipeline: { worker: 0.7.22, alleyoop: 0.4.6, sessionReadApi: 0.2.21, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.77 with session-read-api 0.2.21. Adds the search preflight (searchPreflight, on by default for an OpenSearch backend only): pre-install/pre-upgrade hook Jobs and helm test Pods that run as the search indexer and read API ServiceAccounts with their own images and runtimes and check Pod Identity credentials, STS identity, TCP/TLS to OpenSearch and signed FGAC probes (cluster health, _mget, _bulk, search), writing nothing to OpenSearch. A bare OpenSearch host is corrected to https://<host>. Postgres search (GKE, AKS, kind) renders nothing new; no image, IAM, Secret or default workload change.'
+    - id: sessions-pipeline-0.8.77
+      status: planned
       charts: { sessions-pipeline: 0.8.77, sessions-pipeline-worker: 0.7.22, session-ingest-api: 0.4.6, session-read-api: 0.2.20 }
       depends:
         sessions-pipeline: { worker: 0.7.22, alleyoop: 0.4.6, sessionReadApi: 0.2.20, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -2783,9 +2817,22 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.106
+    - id: agent-relay-0.7.107
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.107, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.78, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.106 with sessions-pipeline 0.8.78: the search preflight hooks and helm test (OpenSearch profiles only) and a bare site.opensearchUrl host corrected to https://<host>. Image pins and default manifests are unchanged apart from chart versions and, on OpenSearch profiles, the preflight hooks.'
+    - id: agent-relay-0.7.106
+      status: planned
       charts: { agent-relay: 0.7.106, relay-control: 0.4.27, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -5188,6 +5235,16 @@ compatibility:
 
 # Env the charts render that is neither a requirement nor an option.
 internal_env:
+  - { name: PREFLIGHT_ROLE, chart: sessions-pipeline, why: "Search preflight plumbing: which workload (indexer or reader) the hook Pod checks; never a credential." }
+  - { name: PREFLIGHT_WORKLOAD, chart: sessions-pipeline, why: "Search preflight plumbing: the workload name used in its messages; never a credential." }
+  - { name: PREFLIGHT_OPENSEARCH_URL, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own OpenSearch URL, copied from its search.opensearch.url; never a credential." }
+  - { name: PREFLIGHT_OPENSEARCH_REGION, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own OpenSearch region; never a credential." }
+  - { name: PREFLIGHT_INDEX_PREFIX, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own index prefix; never a credential." }
+  - { name: PREFLIGHT_URL_VALUE, chart: sessions-pipeline, why: "Search preflight plumbing: the values path its messages name; never a credential." }
+  - { name: PREFLIGHT_SERVICE_ACCOUNT, chart: sessions-pipeline, why: "Search preflight plumbing: the ServiceAccount the hook Pod runs as, for the printed association line; never a credential." }
+  - { name: PREFLIGHT_NAMESPACE, chart: sessions-pipeline, why: "Search preflight plumbing: the release namespace (fieldRef) for the printed association line; never a credential." }
+  - { name: PREFLIGHT_SCRIPT, chart: sessions-pipeline, why: "Search preflight plumbing: the helm test Pod's copy of files/search-preflight.mjs (no ConfigMap, so a filtered helm test creates nothing else); never a credential." }
+  - { name: PREFLIGHT_RELEASE, chart: sessions-pipeline, why: "Search preflight plumbing: the release name for the printed helm test line; never a credential." }
   - { name: SESSION_BRIEF_QUEUE_URL, chart: sessions-pipeline, why: "Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this." }
   - { name: SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN, chart: sessions-pipeline, why: "Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential." }
   - { name: SEARCH_BOOTSTRAP_RUNTIME_ROLE_WAIT_SECONDS, chart: sessions-pipeline, why: "Bounded provider post-migration wait derived from searchIndexer.bootstrap.roleWaitSeconds; never a credential." }
@@ -6504,6 +6561,21 @@ entries:
     sources:
       - "charts/sessions-pipeline-worker/templates/_native-brief.tpl:1"
       - "charts/sessions-pipeline-worker/templates/_component-deployment.tpl:35"
+
+  - id: opt.sessions-pipeline.search-preflight
+    kind: option
+    title: Search preflight (OpenSearch)
+    description: Advisory pre-install/pre-upgrade hook Jobs and helm test Pods that run as the search indexer and read API ServiceAccounts, with their own images, and check EKS Pod Identity credentials, sts:GetCallerIdentity, TCP/TLS to OpenSearch and signed FGAC probes (cluster health, _mget, _bulk for the indexer; search for the reader). Each failure prints one line with its cause and fix. Nothing is created in OpenSearch. Renders only for an OpenSearch (SigV4) backend; helm template --no-hooks drops it.
+    chart: sessions-pipeline
+    values: [searchPreflight.enabled, searchPreflight.warnOnly, searchPreflight.helmTest, searchPreflight.eksClusterName, searchPreflight.eksRegion, searchPreflight.indexerRoleArn, searchPreflight.readerRoleArn, searchPreflight.activeDeadlineSeconds]
+    env: [PREFLIGHT_WARN_ONLY, PREFLIGHT_EKS_CLUSTER, PREFLIGHT_EKS_REGION, PREFLIGHT_ROLE_ARN]
+    profiles: [aws-rds-native, external-rds, aws-cnpg]
+    status: shipped
+    provided_by: chart
+    default: true
+    choices: [{ value: true, note: Blocks install/upgrade on a failed check. }, { value: false, note: No preflight objects. }]
+    verify: helm test <release> -n <namespace> --logs prints PASS/WARN/FAIL lines per check; kubectl -n <namespace> logs -l app.kubernetes.io/name=search-preflight --prefix after a failed install or upgrade.
+    sources: [charts/sessions-pipeline/templates/search-preflight.yaml, charts/sessions-pipeline/templates/_search-preflight.tpl, charts/sessions-pipeline/files/search-preflight.mjs, charts/sessions-pipeline/values.yaml, ci/sessions-pipeline-search-preflight/test_chart.py, ci/sessions-pipeline-search-preflight/preflight.test.mjs]
 
   - id: opt.sessions-pipeline.bounded-consumer-repair
     kind: option

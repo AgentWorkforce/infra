@@ -564,6 +564,35 @@ searchIndexer:
     requests: { cpu: 50m, memory: 1Gi }
     limits: { memory: 3Gi }
 
+# Search preflight (templates/search-preflight.yaml): before install and every
+# upgrade, a short Job runs AS the search indexer's ServiceAccount (and one as
+# the read API's), so EKS Pod Identity injects the credentials the workload
+# would get, and checks in order: (a) Pod Identity credentials, (b)
+# sts:GetCallerIdentity (a warning when STS is unreachable), (c) TCP and TLS to
+# the OpenSearch endpoint (a timeout names the security group), (d) signed
+# cluster health, _mget and _bulk probes for the indexer, (e) a signed search
+# for the reader. Each failure prints one line with its cause and fix (the
+# create-pod-identity-association command, the FGAC role and mapping bodies).
+# Nothing is created in OpenSearch. Renders only for an OpenSearch backend
+# (SigV4, so AWS); Postgres search (GKE, AKS, kind) renders nothing.
+# Advisory: `helm template --no-hooks` drops it; `helm test` runs it again.
+searchPreflight:
+  enabled: true
+  # true: report failures but let the install continue.
+  warnOnly: false
+  # Also render the checks as `helm test` Pods (after an install run with --no-hooks).
+  helmTest: true
+  # Optional: fill the printed create-pod-identity-association lines.
+  eksClusterName: ""
+  # The EKS cluster's region, when it differs from the OpenSearch region.
+  eksRegion: ""
+  indexerRoleArn: ""
+  readerRoleArn: ""
+  activeDeadlineSeconds: 180
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
 # Per-session operator hard-delete composition. Every switch is off by default.
 # The chart renders only Secret references; create the Secrets separately and
 # keep their values out of values files and command arguments.

@@ -1,5 +1,85 @@
 # Sessions pipeline
 
+## Search preflight (OpenSearch)
+
+An OpenSearch problem used to surface as a search-indexer CrashLoopBackOff. Each
+cause the chart can see before rollout now fails the install with one line that
+names the cause and the fix (`searchPreflight` in `values.yaml`, on by default):
+
+- **URL.** A bare host (the VPC endpoint copied without `https://`, optionally
+  with a port or a trailing slash) is corrected to `https://<host>` in
+  `searchIndexer.search.opensearch.url`, `sessionReadApi.search.opensearch.url`
+  and the umbrella's `site.opensearchUrl`. `http://`, a path, credentials or a
+  query still fail the render with the existing message.
+- **Hook.** A `pre-install,pre-upgrade` Job per OpenSearch workload,
+  `<release>-search-preflight-indexer` and `<release>-search-preflight-reader`,
+  runs **as that workload's ServiceAccount** with its own image (Bun) and
+  scheduling, so EKS Pod Identity injects the credentials the workload would get.
+  It checks, in order:
+
+| Check | PASS | FAIL prints |
+| --- | --- | --- |
+| `credentials` | Pod Identity credentials from the agent | no association: `aws eks create-pod-identity-association --cluster-name <c> --region <r> --namespace <ns> --service-account <sa> --role-arn <ROLE>`; IRSA only (the services sign only with Pod Identity); the agent refused (role trust policy must allow `pods.eks.amazonaws.com` `sts:AssumeRole` + `sts:TagSession`); agent not running |
+| `identity` | `sts:GetCallerIdentity`, the role ARN | invalid credentials. STS unreachable is a WARN (the workloads never call STS) |
+| `network`, `tls` | TCP and verified TLS to the endpoint's port (443 unless the URL names one) | timeout: the domain's security group (or a NetworkPolicy) drops that port from the pods; DNS (a VPC endpoint resolves only in its VPC); refused; certificate does not name the host |
+| `health`, `mget`, `bulk` (indexer) | signed cluster health, `_mget` and a `_bulk` probe on `<prefix>-transcript-events` | FGAC 403: the `relayhistory_indexer` role body and `rolesmapping` (role ARN with and without its IAM path) to `PUT`, naming the missing permission (`indices:data/read/mget`, #572); domain access policy 403; SigV4 scope/region |
+| `search` (reader) | signed read-only search on `<prefix>-*` | FGAC 403 with the `relayhistory_reader` body and mapping; the same policy/region cases. Before any index exists the search covers no shard, so it is a `WARN index` (not proven) |
+
+The probe creates nothing in OpenSearch: `_mget` and `_search` are reads, and
+the `_bulk` probe, sent only right after `_mget` answered for the existing index,
+is an update without upsert of an id that does not exist. (Only an index deleted
+in the instant between those two requests could be auto-created by that update,
+if the domain allows `action.auto_create_index`.) On a
+fresh install the bootstrap Job has not created the index yet, and OpenSearch
+lets `_mget`/`_bulk` on a missing index through unchecked, so the preflight
+prints `WARN indexer index: ... not proven yet` and passes; the same checks run
+as `helm test` Pods (`searchPreflight.helmTest`) once the index exists, and on
+every `helm upgrade`. The role bodies and messages match
+`scripts/support/diagnose-install.py --only search` / `--only pod-identity` and
+`terraform/modules/aws/search/README.md`
+(ci/sessions-pipeline-search-preflight keeps them equal).
+
+When the chart creates the ServiceAccount (`serviceAccount.create`,
+`serviceAccountCreate`) and none of that name exists yet (a fresh install, or the
+`helm upgrade --install` that retries a failed first install, which never
+created it), a hook creates one of the same name for the Job (`lookup` decides;
+a live ServiceAccount is never shadowed or deleted). Helm deletes it when the
+hook phase ends, before it creates the release's own (Pod Identity associations
+name the ServiceAccount, not its UID). So after a failed install, fix the cause
+and run the same command again as `helm upgrade` (or `helm upgrade --install`):
+the failed release is kept, and no uninstall is needed.
+
+Installs and upgrades run the hooks themselves; there is no separate command.
+Read their result (both workloads; the Job names are
+`<release>-search-preflight-indexer` and `-reader`, with `<release>-search-preflight`
+cut to 45 characters for long release names, so select them by label):
+
+```sh
+kubectl -n <namespace> logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1   # after a failed install/upgrade
+helm test <release> -n <namespace> --logs                                                # again, after the index exists
+```
+
+A failed Job and the test Pods are kept for their logs (Helm does not manage hook
+objects); after turning the preflight off, delete them with
+`kubectl -n <namespace> delete job,pod,configmap -l app.kubernetes.io/name=search-preflight,app.kubernetes.io/instance=<release>`.
+
+| Value | Default | |
+| --- | --- | --- |
+| `searchPreflight.enabled` | `true` | Renders only for an OpenSearch backend (SigV4, so AWS); Postgres search (GKE, AKS, kind) renders nothing. |
+| `searchPreflight.warnOnly` | `false` | Report failures without blocking the install. |
+| `searchPreflight.helmTest` | `true` | The same checks as `helm test` Pods. |
+| `searchPreflight.eksClusterName`, `eksRegion`, `indexerRoleArn`, `readerRoleArn` | empty | Fill the printed `create-pod-identity-association` lines (`eksRegion`: the cluster's region when OpenSearch is in another; empty uses the OpenSearch region and says so). |
+
+The hooks run the workload's runtime: Bun for the indexer (services image), and
+`sessionReadApi.probeRuntime` for the reader (`node` for a Node-only image).
+
+Like agent-relay's `databaseGuard`, the hooks carry
+`agentworkforce.dev/preflight: "true"`: `--no-hooks` drops them.
+`agent-relay-upgrade.sh --first-install` (`helm install --no-hooks`) still creates a
+Helm release, so run `helm test` after it. `helm template` + apply (Alchemy) creates
+no release and no test Pods: check OpenSearch there with
+`scripts/support/diagnose-install.py --only search` and `--only pod-identity` after the apply.
+
 ## AWS RDS native customer profile
 
 `profiles/aws-rds-native.yaml` composes the release shape used on EKS with

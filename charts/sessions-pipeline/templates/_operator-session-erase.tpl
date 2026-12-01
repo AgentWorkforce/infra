@@ -12,6 +12,7 @@
 {{- end -}}
 
 {{- define "sessions-pipeline.operatorSessionErase.validate" -}}
+{{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $global := .Values.global.operatorSessionErase | default dict -}}
 {{- if not (kindIs "map" $global) }}{{ fail "global.operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "bool" $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.fenceEnforced must be a boolean" }}{{ end -}}
