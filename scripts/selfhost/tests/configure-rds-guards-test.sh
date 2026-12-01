@@ -166,21 +166,58 @@ MOCK_HELM_RC=0 MOCK_HELM_OUT=''; [[ "$(ra 0 x)" == "NOT: the release exists" ]] 
 unset MOCK_HELM_RC MOCK_HELM_OUT
 pass "release_absent: only helm's own 'Error: release: not found' is fresh; unreachable, a missing context, Forbidden or an existing release is not"
 
-# A pre-create exit owns nothing. After create, a transient deletion failure
-# must retain ownership so the parent can retry without touching another Secret.
-out="$(lib '
-  k() { echo "$*" >>"$MOCK_LOG"; [[ -f "$WORK/allow-delete" ]]; }
+# The API persisted the Secret but its reply was lost. A retry must delete
+# only the UID and version carrying this attempt's marker.
+out="$(lib "$(cat <<'OWNERSHIP'
+  mkdir -p "$WORK/owned"
+  k() {
+    case "$1" in
+      create) cp "$WORK/owned/CONFIGURE_RDS_ATTEMPT" "$WORK/server-marker"; return 1 ;;
+      get) jq -n --rawfile owner "$WORK/server-marker" '{metadata:{uid:"uid1",resourceVersion:"7"},data:{CONFIGURE_RDS_ATTEMPT:($owner|@base64)}}' ;;
+      delete)
+        jq -e '.preconditions == {uid:"uid1",resourceVersion:"7"}' >/dev/null || return 1
+        echo delete >>"$WORK/deletes"
+        [[ -f "$WORK/allow-delete" ]] ;;
+    esac
+  }
   master_secret_delete
-  MASTER_SECRET_LIVE=1
+  owned_secret_create "$MASTER_JOB_SECRET" "$WORK/owned" MASTER_SECRET_LIVE && exit 1
   master_secret_delete
-  [[ "$MASTER_SECRET_LIVE" == 1 ]]
+  [[ -n "$MASTER_SECRET_LIVE" ]]
   touch "$WORK/allow-delete"
   master_secret_delete
   [[ -z "$MASTER_SECRET_LIVE" ]]
-' 2>&1)"
-[[ "$(grep -c 'delete secret agent-relay-db-admin' "$MOCK_LOG")" == 2 ]] || fail "master cleanup: ownership/retry"
-[[ "$out" == *"kubectl --context ctx -n agent-relay delete secret agent-relay-db-admin"* ]] || fail "master cleanup: no manual recovery"
-pass "master Secret cleanup skips unowned Secrets, retains ownership on failure, and succeeds on retry"
+  REKEY_SECRET_NAME=agent-relay-verify-logins
+  owned_secret_create "$REKEY_SECRET_NAME" "$WORK/owned" REKEY_SECRET_LIVE && exit 1
+  printf foreign >"$WORK/server-marker"
+  login_secret_delete
+  [[ -z "$REKEY_SECRET_LIVE" && "$(wc -l <"$WORK/deletes")" -eq 2 ]]
+OWNERSHIP
+)" 2>&1)" || fail "ambiguous create or foreign Secret reconciliation: $out"
+[[ "$out" == *"kubectl --context ctx delete --raw"* ]] || fail "master cleanup: no guarded recovery command"
+pass "ambiguous create retains ownership for retry; UID-conditional cleanup skips foreign Secrets"
+
+lib 'f="$WORK/eraser"; : >"$f"; eraser_placeholder "$f"; [[ "$(wc -c <"$f")" -eq 48 ]]; cp "$f" "$f.saved"; eraser_placeholder "$f"; cmp -s "$f" "$f.saved"' || fail "eraser placeholder recovery"
+pass "zero-byte eraser placeholder recovers and a valid file survives retries byte for byte"
+
+# Child Jobs and pods need no Helm labels. The inventory joins by Kubernetes
+# owner UID and separately checks an unlabelled HPA's scaleTargetRef.
+CRON='{"kind":"CronJob","metadata":{"uid":"cron","labels":{"app.kubernetes.io/instance":"agent-relay"}},"spec":{"suspend":true}}'
+JOB='{"kind":"Job","metadata":{"uid":"job","ownerReferences":[{"uid":"cron"}]},"status":{"conditions":[{"type":"Complete","status":"True"}]}}'
+POD='{"kind":"Pod","metadata":{"ownerReferences":[{"uid":"job"}]},"status":{"phase":"Running"}}'
+DEP='{"kind":"Deployment","metadata":{"name":"control","uid":"dep","labels":{"app.kubernetes.io/instance":"agent-relay"}},"spec":{"replicas":0}}'
+HPA='{"kind":"HorizontalPodAutoscaler","spec":{"scaleTargetRef":{"kind":"Deployment","name":"control"}}}'
+quiet() {
+  jq -s '{items:.}' <<<"$1" >"$tmp/work/controllers.json"
+  lib 'k() { cat "$WORK/controllers.json"; }; reset_controllers_quiet'
+}
+quiet "$CRON $JOB $DEP" || fail "suspended schedule, terminal Job and zero replicas should permit reset"
+quiet "$CRON $JOB $POD" && fail "unlabelled running pod was ignored"
+quiet "$DEP $HPA" && fail "unlabelled release autoscaler was ignored"
+quiet "$CRON $(jq 'del(.status)' <<<"$JOB")" && fail "unlabelled pending Job was ignored"
+quiet "$(jq '.spec.suspend=false' <<<"$CRON")" && fail "unsuspended schedule was ignored"
+quiet "$(jq '.metadata.labels["app.kubernetes.io/instance"]="another" | .spec.suspend=false' <<<"$CRON")" || fail "another release's schedule blocked reset"
+pass "reset fences schedules, nonterminal jobs, generated descendants and autoscalers without blocking another release"
 
 # --- 3. The re-key's refusals (before any file or Job) ---------------------------
 printf '{"username":"rdsroot","password":"MASTER-PW-xyz"}' >"$tmp/work/admin.json"

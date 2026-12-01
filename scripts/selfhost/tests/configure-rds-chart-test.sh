@@ -64,6 +64,22 @@ printf 'kubectl %s\n' "$*" >>"$MOCK_LOG"
 if [[ "${MOCK_EXEC:-0}" == 1 && "$*" != *"config "* ]]; then
   if grep -q "$MOCK_TOKEN" "${KUBECONFIG:-/nonexistent}" 2>/dev/null; then echo 'auth token kubectl' >>"$MOCK_LOG"; else echo 'auth exec kubectl' >>"$MOCK_LOG"; fi
 fi
+empty_list='{"items":[]}'
+# Model the ownership marker and server identity of temporary credential Secrets.
+if [[ "$*" =~ create\ secret\ generic\ (agent-relay-(db-admin|verify-logins|rekey-logins))\ --from-file=(.*)$ ]]; then
+  n="${BASH_REMATCH[1]}"; dir="${BASH_REMATCH[3]}"
+  cp "$dir/CONFIGURE_RDS_ATTEMPT" "$MOCK_LOG.token-$n"
+elif [[ "$*" =~ get\ secret\ (agent-relay-(db-admin|verify-logins|rekey-logins))\ --ignore-not-found\ -o\ json ]]; then
+  n="${BASH_REMATCH[1]}"; [[ -f "$MOCK_LOG.token-$n" ]] || exit 0
+  jq -n --rawfile attempt "$MOCK_LOG.token-$n" '{metadata:{uid:"synthetic",resourceVersion:"7"}, data:{CONFIGURE_RDS_ATTEMPT:($attempt|@base64)}}'
+  exit 0
+elif [[ "$*" =~ delete\ --raw\ /api/v1/namespaces/[^/]+/secrets/([^[:space:]]+) ]]; then
+  n="${BASH_REMATCH[1]}"
+  jq -e '.kind=="DeleteOptions" and .preconditions=={uid:"synthetic",resourceVersion:"7"}' >/dev/null || exit 1
+  if [[ "$n" == agent-relay-verify-logins && "${MOCK_LOGIN_DELETE_FAIL:-0}" == 1 ]]; then exit 1; fi
+  if [[ "$n" == agent-relay-db-admin && "${MOCK_SECRET_DELETE_FAIL:-0}" == 1 ]] && grep -q 'get job agent-relay-db-reset' "$MOCK_LOG"; then exit 1; fi
+  rm -f "$MOCK_LOG.token-$n"; exit 0
+fi
 case "$*" in
   "config current-context") echo test-ctx ;;
   *"create namespace"*) exit 0 ;;
@@ -107,9 +123,6 @@ case "$*" in
     n=0; while read -r r; do n=$((n + 1)); [[ "${MOCK_VERIFY_PARTIAL:-0}" == 1 && $n -gt 3 ]] && break
       if [[ "$r" == "${MOCK_UNKNOWN:-}" ]]; then echo "AUTH_UNKNOWN $r: sign-in inconclusive"
       elif [[ " ${MOCK_STALE:-} " == *" $r "* ]]; then echo "AUTH_FAIL $r: password authentication failed"; else echo "AUTH_OK $r"; fi; done <"$MOCK_LOG.verify/roles" ;;
-  *"delete secret agent-relay-verify-logins"*)
-    if [[ "${MOCK_LOGIN_DELETE_FAIL:-0}" == 1 ]]; then exit 1; fi
-    exit 0 ;;
   *"create secret generic agent-relay-rekey-logins --from-file="*)
     d="$(sed "s/.*--from-file=//" <<<"$*")"; n=$(ls -d "$MOCK_LOG".rekey-* 2>/dev/null | wc -l | tr -d ' '); cp -R "$d" "$MOCK_LOG.rekey-$n" ;;
   *"get job agent-relay-rekey-logins -o json"*) [[ "${MOCK_REKEY_OK:-0}" == 1 ]] && t=Complete || t=Failed
@@ -137,7 +150,6 @@ case "$*" in
   *"get job agent-relay-db-reset --ignore-not-found -o name"*) [[ "${MOCK_JOB_DELETE_FAIL:-0}" == 1 ]] && echo job.batch/agent-relay-db-reset; exit 0 ;;
   *"get pods -l job-name=agent-relay-db-reset"*) [[ "${MOCK_RESET_POD_STUCK:-0}" == 1 ]] && echo pod/agent-relay-db-reset-x; exit 0 ;;
   *"get pods -l job-name="*) exit 0 ;;
-  *"delete secret agent-relay-db-admin"*) [[ "${MOCK_SECRET_DELETE_FAIL:-0}" == 1 ]] && grep -q 'get job agent-relay-db-reset' "$MOCK_LOG" && exit 1; exit 0 ;;
   *"scale deployment -l"*) [[ "${MOCK_SCALE_FAIL:-0}" != 1 ]] ;;
   *"scale deployment/"*) [[ "${MOCK_RESTORE_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
   *"get job "*"-o json"*) echo '{"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}' ;;
@@ -147,6 +159,7 @@ case "$*" in
       jq '.items[].spec.replicas = 0' <<<"$MOCK_DEPLOYMENTS"; exit 0
     fi
     none='{"items":[]}'; echo "${MOCK_DEPLOYMENTS:-$none}" ;;
+  *"get cronjobs,jobs,"*) printf '%s\n' "${MOCK_CONTROLLERS:-$empty_list}";;
   *"get statefulsets"*|*"get cronjobs"*|*"get persistentvolumeclaims"*) echo '{"items":[]}' ;;
   *"get pods"*) echo '{"items":[]}' ;;
   *"get jobs "*) extra=""
@@ -449,6 +462,14 @@ no_change() { # $1: case name. Nothing scaled, no reset Job, no helm upgrade.
   ! jq -se 'map(select(.metadata.name == "agent-relay-db-reset")) | length > 0' "$log.apply" >/dev/null || fail "$1: the reset Job was applied"
   ! grep -qE '^helm .*upgrade' "$log" || fail "$1: helm upgrade ran"
 }
+for resource in '{"kind":"CronJob","spec":{"suspend":false}}' '{"kind":"Job","status":{"failed":1}}'; do
+  inventory="$(jq -nc --argjson item "$resource" '{items:[$item + {metadata:{labels:{"app.kubernetes.io/instance":"agent-relay"}}}]}')"
+  if reset_run MOCK_CONTROLLERS="$inventory"; then fail "unfenced writer: reset proceeded"; fi
+  expect_out "release has an unfenced controller or pending work" "unfenced writer"
+  grep -q 'scale deployment/agent-relay-relay-control --replicas=2' "$log" || fail "unfenced writer: did not restore replicas"
+  ! grep -q 'get job agent-relay-db-reset' "$log" || fail "unfenced writer: drop Job ran"
+done
+pass "an unsuspended CronJob and a pending Job with no active pod both block the reset"
 for late_count in 1 unknown; do
   final_db="$(printf 'DB relaycontrol owner=postgres master_owned=0 rows=workspaces:%s\nDB relaycast absent\nDB hoopdb absent\nDONE' "$late_count")"
   if reset_run MOCK_FINAL_DB="$final_db"; then fail "late data: reset succeeded"; fi
@@ -746,8 +767,8 @@ if SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_LAYOUT=dedicated MOCK_STALE
 expect_out "could not check the saved passwords" "inconclusive login"
 ! ls "$log".rekey-* >/dev/null 2>&1 || fail "inconclusive login: rekey ran"
 if guard_run MOCK_LAYOUT=dedicated MOCK_LOGIN_DELETE_FAIL=1; then fail "cleanup failure: continued"; fi
-[[ "$(grep -c 'delete secret agent-relay-verify-logins' "$log")" == 2 ]] || fail "verify cleanup: parent did not retry"
-expect_out "kubectl --context test-ctx -n agent-relay delete secret agent-relay-verify-logins" "verify cleanup"
+[[ "$(grep -c 'delete --raw /api/v1/namespaces/agent-relay/secrets/agent-relay-verify-logins' "$log")" == 2 ]] || fail "verify cleanup: parent did not retry"
+expect_out "kubectl --context test-ctx delete --raw" "verify cleanup"
 pass "an inconclusive result blocks all rotations and the parent retries and reports verify Secret deletion"
 
 rm -rf "$tmp/state" "$log".rekey-*

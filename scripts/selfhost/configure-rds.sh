@@ -308,18 +308,44 @@ guard_backup() {
 MASTER_SECRET_LIVE=""
 REKEY_SECRET_LIVE=""
 MASTER_JOB_SECRET=agent-relay-db-admin
+# The random marker is written in the same create as the credentials. Record it
+# before the request so a lost response can still be reconciled on EXIT.
+owned_secret_create() {
+  local name="$1" dir="$2" tracking="$3" attempt
+  [[ -z "${!tracking}" ]] || { info "cleanup still pending for Secret $name" >&2; return 1; }
+  attempt="$(openssl rand -hex 24)" && [[ ${#attempt} == 48 ]] || return 1
+  printf '%s' "$attempt" >"$dir/CONFIGURE_RDS_ATTEMPT" || return 1
+  printf -v "$tracking" '%s' "$attempt"
+  k create secret generic "$name" --from-file="$dir" >/dev/null
+}
+owned_secret_delete() {
+  local name="$1" attempt="$2" endpoint="/api/v1/namespaces/$NAMESPACE/secrets/$1" preconditions
+  # Only filters and Kubernetes identifiers leave the pipeline. A foreign
+  # object is never deleted, including replacement between GET and DELETE.
+  preconditions="$(k get secret "$name" --ignore-not-found -o json | jq -ers --arg attempt "$attempt" '
+    if length == 0 then "absent"
+    elif (.[0].data.CONFIGURE_RDS_ATTEMPT // "") != ($attempt | @base64) then "foreign"
+    else .[0].metadata | select((.uid | type == "string" and length > 0) and
+      (.resourceVersion | type == "string" and length > 0)) | {uid,resourceVersion} | tojson end')" || {
+    info "could not verify ownership of Secret $name; before cleanup compare the SHA-256 of its decoded CONFIGURE_RDS_ATTEMPT with $(printf %s "$attempt" | sha256_stdin) and use UID-conditional deletion" >&2; return 1; }
+  case "$preconditions" in absent|foreign) return 0 ;; esac
+  local options
+  options="$(jq -cn --argjson pre "$preconditions" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:$pre}')" || return 1
+  if ! k delete --raw "$endpoint" -f - <<<"$options" >/dev/null; then
+    info "could not remove Secret $name; retry exactly: printf '%s' '$options' | kubectl --context $KUBE_CONTEXT delete --raw '$endpoint' -f -" >&2
+    return 1
+  fi
+}
 master_secret_create() {
   local d="$WORK/master-secret"
   rm -rf "$d"; mkdir -p "$d"
   jq -jr .username "$WORK/admin.json" >"$d/PGUSER" && jq -jr .password "$WORK/admin.json" >"$d/PGPASSWORD" || return 1
-  k create secret generic "$MASTER_JOB_SECRET" --from-file="$d" >/dev/null || { rm -rf "$d"; return 1; }
-  MASTER_SECRET_LIVE=1
+  owned_secret_create "$MASTER_JOB_SECRET" "$d" MASTER_SECRET_LIVE || { rm -rf "$d"; return 1; }
   rm -rf "$d"
 }
 master_secret_delete() {
   [[ -n "${MASTER_SECRET_LIVE:-}" ]] || return 0
-  if k delete secret "$MASTER_JOB_SECRET" --ignore-not-found >/dev/null 2>&1; then MASTER_SECRET_LIVE=""
-  else info "could not remove Secret $MASTER_JOB_SECRET (the master login); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $MASTER_JOB_SECRET" >&2; fi
+  if owned_secret_delete "$MASTER_JOB_SECRET" "$MASTER_SECRET_LIVE"; then MASTER_SECRET_LIVE=""; fi
 }
 master_job() {
   local name="$1" script="$2" pgopts="${3:-}" cm="${4:-}"
@@ -465,6 +491,52 @@ key_table_data() {
            if (n == 0) unk = 1 }
          if (!found) unk = 1 }
        END { if (data) print "data"; else if (unk) print "unknown" }'
+}
+# Check every built-in controller that can start a release writer after pods
+# drain. Unknown kinds and incomplete inventories are refusals.
+reset_controllers_quiet() {
+  local inventory
+  inventory="$(k get cronjobs,jobs,statefulsets,daemonsets,replicasets,replicationcontrollers,hpa,deployments,pods -o json)" || return 1
+  jq -e --arg release "$RELEASE" '
+    def tagged:
+      .metadata.labels["app.kubernetes.io/instance"] == $release or
+      .metadata.annotations["meta.helm.sh/release-name"] == $release or
+      .spec.template.metadata.labels["app.kubernetes.io/instance"] == $release or
+      .spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/instance"] == $release;
+    def owned_by($parents): any(.metadata.ownerReferences[]?; .uid as $uid |
+      any($parents[]; .metadata.uid == $uid));
+    def quiet:
+      if .kind == "CronJob" then .spec.suspend == true
+      elif .kind == "Job" then any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True")
+      elif .kind == "Pod" then .status.phase == "Succeeded" or .status.phase == "Failed"
+      elif (.kind == "Deployment" or .kind == "StatefulSet" or .kind == "ReplicaSet" or .kind == "ReplicationController") then .spec.replicas == 0
+      else false end;
+    (.items | type == "array") and (.items as $all |
+      [$all[] | select(tagged)] as $roots |
+      # CronJob -> Job -> Pod and Deployment -> ReplicaSet -> Pod. Generated
+      # children may lack the parent release labels, so follow owner UIDs.
+      [$all[] | select(owned_by($roots))] as $children |
+      ($roots + $children + [$all[] | select(owned_by($children))]) as $release_objects |
+      all($release_objects[]; quiet) and
+      all($all[] | select(.kind == "HorizontalPodAutoscaler"); .spec.scaleTargetRef as $target |
+        all($release_objects[]; .kind != $target.kind or .metadata.name != $target.name))
+    )' <<<"$inventory" >/dev/null
+}
+eraser_placeholder() {
+  python3 - "$1" <<'PYTHON'
+import fcntl, os, secrets, stat, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+with os.fdopen(fd, "r+b") as file:
+    fcntl.flock(file, fcntl.LOCK_EX)
+    meta = os.fstat(fd)
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+        raise SystemExit("unexpected eraser file type or link count")
+    if meta.st_size == 0:
+        os.fchmod(fd, 0o600)
+        file.write(secrets.token_hex(24).encode("ascii"))
+        file.flush()
+        os.fsync(fd)
+PYTHON
 }
 master_owned() { awk -v db="$1" '$1 == "DB" && $2 == db { for (i = 3; i <= NF; i++) if ($i ~ /^master_owned=/) { sub(/^master_owned=/, "", $i); print $i; exit } } END {}' | { read -r n || true; echo "${n:-0}"; }; }
 
@@ -664,9 +736,8 @@ SH
 }
 login_secret_delete() {
   [[ -n "${REKEY_SECRET_LIVE:-}" ]] || return 0
-  if k delete secret "$REKEY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1; then REKEY_SECRET_LIVE=""; return 0; fi
-  info "could not remove Secret $REKEY_SECRET_LIVE (passwords); remove it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete secret $REKEY_SECRET_LIVE" >&2
-  return 1
+  owned_secret_delete "$REKEY_SECRET_NAME" "$REKEY_SECRET_LIVE" || return 1
+  REKEY_SECRET_LIVE=""
 }
 # run_login_job <name> <secret-dir> <verify-only>: runs rekey_job_sh in a Job with
 # <secret-dir> (roles, pw-<role>, and the master login unless verify-only) as a
@@ -676,8 +747,8 @@ run_login_job() {
   local job="$1" sd="$2" verify="$3" state=1
   printf '%s' "$(rekey_job_sh)" >"$WORK/$job-run.sh"
   # create, never apply: no last-applied copy of the passwords
-  if ! k create secret generic "$job" --from-file="$sd" >/dev/null; then rm -rf "$sd"; return 1; fi
-  REKEY_SECRET_LIVE="$job"
+  REKEY_SECRET_NAME="$job"
+  if ! owned_secret_create "$job" "$sd" REKEY_SECRET_LIVE; then rm -rf "$sd"; return 1; fi
   rm -rf "$sd"
   k delete job "$job" --ignore-not-found --wait=true >/dev/null || return 1
   k delete configmap "$job" --ignore-not-found >/dev/null || return 1
@@ -1295,12 +1366,14 @@ echo PREFLIGHT_OK" "-c default_transaction_read_only=on"; then
     [[ "$attempt" != 60 ]] || reset_refuse "release pods did not stop"
     sleep 2
   done
+  reset_controllers_quiet || reset_refuse "release has an unfenced controller or pending work, or its controllers could not be verified"
   db_job agent-relay-db-check "$(dbcheck_job_sh)" "-c default_transaction_read_only=on" || reset_refuse "final database check failed"
   final_check="$(job_log agent-relay-db-check 50)"
   if ! grep -qx DONE <<<"$final_check" || [[ "$(db_decision <<<"$final_check")" == UNKNOWN* ]] ||
      [[ -n "$(key_table_data <<<"$final_check")" ]]; then
     reset_refuse "final database check found data or unreadable counts"
   fi
+  reset_controllers_quiet || reset_refuse "release controllers changed before reset"
   if ! db_job agent-relay-db-reset "$(db_checks_sh)
 $(db_drop_sh)" ""; then
     out="$(job_log agent-relay-db-reset 20)"
@@ -1356,7 +1429,7 @@ if ! run_pre; then
     if [[ "$r" == bulls96_session_erase_search ]]; then
       mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
       # The pinned pre helper requires a local file even for this NOLOGIN role.
-      (set -o noclobber; umask 077; openssl rand -hex 24 >"$STATE_DIR/passwords/$r") || die "could not prepare the unused eraser password file"
+      eraser_placeholder "$STATE_DIR/passwords/$r" || die "could not prepare the unused eraser password file"
     else rekey_roles+=("$r"); fi
   done
   (( ${#rekey_roles[@]} == 0 )) || rekey_logins "${rekey_roles[@]}"
