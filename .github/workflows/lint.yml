@@ -91,8 +91,8 @@ jobs:
       - name: Install self-hosted operator test dependencies
         run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
 
-      # Offline tests for scripts/selfhost (every external command mocked),
-      # including eks-actors-install.sh's actor credential mode and role ARN.
+      # Offline scripts/selfhost tests use fake cloud/cluster calls, real local
+      # Helm rendering/packaging, Ubuntu GNU date and the PyYAML setup above.
       - name: Self-hosted operator script tests
         run: scripts/selfhost/tests/run-tests.sh
 

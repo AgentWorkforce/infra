@@ -169,8 +169,13 @@ new budget/funding review. Chart85ce and all old frozen sources stay unchanged.
 
 Prepare test dependencies explicitly before the offline runner, preferably in a
 virtual environment: `python3 -m pip install -r scripts/selfhost/tests/requirements.txt`.
-CI has a separate pinned dependency setup step. The offline runner only checks
-that PyYAML is present; it never installs packages or contacts an index.
+CI has a separate pinned dependency setup step. The offline runner checks
+PyYAML, a working local Helm (CI pins v4.3.1), and GNU-compatible `date -d`
+epoch/calendar parsing before discovering tests. Helm rendering/packaging and
+expiry date calculations are real local operations; cloud/cluster calls use
+fakes. On macOS, put GNU coreutils' `gnubin` directory before BSD `date` in
+`PATH`. The runner never installs dependencies or contacts a package index,
+cluster or cloud; missing/incompatible prerequisites fail rather than skip tests.
 
 Inspection reports only allowlisted local refusal codes. In particular,
 `static_birth_reconciliation_required` also covers an absent pending disk: use
