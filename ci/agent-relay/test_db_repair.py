@@ -267,7 +267,7 @@ class Helpers(unittest.TestCase):
         node = shutil.which('node')
         if not node:
             self.skipTest('node is not installed')
-        out = subprocess.run([node, '--test', 'ci/agent-relay/db-repair/shape.test.mjs'], capture_output=True, text=True, cwd=ROOT)
+        out = subprocess.run([node, '--test', 'ci/agent-relay/db-repair/shape.test.mjs', 'ci/agent-relay/db-repair/jobs.test.mjs'], capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
 
