@@ -1548,6 +1548,19 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn('SYNTH_AFTER_BLANK', out)
         self.assertIn('next: visible', out)
 
+    def test_values_diff_prefixes(self):
+        diff = '\n'.join([
+            '--- a/values.yaml', '+++ b/values.yaml', '@@ -1,6 +1,8 @@',
+            '+api_token: |', '+  short-one', '-password: |-', '-  short-two',
+            ' secret: |', '+  short-three', '   short-four',
+            '+-----BEGIN PRIVATE KEY-----', '+MIIsyntheticdiffpem', '+-----END PRIVATE KEY-----',
+            '- password: "short-five"', '+client_secret=short-six', ' next: visible', '+other: kept'])
+        out = diag.redact_text(diff)
+        for secret in ('short-one', 'short-two', 'short-three', 'short-four', 'MIIsyntheticdiffpem', 'short-five', 'short-six'):
+            self.assertNotIn(secret, out, secret)
+        for kept in ('--- a/values.yaml', '+++ b/values.yaml', '+api_token: |', '-password: |-', ' next: visible', '+other: kept'):
+            self.assertIn(kept, out.split('\n'), kept)
+
     def test_report_rows_are_redacted(self):
         report = diag.Report()
         report.add('search.bootstrap', 'FAIL', 'search bootstrap failed: Authorization: Bearer SYNTHETICROWTOKEN1',

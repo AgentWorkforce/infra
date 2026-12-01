@@ -350,6 +350,15 @@ class Redactor:
         self.quote = None
 
     def line(self, line):
+        # A unified diff (a values diff) prefixes added and removed lines with + or -:
+        # set the marker aside so block-scalar indentation is measured on the content.
+        # "-----BEGIN ..." is a PEM marker, not a removed line.
+        marker = ''
+        if line[:1] in ('+', '-') and not line.startswith('-----'):
+            marker, line = line[0], line[1:]
+        return marker+self._content(line)
+
+    def _content(self, line):
         if self.block_indent is not None:
             indent = len(line) - len(line.lstrip())
             if not line.strip():
