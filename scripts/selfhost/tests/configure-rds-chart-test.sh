@@ -456,6 +456,11 @@ printf 'RESET\n' >"$tmp/reset-answer"
 RESET_DEPLOYMENTS='{"items":[{"metadata":{"name":"agent-relay-relay-control"},"spec":{"replicas":2}},{"metadata":{"name":"agent-relay-search-indexer"},"spec":{"replicas":1}}]}'
 reset_run() { RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases pi_run MOCK_ASSOCIATIONS="$ALL" \
   MOCK_DEPLOYMENTS="$RESET_DEPLOYMENTS" MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" "$@"; }
+no_reset_job() { # $1: case name. The drop Job was neither submitted nor polled.
+  ! grep -q 'get job agent-relay-db-reset' "$log" || fail "$1: drop Job ran"
+  [[ ! -s "$log.apply" ]] || ! jq -se 'map(select(.metadata.name == "agent-relay-db-reset")) | length > 0' "$log.apply" >/dev/null \
+    || fail "$1: the drop Job was submitted"
+}
 no_change() { # $1: case name. Nothing scaled, no reset Job, no helm upgrade.
   ! grep -q ' scale ' "$log" || { grep ' scale ' "$log" >&2; fail "$1: a deployment was scaled"; }
   ! grep -q 'get job agent-relay-db-reset' "$log" || fail "$1: the reset Job ran"
@@ -467,7 +472,7 @@ for resource in '{"kind":"CronJob","spec":{"suspend":false}}' '{"kind":"Job","st
   if reset_run MOCK_CONTROLLERS="$inventory"; then fail "unfenced writer: reset proceeded"; fi
   expect_out "release has an unfenced controller or pending work" "unfenced writer"
   grep -q 'scale deployment/agent-relay-relay-control --replicas=2' "$log" || fail "unfenced writer: did not restore replicas"
-  ! grep -q 'get job agent-relay-db-reset' "$log" || fail "unfenced writer: drop Job ran"
+  no_reset_job "unfenced writer"
 done
 pass "an unsuspended CronJob and a pending Job with no active pod both block the reset"
 for late_count in 1 unknown; do
@@ -475,11 +480,11 @@ for late_count in 1 unknown; do
   if reset_run MOCK_FINAL_DB="$final_db"; then fail "late data: reset succeeded"; fi
   expect_out "final database check found data or unreadable counts" "late data"
   grep -q 'scale deployment/agent-relay-relay-control --replicas=2' "$log" || fail "late data: replicas not restored"
-  ! grep -q 'get job agent-relay-db-reset' "$log" || fail "late data: drop Job ran"
+  no_reset_job "late data"
 done
 if reset_run MOCK_SCALE_FAIL=1; then fail "scale failure: reset succeeded"; fi
 expect_out "scale-down failed" "scale failure"
-! grep -q 'get job agent-relay-db-reset' "$log" || fail "scale failure: drop Job ran"
+no_reset_job "scale failure"
 pass "data added during confirmation, an unknown final count and failed scale-down each prevent the drop"
 
 if reset_run MOCK_PREFLIGHT_LOG='NOT_OWNER hoopdb'; then fail "preflight NOT_OWNER: went on"; fi

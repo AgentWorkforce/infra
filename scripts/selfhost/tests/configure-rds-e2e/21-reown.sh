@@ -30,7 +30,9 @@ snapshot "$OUT/s1"; python3 "$D/compare.py" "$OUT/s0" "$OUT/s1" identical >/dev/
 check "--check-databases changed no Secret" '[[ $? == 0 ]]'
 check "--check-databases changed no login" 'diff -q "$OUT/auth0.txt" <(auth_hashes) >/dev/null'
 check "--check-databases changed no owner" '[[ "$(master_owned_rel relaycontrol)" == "$owned0" ]]'
-check "--check-databases left no Job, ConfigMap or master Secret" '[[ -z "$(k get job,configmap,secret -o name | grep -E "db-check|db-admin")" ]]'
+# Only an inventory that was read counts.
+inv="$(k get job,configmap,secret -o name)"; inv_rc=$?
+check "--check-databases left no Job, ConfigMap or master Secret" '[[ "$inv_rc" == 0 && -n "$inv" ]] && ! grep -qE "db-check|db-admin" <<<"$inv"'
 
 # 2. In place without a flag: stops at the check.
 cfg "$STATE" "$OUT/plain.log"; rc=$?

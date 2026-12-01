@@ -85,9 +85,16 @@ check "re-key: the journal is gone" '[[ -z "$(ls -A "$STATE/rekey-pending" 2>/de
 # Exactly the logins the run named as re-keyed (passwordless NOLOGIN bulls96_*
 # roles it never touches keep their empty verifier and are not counted).
 rekeyed="$(grep -m1 -E '^==> Re-keying [0-9]+ dedicated login\(s\) on ' "$OUT/rekey.log" | sed 's/.*: //')"
-same="$(LC_ALL=C comm -12 <(LC_ALL=C sort "$OUT/auth0.txt") <(auth_hashes | LC_ALL=C sort) | awk -v r=" $rekeyed " 'index(r, " " $1 " ") { print $1 }')"
-[[ -z "$same" ]] || echo "    unchanged: $same"
-check "re-key: every password changed in the database" '[[ "$(wc -w <<<"$rekeyed" | tr -d " ")" == 16 && -z "$same" ]]'
+# Each re-keyed role needs a verifier before and after (a failed or partial
+# query proves nothing), and the two must differ.
+auth1="$(auth_hashes)"; auth1_rc=$?
+same=""
+for r in $rekeyed; do
+  v0="$(awk -v r="$r" '$1 == r { print $2 }' "$OUT/auth0.txt")"; v1="$(awk -v r="$r" '$1 == r { print $2 }' <<<"$auth1")"
+  [[ -n "$v0" && -n "$v1" && "$v0" != "$v1" ]] || same="$same $r"
+done
+[[ -z "$same" ]] || echo "    unchanged or unread:$same"
+check "re-key: every password changed in the database" '[[ "$auth1_rc" == 0 && "$(wc -w <<<"$rekeyed" | tr -d " ")" == 16 && -z "$same" ]]'
 eraser=bulls96_session_erase_search
 check "re-key: the dormant eraser verifier is preserved" '[[ " $rekeyed " != *" $eraser "* ]] && grep -q "^$eraser " "$OUT/auth0.txt" && diff -q <(grep "^$eraser " "$OUT/auth0.txt") <(auth_hashes | grep "^$eraser ")'
 check "re-key: the run went on to helm and the HoopDb activation" 'grep -q "==> 6/8" "$OUT/rekey.log" && grep -q "post done" "$OUT/rekey.log"'
