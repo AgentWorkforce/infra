@@ -394,8 +394,8 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         if oidc:
             # Real Google sign-in through Control's OIDC (the same code path as
             # Okta or Entra ID); the email link stays as the operator fallback.
-            result["relay-control"]["auth"]["oidc"] = {"issuer": GOOGLE_ISSUER, "clientId": oidc["client_id"],
-                "allowedDomains": oidc["allowed_domains"], "displayName": "Google"}
+            result["relay-control"]["auth"]["oidc"] = {"issuer": oidc["issuer"], "clientId": oidc["client_id"],
+                "allowedDomains": oidc["allowed_domains"], "displayName": oidc["display_name"]}
             # allowedDomains only gates who may authenticate; joining the single
             # organization without an invite is auth.autoJoinDomains.
             result["relay-control"]["auth"]["autoJoinDomains"] = oidc["allowed_domains"]
@@ -424,6 +424,10 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
             for slot, producer in (("ingestEdge", "ingest"), ("nativeConsumer", "consumer"), ("sessionReadApi", "reader")):
                 result["sessions-pipeline"][slot]["analytics"] = analytics(producer)
             worker = result["sessions-pipeline"]["worker"]
+            # The HoopDb owner login is local-pipeline-owner (this recipe runs the
+            # migrations); the kind-core profile's kind-pipeline Secret never
+            # exists here, and the chart's databaseGuard refuses a missing one.
+            worker.setdefault("migrations", {})["hoopdb"] = {"existingSecret": "local-pipeline-owner", "key": "url"}
             worker.update(image=image(PIPELINE), existingSecret="local-brief", hoopdb={"existingSecret": "local-brief", "key": "HOOPDB_URL"},
                 postgresCa={"enabled": True, "configMap": "local-ca", "key": "ca.crt", "sha256": self.ca_sha},
                 locker={"endpoint": "http://locker.agent-relay.svc.cluster.local:9000", "bucket": "locker", "region": "us-east-1"},
@@ -464,17 +468,15 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
                 "app.kubernetes.io/component": "api"}))
 
     def google_oidc(self):
-        """The Google OAuth client for local sign-in, or None (email link only)."""
+        """The OIDC client for local sign-in, or None (email link only).
+
+        Google by default; an optional "issuer" (https) and "display_name"
+        select another provider, such as an Okta org, through the same file."""
         state = getattr(self, "state", None)
         path = state / "google-oidc.json" if state else None
         if path is None or not path.exists():
             return None
-        value = json.loads(path.read_text())
-        if not (isinstance(value.get("client_id"), str) and value["client_id"].endswith(".apps.googleusercontent.com")
-                and isinstance(value.get("client_secret"), str) and value["client_secret"]):
-            raise StackError(str(path) + " must hold a Google web client_id and client_secret")
-        value.setdefault("allowed_domains", ["agentrelay.com"])
-        return value
+        return oidc_client(json.loads(path.read_text()), str(path))
 
     def google_oidc_egress(self):
         selector = {"app.kubernetes.io/name": "relay-control", "app.kubernetes.io/instance": "agent-relay",
@@ -485,7 +487,7 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
             self.k("delete", "networkpolicy", "local-control-oidc-egress", "--ignore-not-found=true")
 
     def install_google_oidc(self):
-        """Store a Google OAuth client (JSON on stdin) for this owned stack, then reconcile it."""
+        """Store an OIDC client (JSON on stdin; Google unless it has "issuer") for this owned stack, then reconcile it."""
         self.docker(require_space=False)
         self.owned()
         if sys.stdin.isatty():
@@ -493,12 +495,14 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         raw = json.loads(sys.stdin.read())
         domains = [d.strip() for d in os.environ.get("LOCAL_OIDC_ALLOWED_DOMAINS", "agentrelay.com").split(",") if d.strip()]
         value = {"client_id": raw.get("client_id", ""), "client_secret": raw.get("client_secret", ""), "allowed_domains": domains}
+        value.update({k: raw[k] for k in ("issuer", "display_name") if raw.get(k)})
+        # Validate before replacing a working stored client.
+        label = oidc_client(dict(value), "the client JSON")["display_name"]
         private_json(self.state / "google-oidc.json", value)
-        self.google_oidc()  # validate before spending a reconcile
-        print("Google sign-in stored (0600; allowed domains: " + ", ".join(domains) + "). Reconciling the local stack...", flush=True)
+        print(label + " sign-in stored (0600; allowed domains: " + ", ".join(domains) + "). Reconciling the local stack...", flush=True)
         self.up_local()
-        print("Register " + SITE + "/login/oidc/callback as an authorized redirect URI on that Google client, "
-            "then use 'Continue with Google' at " + SITE + "/login.")
+        print("Register " + SITE + "/login/oidc/callback as an authorized redirect URI on that client, "
+            "then use 'Continue with " + label + "' at " + SITE + "/login.")
 
     def configure_model(self, key=None):
         # Repeating local-up without an environment override preserves a key
@@ -875,6 +879,30 @@ def pgurl(role, credentials, ca, database="hoopdb"):
     # Relaycast accepts only sslmode in the URL; its CA is a separate chart env.
     return ("postgresql://" + role + ":" + credentials[role] + "@" + PGHOST + ":5432/" + database
             + "?sslmode=verify-full" + ("&sslrootcert=" + ca if ca else ""))
+
+
+def oidc_client(value, where):
+    """Validate a stored OIDC client; Google unless it names an https issuer.
+
+    The issuer is kept exactly as given: Control compares it with the
+    provider's published issuer, which may end in "/". It must use the default
+    https port, the only one the local OIDC egress policy opens."""
+    issuer = value.get("issuer") or GOOGLE_ISSUER
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    if not (isinstance(issuer, str)
+            and re.fullmatch(r"https://" + label + r"(?:\." + label + r")+(:443)?(/[^?#@\s]*)?", issuer)):
+        raise StackError(where + ": issuer must be an https URL on port 443, without query, fragment or credentials")
+    google = issuer.rstrip("/") == GOOGLE_ISSUER  # either spelling gets Google's client-id check
+    if not (isinstance(value.get("client_id"), str) and value["client_id"]
+            and (not google or value["client_id"].endswith(".apps.googleusercontent.com"))
+            and isinstance(value.get("client_secret"), str) and value["client_secret"]):
+        raise StackError(where + " must hold a " + ("Google web " if google else "") + "client_id and client_secret")
+    if "display_name" in value and not (isinstance(value["display_name"], str) and value["display_name"].strip()):
+        raise StackError(where + ": display_name must be a non-empty string")
+    value["issuer"] = issuer
+    value.setdefault("display_name", "Google" if google else "single sign-on")
+    value.setdefault("allowed_domains", ["agentrelay.com"])
+    return value
 
 
 def locker_env():
