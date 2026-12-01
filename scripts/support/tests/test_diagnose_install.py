@@ -1688,6 +1688,23 @@ class RedactionTests(unittest.TestCase):
         # A quote left open on the line still masks to the end.
         self.assertNotIn('SYNTH', diag.redact_text("TOKEN='a'\"SYNTH_OPEN tail"))
 
+    def test_shell_quote_open_across_lines(self):
+        # An open quote in a key=value word ($'...', '...', "...", leading or mid-word) carries
+        # to the next lines: the value is masked through its closing quote and joined pieces.
+        cases = ("TOKEN=$'SYNTH_ONE\nSYNTH_TWO' after",
+                 "TOKEN=$'a\\'SYNTH_ONE\nSYNTH_TWO\\'still SYNTH_THREE' after",   # escaped quotes stay inside
+                 "PASSWORD=pre'SYNTH_ONE\nSYNTH_TWO'SYNTH_TAIL after",
+                 "CLIENT_SECRET=''\"SYNTH_ONE\nSYNTH_TWO\"$'SYNTH_THREE\nSYNTH_FOUR' after",
+                 "export API_TOKEN=\"SYNTH_ONE\n\nSYNTH_TWO\" after")
+        for text in cases:
+            out = diag.redact_text(text+'\nnext: shown')
+            self.assertNotIn('SYNTH', out, text)
+            self.assertIn(' after\nnext: shown', out, (text, out))
+        # The same inside a unified diff, each side on its own.
+        out = diag.redact_text("@@ -1,2 +1,2 @@\n+TOKEN=$'SYNTH_ADDED\n+SYNTH_ADDED_TWO'\n next: shown")
+        self.assertNotIn('SYNTH', out)
+        self.assertIn('next: shown', out)
+
     def test_long_line_of_harmless_keys(self):
         line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
         out = diag.redact_text(line)

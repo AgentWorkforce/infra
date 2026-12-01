@@ -352,16 +352,11 @@ def redact_line(line):
     return ''.join(out)
 
 
-def _shell_quote_end(text, i):
-    """Index just past the shell quoted segment that starts at i ('...', "..." or $'...'),
-    or -1 if it is not closed on this line. '...' takes no escapes; "..." and $'...'
-    take backslash escapes."""
-    ansi = text[i] == '$'
-    if ansi:
-        i += 1
-    quote = text[i]
-    escapes = ansi or quote == '"'
-    j = i+1
+def _shell_close(text, j, kind):
+    """Index just past the closing quote of an open shell quote of kind ', " or $'
+    (its body starts at j), or -1 if it does not close on this line. '...' takes no
+    escapes; "..." and $'...' take backslash escapes."""
+    quote, escapes = kind[-1], kind != "'"
     while j < len(text):
         if escapes and text[j] == '\\':
             j += 2
@@ -372,25 +367,54 @@ def _shell_quote_end(text, i):
     return -1
 
 
-def _shell_token_end(text, start):
-    """End of a key=value value as the shell reads one word: up to unquoted, unescaped
-    whitespace. Quoted segments ('a b', "a b", $'a b') and unquoted pieces concatenate
-    in any order (''SECRET, 'a'b, "a"'b', it'\\''s, credentials={"password":"a b"}),
-    so the whole effective value is one word. An unclosed quote runs to the end."""
-    i = start
+def _shell_quote_end(text, i):
+    """Index just past the shell quoted segment that starts at i ('...', "..." or $'...'),
+    or -1 if it is not closed on this line."""
+    kind = "$'" if text[i] == '$' else text[i]
+    return _shell_close(text, i+len(kind), kind)
+
+
+def _shell_scan(text, i, open_kind=None):
+    """Scan one shell word from i, inside an open quote of open_kind first if given.
+    Quoted segments ('a b', "a b", $'a b') and unquoted pieces concatenate in any order
+    (''SECRET, 'a'b, "a"'b', it'\\''s, credentials={"password":"a b"}), so the whole
+    effective value is one word. Returns (end, kind): kind is the quote still open at
+    the end of the line (the word goes on on the next line), else None."""
+    if open_kind:
+        i = _shell_close(text, i, open_kind)
+        if i < 0:
+            return len(text), open_kind
     while i < len(text) and not text[i].isspace():
         c = text[i]
         if c == '\\':   # an escaped character (foo\ bar) is part of the value
             i += 2
             continue
         if c in ('"', "'") or (c == '$' and text[i+1:i+2] == "'"):
-            end = _shell_quote_end(text, i)
+            kind = "$'" if c == '$' else c
+            end = _shell_close(text, i+len(kind), kind)
             if end < 0:
-                return len(text)
+                return len(text), kind
             i = end
             continue
         i += 1
-    return min(i, len(text))
+    return min(i, len(text)), None
+
+
+def _shell_token_end(text, start):
+    """End of a key=value value as the shell reads one word: up to unquoted, unescaped
+    whitespace. An unclosed quote runs to the end of the line."""
+    return _shell_scan(text, start)[0]
+
+
+def _open_shell_assignment(line):
+    """(value start, open quote kind) of the first credential-named key=value whose shell
+    word is still inside a quote at the end of the line, or None."""
+    for m in _KV_KEY.finditer(line):
+        if m.group(2) == '=' and _sensitive_key(m.group(1)):
+            end, kind = _shell_scan(line, m.end())
+            if kind:
+                return m.end(), kind
+    return None
 
 
 def _redact_key_values(text):
@@ -446,9 +470,11 @@ class _RedactState:
         self.redact_next = False
         self.block_indent = None
         self.quote = None
+        self.shell_quote = None   # a key=value shell word open across lines: ', " or $'
 
     def in_value(self):
-        return self.block_indent is not None or self.quote is not None or self.in_pem or self.redact_next
+        return (self.block_indent is not None or self.quote is not None or self.shell_quote is not None
+                or self.in_pem or self.redact_next)
 
     def content(self, line):
         if self.block_indent is not None:
@@ -466,6 +492,13 @@ class _RedactState:
             quote, self.quote = self.quote, None
             # The rest of the line can open the next multi-line credential: keep the state.
             return indent+'REDACTED'+quote+self.content(line[end+1:])
+        if self.shell_quote is not None:
+            # The rest of the shell word: through its closing quote and any pieces
+            # joined to it, or a quote it opens again.
+            end, self.shell_quote = _shell_scan(line, 0, self.shell_quote)
+            if self.shell_quote is not None:
+                return 'REDACTED'
+            return 'REDACTED'+self.content(line[end:])
         if self.in_pem:
             if _PEM_END.search(line):
                 self.in_pem = False
@@ -474,6 +507,12 @@ class _RedactState:
         if _PEM_BEGIN.search(line):
             self.in_pem = not _PEM_END.search(line)
             return 'REDACTED-PEM-BEGIN'
+        open_word = _open_shell_assignment(line)
+        if open_word:
+            # key=value whose quote ('...', "..." or $'...', leading or mid-word) runs
+            # past the line: mask from the value on, and carry the quote to the next line.
+            start, self.shell_quote = open_word
+            return redact_line(line[:start])+'REDACTED'
         m = _KV_OPEN_QUOTE.search(line)
         if m and _sensitive_key(m.group(1)):
             group = 2 if m.group(2) else 3
