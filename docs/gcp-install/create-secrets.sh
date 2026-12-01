@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# 0-START-HERE.md step 10a: create the five Kubernetes Secrets from the local
+# secret files, and never change or remove a key that is already in the
+# cluster.
+#
+#   bash create-secrets.sh                # after cloud-sql-setup.sh pre
+#
+# First install (no Secret exists yet): generates the missing keys
+# (selfhost-encryption-key, SUMMARY_MASTER_KEYS and the six tokens) into the
+# local folder, then creates the five Secrets.
+# Rerun on an existing install: generates nothing. Every key in the local
+# folder must already match the cluster, or be missing there; a key missing
+# from the cluster is added on its own. Keys that exist only in the cluster
+# (for example oidc-client-secret) are left alone. It stops, changing nothing,
+# when the local folder lacks a key the cluster has that this step manages,
+# or when a local value differs from the cluster's. It never prints a value.
+# Rotating a key is not done here.
+#
+# Needs kubectl (on the cluster), python3 and openssl.
+set -euo pipefail
+NS="${NAMESPACE:-agent-relay}"
+S="${SECRET_FILES:-${STATE_DIR:-$HOME/.agent-relay-install}/secret-files}"
+NAMES="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
+# The keys this step generates, all in agent-relay-secrets.
+GENERATED="selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret selfhost-encryption-key SUMMARY_MASTER_KEYS"
+for tool in kubectl python3 openssl; do
+  command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 1; }
+done
+for n in $NAMES; do
+  [ -d "$S/$n" ] || { echo "no $S/$n: run cloud-sql-setup.sh pre first" >&2; exit 1; }
+done
+umask 077
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# Read the cluster once: for each Secret that exists, its resourceVersion and
+# its keys (values stay in $WORK, mode 0600, and are never printed).
+for n in $NAMES; do
+  if kubectl -n "$NS" get secret "$n" -o json >"$WORK/$n.json" 2>"$WORK/$n.err"; then :
+  elif grep -q NotFound "$WORK/$n.err"; then rm -f "$WORK/$n.json"
+  else echo "could not read Secret $n; nothing changed" >&2; exit 1
+  fi
+done
+cluster_has() { # cluster_has SECRET KEY
+  [ -f "$WORK/$1.json" ] && python3 -c 'import json,sys; sys.exit(0 if sys.argv[2] in (json.load(open(sys.argv[1])).get("data") or {}) else 1)' "$WORK/$1.json" "$2"
+}
+
+# Generate a key only when neither the folder nor the cluster has it.
+missing=""
+for k in $GENERATED; do
+  [ -s "$S/agent-relay-secrets/$k" ] && continue
+  if cluster_has agent-relay-secrets "$k"; then missing="$missing $k"; continue; fi
+  if [ "$k" = SUMMARY_MASTER_KEYS ]; then
+    printf 'k1:%s' "$(openssl rand -hex 32)" >"$S/agent-relay-secrets/$k"
+  else
+    openssl rand -hex 32 | tr -d '\n' >"$S/agent-relay-secrets/$k"
+  fi
+done
+if [ -n "$missing" ]; then
+  echo "The cluster already has these keys of agent-relay-secrets, but the local folder doesn't:$missing" >&2
+  echo "Nothing changed. Restore $S from your secret store (step 8), then run this again." >&2
+  exit 3
+fi
+if [ ! -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ] \
+   || ! cmp -s "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret"; then
+  if cluster_has agent-relay-ingest-edge-runtime introspect-secret && [ -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; then
+    echo "agent-relay-ingest-edge-runtime introspect-secret differs from relaycontrol-introspect-secret locally; nothing changed" >&2
+    exit 3
+  fi
+  cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret"
+fi
+
+# Plan every Secret before changing any: refuse on the first difference.
+# plan.py writes $WORK/<name>.patch (a JSON patch that first tests the
+# resourceVersion read above, then adds only the missing keys) and prints one
+# line per Secret: "<name> create", "<name> add <n>" or "<name> unchanged".
+cat >"$WORK/plan.py" <<'PY'
+import base64, json, os, sys
+work, src, name = sys.argv[1:4]
+local = {}
+d = os.path.join(src, name)
+for k in sorted(os.listdir(d)):
+    p = os.path.join(d, k)
+    if os.path.isfile(p) and not k.startswith("."):
+        local[k] = base64.b64encode(open(p, "rb").read()).decode()
+live_path = os.path.join(work, name + ".json")
+if not os.path.exists(live_path):
+    print(name, "create"); sys.exit(0)
+live = json.load(open(live_path))
+data = live.get("data") or {}
+differ = [k for k in local if k in data and data[k] != local[k]]
+if differ:
+    print("%s: these local keys differ from the cluster: %s" % (name, " ".join(differ)), file=sys.stderr)
+    sys.exit(3)
+add = [k for k in local if k not in data]
+if not add:
+    print(name, "unchanged"); sys.exit(0)
+ops = [{"op": "test", "path": "/metadata/resourceVersion", "value": live["metadata"]["resourceVersion"]}]
+if "data" not in live:
+    ops.append({"op": "add", "path": "/data", "value": {}})
+ops += [{"op": "add", "path": "/data/" + k.replace("~", "~0").replace("/", "~1"), "value": local[k]} for k in add]
+with open(os.path.join(work, name + ".patch"), "w") as f:
+    json.dump(ops, f)
+print(name, "add", len(add))
+PY
+: >"$WORK/plan"
+for n in $NAMES; do
+  python3 "$WORK/plan.py" "$WORK" "$S" "$n" >>"$WORK/plan" \
+    || { echo "Nothing changed. Make the local folder match the cluster (restore it from your secret store), then run this again." >&2; exit 3; }
+done
+
+while read -r n action count; do
+  case "$action" in
+    create)
+      # create fails if someone created the Secret since it was read: run again.
+      kubectl -n "$NS" create secret generic "$n" --from-file="$S/$n" >/dev/null \
+        || { echo "secret/$n: create refused (it appeared while this ran); run this again" >&2; exit 4; }
+      echo "secret/$n created" ;;
+    add)
+      # The resourceVersion test makes this fail, changing nothing, if the
+      # Secret changed since it was read: run again.
+      kubectl -n "$NS" patch secret "$n" --type json --patch-file "$WORK/$n.patch" >/dev/null 2>"$WORK/patch.err" \
+        || { echo "secret/$n: patch refused (the Secret changed while this ran), nothing written to it; run this again" >&2; exit 4; }
+      echo "secret/$n added $count missing key(s); existing keys unchanged" ;;
+    unchanged) echo "secret/$n unchanged" ;;
+  esac
+done <"$WORK/plan"

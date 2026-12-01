@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Offline behavioral tests for docs/gcp-install/create-secrets.sh (step 10a)
+# and the key guard in docs/gcp-install/helm-secrets-prepare.sh (infra#641).
+# kubectl is a fake that keeps Secrets as JSON files and applies JSON patches,
+# including the resourceVersion test; no cluster is used. Values are synthetic.
+# shellcheck disable=SC2015 # "A && B || fail" is the intended assertion form here
+set -euo pipefail
+
+TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CS="${TEST_DIR}/../../../docs/gcp-install/create-secrets.sh"
+HP="${TEST_DIR}/../../../docs/gcp-install/helm-secrets-prepare.sh"
+TEST_BASH="${TEST_BASH:-bash}"
+ROOT="$(mktemp -d)"
+trap 'rm -rf "$ROOT"' EXIT
+BIN="$ROOT/bin"
+mkdir -p "$BIN"
+export MOCK_STORE="$ROOT/store"
+
+fail() { printf 'not ok - gcp-create-secrets: %s\n' "$*" >&2; exit 1; }
+pass() { printf 'ok - gcp-create-secrets: %s\n' "$*"; }
+
+# kubectl -n NS get secret NAME -o json | create secret generic NAME --from-file=DIR
+#   | patch secret NAME --type json --patch-file FILE
+# MOCK_CONCURRENT=1 changes the Secret (new key, new resourceVersion) just
+# before a patch, as another writer would.
+cat >"$BIN/kubectl" <<'MOCK'
+#!/usr/bin/env python3
+import base64, json, os, sys
+a = sys.argv[1:]
+if a[:1] == ["-n"]: a = a[2:]
+store = os.environ["MOCK_STORE"]; os.makedirs(store, exist_ok=True)
+path = lambda n: os.path.join(store, n + ".json")
+def load(n): return json.load(open(path(n)))
+def save(n, o):
+    o["metadata"]["resourceVersion"] = str(int(o["metadata"].get("resourceVersion", "0")) + 1)
+    json.dump(o, open(path(n), "w"))
+verb = a[0]
+if verb == "get":
+    n = a[2]
+    if not os.path.exists(path(n)):
+        print('Error from server (NotFound): secrets "%s" not found' % n, file=sys.stderr); sys.exit(1)
+    print(json.dumps(load(n))); sys.exit(0)
+if verb == "create":
+    n = a[3]; d = [x.split("=", 1)[1] for x in a if x.startswith("--from-file=")][0]
+    if os.path.exists(path(n)):
+        print("AlreadyExists", file=sys.stderr); sys.exit(1)
+    data = {k: base64.b64encode(open(os.path.join(d, k), "rb").read()).decode() for k in sorted(os.listdir(d))}
+    save(n, {"metadata": {"name": n}, "data": data}); sys.exit(0)
+if verb == "patch":
+    n = a[2]; ops = json.load(open(a[a.index("--patch-file") + 1]))
+    if os.environ.get("MOCK_CONCURRENT"):
+        o = load(n); o["data"]["concurrent-key"] = base64.b64encode(b"SYNTHETIC-concurrent").decode(); save(n, o)
+    o = load(n)
+    for op in ops:
+        if op["op"] == "test":
+            if o["metadata"]["resourceVersion"] != op["value"]:
+                print("the server rejected our request: test failed", file=sys.stderr); sys.exit(1)
+        elif op["op"] == "add":
+            parts = op["path"].split("/")[1:]
+            if parts == ["data"]: o["data"] = op["value"]
+            else: o["data"][parts[1].replace("~1", "/").replace("~0", "~")] = op["value"]
+    save(n, o); sys.exit(0)
+sys.exit(2)
+MOCK
+cat >"$BIN/openssl" <<'MOCK'
+#!/usr/bin/env bash
+[ "$1" = rand ] || exit 1
+printf 'synthetic%08d%08d\n' "$RANDOM" "$$"
+MOCK
+chmod +x "$BIN/kubectl" "$BIN/openssl"
+export PATH="$BIN:$PATH"
+
+NAMES="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
+GEN="selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret selfhost-encryption-key SUMMARY_MASTER_KEYS"
+folder() { # folder DIR: the files cloud-sql-setup.sh pre leaves (synthetic)
+  for n in $NAMES; do mkdir -p "$1/$n"; printf 'SYNTHETIC-%s' "$n" >"$1/$n/db-url"; done
+}
+snap() { for f in "$MOCK_STORE"/*.json; do [ -f "$f" ] && python3 -c 'import json,sys
+o = json.load(open(sys.argv[1])); [print(o["metadata"]["name"], k, v) for k, v in sorted(o["data"].items())]' "$f"; done | sort; }
+run_cs() { SECRET_FILES="$1" "$TEST_BASH" "$CS" >"$ROOT/out" 2>&1; }
+
+F="$ROOT/first"; folder "$F"
+run_cs "$F" || fail "first install exited non-zero"
+[ "$(grep -c ' created$' "$ROOT/out")" = 5 ] || fail "first install: expected five created"
+for k in $GEN; do snap | grep -q "^agent-relay-secrets $k " || fail "first install: $k missing"; done
+pass "first install creates the five Secrets with every generated key"
+
+python3 - "$MOCK_STORE/agent-relay-secrets.json" <<'PY'
+import base64, json, sys
+o = json.load(open(sys.argv[1])); o["data"]["oidc-client-secret"] = base64.b64encode(b"SYNTHETIC-oidc").decode()
+o["metadata"]["resourceVersion"] = str(int(o["metadata"]["resourceVersion"]) + 1); json.dump(o, open(sys.argv[1], "w"))
+PY
+before="$(snap)"; run_cs "$F" || fail "rerun exited non-zero"
+[ "$(grep -c ' unchanged$' "$ROOT/out")" = 5 ] || fail "rerun: expected five unchanged"
+[ "$before" = "$(snap)" ] || fail "rerun changed a key"
+pass "an unchanged rerun changes nothing and keeps the cluster-only key"
+
+I="$ROOT/incomplete"; cp -R "$F" "$I"; rm -f "$I/agent-relay-secrets/selfhost-encryption-key" "$I/agent-relay-secrets/SUMMARY_MASTER_KEYS"
+before="$(snap)"; set +e; run_cs "$I"; rc=$?; set -e
+[ "$rc" = 3 ] || fail "incomplete folder: expected exit 3, got $rc"
+grep -q 'selfhost-encryption-key' "$ROOT/out" && grep -q 'SUMMARY_MASTER_KEYS' "$ROOT/out" || fail "incomplete folder: missing keys not named"
+[ "$before" = "$(snap)" ] && [ ! -e "$I/agent-relay-secrets/selfhost-encryption-key" ] || fail "incomplete folder: something changed"
+pass "an incomplete folder stops, generating and changing nothing"
+
+M="$ROOT/mismatch"; cp -R "$F" "$M"; printf 'SYNTHETIC-other' >"$M/agent-relay-read-api/db-url"
+before="$(snap)"; set +e; run_cs "$M"; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'agent-relay-read-api: .*db-url' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "mismatch: expected exit 3 naming db-url, cluster unchanged"
+pass "a local value that differs from the cluster stops, changing nothing"
+
+A="$ROOT/add"; cp -R "$F" "$A"; printf 'SYNTHETIC-new' >"$A/search-indexer-owner/new-key"
+before="$(snap)"; run_cs "$A" || fail "add: exited non-zero"
+grep -q 'search-indexer-owner added 1' "$ROOT/out" || fail "add: expected one added key"
+[ -z "$(comm -23 <(echo "$before") <(snap))" ] && [ "$(comm -13 <(echo "$before") <(snap) | wc -l | tr -d ' ')" = 1 ] || fail "add: an existing key changed"
+pass "a key missing from the cluster is added on its own"
+
+printf 'SYNTHETIC-new2' >"$A/search-indexer-owner/new-key-2"
+set +e; MOCK_CONCURRENT=1 run_cs "$A"; rc=$?; set -e
+[ "$rc" != 0 ] || fail "concurrent edit: expected the patch to be refused"
+snap | grep -q '^search-indexer-owner concurrent-key ' && ! snap | grep -q 'new-key-2' || fail "concurrent edit: lost or overwrote a key"
+before="$(snap)"; run_cs "$A" || fail "retry after concurrent edit failed"
+[ -z "$(comm -23 <(echo "$before") <(snap))" ] && snap | grep -q 'new-key-2' || fail "retry: an existing key changed"
+pass "a concurrent edit makes the patch fail; the retry keeps both writers' keys"
+
+H="$ROOT/helper"; folder "$H"; cd "$ROOT"
+SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1 || fail "helper first install failed"
+for k in $GEN; do [ -s "$H/agent-relay-secrets/$k" ] || fail "helper: $k not generated"; done
+sum="$(cat "$H"/agent-relay-secrets/* | cksum)"
+SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1 || fail "helper rerun failed"
+[ "$sum" = "$(cat "$H"/agent-relay-secrets/* | cksum)" ] || fail "helper rerun changed a local key"
+rm -f "$H/agent-relay-secrets/selfhost-encryption-key" secrets.yaml
+set +e; SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q selfhost-encryption-key "$ROOT/out" && [ ! -e secrets.yaml ] && [ ! -e "$H/agent-relay-secrets/selfhost-encryption-key" ] \
+  || fail "helper incomplete folder: expected exit 3, nothing written"
+pass "helper: generates on a first install only; an incomplete folder stops"

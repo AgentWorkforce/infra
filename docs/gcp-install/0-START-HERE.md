@@ -47,7 +47,7 @@ git clone https://github.com/AgentWorkforce/infra.git
 # This guide's files (values.yaml and the scripts) come from main: the release
 # tag predates them. Terraform and the chart come from the tag below.
 git -C infra archive origin/main docs/gcp-install | tar -x --strip-components=2
-ls 0-START-HERE.md values.yaml cloud-sql-setup.sh helm-secrets-prepare.sh first-admin.sh add-user.sh >/dev/null && echo "guide ok"
+ls 0-START-HERE.md values.yaml cloud-sql-setup.sh create-secrets.sh helm-secrets-prepare.sh first-admin.sh add-user.sh >/dev/null && echo "guide ok"
 git -C infra checkout agent-relay-2026.11.19
 test "$(git -C infra rev-parse HEAD)" = 34352d40aa77750f28b5fd551a6a7240a201315a && echo "release ok"
 mkdir release && gh release download agent-relay-2026.11.19 -R AgentWorkforce/infra -D release
@@ -465,31 +465,28 @@ Pick **one** of the four ways.
 **a. Plain `kubectl`:**
 
 ```sh
-S=~/.agent-relay-install/secret-files
-( umask 077
-for k in selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret \
-         relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret \
-         selfhost-encryption-key; do
-  [ -s "$S/agent-relay-secrets/$k" ] || openssl rand -hex 32 | tr -d '\n' > "$S/agent-relay-secrets/$k"
-done
-[ -s "$S/agent-relay-secrets/SUMMARY_MASTER_KEYS" ] || printf 'k1:%s' "$(openssl rand -hex 32)" > "$S/agent-relay-secrets/SUMMARY_MASTER_KEYS"
-cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" )
-put_secret() { # create the Secret, or replace it in place; never kubectl apply, which copies
-               # every value into a last-applied annotation (replace also drops an old one)
-  if kubectl -n $NAMESPACE get secret "$1" >/dev/null 2>&1; then
-    kubectl -n $NAMESPACE create secret generic "$@" --dry-run=client -o yaml | kubectl replace -f -
-  else
-    kubectl -n $NAMESPACE create secret generic "$@"
-  fi
-}
-for name in agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime \
-            search-indexer-runtime search-indexer-owner; do
-  put_secret "$name" --from-file="$S/$name"
-done
+bash create-secrets.sh
 ```
 
-**Done when:** five lines that end in `created` (`replaced` on a rerun). Copy `~/.agent-relay-install`
+On a first install it generates the encryption keys and tokens into
+`~/.agent-relay-install/secret-files`, then creates the five Secrets. Nothing
+is printed but the Secret names.
+
+**Done when:** five lines that end in `created`. Copy `~/.agent-relay-install`
 to your secret store again (step 8 shows how): it now holds the encryption keys.
+
+**Running it again** (another admin, another machine, or after a change)
+never changes or removes a key that is already in the cluster. It prints
+`unchanged` for each Secret, or adds a key that only the local folder has.
+Keys that exist only in the cluster, such as `oidc-client-secret`, stay. It
+generates nothing on an existing install. It stops, changing nothing, if the
+local folder lacks a generated key the cluster has (for example
+`selfhost-encryption-key`), or if a local value differs from the cluster's:
+restore `~/.agent-relay-install` from your secret store, then run it again. A
+new `selfhost-encryption-key` or `SUMMARY_MASTER_KEYS` would make the data
+encrypted with the old one unreadable, so this step never rotates them. If it
+says `patch refused` or `create refused`, the Secret changed while it ran:
+run it again.
 
 These Secrets include the database-owner URL. A legacy administrator-owned
 install also creates a provider-administrator URL in temporary
@@ -510,6 +507,13 @@ kubectl -n $NAMESPACE get secrets
 
 **Done when:** the same five Secrets are listed. Commit `secrets.enc.yaml` and
 `agent-relay-secrets-chart/` wherever you keep encrypted config.
+
+`helm-secrets-prepare.sh` (b, c and d) works offline, so it can't see the
+cluster. It generates the keys only when the local folder has none of them (a
+first install), and stops, changing nothing, when it has only some. On an
+existing install, restore the whole `~/.agent-relay-install` from your secret
+store before running it: a folder with none of the generated keys looks like a
+first install, and new keys would replace the cluster's.
 
 **c. vals with Google Secret Manager** (the values live in Secret Manager;
 `secrets.yaml` holds only references and is safe to commit):

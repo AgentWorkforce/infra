@@ -19,15 +19,34 @@ set -euo pipefail
 SRC="${SECRET_FILES:-${STATE_DIR:-$HOME/.agent-relay-install}/secret-files}"
 [ -d "$SRC/agent-relay-secrets" ] || { echo "no $SRC/agent-relay-secrets: run cloud-sql-setup.sh pre first" >&2; exit 1; }
 
-# The generated keys from 0-START-HERE.md step 10, created here if missing.
+# The generated keys from 0-START-HERE.md step 10. This script works offline,
+# so it can't see the cluster: it generates them only when none exists yet (a
+# first install). When some are missing, the folder is incomplete (for example
+# restored from an older backup), and new keys would replace the cluster's on
+# the next helm upgrade, so it stops.
 S="$SRC"
-( umask 077
-for k in selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret \
-         relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret \
-         selfhost-encryption-key; do
-  [ -s "$S/agent-relay-secrets/$k" ] || openssl rand -hex 32 | tr -d '\n' > "$S/agent-relay-secrets/$k"
+GENERATED="selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret selfhost-encryption-key SUMMARY_MASTER_KEYS"
+have=""; missing=""
+for k in $GENERATED; do
+  if [ -s "$S/agent-relay-secrets/$k" ]; then have="$have $k"; else missing="$missing $k"; fi
 done
-[ -s "$S/agent-relay-secrets/SUMMARY_MASTER_KEYS" ] || printf 'k1:%s' "$(openssl rand -hex 32)" > "$S/agent-relay-secrets/SUMMARY_MASTER_KEYS"
+if [ -n "$have" ] && [ -n "$missing" ]; then
+  echo "The local folder has some generated keys but not:$missing" >&2
+  echo "Nothing changed. Restore $S from your secret store (step 8), then run this again." >&2
+  exit 3
+fi
+if [ -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ] && [ -n "$have" ] \
+   && ! cmp -s "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret"; then
+  echo "agent-relay-ingest-edge-runtime/introspect-secret differs from relaycontrol-introspect-secret; nothing changed" >&2
+  exit 3
+fi
+( umask 077
+if [ -z "$have" ]; then
+  for k in $GENERATED; do
+    if [ "$k" = SUMMARY_MASTER_KEYS ]; then printf 'k1:%s' "$(openssl rand -hex 32)" > "$S/agent-relay-secrets/$k"
+    else openssl rand -hex 32 | tr -d '\n' > "$S/agent-relay-secrets/$k"; fi
+  done
+fi
 cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" )
 
 mkdir -p agent-relay-secrets-chart/templates
