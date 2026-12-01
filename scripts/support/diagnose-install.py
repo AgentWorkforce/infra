@@ -291,7 +291,8 @@ def _sensitive_key(prefix):
     """prefix is the matched key with its quotes and separator; False for a harmless suffix."""
     key = re.search(r'[A-Za-z0-9_.-]+', prefix)
     return not (key and _HARMLESS_KEY.search(key.group(0)))
-_AUTH_SCHEME = re.compile(r'(?i)\b(Bearer|SSWS|Basic)\s+[A-Za-z0-9._~+/=-]{8,}')
+# The whole credential, however short ("Bearer token" in prose is masked too: fail closed).
+_AUTH_SCHEME = re.compile(r'(?i)\b(Bearer|SSWS|Basic)\s+[^\s"\',;]+')
 _AWS_KEY_ID = re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b')
 _OPAQUE = re.compile(r'(?<![A-Za-z0-9_:/.-])([A-Za-z0-9_+/=-]{32,})(?![A-Za-z0-9_])')
 _SETUP_LABEL = re.compile(r'(?i)setup key \(single use')
@@ -415,6 +416,8 @@ class Redactor:
         self.diff = False
 
     def line(self, line):
+        if line.endswith('\r'):   # CRLF text: match on the content, keep the line ending
+            return self.line(line[:-1])+'\r'
         if line.startswith('@@'):
             self.diff = True
             return redact_line(line)

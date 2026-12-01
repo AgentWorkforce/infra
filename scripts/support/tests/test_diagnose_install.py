@@ -1635,6 +1635,20 @@ class RedactionTests(unittest.TestCase):
         self.assertIn('# comment', out)
         self.assertIn('other: a,b', out)
 
+    def test_short_auth_credentials_and_crlf(self):
+        out = diag.redact_text('Authorization: Bearer abc\nx-auth: Basic dXM6cA== tail\nSSWS 0a1')
+        for secret in ('abc', 'dXM6cA', '0a1'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('tail', out)
+        crlf = diag.redact_text('api_token: |\r\n  SYNTH_CRLF_BLOCK\r\npassword: "SYNTH_CRLF_ONE\r\n  SYNTH_CRLF_TWO"\r\nnext: shown\r\n')
+        for secret in ('SYNTH_CRLF_BLOCK', 'SYNTH_CRLF_ONE', 'SYNTH_CRLF_TWO'):
+            self.assertNotIn(secret, crlf, secret)
+        self.assertIn('next: shown\r\n', crlf)
+        result = subprocess.run([sys.executable, str(Path(__file__).parents[1]/'diagnose-install.py'), '--redact'],
+                                input=b'secret: |\r\n  SYNTH_CRLF_STDIN\r\nok: 1\r\n', capture_output=True, timeout=30)
+        self.assertNotIn(b'SYNTH_CRLF_STDIN', result.stdout)
+        self.assertIn(b'ok: 1\r\n', result.stdout)
+
     def test_report_rows_are_redacted(self):
         report = diag.Report()
         report.add('search.bootstrap', 'FAIL', 'search bootstrap failed: Authorization: Bearer SYNTHETICROWTOKEN1',
