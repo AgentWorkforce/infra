@@ -83,7 +83,7 @@ REAL_MKTEMP="$(command -v mktemp)"
 cat >"$BIN/mktemp" <<MOCK
 #!/usr/bin/env bash
 if [ -n "\${MOCK_MKTEMP_FAIL:-}" ]; then exit 1; fi
-if [ -n "\${MOCK_TMP:-}" ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
+if [ -n "\${MOCK_TMP:-}" ] && [ "\${1:-}" = -d ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
 MOCK
 # cp that, with MOCK_CP_FAIL set, writes half the source and then fails, as
 # a full disk would.
@@ -151,10 +151,25 @@ DD="$ROOT/dirdest"; folder "$DD"; mkdir "$DD/agent-relay-secrets/selfhost-setup-
 set +e; run_cs "$DD"; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q 'not a regular file: agent-relay-secrets/selfhost-setup-key' "$ROOT/out" && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] && [ -z "$(ls -A "$DD/agent-relay-secrets/selfhost-setup-key")" ] \
   || fail "directory at a key path: expected exit 3, nothing written into it, nothing in the cluster"
-set +e; SECRET_FILES="$DD" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+set +e; (cd "$ROOT" && SECRET_FILES="$DD" "$TEST_BASH" "$HP") >"$ROOT/out" 2>&1; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q 'not a regular file' "$ROOT/out" && [ -z "$(ls -A "$DD/agent-relay-secrets/selfhost-setup-key")" ] || fail "helper with a directory at a key path: expected exit 3"
 rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
 pass "a directory where a key belongs stops the run before the cluster is touched"
+
+SL="$ROOT/symlinks"; folder "$SL"; mkdir -p "$ROOT/elsewhere"
+ln -s "$ROOT/elsewhere" "$SL/agent-relay-secrets/.selfhost-setup-key.tmp.AAAAAA"
+set +e; run_cs "$SL"; rc=$?; set -e
+[ "$rc" = 0 ] && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ -s "$SL/agent-relay-secrets/selfhost-setup-key" ] && [ ! -L "$SL/agent-relay-secrets/selfhost-setup-key" ] \
+  || fail "a planted link with a temporary-looking name: expected the key written to its own file only"
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+SD="$ROOT/linkdir"; folder "$SD"; mv "$SD/search-indexer-owner" "$ROOT/real-owner"; ln -s "$ROOT/real-owner" "$SD/search-indexer-owner"; rs="$(tree_sum "$ROOT/real-owner")"
+set +e; run_cs "$SD"; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'not a regular file: search-indexer-owner/' "$ROOT/out" && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] && [ "$rs" = "$(tree_sum "$ROOT/real-owner")" ] \
+  || fail "a Secret folder that is a link: expected exit 3, nothing written"
+set +e; (cd "$ROOT" && SECRET_FILES="$SD" "$TEST_BASH" "$HP") >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'search-indexer-owner/' "$ROOT/out" || fail "helper with a Secret folder that is a link: expected exit 3"
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+pass "temporary files are created exclusively (a planted link is never followed) and a linked Secret folder stops the run"
 
 E="$ROOT/empty"; folder "$E"; : >"$E/agent-relay-secrets/selfhost-encryption-key"
 run_cs "$E" || { cat "$ROOT/out" >&2; fail "first install with an empty key file: exited non-zero"; }

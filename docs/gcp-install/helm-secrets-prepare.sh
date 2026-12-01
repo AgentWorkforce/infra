@@ -28,10 +28,11 @@ done
 # restored from an older backup), and new keys would replace the cluster's on
 # the next helm upgrade, so it stops.
 S="$SRC"
-# Every entry in the Secret folders must be a regular file (hidden entries are
-# ignored): a directory or link where a key belongs stops the run here.
+# Every Secret folder must be a real directory (not a link), and every entry in
+# it a regular file (hidden entries are ignored): anything else stops the run.
 bad=""
 for n in $NAMES; do
+  if [ -L "$S/$n" ]; then bad="$bad $n/"; continue; fi
   for f in "$S/$n"/*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     if [ ! -f "$f" ] || [ -L "$f" ]; then bad="$bad $n/${f##*/}"; fi
@@ -50,10 +51,12 @@ mkdir "$LOCK" 2>/dev/null || {
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 install_file() { # install_file SRC DEST REPLACE(0|1): never leaves a partial key or a temp file
   local src="$1" dest="$2" replace="$3" tmp
-  tmp="$(dirname "$dest")/.${dest##*/}.tmp.$$"
   if [ -d "$dest" ] || [ -L "$dest" ]; then
     echo "$dest is not a regular file; nothing written" >&2; return 4
   fi
+  # mktemp creates a new file and refuses an existing path, so a stale or
+  # planted link with a temporary-looking name can't redirect the key.
+  tmp="$(mktemp "$(dirname "$dest")/.${dest##*/}.tmp.XXXXXX")" || { echo "could not write $dest; nothing written" >&2; return 1; }
   cp "$src" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
   if [ "$replace" = 1 ] && [ -f "$dest" ]; then
     mv -f "$tmp" "$dest" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
