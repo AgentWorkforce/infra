@@ -256,30 +256,49 @@ pass "re-key: the master login, unrelated roles, odd names, another target's jou
 # second run is refused before it reads or writes the journal or starts a Job.
 lock="$tmp/state/rekey.lock"; host="$(uname -n)"
 sleep 60 & LIVE=$!
-reset_mock; rm -rf "$tmp/state/rekey-pending" "$lock"; mkdir -p "$lock"; printf '%s %s\n' "$LIVE" "$host" >"$lock/owner"
+reset_mock; rm -rf "$tmp/state/rekey-pending" "$lock" "$lock.takeover"; mkdir -p "$lock"; printf '%s %s n1\n' "$LIVE" "$host" >"$lock/owner"
 out="$(lib 'rekey_logins control_owner' 2>&1)" && fail "rekey lock: a second run went ahead"
 [[ "$out" == *"another --rekey-missing-logins run holds the re-key lock"* && ! -e "$tmp/state/rekey-pending" && ! -e "$MOCK_STATE/mutated" ]] \
   || fail "rekey lock: not refused before the journal and Job: $out"
-[[ "$(cat "$lock/owner")" == "$LIVE $host" ]] || fail "rekey lock: a live owner's lock was changed"
+[[ "$(cat "$lock/owner")" == "$LIVE $host n1" ]] || fail "rekey lock: a live owner's lock was changed"
 # Another host's lock is never broken, even when its pid is not running here.
-printf '%s %s\n' 999999 other-host.example >"$lock/owner"
+printf '%s %s n2\n' 999999 other-host.example >"$lock/owner"
 out="$(lib 'rekey_logins control_owner' 2>&1)" && fail "rekey lock: another host's lock was broken"
 [[ "$out" == *"holds the re-key lock"* && ! -e "$tmp/state/rekey-pending" ]] || fail "rekey lock other host: $out"
-# A run on this host that is gone: its lock is taken over, then released.
+# A lock whose owner is not written yet is held.
+rm -f "$lock/owner"
+out="$(lib 'rekey_lock_acquire' 2>&1)" && fail "rekey lock: an unwritten owner was broken"
+[[ "$out" == *"its owner is still being written"* ]] || fail "rekey lock unwritten owner: $out"
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null || true
-printf '%s %s\n' "$LIVE" "$host" >"$lock/owner"
-out="$(lib 'rekey_lock_acquire && cat "$STATE_DIR/rekey.lock/owner" && rekey_lock_release && [[ ! -e "$STATE_DIR/rekey.lock" ]]' 2>&1)" \
-  || fail "rekey lock: a dead run's lock was not taken over and released: $out"
-[[ "$out" == *"taking over the re-key lock of run $LIVE"* ]] || fail "rekey lock takeover: $out"
-# Two runs at once: exactly one holds the lock, the other is refused.
-rm -rf "$lock" "$tmp/lock-race"; mkdir -p "$tmp/lock-race"
-for i in 1 2 3; do
-  ( lib 'rekey_lock_acquire && mktemp "$WORK/../lock-race/won-XXXXXX" >/dev/null && sleep 2; rekey_lock_release' >"$tmp/lock-race/out-$i" 2>&1 ) &
+# A displaced owner's release leaves the replacement's lock alone.
+rm -rf "$lock"
+out="$(lib 'rekey_lock_acquire && printf "%s\n" "999 elsewhere replacement" >"$STATE_DIR/rekey.lock/owner" && rekey_lock_release && cat "$STATE_DIR/rekey.lock/owner"' 2>&1)" \
+  || fail "rekey lock: displaced release: $out"
+[[ "$out" == *"999 elsewhere replacement"* && -d "$lock" ]] || fail "rekey lock: a displaced owner removed the replacement's lock: $out"
+# Its own lock is released.
+rm -rf "$lock"
+lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" ]] || fail "rekey lock: own lock not released"
+# Contenders: fresh, and recovering a dead run's lock. Each round, exactly one
+# proceeds and writes the "journal"; every other is refused.
+race() { # <round>: three runs at once; prints how many won and the journal's writers
+  local i d="$tmp/lock-race-$1"; rm -rf "$d"; mkdir -p "$d"
+  for i in 1 2 3; do
+    ( lib 'rekey_lock_acquire || exit 1; printf "%s\n" "$$" >>"$WORK/../lock-race-'"$1"'/journal"; sleep 2; rekey_lock_release' >"$d/out-$i" 2>&1; echo "$?" >"$d/rc-$i" ) &
+  done
+  wait
+  printf '%s %s\n' "$(cat "$d"/rc-* | grep -cx 0)" "$(wc -l <"$d/journal" 2>/dev/null | tr -d ' ')"
+}
+for round in fresh stale-1 stale-2 stale-3; do
+  rm -rf "$lock" "$lock.takeover"
+  if [[ "$round" == stale-* ]]; then
+    sleep 0 & DEAD=$!; wait "$DEAD"
+    mkdir -p "$lock"; printf '%s %s dead\n' "$DEAD" "$host" >"$lock/owner"
+  fi
+  r="$(race "$round")"
+  [[ "$r" == "1 1" ]] || fail "rekey lock race ($round): winners and journal writers '$r': $(cat "$tmp/lock-race-$round"/out-*)"
+  [[ ! -e "$lock" && ! -e "$lock.takeover" ]] || fail "rekey lock race ($round): a lock was left behind"
 done
-wait
-[[ "$(ls "$tmp/lock-race" | grep -c '^won-')" == 1 ]] || fail "rekey lock race: $(ls "$tmp/lock-race"; cat "$tmp/lock-race"/out-*)"
-[[ "$(grep -l 'holds the re-key lock' "$tmp/lock-race"/out-* | wc -l | tr -d ' ')" == 2 && ! -e "$lock" ]] || fail "rekey lock race: losers: $(cat "$tmp/lock-race"/out-*)"
-pass "re-key lock: one run per STATE_DIR (a second is refused before the journal or a Job), another host's lock is never broken, a dead run's lock is taken over, and of three concurrent runs exactly one proceeds"
+pass "re-key lock: one run per STATE_DIR (a second is refused before the journal or a Job); another host's or an unwritten lock is never broken; a displaced owner's release keeps the replacement's lock; of three concurrent runs, fresh or recovering a dead run's lock, exactly one writes the journal"
 
 # --- 4. The re-key Job script: one transaction, then a strict sign-in each ----------
 # A fake psql: the ALTER session's SQL is kept; each sign-in answers per role from

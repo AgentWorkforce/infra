@@ -809,30 +809,53 @@ verify_saved_logins() {
 # journal is read or written, through the Job, until the passwords are saved
 # (released then, or by the EXIT trap). Two overlapping runs could otherwise
 # each write the shared journal, and one would save passwords its Job never
-# checked. A lock whose owner (pid and host) is a run on this host that is no
-# longer alive is taken over; a lock from another host is never broken.
-REKEY_LOCK_HELD=""
+# checked.
+#   - The lock is a directory (mkdir is atomic) whose owner file holds this
+#     run's token: pid, host and a random nonce, written whole (tmp + mv).
+#   - A lock whose owner is a run on this host that is no longer alive is taken
+#     over only inside a second mkdir lock (rekey.lock.takeover), after reading
+#     the same dead owner again, so two contenders never both replace it.
+#   - A lock from another host, or one whose owner is not written yet, is never
+#     broken. Release removes the lock only while it still holds our token.
+REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN=""
+rekey_lock_owner_dead() { # <owner line>: a run on this host that is gone
+  local opid ohost rest
+  read -r opid ohost rest <<<"$1"
+  [[ "$opid" =~ ^[0-9]+$ && "$ohost" == "$(uname -n)" && -n "$rest" ]] && ! kill -0 "$opid" 2>/dev/null
+}
 rekey_lock_acquire() {
-  local lock="$STATE_DIR/rekey.lock" host owner opid ohost _
+  local lock="$STATE_DIR/rekey.lock" owner again nonce _
   [[ -z "$REKEY_LOCK_HELD" ]] || return 0
-  host="$(uname -n)"
+  nonce="$(openssl rand -hex 16)" && [[ ${#nonce} == 32 ]] || die "could not make a re-key lock token; nothing was changed"
+  REKEY_LOCK_TOKEN="$$ $(uname -n) $nonce"
   mkdir -p "$STATE_DIR" || die "could not prepare $STATE_DIR; nothing was changed"
-  for _ in 1 2; do
+  for _ in 1 2 3; do
     if mkdir "$lock" 2>/dev/null; then
       REKEY_LOCK_HELD="$lock"
-      printf '%s %s\n' "$$" "$host" >"$lock/owner" || die "could not write the re-key lock $lock; nothing was changed"
+      { printf '%s\n' "$REKEY_LOCK_TOKEN" >"$lock/owner.tmp" && mv -f "$lock/owner.tmp" "$lock/owner"; } \
+        || die "could not write the re-key lock $lock; nothing was changed"
       return 0
     fi
-    owner="$(cat "$lock/owner" 2>/dev/null || true)"; opid="${owner%% *}"; ohost="${owner#* }"
-    if [[ "$opid" =~ ^[0-9]+$ && "$ohost" == "$host" ]] && ! kill -0 "$opid" 2>/dev/null; then
-      info "taking over the re-key lock of run $opid on $host (no longer running)"
-      rm -rf "$lock"; continue
+    owner="$(cat "$lock/owner" 2>/dev/null || true)"
+    rekey_lock_owner_dead "$owner" \
+      || die "another --rekey-missing-logins run holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+    # Only one contender replaces a dead owner's lock, and only that same lock.
+    mkdir "$lock.takeover" 2>/dev/null \
+      || die "another run is recovering the re-key lock $lock; rerun once it is done (if no run is, remove $lock.takeover). Nothing was changed"
+    again="$(cat "$lock/owner" 2>/dev/null || true)"
+    if [[ "$again" == "$owner" ]]; then
+      info "taking over the re-key lock of run ${owner%% *} on $(uname -n) (no longer running)"
+      rm -rf "$lock"
     fi
-    die "another --rekey-missing-logins run holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+    rmdir "$lock.takeover"
   done
   die "could not take the re-key lock $lock; nothing was changed"
 }
-rekey_lock_release() { [[ -z "${REKEY_LOCK_HELD:-}" ]] || { rm -rf "$REKEY_LOCK_HELD" && REKEY_LOCK_HELD=""; }; }
+rekey_lock_release() { # only our own lock: a replacement owner's is left alone
+  [[ -n "${REKEY_LOCK_HELD:-}" ]] || return 0
+  if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then rm -rf "$REKEY_LOCK_HELD"; fi
+  REKEY_LOCK_HELD=""
+}
 rekey_logins() {
   local pend roles=() r master job=agent-relay-rekey-logins sd ok_all=1 state
   rekey_lock_acquire
