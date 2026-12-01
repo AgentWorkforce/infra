@@ -945,6 +945,12 @@ def pod_identity_checks(options, report):
     except (DiagnosticError, KeyError, TypeError, AttributeError) as exc:
         report.unknown('podidentity', str(exc) if isinstance(exc, DiagnosticError) else 'invalid-response')
         return
+    # ServiceAccounts named by --create-pod-identity that no workload uses yet:
+    # a fresh install, before Helm has created any workload (the chart's search
+    # preflight then runs as that ServiceAccount and needs the association).
+    for sa in sorted(getattr(options, 'create_pod_identity', None) or {}):
+        if sa not in accounts:
+            accounts[sa] = {'needs': set(), 'bucket': '', 'opensearch': '', 'workloads': [], 'access': [], 'requested': True}
     cluster, region = eks_target(options)
     if not (cluster and region):
         if getattr(options, 'only', None) == 'pod-identity' and accounts:
@@ -1003,7 +1009,8 @@ def pod_identity_checks(options, report):
         name = 'podidentity.'+sa
         if sa in associations:
             role = roles.get(sa)
-            report.add(name, 'PASS', 'Pod Identity association exists'+(' (role '+role+')' if role else '')+'; needs '+_access_text(entry['access'])+'.')
+            report.add(name, 'PASS', 'Pod Identity association exists'+(' (role '+role+')' if role else '')
+                       +('; needs '+_access_text(entry['access']) if entry['access'] else '; no workload of this release uses it yet')+'.')
             report.checks[-1]['resource'] = sa
             if getattr(options, 'no_iam_simulate', False):
                 continue

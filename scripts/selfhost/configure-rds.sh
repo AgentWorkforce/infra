@@ -741,6 +741,9 @@ if [[ -n "${HELM_CHART:-}" ]]; then
     info "An AR_DB_LOGIN message above names each Secret key whose login is wrong. If it says"
     info "a pre-install/pre-upgrade hook failed, read why with:"
     info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs job/$RELEASE-db-guard"
+    info "and, for OpenSearch (Pod Identity, security group, FGAC), the search preflight:"
+    info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1"
+    info "  (POD_IDENTITY_ROLES=\"<sa>=<role ARN>,...\" creates missing associations before Helm, also on a fresh install)"
     die "helm upgrade did not complete; nothing after it ran"
   fi
 else
@@ -823,6 +826,9 @@ command helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --lo
 sed -n '/^Agent Relay install status/,/^\(HEALTHY\|UNHEALTHY\)/p' "$WORK/status.txt"
 STATUS_VERDICT="$(grep -oE '^(HEALTHY|UNHEALTHY)' "$WORK/status.txt" | tail -n1 || true)"
 [[ -n "$STATUS_VERDICT" ]] || { info "helm test printed no status table:"; tail -n 5 "$WORK/status.txt" | sed 's/^/      /'; }
+# The sessions-pipeline search preflight's test Pods (searchPreflight.helmTest):
+# one line per OpenSearch problem, with its fix.
+grep -E '^(FAIL|WARN|RESULT) (indexer|reader)' "$WORK/status.txt" | sed 's/^/    search preflight: /' || true
 # The full diagnostic, after the rollouts: migrations, Secrets, database logins
 # and CA, Pod Identity, the search bootstrap and a signed OpenSearch request
 # from inside the cluster, S3, and every Deployment. Its JSON feeds the table.

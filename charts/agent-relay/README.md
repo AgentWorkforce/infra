@@ -49,7 +49,7 @@ site:
 | `domain` (or `hosts.dashboard/api/cast/history`) | `relaycast.baseUrl`; `relay-control` `publicUrl`, `dashboardUrl`, `services.relaycastPublicUrl`, `services.sessionReadApiPublicUrl`, `introspection.audiences`; `relay-webapp.runtime.publicUrl`; in `sessions-pipeline`: `sessionReadApi.origin`, `sessionReadApi.cors.allowedOrigins`, `ingestEdge.origin`, `alleyoop.auth.historyOrigin` (and `nativeRouting.origin` when enabled); `eksIngress.domain`/`hosts`, `gkeIngress.hosts`, `traefikIngress.hosts` when that edge is enabled |
 | `region` | every `locker.region` (`worker`, `alleyoop`, `ingestEdge`, `searchIndexer`, `nativeConsumer`), the read API's `LOCKER_REGION`, and both `search.opensearch.region` values when `opensearchUrl` is set |
 | `sessionsBucket` | every `locker.bucket` and the read API's `LOCKER_BUCKET` |
-| `opensearchUrl` | `sessionReadApi.search.opensearch.url` and `searchIndexer.search.opensearch.url` |
+| `opensearchUrl` | `sessionReadApi.search.opensearch.url` and `searchIndexer.search.opensearch.url`. A bare host (the VPC endpoint without `https://`) is corrected to `https://<host>`; `http://` or a path is refused. Install and upgrade then run the sessions-pipeline search preflight (Pod Identity, network, FGAC; see its README) |
 | `orgId` | `global.tenant.orgId`, in every chart |
 | `orgName`, `adminEmail` | `relay-control.bootstrap.orgName` and `.adminEmail` |
 | `rds: true` (with `region`) | `global.rdsCa.bundle` in every chart: the chart-managed RDS CA for that region ([Chart-managed RDS CA](#chart-managed-rds-ca)). An explicit `global.rdsCa.bundle` (another region, or `global`) wins |

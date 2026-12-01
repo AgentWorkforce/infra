@@ -318,6 +318,7 @@ again later.
 | pod identity | every running pod that uses the S3 bucket got AWS credentials (EKS Pod Identity or IRSA) injected (needs the Role below) |
 | s3 | `s3.<region>.amazonaws.com/<bucket>` answers and the bucket exists in that region (network only, unauthenticated) |
 | search | the OpenSearch endpoint answers over HTTPS (network only) |
+| search preflight | separate test Pods (`<release>-search-preflight-indexer-test`, `-reader-test`), run as the indexer's and read API's ServiceAccounts: Pod Identity credentials, STS identity, TCP/TLS to OpenSearch (a timeout names the security group) and signed FGAC probes, with the fix for each failure. The same checks run as pre-install/pre-upgrade hooks ([sessions-pipeline README](../charts/sessions-pipeline/README.md#search-preflight-opensearch)) |
 
 The rows that read the Kubernetes API need a read-only Role (list Jobs,
 Deployments and Pods; no Secrets). Creating it needs RBAC rights that the

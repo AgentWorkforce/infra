@@ -622,6 +622,23 @@ class PodIdentityTests(unittest.TestCase):
         self.assertEqual(fake.created, [('agent-relay-worker', ROLE+'sessions')])
         self.assertEqual(o.created_associations[0]['deployments'], ['agent-relay-worker-session-summary-worker'])
 
+    def test_opt_in_creates_associations_before_any_workload_exists(self):
+        # A fresh install: Helm has created nothing yet, but the chart's search
+        # preflight runs as the indexer ServiceAccount, so it needs the association first.
+        fake = FakeAws({})
+        report = diag.Report()
+        o = options(no_iam_simulate=True)
+        o.create_pod_identity = {'agent-relay-search-indexer': ROLE+'indexer', 'agent-relay-session-read': ROLE+'reader'}
+        o.created_associations = []
+        empty = {k: [] for k in RELEASE}
+        with mock.patch.object(diag, 'kube', side_effect=lambda opt, res, name=None, selector=False, probe=False: {'items': empty[res]}), \
+             mock.patch.object(diag.subprocess, 'run', side_effect=fake):
+            diag.pod_identity_checks(o, report)
+        self.assertEqual(sorted(fake.created), [('agent-relay-search-indexer', ROLE+'indexer'), ('agent-relay-session-read', ROLE+'reader')])
+        checks = {c['check']: c for c in report.checks}
+        self.assertEqual(checks['podidentity.agent-relay-search-indexer']['status'], 'PASS')
+        self.assertEqual(o.created_associations[0]['deployments'], [])
+
     def test_a_failed_create_is_a_fail_with_the_manual_line(self):
         fake = FakeAws(self.REHEARSAL)
         fake.create_error = 'An error occurred (AccessDeniedException) when calling CreatePodIdentityAssociation'

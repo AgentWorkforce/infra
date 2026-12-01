@@ -1,0 +1,153 @@
+{{- /*
+Search preflight (values: searchPreflight). A pre-install/pre-upgrade hook Job
+per OpenSearch workload (the search indexer; the read API), run AS that
+workload's ServiceAccount so EKS Pod Identity injects the same credentials,
+with the workload's own image (Bun) and files/search-preflight.mjs. It checks
+credentials, sts:GetCallerIdentity, TCP/TLS to OpenSearch and signed
+requests, and prints one line per problem with its cause and fix. Nothing is
+created in OpenSearch.
+
+Advisory, like agent-relay's databaseGuard: annotated
+agentworkforce.dev/preflight, so `helm template --no-hooks` (Alchemy) drops it
+and scripts/ci/charts.sh allows it; the workloads enforce nothing less without
+it. searchPreflight.helmTest renders the same checks as `helm test` Pods.
+
+When the chart creates the ServiceAccount (serviceAccount.create /
+serviceAccountCreate) and it does not exist yet (a fresh install, or the
+`helm upgrade --install` that retries a failed first install, which never
+created it), a pre-install/pre-upgrade hook creates one of the same name for
+the Job (lookup decides; a live ServiceAccount is never touched). Helm deletes
+it when the hook phase ends (hook-succeeded/hook-failed), before it creates
+the release's own. Pod Identity associations name the ServiceAccount, not its
+UID.
+*/ -}}
+{{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
+{{- $p := .Values.searchPreflight | default dict -}}
+{{- if not (kindIs "bool" (dig "enabled" true $p)) }}{{ fail "searchPreflight.enabled must be a boolean" }}{{ end -}}
+{{- if dig "enabled" true $p -}}
+{{- $targets := list -}}
+{{- $si := .Values.searchIndexer | default dict -}}
+{{- if and (dig "enabled" false $si) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) -}}
+{{- $targets = append $targets (dict
+  "role" "indexer" "workload" "the search indexer" "runtime" "bun"
+  "sa" (dig "serviceAccount" "name" "" $si) "createSa" (dig "serviceAccount" "create" false $si) "saAnnotations" (dig "serviceAccount" "annotations" dict $si)
+  "image" (printf "%s@%s" $si.image.repository $si.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $si)
+  "pullSecrets" ($si.imagePullSecrets | default list) "nodeSelector" ($si.nodeSelector | default dict) "tolerations" ($si.tolerations | default list) "affinity" ($si.affinity | default dict)
+  "search" $si.search.opensearch "roleArn" (dig "indexerRoleArn" "" $p) "urlValue" "site.opensearchUrl or searchIndexer.search.opensearch.url") -}}
+{{- end -}}
+{{- $ra := .Values.sessionReadApi | default dict -}}
+{{- if and (dig "enabled" false $ra) (eq (trim (toString (dig "search" "backend" "" $ra))) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) -}}
+{{- $targets = append $targets (dict
+  "role" "reader" "workload" "the read API" "runtime" ($ra.probeRuntime | default "bun")
+  "sa" ($ra.serviceAccountName | default "default") "createSa" (dig "serviceAccountCreate" false $ra) "saAnnotations" dict
+  "image" (printf "%s@%s" $ra.image.repository $ra.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $ra)
+  "pullSecrets" ($ra.imagePullSecrets | default list) "nodeSelector" ($ra.nodeSelector | default dict) "tolerations" ($ra.tolerations | default list) "affinity" ($ra.affinity | default dict)
+  "search" $ra.search.opensearch "roleArn" (dig "readerRoleArn" "" $p) "urlValue" "site.opensearchUrl or sessionReadApi.search.opensearch.url") -}}
+{{- end -}}
+{{- if $targets -}}
+{{- $base := printf "%s-search-preflight" .Release.Name | trunc 45 | trimSuffix "-" -}}
+{{- $script := .Files.Get "files/search-preflight.mjs" -}}
+{{- $labels := dict "app.kubernetes.io/name" "search-preflight" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
+{{- $phases := list (dict "hook" "pre-install,pre-upgrade" "suffix" "" "cmWeight" "-10" "podWeight" "-5" "cmDelete" "before-hook-creation,hook-succeeded" "podDelete" "before-hook-creation,hook-succeeded") -}}
+{{- if dig "helmTest" true $p }}{{ $phases = append $phases (dict "hook" "test" "suffix" "-test" "cmWeight" "-10" "podWeight" "0" "cmDelete" "before-hook-creation" "podDelete" "before-hook-creation") }}{{ end -}}
+{{- /* The script ConfigMap is a pre-install/pre-upgrade hook only. The test
+Pods carry the script inline (PREFLIGHT_SCRIPT), so `helm test --filter
+name=<pod>` needs no second hook object. */ -}}
+{{- range $ph := $phases }}
+{{- if ne $ph.hook "test" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s%s" $base $ph.suffix }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $ph.hook }}
+    helm.sh/hook-weight: {{ $ph.cmWeight | quote }}
+    helm.sh/hook-delete-policy: {{ $ph.cmDelete }}
+    agentworkforce.dev/preflight: "true"
+data:
+  search-preflight.mjs: |
+    {{- $script | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- $made := list -}}
+{{- range $t := $targets }}
+{{- /* Only while no ServiceAccount of this name exists (lookup; empty under
+helm template): a fresh install, or the upgrade --install that retries a
+failed first install, whose release ServiceAccount was never created. A live
+ServiceAccount is never shadowed or deleted (before-hook-creation would). */ -}}
+{{- if and $t.createSa (not (has $t.sa $made)) (not (lookup "v1" "ServiceAccount" $.Release.Namespace $t.sa)) }}
+{{- $made = append $made $t.sa }}
+---
+# The release's own ServiceAccount of this name does not exist yet. Deleted
+# when the hook phase ends, before Helm creates (or re-creates) that one.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $t.sa | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-9"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+    agentworkforce.dev/preflight: "true"
+    # Helm 3 does not delete earlier successful hooks when a later one (the
+    # preflight Job) fails, so after a failed install this ServiceAccount stays.
+    # The release's ownership metadata lets the next install or upgrade adopt
+    # it as the release's own instead of refusing it as a conflict.
+    meta.helm.sh/release-name: {{ $.Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ $.Release.Namespace | quote }}
+    {{- with $t.saAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+automountServiceAccountToken: false
+{{- end }}
+{{- end }}
+{{- range $ph := $phases }}
+{{- range $t := $targets }}
+{{- $podSpec := include "sessions-pipeline.searchPreflight.podSpec" (dict "root" $ "t" $t "p" $p "configMap" $base "inline" (ternary $script "" (eq $ph.hook "test"))) }}
+---
+{{- if eq $ph.hook "test" }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ printf "%s-%s-test" $base $t.role }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- toYaml (merge (dict "app.kubernetes.io/component" $t.role) $labels) | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: {{ $ph.podWeight | quote }}
+    # Kept after the run: kubectl logs <name> shows the result again.
+    helm.sh/hook-delete-policy: {{ $ph.podDelete }}
+spec:
+  {{- $podSpec | nindent 2 }}
+{{- else }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-%s" $base $t.role }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- toYaml (merge (dict "app.kubernetes.io/component" $t.role) $labels) | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $ph.hook }}
+    helm.sh/hook-weight: {{ $ph.podWeight | quote }}
+    # A failed Job stays until the next install/upgrade so its log explains
+    # the failure: kubectl -n <namespace> logs job/<release>-search-preflight-<role>
+    helm.sh/hook-delete-policy: {{ $ph.podDelete }}
+    agentworkforce.dev/preflight: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ dig "activeDeadlineSeconds" 180 $p | int64 }}
+  template:
+    metadata:
+      labels: {{- toYaml (merge (dict "app.kubernetes.io/component" $t.role) (pick $labels "app.kubernetes.io/name" "app.kubernetes.io/instance")) | nindent 8 }}
+    spec:
+      {{- $podSpec | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

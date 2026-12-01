@@ -12,6 +12,8 @@
 #       16  helm upgrade --wait and --atomic with the flag (no circular wait)
 #   (d) 14  a configure-rds.sh install, then the flag: nothing changes
 #   (c) 15  PostgreSQL 15 refused in one line (repair hook and db-guard check)
+# USE_HELM: a directory whose helm runs the main path (e.g. Helm 4);
+# HELM_COMPAT_DIR: a second Helm (e.g. 3.10.3) for the compat steps.
 # Logs: $W/repair-*/ (W default ~/cfgrds-test). Runs on any Docker host; give
 # CLUSTER / PG_CONTAINER / W to keep it apart from another run.
 set -uo pipefail
@@ -45,12 +47,13 @@ step failed-migration-rerun bash "$D/18-failed-migration.sh"
 # The hooks on an older Helm 3 too (HELM_COMPAT_DIR holds e.g. helm v3.10.3):
 # delete policies on the failure path, and the plan, behave the same.
 if [[ -n "${HELM_COMPAT_DIR:-}" ]]; then
+  MAIN_HELM="${USE_HELM:-}"
   export USE_HELM="$HELM_COMPAT_DIR"
   "$HELM_COMPAT_DIR/helm" version --short
   step compat-helm-a bash -c "bash '$D/reset-customer-state.sh' && OUT='$W/repair-a-compat' bash '$D/10-repair.sh'"
   step compat-helm-interrupted env OUT="$W/repair-interrupted-compat" bash "$D/13-interrupted.sh"
   step compat-helm-restart-pending env OUT="$W/repair-restart-compat" bash "$D/17-restart-pending.sh"
-  unset USE_HELM
+  if [[ -n "$MAIN_HELM" ]]; then export USE_HELM="$MAIN_HELM"; else unset USE_HELM; fi
 fi
 # configure-rds.sh's own final verdict is UNHEALTHY on kind (no S3, Pod
 # Identity or OpenSearch, example values); this step needs only the install it
