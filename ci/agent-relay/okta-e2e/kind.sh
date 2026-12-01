@@ -10,6 +10,9 @@
 #     ci/agent-relay/okta-e2e/kind.sh                     # adds the live-Okta phase
 #
 # Phases:
+# OKTA_GUIDE (default: the published okta-sso.md) supplies the console and
+# "turn it off" commands, which run exactly as published.
+#
 #   mock   okta-setup.sh against mock_okta.py (a stateful stand-in for the Okta
 #          API). Proves that it writes ONE key, oidc-client-secret, with a merge
 #          patch, and keeps every other key, including keys that exist only in
@@ -46,11 +49,16 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 k() { kubectl --context "$CTX" -n "$NS" "$@"; }
 MOCK_PID=
 LIVE_CLEANUP=()
+CREATED=0   # delete only a cluster this run created
+OWNER_MARK=okta-e2e-owner  # ConfigMap in kube-system on clusters this harness created
 cleanup() {
-  local rc=$?
-  for c in "${LIVE_CLEANUP[@]}"; do eval "$c" || echo "cleanup step failed: ${c%% *}" >&2; done
+  local rc=$? c
+  # Every step runs; any failure fails the run (bash 3.2-safe empty expansion).
+  for c in ${LIVE_CLEANUP[@]+"${LIVE_CLEANUP[@]}"}; do
+    eval "$c" || { echo "not ok - live cleanup failed, remove by hand in Okta: $c" | sed 's/live -X [A-Z]* //g' >&2; [ "$rc" != 0 ] || rc=1; }
+  done
   [ -z "$MOCK_PID" ] || kill "$MOCK_PID" 2>/dev/null || true
-  [[ "${KEEP_CLUSTER:-0}" == 1 ]] || kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+  if [[ "$CREATED" == 1 && "${KEEP_CLUSTER:-0}" != 1 ]]; then kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; fi
   rm -rf "$WORK"
   exit "$rc"
 }
@@ -71,9 +79,36 @@ fi
 grep -q -- '--type merge' "$WORK/okta-setup.sh" ||
   fail "okta-setup.sh does not use a merge patch (published copy predates agentrelay.com#356?)"
 
+# --- the guide's own commands ----------------------------------------------------
+# The console and "turn it off" blocks of okta-sso.md, run as published so this
+# test can't drift from the docs. OKTA_GUIDE: a URL or a local path.
+GUIDE="${OKTA_GUIDE:-https://agentrelay.com/docs/self-hosting/okta-sso.md}"
+if [ -f "$GUIDE" ]; then cp "$GUIDE" "$WORK/guide.md"; else curl -fsSL "$GUIDE" -o "$WORK/guide.md"; fi
+python3 -I - "$WORK/guide.md" "$WORK" <<'EOF' || fail "could not find the console and turn-off blocks in $GUIDE"
+import re, sys
+text, out = open(sys.argv[1]).read(), sys.argv[2]
+def block_after(marker):
+    at = text.index(marker)
+    return re.search(r"```sh\n(.*?)```", text[at:], re.S).group(1)
+open(out + "/guide-console.sh", "w").write(block_after("Prefer the Okta console?"))
+open(out + "/guide-off.sh", "w").write(block_after("To remove the stored secret"))
+EOF
+grep -q -- '--rawfile' "$WORK/guide-console.sh" || fail "guide console block has no --rawfile (stale guide?)"
+echo "# guide commands from $GUIDE"
+
 # --- cluster ---------------------------------------------------------------
-kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --wait 120s >/dev/null 2>&1
-kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG"
+# Reuse only a cluster this harness created (and kept with KEEP_CLUSTER=1):
+# the run deletes its agent-relay namespace, and may delete the cluster.
+if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+  kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG"
+  kubectl --context "$CTX" -n kube-system get configmap "$OWNER_MARK" >/dev/null 2>&1 ||
+    fail "kind cluster $CLUSTER exists and was not created by this harness; set CLUSTER to another name (nothing was changed)"
+else
+  kind create cluster --name "$CLUSTER" --wait 120s >/dev/null 2>&1
+  CREATED=1
+  kind get kubeconfig --name "$CLUSTER" > "$KUBECONFIG"
+  kubectl --context "$CTX" -n kube-system create configmap "$OWNER_MARK" --from-literal=by=ci/agent-relay/okta-e2e/kind.sh >/dev/null
+fi
 kubectl --context "$CTX" delete namespace "$NS" --ignore-not-found --wait=true >/dev/null
 kubectl --context "$CTX" create namespace "$NS" >/dev/null
 ok "kind cluster $CLUSTER ready"
@@ -164,31 +199,30 @@ grep -q 'already exists' "$WORK/setup.out" || fail "second-run message: $(tail -
 [ "$(key_value oidc-client-secret)" = "$MOCK_SECRET" ] || fail "second run changed the stored secret"
 ok "second run refused; nothing written"
 
-# 5. The guide's console steps (okta-sso.md step 1, "Prefer the Okta console?").
+# 5. The guide's console steps (okta-sso.md step 1, "Prefer the Okta console?"),
+# run exactly as published (extracted above), from a folder with a settings.sh.
 seed_secret
-mkdir -p "$HOME/.agent-relay-install/secret-files/$SECRET"
+mkdir -p "$HOME/.agent-relay-install/secret-files/$SECRET" "$WORK/install"
+: > "$WORK/install/settings.sh"
 CONSOLE_SECRET="console-$(openssl rand -hex 16)"
-printf '%s\n' "$CONSOLE_SECRET" | bash -c '
-set -euo pipefail
-read -rs -p "Okta client secret: " X; echo
-( umask 077; printf "%s" "$X" > ~/.agent-relay-install/secret-files/agent-relay-secrets/oidc-client-secret )
-P="$(mktemp)"; chmod 600 "$P"
-jq -n --arg s "$X" "{data: {\"oidc-client-secret\": (\$s | @base64)}}" > "$P"; unset X
-kubectl -n agent-relay patch secret agent-relay-secrets --type merge --patch-file "$P"
-rm -f "$P"
-kubectl -n agent-relay get secret agent-relay-secrets -o json | jq ".data | keys"' > "$WORK/console.out" 2>&1 ||
+( cd "$WORK/install" && printf '%s\n' "$CONSOLE_SECRET" | env -u NAMESPACE bash "$WORK/guide-console.sh" ) > "$WORK/console.out" 2>&1 ||
   fail "console steps failed: $(tail -3 "$WORK/console.out")"
 [ "$(others)" = "$(cat "$WORK/seed.json")" ] || fail "console steps changed other keys"
 [ "$(key_value oidc-client-secret)" = "$CONSOLE_SECRET" ] || fail "console steps stored the wrong value"
 if grep -q "$CONSOLE_SECRET" "$WORK/console.out"; then fail "console steps printed the secret"; fi
-ok "guide console steps: one-key merge patch, other keys unchanged, nothing printed"
+grep -q '"oidc-client-secret"' "$WORK/console.out" || fail "console steps did not list the new key"
+[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -newer "$WORK/guide-console.sh" -name 'tmp.*' -user "$(id -u)" -exec grep -l "$(printf '%s' "$CONSOLE_SECRET" | base64)" {} + 2>/dev/null)" ] ||
+  fail "console steps left the patch file behind"
+ok "guide console steps (as published): one-key merge patch, other keys unchanged, nothing printed or left behind"
 
-# 6. The guide's "turn it off": JSON-patch remove of just that key.
-kubectl -n agent-relay patch secret agent-relay-secrets --type json \
-  -p '[{"op":"remove","path":"/data/oidc-client-secret"}]' >/dev/null
+# 6. The guide's "turn it off", as published: JSON-patch remove of just that
+# key, then the backup copy.
+( cd "$WORK/install" && env -u NAMESPACE bash "$WORK/guide-off.sh" ) > "$WORK/off.out" 2>&1 ||
+  fail "turn-off steps failed: $(tail -3 "$WORK/off.out")"
 [ -z "$(key_value oidc-client-secret)" ] || fail "key still present"
 [ "$(k get secret "$SECRET" -o json | jq -S .data)" = "$(cat "$WORK/seed.json")" ] || fail "remove changed other keys"
-ok "guide turn-off: JSON-patch remove dropped only oidc-client-secret"
+[ ! -e "$HOME/.agent-relay-install/secret-files/$SECRET/oidc-client-secret" ] || fail "backup copy not deleted"
+ok "guide turn-off (as published): JSON-patch remove dropped only oidc-client-secret, then the backup"
 
 # --- chart -------------------------------------------------------------------
 # The exact lines okta-setup.sh printed, applied as the guide's step 2 says, on
@@ -228,9 +262,11 @@ helm template t "$CHART" -f "$CHART/ci/default-values.yaml" -f "$WORK/off-values
 if grep -q -e SELFHOST_OIDC -e oidc-client-secret "$WORK/off.yaml"; then fail "turn-off values still render OIDC"; fi
 ok "chart: with oidc, autoJoinDomains and oidcClientSecret removed, nothing OIDC renders"
 jq '.secretKeys = {"oidcClientSecret": "oidc-client-secret"} | del(.auth.oidc)' "$WORK/okta-values.json" > "$WORK/half.json"
-if helm template t "$CHART" -f "$CHART/ci/default-values.yaml" -f "$WORK/half.json" >/dev/null 2>&1; then
+if half_out="$(helm template t "$CHART" -f "$CHART/ci/default-values.yaml" -f "$WORK/half.json" 2>&1)"; then
   fail "chart accepted oidcClientSecret without auth.oidc (the guide says to remove both)"
 fi
+grep -q 'secretKeys.oidcClientSecret is set but auth.oidc.issuer is empty' <<<"$half_out" ||
+  fail "chart refused for another reason: $(tail -2 <<<"$half_out")"
 ok "chart: oidcClientSecret left behind without oidc: is refused, as the guide warns"
 
 # --- live Okta -----------------------------------------------------------------
@@ -239,6 +275,7 @@ if [ -z "${OKTA_LIVE_ORG:-}" ] || [ -z "${OKTA_TOKEN_CMD:-}" ]; then
   echo "1..$pass"; exit 0
 fi
 ORG="${OKTA_LIVE_ORG%/}"
+[[ "$ORG" =~ ^https://[^/?#@]+$ ]] || fail "OKTA_LIVE_ORG must be https://<org host> (the API token is never sent over plain http)"
 RUN_ID="okta-e2e-$(date +%Y%m%d%H%M%S)-$(openssl rand -hex 3)"
 LCFG="$WORK/live-curl.cfg"
 ( umask 077
@@ -269,7 +306,7 @@ rc=$?
 set -e
 LAPP_ID="$(sed -n 's/^app created: \([^ ]*\) .*/\1/p' "$WORK/live.out")"
 if [ -n "$LAPP_ID" ]; then
-  LIVE_CLEANUP=("live -X POST '$ORG/api/v1/apps/$LAPP_ID/lifecycle/deactivate' >/dev/null && live -X DELETE '$ORG/api/v1/apps/$LAPP_ID' >/dev/null && echo '# live cleanup: deactivated and deleted app $LAPP_ID'" "${LIVE_CLEANUP[@]}")
+  LIVE_CLEANUP=("live -X POST '$ORG/api/v1/apps/$LAPP_ID/lifecycle/deactivate' >/dev/null && live -X DELETE '$ORG/api/v1/apps/$LAPP_ID' >/dev/null && echo '# live cleanup: deactivated and deleted app $LAPP_ID'" ${LIVE_CLEANUP[@]+"${LIVE_CLEANUP[@]}"})
 fi
 [ "$rc" = 0 ] || fail "okta-setup.sh failed against $ORG: $(tail -4 "$WORK/live.out")"
 [ -n "$LAPP_ID" ] || fail "no app id in the output"

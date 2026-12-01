@@ -476,19 +476,7 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         path = state / "google-oidc.json" if state else None
         if path is None or not path.exists():
             return None
-        value = json.loads(path.read_text())
-        issuer = value.get("issuer") or GOOGLE_ISSUER
-        if not (isinstance(issuer, str) and re.fullmatch(r"https://[^?#@\s]+", issuer)):
-            raise StackError(str(path) + " issuer must be an https URL")
-        google = issuer == GOOGLE_ISSUER
-        if not (isinstance(value.get("client_id"), str) and value["client_id"]
-                and (not google or value["client_id"].endswith(".apps.googleusercontent.com"))
-                and isinstance(value.get("client_secret"), str) and value["client_secret"]):
-            raise StackError(str(path) + " must hold a " + ("Google web " if google else "") + "client_id and client_secret")
-        value["issuer"] = issuer.rstrip("/")
-        value.setdefault("display_name", "Google" if google else "single sign-on")
-        value.setdefault("allowed_domains", ["agentrelay.com"])
-        return value
+        return oidc_client(json.loads(path.read_text()), str(path))
 
     def google_oidc_egress(self):
         selector = {"app.kubernetes.io/name": "relay-control", "app.kubernetes.io/instance": "agent-relay",
@@ -508,8 +496,9 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
         domains = [d.strip() for d in os.environ.get("LOCAL_OIDC_ALLOWED_DOMAINS", "agentrelay.com").split(",") if d.strip()]
         value = {"client_id": raw.get("client_id", ""), "client_secret": raw.get("client_secret", ""), "allowed_domains": domains}
         value.update({k: raw[k] for k in ("issuer", "display_name") if raw.get(k)})
+        # Validate before replacing a working stored client.
+        label = oidc_client(dict(value), "the client JSON")["display_name"]
         private_json(self.state / "google-oidc.json", value)
-        label = self.google_oidc()["display_name"]  # validate before spending a reconcile
         print(label + " sign-in stored (0600; allowed domains: " + ", ".join(domains) + "). Reconciling the local stack...", flush=True)
         self.up_local()
         print("Register " + SITE + "/login/oidc/callback as an authorized redirect URI on that client, "
@@ -890,6 +879,28 @@ def pgurl(role, credentials, ca, database="hoopdb"):
     # Relaycast accepts only sslmode in the URL; its CA is a separate chart env.
     return ("postgresql://" + role + ":" + credentials[role] + "@" + PGHOST + ":5432/" + database
             + "?sslmode=verify-full" + ("&sslrootcert=" + ca if ca else ""))
+
+
+def oidc_client(value, where):
+    """Validate a stored OIDC client; Google unless it names an https issuer.
+
+    The issuer is kept exactly as given: Control compares it with the
+    provider's published issuer, which may end in "/". It must use the default
+    https port, the only one the local OIDC egress policy opens."""
+    issuer = value.get("issuer") or GOOGLE_ISSUER
+    if not (isinstance(issuer, str) and re.fullmatch(r"https://[^/:?#@\s]+(:443)?(/[^?#@\s]*)?", issuer)):
+        raise StackError(where + ": issuer must be an https URL on port 443, without query, fragment or credentials")
+    google = issuer.rstrip("/") == GOOGLE_ISSUER  # either spelling gets Google's client-id check
+    if not (isinstance(value.get("client_id"), str) and value["client_id"]
+            and (not google or value["client_id"].endswith(".apps.googleusercontent.com"))
+            and isinstance(value.get("client_secret"), str) and value["client_secret"]):
+        raise StackError(where + " must hold a " + ("Google web " if google else "") + "client_id and client_secret")
+    if "display_name" in value and not (isinstance(value["display_name"], str) and value["display_name"].strip()):
+        raise StackError(where + ": display_name must be a non-empty string")
+    value["issuer"] = issuer
+    value.setdefault("display_name", "Google" if google else "single sign-on")
+    value.setdefault("allowed_domains", ["agentrelay.com"])
+    return value
 
 
 def locker_env():

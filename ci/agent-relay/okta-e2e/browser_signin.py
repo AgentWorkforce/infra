@@ -15,13 +15,10 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeout
-from playwright.sync_api import sync_playwright
-
-CASES, EVIDENCE = sys.argv[1], sys.argv[2]
-config = json.load(open(CASES))
-SITE = config["site"].rstrip("/")
-HOST = urlsplit(SITE).hostname
+# Set by main(); verdict() is pure so test_browser_signin.py can run it
+# without Playwright or a browser.
+SITE = HOST = EVIDENCE = None
+config = {}
 
 
 def okta_sign_in(page, email, password):
@@ -59,8 +56,32 @@ def session(page):
     return fetch_status(page, "/cloud/api/auth/session")
 
 
+def verdict(case, result, host, allowed_domain):
+    """Does this case's observed result match its expectation?"""
+    denied_at_okta = (result.get("finalHost") != host and bool(result.get("oktaMessage"))) or any(
+        "error=access_denied" in c for c in result.get("callbacks", []))
+    code_returned = any("code" in c for c in result.get("callbacks", []))
+    e = case["expect"]
+    if e == "member":
+        ok = (result.get("sessionStatus") == 200 and (result.get("email") or "").lower() == case["email"].lower()
+              and result.get("role") == "member" and result.get("usageStatus") == 403
+              and result.get("finalHost") == host)
+    elif e == "okta_refused":
+        ok = result.get("sessionStatus") == 401 and "error" not in result and denied_at_okta and not code_returned
+    elif e == "control_refused":
+        # Okta authenticated the person (a code came back); Control refused the session.
+        # Control's domain refusal, naming this person's domain and the allowed one.
+        rejected = case["email"].rsplit("@", 1)[1]
+        want = "Accounts from " + rejected + " can't sign in here. Use your " + allowed_domain + " account."
+        ok = (result.get("sessionStatus") == 401 and result.get("finalHost") == host
+              and "error" not in result and code_returned and want in (result.get("siteMessage") or ""))
+    else:
+        ok = False
+    return ok
+
+
 def run_case(browser, case):
-    context = browser.new_context(ignore_https_errors=True)
+    context = browser.new_context()  # TLS errors are ignored only for the pinned local keys
     page = context.new_page()
     result = {"case": case["name"], "expect": case["expect"]}
     shot = False
@@ -80,8 +101,9 @@ def run_case(browser, case):
         try:
             page.wait_for_url(lambda u: urlsplit(u).hostname == HOST, timeout=45000)
             page.wait_for_load_state("networkidle")
-        except PlaywrightTimeout:
-            pass
+        except Exception as wait_error:  # Playwright's TimeoutError: stopped at Okta
+            if type(wait_error).__name__ != "TimeoutError":
+                raise
         final = urlsplit(page.url)
         result["finalHost"], result["finalPath"] = final.hostname, final.path
         # Evidence of where the person ended up, before any check navigates away.
@@ -92,7 +114,8 @@ def run_case(browser, case):
             m = re.search(r"(not allowed to access this app|not assigned to the client application)", text, re.I)
             result["oktaMessage"] = m.group(0) if m else None
         else:
-            m = re.search(r"[^\n]{0,80}(can't sign in|cannot sign in|not allowed|not permitted)[^\n]{0,80}", text, re.I)
+            # The visible refusal text (verdict() requires Control's exact domain message).
+            m = re.search(r"[^\n]{0,160}(can't sign in|cannot sign in|not allowed|not permitted)[^\n]{0,160}", text, re.I)
             result["siteMessage"] = m.group(0).strip() if m else None
         status, body = session(page)
         result["sessionStatus"] = status
@@ -107,33 +130,32 @@ def run_case(browser, case):
         result["error"] = type(error).__name__ + ": " + str(error).splitlines()[0][:300]
     finally:
         if not shot:
-            page.screenshot(path=EVIDENCE + "/" + case["name"] + ".png", full_page=True)
+            try:
+                page.screenshot(path=EVIDENCE + "/" + case["name"] + ".png", full_page=True)
+            except Exception:  # noqa: BLE001 - evidence must not replace the case result
+                pass
         context.close()
     result["callbacks"] = callbacks
-    denied_at_okta = (result.get("finalHost") != HOST and bool(result.get("oktaMessage"))) or any(
-        "error=access_denied" in c for c in callbacks)
-    code_returned = any("code" in c for c in callbacks)
-    e = case["expect"]
-    if e == "member":
-        result["pass"] = (result.get("sessionStatus") == 200 and result.get("email", "").lower() == case["email"].lower()
-                          and result.get("role") == "member" and result.get("usageStatus") == 403
-                          and result.get("finalHost") == HOST)
-    elif e == "okta_refused":
-        result["pass"] = result.get("sessionStatus") == 401 and "error" not in result and denied_at_okta and not code_returned
-    elif e == "control_refused":
-        # Okta authenticated the person (a code came back); Control refused the session.
-        result["pass"] = (result.get("sessionStatus") == 401 and result.get("finalHost") == HOST
-                          and "error" not in result and code_returned and bool(result.get("siteMessage")))
-    else:
-        result["pass"] = False
+    result["pass"] = verdict(case, result, HOST, config["allowedDomain"])
     return result
 
 
-with sync_playwright() as p:
-    edge = config.get("edge", "127.0.0.1")
-    browser = p.chromium.launch(args=["--host-resolver-rules=MAP " + HOST + " " + edge])
-    results = [run_case(browser, c) for c in config["cases"]]
-    browser.close()
-for r in results:
-    print(json.dumps(r, sort_keys=True))
-sys.exit(0 if all(r["pass"] for r in results) else 1)
+def main():
+    global SITE, HOST, EVIDENCE, config
+    from playwright.sync_api import sync_playwright
+    config = json.load(open(sys.argv[1]))
+    EVIDENCE = sys.argv[2]
+    SITE = config["site"].rstrip("/")
+    HOST = urlsplit(SITE).hostname
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=["--host-resolver-rules=MAP " + HOST + " " + config.get("edge", "127.0.0.1"),
+                                          "--ignore-certificate-errors-spki-list=" + config["spki"]])
+        results = [run_case(browser, c) for c in config["cases"]]
+        browser.close()
+    for r in results:
+        print(json.dumps(r, sort_keys=True))
+    sys.exit(0 if all(r["pass"] for r in results) else 1)
+
+
+if __name__ == "__main__":
+    main()

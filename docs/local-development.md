@@ -163,7 +163,7 @@ op item get "Local Kind Google OAuth client" --vault "AI Agents" --reveal --form
   | ssh -T agentrelay@100.104.148.105 'cd <checkout>/infra && make -s local-google-oidc'
 ```
 **Another OIDC provider (for example Okta).** Pipe `{"issuer": "https://<org>.okta.com",
-"client_id": ..., "client_secret": ..., "display_name": "Okta"}` to `make local-oidc`
+"client_id": "<client id>", "client_secret": "<client secret>", "display_name": "Okta"}` to `make local-oidc`
 (the same command; it stores the same file). `ci/agent-relay/okta-e2e/browser.sh`
 does this with a throwaway Okta app and users, and signs in with Playwright.
 

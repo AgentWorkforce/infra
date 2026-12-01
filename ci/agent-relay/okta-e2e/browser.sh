@@ -34,6 +34,7 @@ HERE="$ROOT/ci/agent-relay/okta-e2e"
 : "${OKTA_LIVE_ORG:?set OKTA_LIVE_ORG}" "${OKTA_TOKEN_CMD:?set OKTA_TOKEN_CMD}"
 PY="${PLAYWRIGHT_PYTHON:-python3}"
 ORG="${OKTA_LIVE_ORG%/}"
+[[ "$ORG" =~ ^https://[^/?#@]+$ ]] || { echo "OKTA_LIVE_ORG must be https://<org host> (the API token is never sent over plain http)" >&2; exit 1; }
 SITE=https://relay.kind.agentrelay.com
 DOMAIN="${OKTA_E2E_DOMAIN:-example.com}"
 STATE="$ROOT/.kind/local"
@@ -41,7 +42,8 @@ STATE="$ROOT/.kind/local"
 "$PY" -c 'import playwright' 2>/dev/null || { echo "$PY has no playwright (set PLAYWRIGHT_PYTHON)" >&2; exit 1; }
 RUN_ID="okta-e2e-$(date +%Y%m%d%H%M%S)-$(openssl rand -hex 3)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ar-okta-browser.XXXXXX")"; chmod 700 "$WORK"
-EVIDENCE="${EVIDENCE_DIR:-$WORK/evidence}"; mkdir -p "$EVIDENCE"
+# Screenshots outlive the run (they hold no credentials); $WORK is removed on exit.
+EVIDENCE="${EVIDENCE_DIR:-$STATE/okta-e2e-evidence/$RUN_ID}"; mkdir -p "$EVIDENCE"
 pass=0
 ok() { pass=$((pass + 1)); printf 'ok %d - %s\n' "$pass" "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -49,7 +51,9 @@ CLEANUP=()
 OIDC_FILE="$STATE/google-oidc.json"
 cleanup() {
   local rc=$? i
-  for ((i = ${#CLEANUP[@]} - 1; i >= 0; i--)); do eval "${CLEANUP[$i]}" || echo "# cleanup step failed: ${CLEANUP[$i]%% *}" >&2; done
+  for ((i = ${#CLEANUP[@]} - 1; i >= 0; i--)); do
+    eval "${CLEANUP[$i]}" || { echo "not ok - cleanup step failed: ${CLEANUP[$i]%% *}" >&2; [ "$rc" != 0 ] || rc=1; }
+  done
   rm -rf "$WORK"
   exit "$rc"
 }
@@ -122,8 +126,16 @@ if [ -f "$OIDC_FILE" ]; then cp -p "$OIDC_FILE" "$WORK/oidc.prev"; fi
 restore_oidc() {
   [ "${KEEP_OIDC:-0}" = 1 ] && { echo "# KEEP_OIDC=1: the stack still points at the deleted app"; return 0; }
   if [ -f "$WORK/oidc.prev" ]; then cp -p "$WORK/oidc.prev" "$OIDC_FILE"; else rm -f "$OIDC_FILE"; fi
-  make -s local-up > "$WORK/restore.log" 2>&1 && echo "# cleanup: local stack OIDC setting restored" ||
-    { echo "# cleanup: make local-up failed restoring OIDC; see below" >&2; tail -5 "$WORK/restore.log" >&2; }
+  local log="$STATE/okta-e2e-restore.log"
+  if make -s local-up > "$log" 2>&1; then
+    echo "# cleanup: local stack OIDC setting restored"; rm -f "$log"
+  else
+    # The stack may still point at the test app, which is deleted next: fail
+    # the run and keep the log (outside $WORK, which is removed).
+    echo "not ok - restoring the stack's OIDC setting failed; log kept at $log; rerun make local-up" >&2
+    tail -5 "$log" >&2
+    return 1
+  fi
 }
 CLEANUP+=("restore_oidc")
 jq -n --arg i "$ORG" --arg c "$CLIENT_ID" --rawfile s "$WORK/client-secret" \
@@ -137,26 +149,29 @@ ok "local stack reconciled with the Okta app (allowed domain $DOMAIN)"
 EDGE="${LOCAL_EDGE:-127.0.0.1}"
 KCTL=(kubectl --kubeconfig "$STATE/kubeconfig" -n agent-relay)
 cfg=
-for _ in $(seq 36); do  # Control may still be rolling out after the reconcile
+for _ in $(seq 36); do  # Control may still be rolling out (or serving the previous provider)
   cfg="$(curl -fsS -k --resolve "relay.kind.agentrelay.com:443:$EDGE" "$SITE/cloud/api/v1/auth/login-config" 2>/dev/null)" &&
-    jq -e '.oidc.displayName' <<<"$cfg" >/dev/null && break
+    jq -e '.oidc.displayName == "Okta"' <<<"$cfg" >/dev/null && break
   sleep 5
 done
-if ! jq -e '.oidc.displayName' <<<"${cfg:-null}" >/dev/null 2>&1; then
+if ! jq -e '.oidc.displayName == "Okta"' <<<"${cfg:-null}" >/dev/null 2>&1; then
   "${KCTL[@]}" get pods -l app.kubernetes.io/name=relay-control -o wide >&2 || true
   "${KCTL[@]}" logs deployment/relay-control --tail=25 2>&1 | grep -v -i -e secret -e token >&2 || true
-  fail "login-config never offered OIDC: ${cfg:-no response}"
+  fail "login-config never offered Okta: ${cfg:-no response}"
 fi
-jq -e '.oidc.displayName == "Okta"' <<<"$cfg" >/dev/null || fail "login-config: $(jq -c '{methods, oidc}' <<<"$cfg")"
 ok "login-config offers Okta ($(jq -c '{methods, oidc}' <<<"$cfg"))"
 
 # --- browser -------------------------------------------------------------------------
+# Chromium skips certificate checks only for the local edge's own keys (the
+# Kind CA and its leaf); Okta and every other host keep full TLS checks.
+spki() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64; }
+PINS="$(spki "$STATE/ca.crt"),$(spki "$STATE/tls.crt")"
 ( umask 077
-  jq -n --arg site "$SITE" --arg edge "$EDGE" \
+  jq -n --arg site "$SITE" --arg edge "$EDGE" --arg pins "$PINS" --arg allowed "$DOMAIN" \
     --arg me "$(cut -d' ' -f2 "$WORK/member.user")" --rawfile mp "$WORK/member.pw" \
     --arg oe "$(cut -d' ' -f2 "$WORK/outsider.user")" --rawfile op "$WORK/outsider.pw" \
     --arg de "$(cut -d' ' -f2 "$WORK/otherdom.user")" --rawfile dp "$WORK/otherdom.pw" \
-    '{site: $site, edge: $edge, cases: [
+    '{site: $site, edge: $edge, spki: $pins, allowedDomain: $allowed, cases: [
        {name: "member", email: $me, password: $mp, expect: "member"},
        {name: "outsider", email: $oe, password: $op, expect: "okta_refused"},
        {name: "otherdom", email: $de, password: $dp, expect: "control_refused"}]}' > "$WORK/cases.json" )
@@ -171,5 +186,5 @@ while read -r line; do
   else echo "not ok - browser: $name -> $(jq -c 'del(.case, .pass)' <<<"$line")" >&2; fi
 done < "$WORK/browser.out"
 [ "$brc" = 0 ] || fail "browser cases failed (screenshots: $EVIDENCE) $(tail -3 "$WORK/browser.err")"
-[ -n "${EVIDENCE_DIR:-}" ] && echo "# screenshots: $EVIDENCE"
+echo "# screenshots: $EVIDENCE"
 echo "1..$pass"

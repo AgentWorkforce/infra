@@ -73,8 +73,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"apps": APPS, "assigned": ASSIGNED})
         self.reply(404, {"errorCode": "E0000007"})
 
+    def body(self):
+        """The JSON body, or None after logging the raw body and replying 400."""
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError:
+            self.record(raw.decode("utf-8", "replace"))
+            self.reply(400, {"errorCode": "E0000003", "errorSummary": "Malformed JSON"})
+            return None
+
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        body = self.body()
+        if body is None:
+            return
         url = self.record(body)
         if not self.authed():
             return
@@ -88,8 +100,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"errorCode": "E0000007"})
 
     def do_PUT(self):
-        length = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(length) or b"{}")
+        body = self.body()
+        if body is None:
+            return
         url = self.record(body)
         if not self.authed():
             return
