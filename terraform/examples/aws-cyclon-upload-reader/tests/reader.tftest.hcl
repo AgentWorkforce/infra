@@ -18,72 +18,94 @@ run "broker_only_workspace_listing" {
   command = plan
 
   assert {
-    condition = alltrue([
-      for s in jsondecode(aws_iam_role.reader.assume_role_policy).Statement :
-      s.Principal == { AWS = var.broker_role_arn }
-    ]) && aws_iam_role.reader.max_session_duration == 3600
-    error_message = "Only the exact broker may assume the reader, for sessions of at most one hour."
+    condition     = aws_iam_role.reader.max_session_duration == 3600
+    error_message = "The broker's reader sessions must be capped at one hour."
   }
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role.reader.assume_role_policy).Statement : s
-      if s.Action == "sts:AssumeRole"
-    ]).Condition.Null["sts:SourceIdentity"] == "false"
-    error_message = "AssumeRole must require the broker's SourceIdentity."
-  }
-
-  assert {
-    condition = [
-      for s in jsondecode(aws_iam_role_policy.metadata.policy).Statement :
-      { Action = s.Action, Resource = s.Resource, Condition = s.Condition }
-      if s.Effect == "Allow"
-      ] == [{
-        Action   = "s3:ListBucket"
-        Resource = "arn:aws:s3:::example-upload-metadata"
-        Condition = {
-          StringEquals = { "s3:ResourceAccount" = "111111111111" }
-          StringLike   = { "s3:prefix" = "example/00000000-0000-0000-0000-000000000001/buffered-batches/v1/ws=00000000-0000-0000-0000-000000000002/*" }
-        }
-    }]
-    error_message = "The sole grant must limit listing to the verified bucket owner, organization and workspace prefix."
-  }
-
-  assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role_policy.metadata.policy).Statement : s
-      if s.Sid == "DenyNonListingActions"
-    ]).NotAction == "s3:ListBucket"
-    error_message = "Deny every action except prefix-constrained listing, including object-body reads."
-  }
-
-  assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role_policy.metadata.policy).Statement : s
-      if s.Sid == "DenyOtherPrefixes"
-    ]).Condition.StringNotLike["s3:prefix"] == local.stage_glob
-    error_message = "Explicitly deny a missing or mismatched workspace prefix."
-  }
-
-  assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role_policy.metadata.policy).Statement : s
-      if s.Sid == "DenyOtherBuckets"
-      ]) == {
-      Sid         = "DenyOtherBuckets"
-      Effect      = "Deny"
-      Action      = "s3:ListBucket"
-      NotResource = "arn:aws:s3:::example-upload-metadata"
+    condition = jsondecode(aws_iam_role.reader.assume_role_policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "BrokerAssumeWithRequestContext"
+          Effect    = "Allow"
+          Principal = { AWS = var.broker_role_arn }
+          Action    = "sts:AssumeRole"
+          Condition = {
+            StringLike = { "aws:RequestTag/broker-request-id" = "cb-*" }
+            Null = {
+              "aws:RequestTag/agent-run" = "false"
+              "aws:RequestTag/agent-ns"  = "false"
+              "aws:RequestTag/agent"     = "false"
+              "sts:SourceIdentity"       = "false"
+            }
+          }
+        },
+        {
+          Sid       = "BrokerSessionTags"
+          Effect    = "Allow"
+          Principal = { AWS = var.broker_role_arn }
+          Action    = "sts:TagSession"
+          Condition = {
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["broker-request-id", "agent-run", "agent-ns", "agent"] }
+            StringLike                  = { "aws:RequestTag/broker-request-id" = "cb-*" }
+          }
+        },
+        {
+          Sid       = "BrokerSourceIdentity"
+          Effect    = "Allow"
+          Principal = { AWS = var.broker_role_arn }
+          Action    = "sts:SetSourceIdentity"
+          Condition = { StringLike = { "sts:SourceIdentity" = "?*" } }
+        },
+      ]
     }
-    error_message = "Resource policies cannot grant this role listing on another bucket."
+    error_message = "Only the exact broker may assume the role with all required request tags and SourceIdentity."
   }
 
   assert {
-    condition = one([
-      for s in jsondecode(aws_iam_role_policy.metadata.policy).Statement : s
-      if s.Sid == "DenyDifferentBucketOwner"
-    ]).Condition.StringNotEquals["s3:ResourceAccount"] == var.account_id
-    error_message = "A name match cannot grant listing when the bucket owner differs."
+    condition = jsondecode(aws_iam_role_policy.metadata.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "ListOneWorkspaceStagePrefix"
+          Effect   = "Allow"
+          Action   = "s3:ListBucket"
+          Resource = "arn:aws:s3:::example-upload-metadata"
+          Condition = {
+            StringEquals = { "s3:ResourceAccount" = "111111111111" }
+            StringLike   = { "s3:prefix" = "example/00000000-0000-0000-0000-000000000001/buffered-batches/v1/ws=00000000-0000-0000-0000-000000000002/*" }
+          }
+        },
+        {
+          Sid         = "DenyOtherBuckets"
+          Effect      = "Deny"
+          Action      = "s3:ListBucket"
+          NotResource = "arn:aws:s3:::example-upload-metadata"
+        },
+        {
+          Sid       = "DenyOtherPrefixes"
+          Effect    = "Deny"
+          Action    = "s3:ListBucket"
+          Resource  = "arn:aws:s3:::example-upload-metadata"
+          Condition = { StringNotLike = { "s3:prefix" = "example/00000000-0000-0000-0000-000000000001/buffered-batches/v1/ws=00000000-0000-0000-0000-000000000002/*" } }
+        },
+        {
+          Sid       = "DenyDifferentBucketOwner"
+          Effect    = "Deny"
+          Action    = "s3:ListBucket"
+          Resource  = "arn:aws:s3:::example-upload-metadata"
+          Condition = { StringNotEquals = { "s3:ResourceAccount" = "111111111111" } }
+        },
+        {
+          Sid       = "DenyNonListingActions"
+          Effect    = "Deny"
+          NotAction = "s3:ListBucket"
+          Resource  = "*"
+        },
+      ]
+    }
+    error_message = "Allow only listing for the verified owner, bucket, organization and workspace, and explicitly deny every other read and write."
   }
 }
 
