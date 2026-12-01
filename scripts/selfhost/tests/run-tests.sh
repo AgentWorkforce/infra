@@ -17,6 +17,8 @@ python3 -m unittest discover -s "${TEST_DIR}" -p 'test_configure_rds_verdict.py'
 node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
+# configure-rds.sh's guarded steps one by one (backup, decision, re-key, setup-key port).
+bash "${TEST_DIR}/configure-rds-guards-test.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "${tmp_root}"' EXIT
 

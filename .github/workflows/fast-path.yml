@@ -715,6 +715,8 @@ jobs:
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_terraform.py' -v
     - name: RDS eraser role with a non-superuser owner
       run: scripts/selfhost/tests/rds-erase-search-postgres-test.sh
+    - name: configure-rds database Jobs on PostgreSQL 16-18
+      run: scripts/selfhost/tests/configure-rds-db-postgres-test.sh
     - name: Customer handoff package smoke
       run: ci/customer-handoff/smoke.sh
     - name: sessions-pipeline profile render matrix

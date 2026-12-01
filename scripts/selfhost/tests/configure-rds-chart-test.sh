@@ -43,6 +43,10 @@ printf 'helm %s\n' "$*" >>"$MOCK_LOG"
 if [[ "${MOCK_EXEC:-0}" == 1 && "$1" != pull && "$1" != repo && "$1" != dependency ]]; then
   if grep -q "$MOCK_TOKEN" "${KUBECONFIG:-/nonexistent}" 2>/dev/null; then echo 'auth token helm' >>"$MOCK_LOG"; else echo 'auth exec helm' >>"$MOCK_LOG"; fi
 fi
+if [[ " $* " == *" status "* ]]; then
+  [[ "${MOCK_RELEASE_EXISTS:-0}" == 1 ]] && exit 0
+  echo "${MOCK_HELM_STATUS_ERROR:-Error: release: not found}" >&2; exit 1
+fi
 [[ "$1" == pull ]] || exit 0
 ref="$2" version="" dir=""
 shift 2
@@ -69,8 +73,37 @@ case "$*" in
   *"get serviceaccounts default"*) echo '{"kind":"ServiceAccount"}' ;;
   *"config view --minify"*) [[ "${MOCK_EXEC:-0}" == 1 ]] && { printf '{"clusters":[{"name":"arn:aws:eks:us-west-2:123456789012:cluster/demo","cluster":{"server":"https://127.0.0.1:1"}}],"contexts":[{"name":"test-ctx","context":{"cluster":"arn:aws:eks:us-west-2:123456789012:cluster/demo","user":"u"}}],"current-context":"test-ctx","users":[{"name":"u","user":{"exec":{"apiVersion":"client.authentication.k8s.io/v1beta1","command":"%s","args":["eks","get-token","--cluster-name","demo","--region","us-west-2"]}}}]}\n' "$(dirname "$0")/fake-get-token"; exit 0; }
     [[ "${MOCK_EKS:-0}" == 1 ]] && echo '{"clusters":[{"name":"arn:aws:eks:us-west-2:123456789012:cluster/demo"}],"users":[]}' ;;
-  *"get secret agent-relay-secrets -o json") [[ "${MOCK_SECRET_OK:-0}" == 1 ]] && echo '{"kind":"Secret"}' || exit 1 ;;
-  *"get secret "*) exit 1 ;;
+  *"get secret "*" -o json")
+    n="$(sed -E 's/.* get secret ([^ ]+) -o json$/\1/' <<<"$*")"
+    if [[ " ${MOCK_SECRET_FORBIDDEN:-} " == *" $n "* ]]; then
+      echo "Error from server (Forbidden): secrets \"$n\" is forbidden: User \"u\" cannot get resource \"secrets\"" >&2; exit 1
+    fi
+    if [[ -n "${MOCK_SECRET_DIR:-}" && -f "$MOCK_SECRET_DIR/$n.json" ]]; then cat "$MOCK_SECRET_DIR/$n.json"; exit 0; fi
+    if [[ "${MOCK_SECRET_OK:-0}" == 1 && "$n" == agent-relay-secrets ]]; then
+      echo '{"kind":"Secret","type":"Opaque","metadata":{"name":"agent-relay-secrets","namespace":"agent-relay"},"data":{}}'; exit 0
+    fi
+    echo "Error from server (NotFound): secrets \"$n\" not found" >&2; exit 1 ;;
+  *"get secret agent-relay-secrets -o jsonpath={.data."*)
+    k="$(sed -E 's/.*jsonpath=\{\.data\.([^}]+)\}.*/\1/' <<<"$*")"
+    [[ -n "${MOCK_SECRET_DIR:-}" && -f "$MOCK_SECRET_DIR/agent-relay-secrets.json" ]] || exit 1
+    jq -j --arg k "$k" '.data[$k] // empty' "$MOCK_SECRET_DIR/agent-relay-secrets.json" ;;
+  *"get secret "*) n="$(sed -E 's/.* get secret ([^ ]+).*/\1/' <<<"$*")"; [[ -n "${MOCK_SECRET_DIR:-}" && -f "$MOCK_SECRET_DIR/$n.json" ]] ;;
+  *"logs job/agent-relay-db-reown"*) printf '%s\n' "${MOCK_REOWN_LOG:-REOWNED relaycontrol -> control_owner: schemas=0 relations=3 sequences=0 types=0 routines=0}" ;;
+  *"get job agent-relay-db-reown -o json"*) [[ "${MOCK_REOWN_FAIL:-0}" == 1 ]] && t=Failed || t=Complete
+    echo '{"status":{"conditions":[{"type":"'"$t"'","status":"True"}]}}' ;;
+  *"create secret generic agent-relay-rekey-logins --from-file="*)
+    d="$(sed "s/.*--from-file=//" <<<"$*")"; n=$(ls -d "$MOCK_LOG".rekey-* 2>/dev/null | wc -l | tr -d ' '); cp -R "$d" "$MOCK_LOG.rekey-$n" ;;
+  *"get job agent-relay-rekey-logins -o json"*) [[ "${MOCK_REKEY_OK:-0}" == 1 ]] && t=Complete || t=Failed
+    echo '{"status":{"conditions":[{"type":"'"$t"'","status":"True"}]}}' ;;
+  *"logs job/agent-relay-rekey-logins"*)
+    last="$(ls -d "$MOCK_LOG".rekey-* | sort -t- -k2 -n | tail -n1)"
+    echo "ALTER_EXIT 0"
+    while read -r r; do [[ "${MOCK_REKEY_OK:-0}" == 1 ]] && echo "AUTH_OK $r" || echo "AUTH_FAIL $r: password authentication failed"; done <"$last/roles" ;;
+  *"create --dry-run=client --validate=false -f "*)
+    f="$(sed -E 's/.* -f ([^ ]+) -o name$/\1/' <<<"$*")"; jq -r '.items[].metadata.name | "secret/" + .' "$f" ;;
+  *"logs job/agent-relay-db-check"*)
+    if [[ -n "${MOCK_DBCHECK_LOG_AFTER:-}" ]] && grep -q 'get job agent-relay-db-reown' "$MOCK_LOG"; then printf '%s\n' "$MOCK_DBCHECK_LOG_AFTER"; exit 0; fi
+    printf '%s\n' "${MOCK_DBCHECK_LOG:-$'SERVER 170004\nDB relaycontrol absent\nDB relaycast absent\nDB hoopdb absent\nDONE'}" ;;
   *"create -f - -o name"*) cat >/dev/null; echo job.batch/probe ;;
   # --reset-databases: the preflight and reset Jobs, their logs, and scale calls.
   *"apply -f -"*) cat >>"$MOCK_LOG.apply" ;;
@@ -84,14 +117,17 @@ case "$*" in
   *"get job agent-relay-db-reset --ignore-not-found -o name"*) [[ "${MOCK_JOB_DELETE_FAIL:-0}" == 1 ]] && echo job.batch/agent-relay-db-reset; exit 0 ;;
   *"get pods -l job-name=agent-relay-db-reset"*) [[ "${MOCK_RESET_POD_STUCK:-0}" == 1 ]] && echo pod/agent-relay-db-reset-x; exit 0 ;;
   *"get pods -l job-name="*) exit 0 ;;
-  *"delete secret agent-relay-db-reset"*) [[ "${MOCK_SECRET_DELETE_FAIL:-0}" == 1 ]] && grep -q 'get job agent-relay-db-reset' "$MOCK_LOG" && exit 1; exit 0 ;;
+  *"delete secret agent-relay-db-admin"*) [[ "${MOCK_SECRET_DELETE_FAIL:-0}" == 1 ]] && grep -q 'get job agent-relay-db-reset' "$MOCK_LOG" && exit 1; exit 0 ;;
   *"scale deployment/"*) [[ "${MOCK_RESTORE_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
   *"get job "*"-o json"*) echo '{"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}' ;;
   *"logs job/agent-relay-diagnose-os-"*) printf 'AR\tOS\t%s\nAR\tDONE\n' "${MOCK_OS_RESULT:-}" ;;
   *"get deployments"*) none='{"items":[]}'; echo "${MOCK_DEPLOYMENTS:-$none}" ;;
   *"get statefulsets"*|*"get cronjobs"*|*"get persistentvolumeclaims"*) echo '{"items":[]}' ;;
   *"get pods"*) echo '{"items":[]}' ;;
-  *"get jobs "*) echo '{"items":[{"metadata":{"name":"agent-relay-worker-migrate-1","creationTimestamp":"2026-11-26T00:00:00Z"}}]}' ;;
+  *"get jobs "*) extra=""
+    # MOCK_OLD_JOBS=1: a migrate Job that failed on the master login, one that completed, one still running.
+    [[ "${MOCK_OLD_JOBS:-0}" == 1 ]] && extra=',{"metadata":{"name":"relay-control-migrate-4f40"},"status":{"failed":1}},{"metadata":{"name":"relaycast-migrate-done"},"status":{"succeeded":1}},{"metadata":{"name":"relaycast-migrate-running"},"status":{"active":1,"failed":1}}'
+    echo '{"items":[{"metadata":{"name":"agent-relay-worker-migrate-1","creationTimestamp":"2026-11-26T00:00:00Z"}}'"$extra"']}' ;;
 esac
 MOCK
 # A slow exec credential plugin (aws eks get-token behind a slow credential_process).
@@ -112,6 +148,14 @@ cat >"$tmp/rds-setup-stub.sh" <<'STUB'
 #!/usr/bin/env bash
 PSQL_IMAGE="${PSQL_IMAGE:-docker.io/library/postgres@sha256:2222222222222222222222222222222222222222222222222222222222222222}"
 if [[ "$1" == pre ]]; then
+  echo "pre ran" >>"$MOCK_LOG"
+  if [[ "${MOCK_PRE_MISSING:-0}" == 1 ]]; then
+    missing=""
+    for p in control_owner hoopdb_owner; do [[ -s "$STATE_DIR/passwords/$p" ]] || missing+=" $p"; done
+    if [[ -n "$missing" ]]; then
+      echo "00:00:00Z ERROR: dedicated-owner HoopDb exists but STATE_DIR lacked saved passwords for:${missing}; database and Secrets were left unchanged" >&2; exit 1
+    fi
+  fi
   mkdir -p "$STATE_DIR/secret-files/agent-relay-secrets"
   printf 'postgresql://u:p@db/x?sslmode=verify-full' >"$STATE_DIR/secret-files/agent-relay-secrets/database-url"
   # The layout overlay exactly as rds-setup.sh pre writes it.
@@ -132,6 +176,7 @@ case "$*" in
     [[ -n "${MOCK_AWS_ERROR:-}" ]] && { echo "$MOCK_AWS_ERROR" >&2; exit 253; }
     python3 -c 'import json,os;print(json.dumps({"associations":[{"serviceAccount":s,"associationId":"a-"+str(i).zfill(10),"namespace":"agent-relay"} for i,s in enumerate(json.loads(os.environ.get("MOCK_ASSOCIATIONS","[]")))]}))' ;;
   *"eks describe-pod-identity-association"*) echo '{"association":{"roleArn":"arn:aws:iam::123456789012:role/sessions"}}' ;;
+  *"secretsmanager get-secret-value"*) echo '{"username":"postgres","password":"mock-master-password"}' ;;
   *"eks create-pod-identity-association"*) echo '{"association":{"associationId":"a-new0000000"}}' ;;
   *"iam simulate-principal-policy"*)
     acts=(); on=0; for a in "$@"; do [[ "$a" == --resource-arns ]] && on=0; [[ "$on" == 1 ]] && acts+=("$a"); [[ "$a" == --action-names ]] && on=1; done
@@ -403,7 +448,7 @@ pass "--reset-databases: a replica restore that fails prints the exact scale com
 
 if reset_run MOCK_RESET_LOG='dropped relaycontrol' MOCK_SECRET_DELETE_FAIL=1; then fail "secret cleanup failure: went on"; fi
 grep -q 'scale deployment/agent-relay-relay-control --replicas=2' "$log" || { cat "$tmp/out" >&2; fail "secret cleanup failure: replicas not restored"; }
-expect_out "could not remove Secret agent-relay-db-reset" "secret cleanup failure"
+expect_out "could not remove Secret agent-relay-db-admin" "secret cleanup failure"
 pass "--reset-databases: a failed Secret cleanup does not skip the replica restore"
 
 if reset_run MOCK_RESET_LOG='dropped relaycontrol' MOCK_RESET_POD_STUCK=1; then fail "stuck reset pod: went on"; fi
@@ -428,3 +473,154 @@ drop=$(grep -n 'get job agent-relay-db-reset' "$log" | head -n1 | cut -d: -f1)
 ! grep -q 'scale deployment/' "$log" || fail "reset success: replicas were restored after a successful reset"
 pass "--reset-databases: preflight, then scale-down, then drop; the run goes on"
 
+
+# 26-37. The guarded steps, through the whole script.
+# What changes a cluster, a database or Secrets Manager: none of it may run
+# before a verified backup.
+mutations() { grep -E '^kubectl .* (create|apply|patch|delete|scale|rollout restart|port-forward) |^aws secretsmanager (put|create)|^helm .*(upgrade|install)|^pre ran' "$log" | grep -v -- '--dry-run=client' || true; }
+sec() { # name key=value...: a Secret JSON in $tmp/secrets (values base64-encoded)
+  local n="$1"; shift
+  local data='{}' kv
+  for kv in "$@"; do data="$(jq -c --arg k "${kv%%=*}" --arg v "$(printf '%s' "${kv#*=}" | base64 | tr -d '\n')" '. + {($k): $v}' <<<"$data")"; done
+  mkdir -p "$tmp/secrets"
+  jq -n --arg n "$n" --argjson d "$data" '{kind: "Secret", type: "Opaque", metadata: {name: $n, namespace: "agent-relay"}, data: $d}' >"$tmp/secrets/$n.json"
+}
+rm -rf "$tmp/secrets" "$tmp/state"
+sec agent-relay-secrets selfhost-encryption-key=deployed-encryption-key SUMMARY_MASTER_KEYS=k1:deployed relaycontrol-introspect-secret=deployed-introspect
+sec agent-relay-read-api RELAYHISTORY_READ_API_SECRET='{"supabase_url":"postgresql://x"}'
+guard_run() { pi_run MOCK_SECRET_DIR="$tmp/secrets" MOCK_SECRET_OK=0 MOCK_ASSOCIATIONS="$ALL" MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" "$@"; }
+
+# 26. A Secret that cannot be read (Forbidden): no backup, so nothing changes.
+if guard_run MOCK_SECRET_FORBIDDEN=search-indexer-owner; then fail "forbidden read: went on"; fi
+expect_out "could not read Secret search-indexer-owner for the backup" "forbidden read"
+expect_out "no verified backup of the install Secrets (above), so nothing was changed" "forbidden read"
+[[ -z "$(mutations)" ]] || { mutations >&2; fail "forbidden read: something changed before the stop"; }
+! grep -q '0/8' "$tmp/out" || fail "forbidden read: reached step 0"
+pass "a backup that cannot read every install Secret stops before any change (no namespace, Secrets Manager, Job or helm call)"
+
+# 27-28. No install Secret: fresh only when helm itself says the release does not exist.
+rm -rf "$tmp/secrets.keep"; mv "$tmp/secrets" "$tmp/secrets.keep"; mkdir -p "$tmp/secrets"
+if guard_run MOCK_HELM_STATUS_ERROR='Error: Kubernetes cluster unreachable: context "test-ctx" does not exist'; then fail "unreachable: went on"; fi
+expect_out "that is not proof of a fresh install (helm status agent-relay: Error: Kubernetes cluster unreachable" "unreachable"
+[[ -z "$(mutations)" ]] || { mutations >&2; fail "unreachable: something changed"; }
+if guard_run MOCK_RELEASE_EXISTS=1; then fail "release exists, no Secrets: went on"; fi
+expect_out "helm status agent-relay: the release exists" "release exists"
+[[ -z "$(mutations)" ]] || { mutations >&2; fail "release exists: something changed"; }
+guard_run || true
+expect_out "fresh install: no install Secret exists and helm says release agent-relay does not exist" "fresh"
+expect_out "==> 0/8" "fresh: did not go on"
+rm -rf "$tmp/secrets"; mv "$tmp/secrets.keep" "$tmp/secrets"
+pass "no install Secret counts as fresh only on helm's own 'release: not found'; an unreachable cluster or an existing release stops"
+
+# 29. A verified backup: private, every key, and the run goes on.
+rm -rf "$tmp/state"
+guard_run || true
+bk="$(ls "$tmp"/state/backups/*-before-*/secrets.json)" || fail "backup: no file"
+[[ "$(stat -f %Lp "$bk" 2>/dev/null || stat -c %a "$bk")" == 600 ]] || fail "backup: not mode 0600"
+[[ "$(stat -f %Lp "$(dirname "$bk")" 2>/dev/null || stat -c %a "$(dirname "$bk")")" == 700 ]] || fail "backup: folder not 0700"
+[[ "$(jq -r '.items[] | select(.metadata.name == "agent-relay-secrets") | .data["selfhost-encryption-key"]' "$bk" | base64 -d)" == deployed-encryption-key ]] || fail "backup: lacks the encryption key"
+[[ "$(jq '.items | length' "$bk")" == 2 ]] || fail "backup: not exactly the two Secrets that exist"
+expect_out "holds the deployed selfhost-encryption-key (byte for byte)" "backup"
+expect_out "holds the deployed SUMMARY_MASTER_KEYS (byte for byte)" "backup"
+! grep -q 'deployed-encryption-key\|ZGVwbG95ZWQtZW5jcnlwdGlvbi1rZXk' "$log" "$tmp/out" || fail "backup: a key value reached argv or the output"
+pass "the backup is 0600 in a 0700 folder, holds every Secret that exists with every key, and no value reaches argv or the output"
+
+# 30. Application keys the cluster holds are never written, and a local copy is never deleted.
+f="$tmp/state/secret-files/agent-relay-secrets/selfhost-encryption-key"
+mkdir -p "$(dirname "$f")"; printf 'a-different-local-key' >"$f"
+guard_run || true
+[[ "$(cat "$f")" == a-different-local-key ]] || fail "keys: the local copy was changed or deleted"
+expect_out "is not the deployed selfhost-encryption-key: the deployed key is kept" "keys"
+grep -q 'patch secret agent-relay-secrets' "$log" || fail "keys: agent-relay-secrets was not patched at all"
+grep -q -- '--from-file=selfhost-encryption-key=' "$log" && fail "keys: the deployed encryption key was in the patch"
+grep -q -- '--from-file=selfhost-bootstrap-token=' "$log" || fail "keys: a missing key was not written"
+pass "a key the cluster holds is never written (its differing local copy is kept and reported); missing keys are"
+
+# 31. Master-owned tables in relaycontrol stop the run before step 2, naming the flags.
+OWNED=$'SERVER 170007\nDB relaycontrol owner=postgres master_owned=110 tables=104 views=0 sequences=6 types=0 routines=0 schemas=0 other=0 rows=users:1,organizations:1,workspaces:0\nDB relaycast owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDB hoopdb owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDONE'
+CLEAN=$'SERVER 170007\nDB relaycontrol owner=control_owner master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=users:1,organizations:1\nDB relaycast owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDB hoopdb owner=hoopdb_owner master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDONE'
+if guard_run MOCK_DBCHECK_LOG="$OWNED"; then fail "master-owned: went on"; fi
+expect_out "decision: reset needed: 110 master-owned object(s)" "master-owned"
+expect_out "rerun with --reown-master-objects (keeps every row)" "master-owned"
+! grep -q '2/8' "$tmp/out" || fail "master-owned: reached step 2"
+! grep -q '^pre ran' "$log" || fail "master-owned: rds-setup.sh pre ran"
+jq -se 'map(select(.metadata.name == "agent-relay-db-check"))[0].spec.template.spec.containers[0]
+  | (.env[] | select(.name == "PGOPTIONS") | .value == "-c default_transaction_read_only=on") and (.command[2] | contains("ALTER") | not)' "$log.apply" >/dev/null \
+  || fail "master-owned: the check Job is not read-only"
+pass "master-owned tables stop the run before any database change, with the decision and both flags; the check Job is read-only"
+
+# 32. --reown-master-objects: after pre, before the Secrets; then checked again.
+SCRIPT_ARGS=--reown-master-objects guard_run MOCK_DBCHECK_LOG="$OWNED" MOCK_DBCHECK_LOG_AFTER="$CLEAN" || true
+expect_out "REOWNED relaycontrol -> control_owner" "reown"
+expect_out "re-owned: the master login owns no object in relaycontrol or relaycast any more" "reown"
+pre=$(grep -n '^pre ran' "$log" | head -n1 | cut -d: -f1); ro=$(grep -n 'get job agent-relay-db-reown' "$log" | head -n1 | cut -d: -f1)
+sw=$(grep -n 'patch secret agent-relay-secrets' "$log" | head -n1 | cut -d: -f1)
+[[ -n "$pre" && -n "$ro" && -n "$sw" && "$pre" -lt "$ro" && "$ro" -lt "$sw" ]] || fail "reown: order is not pre, re-own, Secrets"
+jq -se 'map(select(.metadata.name == "agent-relay-db-reown"))[0].spec.template.spec | (.volumes | any(.configMap.name == "agent-relay-db-reown")) and (.containers[0].command[2] | contains("REOWN_TARGETS=") and contains("relaycontrol:control_owner relaycast:relaycast_owner"))' "$log.apply" >/dev/null \
+  || fail "reown: the Job does not run reown.sql for relaycontrol and relaycast"
+expect_out "==> 5/8" "reown: the run did not go on"
+pass "--reown-master-objects re-owns after rds-setup.sh pre and before any Secret is written, then proves the master owns nothing"
+
+# 33. A failed re-own (rolled back) stops before the Secrets and helm.
+if SCRIPT_ARGS=--reown-master-objects guard_run MOCK_DBCHECK_LOG="$OWNED" MOCK_REOWN_FAIL=1 \
+     MOCK_REOWN_LOG="REOWN_FAIL relaycontrol: ERROR:  REOWN: the master login still owns 1 object(s) this re-own does not move (operator +(integer,integer))"; then
+  fail "reown failure: went on"; fi
+expect_out "the re-own did not complete (above): a failed database's transaction was rolled back" "reown failure"
+! grep -qE 'patch secret|create secret generic agent-relay-secrets|^helm .*upgrade' "$log" || fail "reown failure: Secrets or helm changed"
+pass "a re-own that fails stops before any Secret or helm change"
+
+# 34. Data in master-owned tables: --reset-databases is refused; a HoopDb the master owns objects in refuses --reown-master-objects.
+DATA="${OWNED/workspaces:0/workspaces:3}"
+if RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases guard_run MOCK_DBCHECK_LOG="$DATA"; then fail "data + reset: went on"; fi
+expect_out "decision: data present: STOP." "data + reset"
+expect_out "--reset-databases would drop data: key tables hold rows beyond an install seed (above). Nothing was changed. --reown-master-objects keeps every row;" "data + reset"
+! grep -q ' scale \|get job agent-relay-db-reset' "$log" || fail "data + reset: scaled or dropped"
+# Data in tables the dedicated owners already own: in place OK, but still no reset.
+if RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases guard_run MOCK_DBCHECK_LOG="${CLEAN/users:1,organizations:1/users:7,organizations:2,workspaces:5}"; then fail "dedicated data + reset: went on"; fi
+expect_out "decision: in place OK" "dedicated data + reset"
+expect_out "--reset-databases would drop data: key tables hold rows beyond an install seed (above). Nothing was changed. use a new" "dedicated data + reset"
+! grep -q ' scale \|get job agent-relay-db-reset\|Type RESET' "$log" "$tmp/out" || fail "dedicated data + reset: scaled, prompted or dropped"
+HOOP="${OWNED/DB hoopdb owner=postgres master_owned=0/DB hoopdb owner=postgres master_owned=4}"
+if SCRIPT_ARGS=--reown-master-objects guard_run MOCK_DBCHECK_LOG="$HOOP"; then fail "hoopdb + reown: went on"; fi
+expect_out "hoopdb holds 4 object(s) owned by the master" "hoopdb + reown"
+! grep -q '^pre ran' "$log" || fail "hoopdb + reown: pre ran"
+pass "rows beyond the install seed refuse --reset-databases (master-owned or not); master-owned HoopDb objects refuse --reown-master-objects"
+
+# 35. Passwords saved on another machine: the run stops naming the three ways out, nothing written.
+rm -rf "$tmp/state" "$log".rekey-*
+if guard_run MOCK_PRE_MISSING=1; then fail "missing passwords: went on"; fi
+expect_out "has no saved password for: control_owner hoopdb_owner (the install ran from another machine)" "missing passwords"
+expect_out "--rekey-missing-logins" "missing passwords"
+! grep -qE 'patch secret|create secret generic agent-relay-secrets|rekey' "$log" || fail "missing passwords: Secrets written or a re-key ran"
+pass "missing saved passwords stop the run before any Secret is written, naming --rekey-missing-logins"
+
+# 36. --rekey-missing-logins whose sign-ins fail: journal kept, nothing saved; the rerun reuses the passwords and converges.
+if SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_PRE_MISSING=1 MOCK_REKEY_OK=0; then fail "rekey fail: went on"; fi
+expect_out "not every login proved its new password" "rekey fail"
+j="$(ls -d "$tmp"/state/rekey-pending/*)" || fail "rekey fail: no journal"
+[[ ! -e "$tmp/state/passwords/control_owner" ]] || fail "rekey fail: a password was saved"
+! grep -qE 'patch secret|create secret generic agent-relay-secrets' "$log" || fail "rekey fail: Secrets written"
+cp "$j/pw-control_owner" "$tmp/pw1"
+# A plain rerun is refused while the journal is pending.
+if guard_run MOCK_PRE_MISSING=1; then fail "pending journal: went on"; fi
+expect_out "an unfinished login re-key is pending" "pending journal"
+SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_PRE_MISSING=1 MOCK_REKEY_OK=1 || true
+expect_out "2 login(s) re-keyed" "rekey converge"
+[[ ! -e "$j" ]] || fail "rekey converge: the journal was not removed"
+cmp -s "$tmp/pw1" "$tmp/state/passwords/control_owner" || fail "rekey converge: the rerun did not reuse the journal's password"
+last="$(ls -d "$log".rekey-* | sort -t- -k2 -n | tail -n1)"
+cmp -s "$tmp/pw1" "$last/pw-control_owner" || fail "rekey converge: the Job did not get the journal's password"
+[[ "$(cat "$last/roles")" == $'control_owner\nhoopdb_owner' ]] || fail "rekey converge: wrong logins"
+expect_out "==> 4/8" "rekey converge: the run did not go on"
+! grep -q "$(cat "$tmp/pw1")" "$log" "$tmp/out" || fail "rekey: a password reached argv or the output"
+pass "--rekey-missing-logins: a failed sign-in keeps the journal and blocks plain reruns; the rerun reuses the same passwords, saves them and goes on"
+
+# 38. A Job that failed on the old credentials is deleted before helm upgrade
+#     (Helm never reruns a Job whose name still exists); a completed or running one is kept.
+guard_run MOCK_OLD_JOBS=1 || true
+del=$(grep -n 'delete job relay-control-migrate-4f40' "$log" | head -n1 | cut -d: -f1)
+up=$(grep -n '^helm .*upgrade --install' "$log" | head -n1 | cut -d: -f1)
+[[ -n "$del" && -n "$up" && "$del" -lt "$up" ]] || { cat "$tmp/out" >&2; fail "failed Job: not deleted before helm upgrade"; }
+! grep -q 'delete job relaycast-migrate-done\|delete job relaycast-migrate-running' "$log" || fail "failed Job: a completed or running Job was deleted"
+expect_out "deleted the failed Job relay-control-migrate-4f40: helm runs it again with the Secrets above" "failed Job"
+pass "a Job that failed on the old credentials is deleted before helm upgrade, so Helm runs it again; completed and running Jobs are kept"

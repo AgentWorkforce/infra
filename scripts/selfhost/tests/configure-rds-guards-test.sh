@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# Offline tests for configure-rds.sh's guarded steps, called one by one: the
+# database decision, the Secret backup's failure paths, the login re-key's
+# refusals and its Job script's sign-in classification, and the setup-key
+# port-forward. configure-rds.sh is sourced with CONFIGURE_RDS_LIB_ONLY=1;
+# kubectl, helm, psql and curl's target are mocks. Nothing contacts a cluster.
+# (configure-rds-chart-test.sh runs the same steps through the whole script;
+# configure-rds-db-postgres-test.sh runs the SQL against real PostgreSQL.)
+set -euo pipefail
+TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="$(cd -- "${TEST_DIR}/.." && pwd)/configure-rds.sh"
+TEST_BASH="${TEST_BASH:-bash}"
+tmp="$(mktemp -d)"
+cleanup() { [[ -z "${TRAP_PID:-}" ]] || kill "$TRAP_PID" 2>/dev/null || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$*"; }
+bin="$tmp/bin"; mkdir -p "$bin" "$tmp/secrets" "$tmp/state"
+export MOCK_LOG="$tmp/argv.log" MOCK_SECRETS="$tmp/secrets" MOCK_STATE="$tmp/mockstate"
+mkdir -p "$MOCK_STATE"
+
+# kubectl: every argv recorded. Secrets from $MOCK_SECRETS/<name>.json, read
+# number N from <name>.json.N when present (a Secret that changes between reads);
+# Forbidden when $MOCK_STATE/forbid-<name> exists. Jobs, logs, port-forward.
+cat >"$bin/kubectl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'kubectl' >>"$MOCK_LOG"; printf ' %q' "$@" >>"$MOCK_LOG"; printf '\n' >>"$MOCK_LOG"
+args=" $* "
+case "$args" in
+  *" get secret "*" -o json "*)
+    n="$(sed -E 's/.* get secret ([^ ]+) -o json .*/\1/' <<<"$args")"
+    [[ -e "$MOCK_STATE/forbid-$n" ]] && { echo "Error from server (Forbidden): secrets \"$n\" is forbidden" >&2; exit 1; }
+    c=$(( $(cat "$MOCK_STATE/reads-$n" 2>/dev/null || echo 0) + 1 )); echo "$c" >"$MOCK_STATE/reads-$n"
+    [[ -f "$MOCK_SECRETS/$n.json.$c" ]] && { cat "$MOCK_SECRETS/$n.json.$c"; exit 0; }
+    [[ -f "$MOCK_SECRETS/$n.json" ]] && { cat "$MOCK_SECRETS/$n.json"; exit 0; }
+    echo "Error from server (NotFound): secrets \"$n\" not found" >&2; exit 1 ;;
+  *" get secret agent-relay-secrets -o jsonpath={.data.selfhost-bootstrap-token} "*)
+    jq -j '.data["selfhost-bootstrap-token"] // empty' "$MOCK_SECRETS/agent-relay-secrets.json" ;;
+  *" create --dry-run=client --validate=false -f "*)
+    [[ -e "$MOCK_STATE/parse-fail" ]] && { echo "error: unable to decode" >&2; exit 1; }
+    f="$(sed -E 's/.* -f ([^ ]+) -o name .*/\1/' <<<"$args")"; jq -r '.items[].metadata.name | "secret/" + .' "$f" ;;
+  *" port-forward "*)
+    case "${MOCK_PF:-ok}" in
+      ok) exec python3 "$MOCK_STATE/relay.py" ;;
+      fail) echo 'error: unable to forward port because pod is not running' >&2; exit 1 ;;
+    esac ;;
+  *" create secret generic "*|*" create configmap "*|*" delete "*|*" apply "*) cat >/dev/null 2>&1 || true; touch "$MOCK_STATE/mutated" ;;
+esac
+exit 0
+MOCK
+# helm status: MOCK_HELM_OUT on stderr, exit MOCK_HELM_RC.
+cat >"$bin/helm" <<'MOCK'
+#!/usr/bin/env bash
+printf 'helm %s\n' "$*" >>"$MOCK_LOG"
+[[ -n "${MOCK_HELM_OUT:-}" ]] && printf '%s\n' "$MOCK_HELM_OUT" >&2
+exit "${MOCK_HELM_RC:-0}"
+MOCK
+# curl: argv recorded, then the real curl.
+real_curl="$(command -v curl)"
+cat >"$bin/curl" <<MOCK
+#!/usr/bin/env bash
+printf 'curl' >>"\$MOCK_LOG"; printf ' %q' "\$@" >>"\$MOCK_LOG"; printf '\n' >>"\$MOCK_LOG"
+exec "$real_curl" "\$@"
+MOCK
+printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/aws"
+chmod +x "$bin"/*
+
+# lib <commands>: runs <commands> in a fresh shell that sourced configure-rds.sh's helpers.
+lib() {
+  env PATH="$bin:$PATH" CONFIGURE_RDS_LIB_ONLY=1 KUBE_CONTEXT=ctx NAMESPACE=agent-relay RELEASE=agent-relay \
+    STATE_DIR="$tmp/state" AWS_REGION=us-west-2 RDS_HOST=db.abc.us-west-2.rds.amazonaws.com WORK="$tmp/work" \
+    PSQL_IMAGE=img@sha256:1 JOB_POLL_SECONDS=0 "$TEST_BASH" -c 'S="$1" C="$2"; set --; source "$S"; eval "$C"' _ "$SCRIPT" "$1"
+}
+mkdir -p "$tmp/work"
+sec() { # name key=value...
+  local n="$1"; shift; local data='{}' kv
+  for kv in "$@"; do data="$(jq -c --arg k "${kv%%=*}" --arg v "$(printf '%s' "${kv#*=}" | base64 | tr -d '\n')" '. + {($k): $v}' <<<"$data")"; done
+  jq -n --arg n "$n" --argjson d "$data" '{kind: "Secret", type: "Opaque", metadata: {name: $n, namespace: "agent-relay", resourceVersion: "7"}, data: $d}'
+}
+
+# --- 1. The database decision -------------------------------------------------
+decide() { lib 'db_decision' <<<"$1"; }
+row() { # db master_owned rows
+  printf 'DB %s owner=postgres master_owned=%s tables=%s views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=%s\n' "$1" "$2" "$2" "$3"; }
+ABSENT=$'DB relaycontrol absent\nDB relaycast absent\nDB hoopdb absent\nDONE'
+[[ "$(decide "$ABSENT")" == "in place OK"* ]] || fail "decision: a fresh server is not in place OK"
+d="$(decide "$(row relaycontrol 0 users:5,organizations:2,workspaces:9; row relaycast 0 none; row hoopdb 0 sessions:1000+; echo DONE)")"
+[[ "$d" == "in place OK"* ]] || fail "decision: a healthy dedicated install with data is not in place OK: $d"
+SEED="$(row relaycontrol 110 users:1,organizations:1,workspaces:0; row relaycast 0 none; row hoopdb 0 none; echo DONE)"
+d="$(decide "$SEED")"
+[[ "$d" == "reset needed: 110 master-owned object(s)"* && "$d" == *"--reown-master-objects hands them to the dedicated owners in place and keeps every row" ]] \
+  || fail "decision: the install seed is not reset needed with the re-own path: $d"
+d="$(decide "$(row relaycontrol 110 users:2,organizations:1,workspaces:0; row relaycast 0 none; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == "data present: STOP."*"never --reset-databases"* ]] || fail "decision: 2 users is not data: $d"
+d="$(decide "$(row relaycontrol 110 users:1,organizations:1,workspaces:1; row relaycast 0 none; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == "data present: STOP."* ]] || fail "decision: a workspace is not data: $d"
+d="$(decide "$(row relaycontrol 3 users:0; row relaycast 0 messages:4; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == "data present: STOP."* ]] || fail "decision: rows in another database (a reset drops all three) are not data: $d"
+d="$(decide "$(row relaycontrol 110 users:unknown; row relaycast 0 none; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == "data present: STOP."*"could not be read"* ]] || fail "decision: an unreadable count is not treated as data: $d"
+d="$(decide "$(row relaycontrol 0 none; echo 'DB relaycast ERROR timeout'; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == UNKNOWN:* ]] || fail "decision: a database that could not be checked is not UNKNOWN: $d"
+d="$(decide "$(row relaycontrol 0 none; row hoopdb 0 none; echo DONE)")"
+[[ "$d" == UNKNOWN:* ]] || fail "decision: a missing database line is not UNKNOWN: $d"
+d="$(decide "$(row relaycontrol 0 none; row relaycast 0 none; row hoopdb 7 none; echo DONE)")"
+[[ "$d" == "reset needed"*"--reown-master-objects does not apply" ]] || fail "decision: master-owned HoopDb objects offer the re-own: $d"
+[[ "$(lib 'master_owned relaycontrol' <<<"$SEED")" == 110 && "$(lib 'master_owned relaycast' <<<"$ABSENT")" == 0 ]] || fail "master_owned parse"
+pass "the database decision: in place OK / reset needed (the install seed: 1 user, 1 organization, no workspace) / data present: STOP / UNKNOWN, with the re-own path only where it applies"
+
+# --- 2. The Secret backup -----------------------------------------------------
+ALL5="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
+reset_mock() { rm -f "$MOCK_STATE"/reads-* "$MOCK_STATE"/forbid-* "$MOCK_STATE/parse-fail" "$MOCK_STATE/mutated" "$tmp"/secrets/*; : >"$MOCK_LOG"; rm -rf "$tmp/state/backups"; }
+fill_secrets() {
+  sec agent-relay-secrets selfhost-encryption-key=ENC-KEY-VALUE-0001 SUMMARY_MASTER_KEYS=k1:SUMMARY-VALUE-0002 selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
+  for n in agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner; do sec "$n" k=v-$n >"$tmp/secrets/$n.json"; done
+}
+reset_mock; fill_secrets
+out="$(lib 'rc=0; backup_install_secrets before || rc=$?; echo "rc=$rc file=$BACKUP_FILE"')"
+[[ "$out" == *"rc=0 file=$tmp/state/backups/"*"-before-"*"/secrets.json" ]] || fail "backup ok: $out"
+f="$(sed -n 's/.*rc=0 file=//p' <<<"$out")"
+for n in $ALL5; do
+  [[ "$(jq -S -c --arg n "$n" '.items[] | select(.metadata.name == $n) | .data' "$f")" == "$(jq -S -c .data "$tmp/secrets/$n.json")" ]] || fail "backup ok: $n differs"
+done
+[[ "$(jq -r '.items[0] | .metadata | keys | join(",")' "$f")" == name,namespace ]] || fail "backup ok: carries server metadata (resourceVersion) a restore would trip on"
+grep -q 'ENC-KEY-VALUE-0001\|RU5DLUtFWS1WQUxVRS0wMDAx\|BOOT-TOKEN-0003' "$MOCK_LOG" && fail "backup ok: a Secret value reached argv"
+[[ -z "$(ls -A "$(dirname "$f")" | grep -v '^secrets.json$')" ]] || fail "backup ok: scratch files left next to the backup"
+pass "backup: all five Secrets, every value equal to the cluster's, restorable metadata only, no value on argv, no scratch files left"
+
+reset_mock; fill_secrets; touch "$MOCK_STATE/forbid-agent-relay-ingest-edge-runtime"
+out="$(lib 'rc=0; backup_install_secrets before || rc=$?; echo "rc=$rc file=$BACKUP_FILE"')"
+[[ "$out" == *"could not read Secret agent-relay-ingest-edge-runtime for the backup"*"rc=2 file=" ]] || fail "backup forbidden: $out"
+nothing_left() { [[ -z "$(find "$tmp/state/backups" -mindepth 1 2>/dev/null)" ]]; }
+nothing_left || fail "backup forbidden: something was left in the backups folder: $(find "$tmp/state/backups" -mindepth 1)"
+pass "backup: a Forbidden read is a failure (rc 2), never 'absent', and leaves nothing behind"
+
+reset_mock; fill_secrets
+sec agent-relay-secrets selfhost-encryption-key=ROTATED-BY-SOMEONE SUMMARY_MASTER_KEYS=k1:SUMMARY-VALUE-0002 >"$tmp/secrets/agent-relay-secrets.json.2"
+out="$(lib 'rc=0; backup_install_secrets before || rc=$?; echo "rc=$rc file=$BACKUP_FILE"')"
+[[ "$out" == *"Secret agent-relay-secrets changed while it was backed up"*"rc=2 file=" ]] || fail "backup changed: $out"
+nothing_left || fail "backup changed: the unverified copy was left behind"
+reset_mock; fill_secrets; touch "$MOCK_STATE/parse-fail"
+out="$(lib 'rc=0; backup_install_secrets before || rc=$?; echo "rc=$rc file=$BACKUP_FILE"')"
+[[ "$out" == *"does not parse as the Secrets it should hold"*"rc=2 file=" ]] || fail "backup parse: $out"
+nothing_left || fail "backup parse: the unparsable copy was left behind"
+reset_mock
+out="$(lib 'rc=0; backup_install_secrets before || rc=$?; echo "rc=$rc file=$BACKUP_FILE"')"
+[[ "$out" == *"rc=1 file=" ]] || fail "backup none: $out"
+nothing_left || fail "backup none: wrote something"
+pass "backup: a value that changes between the copy and the re-read, or a file kubectl cannot parse, fails (rc 2) and leaves nothing; no Secret at all is rc 1"
+
+# release_absent: only helm's own "release: not found".
+ra() { lib 'if release_absent; then echo ABSENT; else echo "NOT: $RELEASE_STATUS_ERROR"; fi'; }
+export MOCK_HELM_RC MOCK_HELM_OUT
+MOCK_HELM_RC=1 MOCK_HELM_OUT='Error: release: not found'; [[ "$(ra 1 x)" == ABSENT ]] || fail "release_absent: not found"
+MOCK_HELM_OUT=$'WARNING: Kubernetes configuration file is group-readable. This is insecure.\nError: release: not found'
+[[ "$(ra 1 x)" == ABSENT ]] || fail "release_absent: a kubeconfig WARNING line hid not found"
+for e in 'Error: Kubernetes cluster unreachable: context "ctx" does not exist' \
+         'Error: Kubernetes cluster unreachable: Get "https://x/version": dial tcp: i/o timeout' \
+         'Error: query: failed to query with labels: secrets is forbidden: User "u" cannot list resource "secrets"' \
+         'Error: release: not found but also: Unauthorized'; do
+  MOCK_HELM_OUT="$e"; [[ "$(ra 1 x)" == "NOT: "* ]] || fail "release_absent: '$e' counted as fresh"
+done
+MOCK_HELM_RC=0 MOCK_HELM_OUT=''; [[ "$(ra 0 x)" == "NOT: the release exists" ]] || fail "release_absent: an existing release"
+unset MOCK_HELM_RC MOCK_HELM_OUT
+pass "release_absent: only helm's own 'Error: release: not found' is fresh; unreachable, a missing context, Forbidden or an existing release is not"
+
+# --- 3. The re-key's refusals (before any file or Job) ---------------------------
+printf '{"username":"rdsroot","password":"MASTER-PW-xyz"}' >"$tmp/work/admin.json"
+for bad in rdsroot postgres app_reporting 'control_owner;drop' rds_superuser; do
+  reset_mock; rm -rf "$tmp/state/rekey-pending"
+  out="$(lib "rekey_logins $(printf '%q' "$bad")" 2>&1)" && fail "rekey $bad: accepted"
+  [[ ! -e "$tmp/state/rekey-pending" && ! -e "$MOCK_STATE/mutated" ]] || fail "rekey $bad: a journal or a Job was made before the refusal"
+  case "$bad" in
+    rdsroot) [[ "$out" == *"is not one of the release's dedicated logins"* || "$out" == *"is the master login"* ]] || fail "rekey master: $out" ;;
+    'control_owner;drop') [[ "$out" == *"not a login name"* ]] || fail "rekey injection: $out" ;;
+    *) [[ "$out" == *"is not one of the release's dedicated logins"* ]] || fail "rekey $bad: $out" ;;
+  esac
+done
+# The master login itself, even when its name is a dedicated login's.
+printf '{"username":"control_owner","password":"MASTER-PW-xyz"}' >"$tmp/work/admin.json"
+out="$(lib 'rekey_logins control_owner' 2>&1)" && fail "rekey: the master login was accepted"
+[[ "$out" == *"is the master login: it is never re-keyed here"* && ! -e "$tmp/state/rekey-pending" ]] || fail "rekey master-named: $out"
+printf '{"username":"postgres","password":"MASTER-PW-xyz"}' >"$tmp/work/admin.json"
+# A pending journal for another target, or for other logins, is refused.
+reset_mock; rm -rf "$tmp/state/rekey-pending"
+pend="$(lib 'rekey_dir')"; mkdir -p "$pend"
+printf 'context=other\nnamespace=agent-relay\nregion=us-west-2\nrds_host=db.abc.us-west-2.rds.amazonaws.com\n' >"$pend/target"
+printf 'control_owner\n' >"$pend/roles"; printf 'state=pending\n' >"$pend/journal"
+out="$(lib 'rekey_logins' 2>&1)" && fail "rekey: another target's journal was used"
+[[ "$out" == *"is for another target"* && ! -e "$MOCK_STATE/mutated" ]] || fail "rekey other target: $out"
+lib 'rekey_target' >"$pend/target"
+out="$(lib 'rekey_logins hoopdb_owner' 2>&1)" && fail "rekey: other logins while one is pending"
+[[ "$out" == *"a re-key of other logins is pending"* && ! -e "$MOCK_STATE/mutated" ]] || fail "rekey other logins: $out"
+rm -rf "$tmp/state/rekey-pending"
+pass "re-key: the master login, unrelated roles, odd names, another target's journal and other pending logins are refused before any file or Job"
+
+# --- 4. The re-key Job script: one transaction, then a strict sign-in each ----------
+# A fake psql: the ALTER session's SQL is kept; each sign-in answers per role from
+# $J/answer-<role> (exit status on the first line, the output after it).
+J="$tmp/job"; mkdir -p "$J/secret" "$J/work" "$J/bin"
+cat >"$J/bin/psql" <<'MOCK'
+#!/usr/bin/env bash
+f=""; prev=""; for a in "$@"; do [[ "$prev" == -f ]] && f="$a"; prev="$a"; done
+printf '%s PGPASSWORD=%s\n' "$PGUSER" "$PGPASSWORD" >>"$J/sessions"
+if [[ -n "$f" ]]; then cp "$f" "$J/alter.sql"; exit "${ALTER_RC:-0}"; fi
+a="$J/answer-$PGUSER"; [[ -f "$a" ]] || { echo 'psql: error: no answer' >&2; exit 2; }
+rc="$(head -n1 "$a")"; tail -n +2 "$a"; exit "$rc"
+MOCK
+chmod +x "$J/bin/psql"
+lib 'rekey_job_sh' >"$J/run.sh"
+printf 'postgres' >"$J/secret/PGUSER"; printf 'MASTER-PW-xyz' >"$J/secret/PGPASSWORD"
+roles=(control_owner bulls96_session_erase_search hoopdb_owner bulls96_read_api relaycast_runtime search_consumer_runtime)
+printf '%s\n' "${roles[@]}" >"$J/secret/roles"
+for r in "${roles[@]}"; do printf 'pw-%s-0123456789abcdef0123456789abcdef0123' "$r" | cut -c1-48 | tr -d '\n' >"$J/secret/pw-$r"; done
+ans() { printf '%s\n%s\n' "$2" "$3" >"$J/answer-$1"; }
+ans control_owner 0 1
+ans bulls96_session_erase_search 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  role "bulls96_session_erase_search" is not permitted to log in'
+ans hoopdb_owner 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  permission denied for database "postgres"'
+ans bulls96_read_api 2 'psql: error: could not translate host name "db" to address: Name or service not known'
+ans relaycast_runtime 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user "relaycast_runtime"'
+ans search_consumer_runtime 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  role "search_consumer_runtime" is not permitted to log in'
+rm -f "$J/sessions"
+set +e; out="$(env PATH="$J/bin:$PATH" J="$J" SECRET_DIR="$J/secret" WORK_DIR="$J/work" sh "$J/run.sh" 2>&1)"; rc=$?; set -e
+[[ "$rc" != 0 ]] || fail "rekey job: exit 0 with failed sign-ins"
+grep -qx 'AUTH_OK control_owner' <<<"$out" || fail "rekey job: SELECT 1 not AUTH_OK: $out"
+grep -q '^AUTH_OK bulls96_session_erase_search (signed in; NOLOGIN refused after authentication)' <<<"$out" || fail "rekey job: the NOLOGIN erase login: $out"
+grep -q '^AUTH_OK hoopdb_owner (signed in; CONNECT on database postgres refused after authentication)' <<<"$out" || fail "rekey job: CONNECT denial: $out"
+grep -q '^AUTH_FAIL bulls96_read_api: .*could not translate host name' <<<"$out" || fail "rekey job: DNS failure not AUTH_FAIL: $out"
+grep -q '^AUTH_FAIL relaycast_runtime: .*password authentication failed' <<<"$out" || fail "rekey job: wrong password not AUTH_FAIL: $out"
+grep -qx 'AUTH_FAIL search_consumer_runtime: NOLOGIN' <<<"$out" || fail "rekey job: NOLOGIN accepted for a login that must log in: $out"
+grep -qx 'ALTER_EXIT 0' <<<"$out" || fail "rekey job: no ALTER_EXIT line"
+sql="$(cat "$J/alter.sql")"
+[[ "$(head -n2 <<<"$sql")" == $'\\set ON_ERROR_STOP on\nBEGIN;' && "$(tail -n1 <<<"$sql")" == 'COMMIT;' ]] || fail "rekey job: not one transaction: $sql"
+[[ "$(grep -c '^ALTER ROLE "[a-z0-9_]*" WITH PASSWORD :.p[0-9]*.;$' <<<"$sql")" == "${#roles[@]}" ]] || fail "rekey job: ALTER ROLE lines: $sql"
+grep -q "rolname <> session_user AND NOT rolsuper AND NOT rolcreaterole" <<<"$sql" || fail "rekey job: no in-database guard against the master or a privileged role"
+! grep -q 'pw-control_owner-0123' <<<"$sql" || fail "rekey job: a password is inline in the SQL instead of read with \\set from the mounted file"
+[[ "$(grep -c '^postgres ' "$J/sessions")" == 1 ]] || fail "rekey job: the master signed in more than once"
+[[ -z "$(ls -A "$J/work")" ]] || fail "rekey job: left files in its work dir: $(ls -A "$J/work")"
+ALTER_RC=3; export ALTER_RC; for r in "${roles[@]}"; do ans "$r" 0 1; done
+set +e; out="$(env PATH="$J/bin:$PATH" J="$J" SECRET_DIR="$J/secret" WORK_DIR="$J/work" sh "$J/run.sh" 2>&1)"; rc=$?; set -e; unset ALTER_RC
+[[ "$rc" == 0 ]] && grep -qx 'ALTER_EXIT 3' <<<"$out" || fail "rekey job: an ALTER that failed now (an earlier run committed) must still converge on the sign-ins: $out"
+pass "re-key Job: one transaction for every ALTER (passwords from the mounted files), then a strict sign-in each: SELECT 1, or the exact post-auth CONNECT or NOLOGIN refusal (NOLOGIN only for the dormant eraser login); DNS and wrong passwords fail"
+
+# --- 5. The setup-key port: one kubectl picked and bound, never a fixed one --------
+# A "relay-control" that records what it receives, on a port the OS picks (the
+# mocked kubectl port-forward prints it as kubectl does), and a trap on 18787.
+cat >"$MOCK_STATE/relay.py" <<'PY'
+import http.server, os, socket, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): self.send_response(200); self.end_headers()
+    def do_POST(self):
+        open(os.environ['MOCK_STATE'] + '/relay-got', 'a').write(self.headers.get('Authorization', '') + '\n')
+        self.send_response(201); self.end_headers(); self.wfile.write(b'{"setupKey":"SK-1","expiresAt":"soon"}')
+s = http.server.HTTPServer(('127.0.0.1', 0), H)
+print('Forwarding from 127.0.0.1:%d -> 8787' % s.server_address[1], flush=True)
+s.serve_forever()
+PY
+cat >"$tmp/trap.py" <<'PY'
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try: s.bind(('127.0.0.1', 18787))
+except OSError: print('BUSY', flush=True); sys.exit(0)
+s.listen(5); print('LISTENING', flush=True)
+while True:
+    c, _ = s.accept(); data = c.recv(65536); open(sys.argv[1], 'ab').write(data or b'<connect>\n'); c.close()
+PY
+python3 "$tmp/trap.py" "$tmp/trap-got" >"$tmp/trap.out" 2>&1 & TRAP_PID=$!
+for _ in $(seq 1 50); do [[ -s "$tmp/trap.out" ]] && break; sleep 0.1; done
+reset_mock; sec agent-relay-secrets selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
+code="$(lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
+[[ "$code" == 201 ]] || fail "setup key: HTTP $code"
+[[ "$(cat "$MOCK_STATE/relay-got")" == "Bearer BOOT-TOKEN-0003" ]] || fail "setup key: relay-control did not get the token"
+[[ ! -s "$tmp/trap-got" ]] || fail "setup key: something reached the program on 18787"
+grep -q 'port-forward --address 127.0.0.1 svc/agent-relay-relay-control :8787' <<<"$(sed 's/\\//g' "$MOCK_LOG")" || fail "setup key: not a kubectl-picked local port"
+! grep -q 'BOOT-TOKEN-0003\|Qk9PVC1UT0tFTi0wMDAz' "$MOCK_LOG" || fail "setup key: the token reached argv"
+grep -q '^curl .*-H @' "$MOCK_LOG" || fail "setup key: the token was not sent from a header file"
+[[ -z "$(ls "$tmp/work" | grep setup-key.hdr)" ]] || fail "setup key: the header file was left behind"
+rm -f "$MOCK_STATE/relay-got"; : >"$MOCK_LOG"
+code="$(MOCK_PF=fail lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
+[[ -z "$code" && ! -e "$MOCK_STATE/relay-got" && ! -s "$tmp/trap-got" ]] || fail "setup key: a failed port-forward still sent the token (code '$code')"
+! grep -q '^curl .*setup-key' "$MOCK_LOG" || fail "setup key: curl ran without a forward"
+pass "setup key: the token goes only to the port our own kubectl bound ($(head -n1 "$tmp/trap.out") on 18787 got nothing), from a header file, never argv; no forward, no request"

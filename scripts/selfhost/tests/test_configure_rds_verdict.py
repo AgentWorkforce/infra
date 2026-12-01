@@ -98,6 +98,29 @@ class Verdict(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertRegex(out, r'search preflight +FAIL +indexer health')
 
+    def test_rehearsal_report_is_healthy(self):
+        # The diagnostic report of a healthy install from an onsite rehearsal
+        # (scrubbed): 135 PASS, and only the two known-benign UNKNOWN kinds: six
+        # IAM simulations an installer login may not run, and no sessions yet.
+        # The diagnostic exits 2 for those; the run must still end HEALTHY, 0.
+        report = json.loads((Path(__file__).parent / 'fixtures' / 'configure-rds' / 'healthy-report-no-iam-simulation.json').read_text())
+        unknown = [c for c in report['checks'] if c['status'] != 'PASS']
+        self.assertEqual(len(unknown), 7)
+        rc, out = verdict(report['checks'], status='HEALTHY', helm_rc='0', diag_rc='2',
+                          preflight=['RESULT indexer: PASS', 'RESULT reader: PASS'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('HEALTHY: every area passed.', out)
+        self.assertRegex(out, r'Pod Identity +PASS')
+        self.assertRegex(out, r'\bS3 +PASS')
+        # Said once, so nobody wonders why they passed.
+        self.assertIn('noted: 6 Pod Identity IAM simulation(s) not run', out)
+        self.assertIn('noted: no sessions ingested yet', out)
+
+    def test_no_noted_line_without_benign_unknowns(self):
+        rc, out = verdict(CLEAN, preflight=['RESULT indexer: PASS'])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('noted:', out)
+
     def test_other_unknowns_still_count(self):
         rc, out = verdict(CLEAN + [{'check': 'ingest.s3-object', 'status': 'UNKNOWN', 'detail': 'timeout'}], diag_rc='2')
         self.assertEqual(rc, 1, out)

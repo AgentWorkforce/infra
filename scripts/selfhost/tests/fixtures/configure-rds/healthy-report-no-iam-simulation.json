@@ -1,0 +1,714 @@
+{
+  "checks": [
+    {
+      "check": "values.values-poc-yaml.placeholders",
+      "status": "PASS",
+      "detail": "No example placeholders left."
+    },
+    {
+      "check": "values.values-poc-yaml.opensearch-scheme",
+      "status": "PASS",
+      "detail": "OpenSearch URLs use https://."
+    },
+    {
+      "check": "values.values-poc-yaml.ca-sha256",
+      "status": "PASS",
+      "detail": "CA hashes match the local CA file."
+    },
+    {
+      "check": "jobs.1",
+      "status": "PASS",
+      "detail": "Job completed."
+    },
+    {
+      "check": "jobs.2",
+      "status": "PASS",
+      "detail": "Job completed."
+    },
+    {
+      "check": "jobs.3",
+      "status": "PASS",
+      "detail": "Job completed."
+    },
+    {
+      "check": "jobs.4",
+      "status": "PASS",
+      "detail": "Job completed."
+    },
+    {
+      "check": "pods.1.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.2.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.3.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.6.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.7.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.8.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.9.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.11.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "pods.12.ready",
+      "status": "PASS",
+      "detail": "Pod readiness."
+    },
+    {
+      "check": "deployments.1",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.2",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.3",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.4",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.5",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.6",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.7",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.8",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "deployments.9",
+      "status": "PASS",
+      "detail": "Deployment ready replicas: 1/1."
+    },
+    {
+      "check": "persistentvolumeclaims.1",
+      "status": "PASS",
+      "detail": "Persistent volume bound."
+    },
+    {
+      "check": "cluster.configmaps.1",
+      "status": "PASS",
+      "detail": "Mounted ConfigMap exists."
+    },
+    {
+      "check": "cluster.configmaps.2",
+      "status": "PASS",
+      "detail": "Mounted ConfigMap exists."
+    },
+    {
+      "check": "cluster.configmaps.3",
+      "status": "PASS",
+      "detail": "Mounted ConfigMap exists."
+    },
+    {
+      "check": "podidentity.agent-relay-search-indexer",
+      "status": "PASS",
+      "detail": "ok."
+    },
+    {
+      "check": "podidentity.agent-relay-search-indexer.s3-r",
+      "status": "UNKNOWN",
+      "detail": "S3 read: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.agent-relay-search-indexer.os-w",
+      "status": "UNKNOWN",
+      "detail": "OpenSearch write: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.agent-relay-session-ingest-api",
+      "status": "PASS",
+      "detail": "ok."
+    },
+    {
+      "check": "podidentity.agent-relay-session-ingest-api.s3-rw",
+      "status": "UNKNOWN",
+      "detail": "S3 read/write: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.agent-relay-session-read",
+      "status": "PASS",
+      "detail": "ok."
+    },
+    {
+      "check": "podidentity.agent-relay-session-read.s3-r",
+      "status": "UNKNOWN",
+      "detail": "S3 read: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.agent-relay-session-read.os-r",
+      "status": "UNKNOWN",
+      "detail": "OpenSearch read: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.agent-relay-worker",
+      "status": "PASS",
+      "detail": "ok."
+    },
+    {
+      "check": "podidentity.agent-relay-worker.s3-rw",
+      "status": "UNKNOWN",
+      "detail": "S3 read/write: not simulated (aws-access-denied)."
+    },
+    {
+      "check": "podidentity.unused",
+      "status": "PASS",
+      "detail": "Associations no workload of this release uses (harmless; remove if unwanted): agent-relay-other."
+    },
+    {
+      "check": "search.bootstrap",
+      "status": "PASS",
+      "detail": "The search bootstrap Job completed."
+    },
+    {
+      "check": "search.opensearch",
+      "status": "PASS",
+      "detail": "ok."
+    },
+    {
+      "check": "credential.control-owner",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.control-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.cast-owner",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.cast-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.hoop-owner",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.hoop-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.read-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.ingest-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.search-runtime",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.search-owner",
+      "status": "PASS",
+      "detail": "URL structure, login and TLS mode match the install contract."
+    },
+    {
+      "check": "credential.control.same-target",
+      "status": "PASS",
+      "detail": "Service URLs select the same host, port and database."
+    },
+    {
+      "check": "credential.cast.same-target",
+      "status": "PASS",
+      "detail": "Service URLs select the same host, port and database."
+    },
+    {
+      "check": "credential.hoop.same-target",
+      "status": "PASS",
+      "detail": "Service URLs select the same host, port and database."
+    },
+    {
+      "check": "credential.separate-databases.control.cast",
+      "status": "PASS",
+      "detail": "Services use separate databases."
+    },
+    {
+      "check": "credential.separate-databases.control.hoop",
+      "status": "PASS",
+      "detail": "Services use separate databases."
+    },
+    {
+      "check": "credential.separate-databases.cast.hoop",
+      "status": "PASS",
+      "detail": "Services use separate databases."
+    },
+    {
+      "check": "database.control-owner.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.control-owner.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "control.database-owner",
+      "status": "PASS",
+      "detail": "Control database is owned by its migration login."
+    },
+    {
+      "check": "database.control-owner.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.control-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.control-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.control-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.control-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.control-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.cast-owner.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.cast-owner.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.cast-owner.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.cast-owner.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.cast-owner.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "cast.role.relaycast_owner",
+      "status": "PASS",
+      "detail": "Required Relaycast role exists."
+    },
+    {
+      "check": "cast.role.relaycast_runtime",
+      "status": "PASS",
+      "detail": "Required Relaycast role exists."
+    },
+    {
+      "check": "cast.roles_exist",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: roles_exist."
+    },
+    {
+      "check": "cast.schema_owner",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: schema_owner."
+    },
+    {
+      "check": "cast.owner_connect",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: owner_connect."
+    },
+    {
+      "check": "cast.owner_temp",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: owner_temp."
+    },
+    {
+      "check": "cast.owner_no_db_create",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: owner_no_db_create."
+    },
+    {
+      "check": "cast.owner_schema_create",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: owner_schema_create."
+    },
+    {
+      "check": "cast.runtime_connect",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_connect."
+    },
+    {
+      "check": "cast.runtime_usage",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_usage."
+    },
+    {
+      "check": "cast.runtime_no_create",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_no_create."
+    },
+    {
+      "check": "cast.runtime_no_db_create",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_no_db_create."
+    },
+    {
+      "check": "cast.runtime_no_temp",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_no_temp."
+    },
+    {
+      "check": "cast.runtime_no_owner_membership",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: runtime_no_owner_membership."
+    },
+    {
+      "check": "cast.public_no_schema_create",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: public_no_schema_create."
+    },
+    {
+      "check": "cast.public_no_db_create_temp",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: public_no_db_create_temp."
+    },
+    {
+      "check": "cast.public_no_object_grants",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: public_no_object_grants."
+    },
+    {
+      "check": "cast.public_no_default_grants",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: public_no_default_grants."
+    },
+    {
+      "check": "cast.table_defaults",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: table_defaults."
+    },
+    {
+      "check": "cast.sequence_defaults",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: sequence_defaults."
+    },
+    {
+      "check": "cast.objects",
+      "status": "PASS",
+      "detail": "Application schema object count: 97."
+    },
+    {
+      "check": "cast.wrong_owners",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: wrong_owners (count 0)."
+    },
+    {
+      "check": "cast.missing_table_grants",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: missing_table_grants (count 0)."
+    },
+    {
+      "check": "cast.ledger_runtime_read_only",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: ledger_runtime_read_only."
+    },
+    {
+      "check": "cast.missing_sequence_grants",
+      "status": "PASS",
+      "detail": "Relaycast catalog check: missing_sequence_grants (count 0)."
+    },
+    {
+      "check": "database.cast-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.cast-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.cast-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.cast-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.cast-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.hoop-owner.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.hoop-owner.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.hoop-owner.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "hoop.owner-layout",
+      "status": "PASS",
+      "detail": "Database owned by migration login: True; membership in database owner: True; sessions schema owned by migration login: True."
+    },
+    {
+      "check": "hoop.vector",
+      "status": "PASS",
+      "detail": "HoopDb prerequisite: vector."
+    },
+    {
+      "check": "hoop.pg_trgm",
+      "status": "PASS",
+      "detail": "HoopDb prerequisite: pg_trgm."
+    },
+    {
+      "check": "hoop.btree_gin",
+      "status": "PASS",
+      "detail": "HoopDb prerequisite: btree_gin."
+    },
+    {
+      "check": "hoop.sessions_schema",
+      "status": "PASS",
+      "detail": "HoopDb prerequisite: sessions_schema."
+    },
+    {
+      "check": "ingest.pointers",
+      "status": "UNKNOWN",
+      "detail": "No sessions ingested yet."
+    },
+    {
+      "check": "database.hoop-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.hoop-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.hoop-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.hoop-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.hoop-runtime.sessions-usage",
+      "status": "PASS",
+      "detail": "Runtime has USAGE on the sessions schema."
+    },
+    {
+      "check": "database.hoop-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.read-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.read-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.read-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.read-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.read-runtime.sessions-usage",
+      "status": "PASS",
+      "detail": "Runtime has USAGE on the sessions schema."
+    },
+    {
+      "check": "database.read-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.ingest-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.ingest-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.ingest-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.ingest-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.ingest-runtime.sessions-usage",
+      "status": "PASS",
+      "detail": "Runtime has USAGE on the sessions schema."
+    },
+    {
+      "check": "database.ingest-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.search-runtime.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.search-runtime.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.search-runtime.restricted",
+      "status": "PASS",
+      "detail": "Dedicated login has no administrative attributes or broad predefined role membership."
+    },
+    {
+      "check": "database.search-runtime.no-database-owner-membership",
+      "status": "PASS",
+      "detail": "Login cannot assume the database owner role."
+    },
+    {
+      "check": "database.search-runtime.sessions-usage",
+      "status": "PASS",
+      "detail": "Runtime has USAGE on the sessions schema."
+    },
+    {
+      "check": "database.search-runtime.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.search-owner.identity",
+      "status": "PASS",
+      "detail": "Authenticated login and database match the configured URL."
+    },
+    {
+      "check": "database.search-owner.tls",
+      "status": "PASS",
+      "detail": "Connection uses TLS."
+    },
+    {
+      "check": "database.search-owner.server-version",
+      "status": "PASS",
+      "detail": "PostgreSQL server version number: 170007."
+    },
+    {
+      "check": "database.control.same-target",
+      "status": "PASS",
+      "detail": "Connected services see the same server endpoint and database OID."
+    },
+    {
+      "check": "database.cast.same-target",
+      "status": "PASS",
+      "detail": "Connected services see the same server endpoint and database OID."
+    },
+    {
+      "check": "database.hoop.same-target",
+      "status": "PASS",
+      "detail": "Connected services see the same server endpoint and database OID."
+    },
+    {
+      "check": "database.in-cluster",
+      "status": "PASS",
+      "detail": "ok."
+    }
+  ]
+}
