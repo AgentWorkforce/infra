@@ -82,7 +82,7 @@ check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper f
 check "re-key: the pending journal was resumed (same passwords)" 'grep -q "resuming the pending re-key" "$OUT/rekey.log" && [[ "$(cat "$STATE/passwords/control_owner")" == "$pw1" ]]'
 check "re-key: all 17 dedicated logins signed in with their new passwords" '[[ "$(grep "^    AUTH_OK " "$OUT/rekey.log" | sort -u | wc -l | tr -d " ")" == 17 ]] && grep -q "17 login(s) re-keyed" "$OUT/rekey.log"'
 check "re-key: the journal is gone" '[[ -z "$(ls -A "$STATE/rekey-pending" 2>/dev/null)" ]]'
-check "re-key: every password changed in the database" '[[ "$(comm -12 "$OUT/auth0.txt" <(auth_hashes) | grep -cE "^(control_|relaycast_|hoopdb_owner|sessions_pipeline_runtime|search_consumer_runtime|bulls96_)")" == 0 ]]'
+check "re-key: every password changed in the database" '[[ "$(LC_ALL=C comm -12 <(LC_ALL=C sort "$OUT/auth0.txt") <(auth_hashes | LC_ALL=C sort) | grep -cE "^(control_|relaycast_|hoopdb_owner|sessions_pipeline_runtime|search_consumer_runtime|bulls96_)")" == 0 ]]'
 check "re-key: the run went on to helm and the HoopDb activation" 'grep -q "==> 6/8" "$OUT/rekey.log" && grep -q "post done" "$OUT/rekey.log"'
 check "the release's Deployments were restarted onto the new passwords" 'grep -q "restarted the release'"'"'s Deployments: this run changed Secret(s)" "$OUT/rekey.log"'
 release_ok "$OUT"
