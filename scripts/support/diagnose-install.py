@@ -407,14 +407,21 @@ def _shell_token_end(text, start):
 
 
 def _open_shell_assignment(line):
-    """(value start, open quote kind) of the first credential-named key=value whose shell
-    word is still inside a quote at the end of the line, or None."""
-    for m in _KV_KEY.finditer(line):
+    """(key start, value start, open quote kind) of the first credential-named key=value
+    whose shell word is still inside a quote at the end of the line, or None. Each word
+    is scanned once: the search goes on after it (an open quote is found by the scan of
+    the word it ends), so the pass is linear in the line length."""
+    pos = 0
+    while True:
+        m = _KV_KEY.search(line, pos)
+        if not m:
+            return None
+        pos = m.end()
         if m.group(2) == '=' and _sensitive_key(m.group(1)):
             end, kind = _shell_scan(line, m.end())
             if kind:
-                return m.end(), kind
-    return None
+                return m.start(), m.end(), kind
+            pos = max(end, pos)
 
 
 def _redact_key_values(text):
@@ -508,13 +515,18 @@ class _RedactState:
             self.in_pem = not _PEM_END.search(line)
             return 'REDACTED-PEM-BEGIN'
         open_word = _open_shell_assignment(line)
-        if open_word:
+        m = _KV_OPEN_QUOTE.search(line)
+        if m and not _sensitive_key(m.group(1)):
+            m = None
+        # Whichever open value starts first owns the next lines: an assignment inside
+        # an open YAML quote (password: "token='first) is part of that quoted value.
+        # (The key match may take that quote as its own opening quote: <= covers it.)
+        if open_word and not (m and m.start(2 if m.group(2) else 3) <= open_word[0]):
             # key=value whose quote ('...', "..." or $'...', leading or mid-word) runs
             # past the line: mask from the value on, and carry the quote to the next line.
-            start, self.shell_quote = open_word
+            _, start, self.shell_quote = open_word
             return redact_line(line[:start])+'REDACTED'
-        m = _KV_OPEN_QUOTE.search(line)
-        if m and _sensitive_key(m.group(1)):
+        if m:
             group = 2 if m.group(2) else 3
             self.quote = m.group(group)
             return redact_line(line[:m.start(group)])+self.quote+'REDACTED'

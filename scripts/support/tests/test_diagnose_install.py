@@ -1701,9 +1701,25 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn('SYNTH', out, text)
             self.assertIn(' after\nnext: shown', out, (text, out))
         # The same inside a unified diff, each side on its own.
-        out = diag.redact_text("@@ -1,2 +1,2 @@\n+TOKEN=$'SYNTH_ADDED\n+SYNTH_ADDED_TWO'\n next: shown")
+        out = diag.redact_text("@@ -1,3 +1,3 @@\n-TOKEN=$'SYNTH_REMOVED\n-SYNTH_REMOVED_TWO'\n"
+                               "+TOKEN=$'SYNTH_ADDED\n+SYNTH_ADDED_TWO'\n next: shown")
         self.assertNotIn('SYNTH', out)
         self.assertIn('next: shown', out)
+        # An assignment inside an open YAML quote belongs to that quoted value: the outer
+        # quote, not the inner one, ends it.
+        out = diag.redact_text("password: \"token='SYNTH_FIRST\nSYNTH_SECOND' SYNTH_PRIVATE_TAIL\"\nnext: shown")
+        self.assertNotIn('SYNTH', out)
+        self.assertIn('next: shown', out)
+
+    def test_shell_assignment_scan_is_linear(self):
+        import time
+        for n in (20000, 40000):
+            line = 'TOKEN='*n+'short'
+            start = time.monotonic()
+            out = diag.redact_text(line)
+            elapsed = time.monotonic() - start
+            self.assertNotIn('short', out)
+            self.assertLess(elapsed, 2, n)
 
     def test_long_line_of_harmless_keys(self):
         line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
