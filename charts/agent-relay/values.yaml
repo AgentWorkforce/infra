@@ -501,6 +501,12 @@ eksIngress:
   enabled: false
   name: agent-relay           # EKS_ALB_INGRESS_NAME
   className: alb              # EKS_INGRESS_CLASS
+  # internet-facing, or internal (private subnets only; reach it over a VPN
+  # or peering). Applies to every edge.
+  scheme: internet-facing     # EKS_ALB_SCHEME
+  # Comma-separated source CIDRs allowed to reach the ALB; empty is the
+  # controller default (0.0.0.0/0). Applies to every edge.
+  inboundCidrs: ""            # EKS_ALB_INBOUND_CIDRS
   # Required when enabled: the base domain (<domain>, api., cast., history.)
   # and the ACM certificate that covers all four names.
   domain: ""                  # EKS_ALB_DOMAIN

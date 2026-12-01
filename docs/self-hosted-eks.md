@@ -35,7 +35,7 @@ Files:
 | --- | --- |
 | [`charts/agent-relay/values-eks.yaml`](../charts/agent-relay/values-eks.yaml) | Customer-neutral EKS values. Your `site:` block ([Site values](../charts/agent-relay/README.md#site-values)) fills the domain, bucket, region, OpenSearch and org copies; set any other `REQUIRED OVERRIDE` yourself. |
 | [`scripts/selfhost/check-values.sh`](../scripts/selfhost/check-values.sh) | Lists every values problem at once, with no cluster: example values left in, then the chart's own checks, each with the value's path and the fix. |
-| [`scripts/selfhost/eks-alb-ingress.sh`](../scripts/selfhost/eks-alb-ingress.sh) | Prints the ALB Ingress (one ALB, four hosts, ACM TLS, edge denials). The documented way; the chart's opt-in `eksIngress` renders the same Ingress from the release ([EKS ALB Ingress](../charts/agent-relay/README.md#eks-alb-ingress)). The script has no relaygate mode: with the built-in relaygate (`values-eks-relaygate.yaml`, [sessions-only](self-hosted-relaygate.md#built-in-sessions-only)) render the edge from the release. |
+| [`scripts/selfhost/eks-alb-ingress.sh`](../scripts/selfhost/eks-alb-ingress.sh) | Prints the ALB Ingress (one ALB, four hosts, ACM TLS, edge denials; internet-facing or `EKS_ALB_SCHEME=internal`). With `--apply` it checks every backend Service first, applies, and waits until every target group is healthy ([Apply the edge](#apply-the-edge-and-wait-for-healthy-targets)). The documented way; the chart's opt-in `eksIngress` renders the same Ingress from the release ([EKS ALB Ingress](../charts/agent-relay/README.md#eks-alb-ingress)). The script has no relaygate mode: with the built-in relaygate (`values-eks-relaygate.yaml`, [sessions-only](self-hosted-relaygate.md#built-in-sessions-only)) render the edge from the release. |
 | [`scripts/selfhost/eks-proof-dns.sh`](../scripts/selfhost/eks-proof-dns.sh) | ACM certificate (request, wait, delete) and the DNS records (validation CNAMEs, host CNAMEs to the ALB) in the parent Cloudflare zone, removed by recorded id. |
 | [`scripts/selfhost/eks-proof-sandbox.sh`](../scripts/selfhost/eks-proof-sandbox.sh) | The proof substrate: VPC, EKS Auto Mode cluster, IAM roles, S3 bucket, Pod Identity, StorageClass/IngressClass. Pippen conventions. |
 | `scripts/selfhost/eks-proof-install.sh` (removed in agent-relay 0.7.0; see git history) | The 0.3.x/0.4.x proof installer: CNPG operator, the control-API and RelayHistory Postgres, generated Secret, Helm install, Ingress, installation org, HoopDb role bootstrap, uninstall. It only installed published charts that shipped the standalone RelayHistory, so it was removed with that component. |
@@ -182,7 +182,8 @@ Steps (any DNS provider; with Route 53 create the same records there):
 2. Create the validation CNAMEs (`eks-proof-dns.sh cf-validation`) and wait
    for `ISSUED` (`cert-wait`; about 2 minutes in the proof).
 3. Install, then apply the Ingress with `EKS_ALB_DOMAIN` and
-   `EKS_ALB_CERT_ARN` (`eks-proof-install.sh install` did both). Alternatively
+   `EKS_ALB_CERT_ARN` (`eks-proof-install.sh install` did both; today
+   `eks-alb-ingress.sh --apply`, below). Alternatively
    set `eksIngress.enabled`, `eksIngress.domain` and
    `eksIngress.certificateArn` and the release renders the Ingress.
 4. Point the four names at the ALB's DNS name (CNAMEs, unproxied, or Route 53
@@ -196,6 +197,54 @@ unproxied, commented, and recorded by id in `.eks-proof/cloudflare-records.txt`;
 `cf-remove` deletes exactly those and checks that nothing is left under the
 proof domain. The 96bulls `aws-proof-sandbox` stage validates ACM through
 Cloudflare DNS the same way.
+
+## Apply the edge and wait for healthy targets
+
+`eks-alb-ingress.sh` prints the Ingress by default. Options:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `EKS_ALB_SCHEME` | `internet-facing` | `internal` puts the ALB on the VPC's private subnets only (reach it over a VPN, Direct Connect or peering; DNS still points at the ALB's name, which resolves to private addresses). Chart: `eksIngress.scheme`. |
+| `EKS_ALB_INBOUND_CIDRS` | empty (the controller's `0.0.0.0/0`) | Comma-separated source CIDRs allowed to reach the ALB, e.g. the corporate VPN ranges. Chart: `eksIngress.inboundCidrs`. |
+
+Both apply to every edge of the release. AWS cannot change a load
+balancer's scheme in place: changing it on a live Ingress gives it a new ALB
+with a new DNS name, so repoint the records afterwards.
+
+Instead of `| kubectl apply -f -`, the script can apply and check the edge
+itself:
+
+```sh
+EKS_ALB_DOMAIN=relay.example.com EKS_ALB_CERT_ARN=arn:aws:acm:... \
+EKS_ALB_SCHEME=internal \
+  scripts/selfhost/eks-alb-ingress.sh --apply agent-relay
+```
+
+| Mode | What it does |
+| --- | --- |
+| `--check-backends` | Read-only. Every backend Service and port the Ingress routes to must exist in the namespace (otherwise that route has no working targets, or the controller refuses to reconcile the Ingress). If the IngressClass has IngressClassParams that set another `scheme` or other `inboundCIDRs`, which override the Ingress's annotations, it fails; if they cannot be read (cluster-scope `get`), it warns. |
+| `--apply` | `--check-backends` (nothing is applied if it fails, or if the AWS CLI is missing), then `kubectl apply`, then `--verify`. |
+| `--verify` | Read-only. Waits until the Ingress's ALB has the requested scheme (after a scheme change the old ALB stays in the Ingress status until the controller replaces it; the address is re-read on every pass), every backend has a target group and every target in every group is exactly `healthy`. No target group, or a group with no targets, is not healthy; `initial`, `unhealthy`, `draining`, `unused` and `unavailable` are not either. After `EKS_ALB_WAIT_SECONDS` (default 600; polled every `EKS_ALB_POLL_SECONDS`, default 15) it prints the state of each group and exits 1. |
+
+`--apply` and `--verify` need `kubectl`, `jq` and the AWS CLI with
+`elasticloadbalancing:DescribeLoadBalancers`, `DescribeTargetGroups`,
+`DescribeTags` and `DescribeTargetHealth`; `EKS_ALB_KUBE_CONTEXT` selects the kubectl context and
+`AWS_REGION` the region (default: the one in the ALB's DNS name). Each
+backend needs a target group bound to exactly that Service and port: the
+controller's tag
+`ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port>` (read with
+`elasticloadbalancing:DescribeTags`), or a TargetGroupBinding in the namespace
+(`elbv2.k8s.aws`, or `eks.amazonaws.com` on EKS Auto Mode; read with
+`get targetgroupbindings`) whose `serviceRef` is that Service and port and
+whose `targetGroupARN` is the group. Group names, shared name prefixes and
+group counts are never taken as proof, so an old Service's or port's healthy
+group never stands in for a new one; with no binding, `--verify` fails. Every
+AWS and kubectl call inside the wait gets only the time left (TERM, then KILL
+to the call's whole process group 2 s later), so a stalled call or credential
+helper cannot outlast it. A
+failed call is a failure, never a pass. `--verify` does not read the ALB's
+security group, so the inbound CIDRs are checked only against the
+IngressClassParams, before apply.
 
 ## Images used
 
