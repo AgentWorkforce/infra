@@ -162,6 +162,12 @@ resource "aws_lambda_permission" "pipeline" {
       condition     = contains(keys(var.import_ids.permission_statement_ids), each.key)
       error_message = "import_ids.permission_statement_ids needs the live statement id for every permission."
     }
+    precondition {
+      condition = length(distinct([
+        for key in keys(local.permissions) : lookup(var.import_ids.permission_statement_ids, key, null)
+      ])) == length(local.permissions)
+      error_message = "Active Lambda invoke permissions must have unique live statement ids."
+    }
   }
 }
 

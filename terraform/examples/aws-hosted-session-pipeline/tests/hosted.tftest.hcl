@@ -612,3 +612,31 @@ run "overlap_duplicate_private_grants_refused" {
   }
   expect_failures = [aws_s3_bucket_policy.transcripts, aws_kms_key_policy.transcripts]
 }
+
+run "overlap_duplicate_invoke_statement_id_refused" {
+  command = plan
+  variables {
+    optional_schedules = { overlapAlerts = false }
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "r1" }
+    }
+  }
+  expect_failures = [aws_lambda_permission.pipeline]
+}
+
+run "inactive_invoke_statement_ids_do_not_collide" {
+  command = plan
+  variables {
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "r1" }
+    }
+  }
+  assert {
+    condition     = !contains(keys(aws_lambda_permission.pipeline), "overlap_alerts")
+    error_message = "An unused overlap identifier must not affect the existing active permissions."
+  }
+}

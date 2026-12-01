@@ -40,7 +40,8 @@ Mirrors `stacks/aws/session-pipeline.ts` at relayhistory-pipeline `00bef884960f5
 Omitting `optional_schedules.overlapAlerts` adds no rule, target or invoke permission. Setting it to `false`
 declares a disabled minute schedule and its invoke permission, without adding object grants. The rule uses
 `<name_prefix>-session-overlap-alerts`, target `session-pipeline` and input `{"overlapAlerts":true}`. Its private
-live permission statement id uses the `overlap_alerts` key in `import_ids.permission_statement_ids`; its
+live permission statement id uses the `overlap_alerts` key in `import_ids.permission_statement_ids`; active invoke
+statement ids must be unique for this function. Its
 per-resource tags use `schedule_overlap_alerts`.
 
 Set both `overlap_alerts = true` and `optional_schedules.overlapAlerts = true` to mirror the enabled source
@@ -51,7 +52,9 @@ tenant-session object grant is added. The function's `OVERLAP_ALERTS_*` settings
 private environment map or its current writer; this switch does not populate them.
 
 This is composition support, not activation. Inputs must match live for an import-only adoption. If these
-resources do not exist yet, adding the group would create them and the adoption gate refuses the plan.
+resources do not exist yet, their import blocks fail during planning before the gate receives a saved plan.
+The adoption gate also refuses any plan proposing resource creation. Only include groups that already exist
+for import; creating missing resources requires a separate approved workflow.
 Enabling the lane or adding its policy statements needs a separate reviewed plan and owner approval;
 the CI workflow, IAM executor permissions and gate allowances are unchanged.
 
