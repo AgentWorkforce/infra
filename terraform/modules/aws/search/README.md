@@ -28,6 +28,8 @@ Leaving it unset adds nothing. Setting it creates one `sessions-read-<domain_nam
 
 IAM only opens the door: OpenSearch fine-grained access control still has to map each role. Both steps run once per domain, signed as `master_user_arn`. No other AWS change is needed, and pods pick up the IAM policy without a restart.
 
+`scripts/selfhost/opensearch-roles.sh` does both steps below (through the same relay pod), keeps any mapping entries the domain already has, and verifies the result; `--check` only verifies ([docs/self-hosted-eks.md](../../../../docs/self-hosted-eks.md#opensearch-roles)). The manual requests follow.
+
 **Index pattern.** The sessions-pipeline search indexer writes one index, `<indexPrefix>-transcript-events`, where `<indexPrefix>` is the chart's `sessions-pipeline.searchIndexer.search.opensearch.indexPrefix` (rendered as `SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX`). The chart defaults it to `relayhistory`, and the `aws-rds-native` profile sets `relayhistory` on both `searchIndexer` and `sessionReadApi` (an empty read API `indexPrefix` also means `relayhistory` in the pipeline), so the default pattern is `relayhistory-*`. If you override `indexPrefix`, set the same value on `searchIndexer` and `sessionReadApi` and use `<indexPrefix>-*` below. The `aws-environments` output `verification.search.index_prefix` (`<name_prefix>-<environment>-`, e.g. `agent-relay-dev-`) is different: it names only the data-path verifier's scratch indices (`<name>-proof-<run-id>`), and the verifier maps its own scoped roles. It does not cover the application index unless you deliberately set `indexPrefix` to match it.
 
 ```sh

@@ -22,7 +22,7 @@ CLEAN = [{'check': 'jobs.migrate', 'status': 'PASS', 'detail': 'completed'},
          {'check': 'deployments.ar-search-indexer', 'status': 'PASS', 'detail': 'ready'},
          {'check': 'search.opensearch', 'status': 'PASS', 'detail': 'A signed request was accepted.'}]
 READER_FAIL = ('FAIL reader search: OpenSearch vpc-x refused the read API\'s search (403 from fine-grained access control): '
-               'its role is not mapped. | fix: As the OpenSearch admin (install guide step 7, opensearch-roles-via-cluster.sh), run: '
+               'its role is not mapped. | fix: As the OpenSearch admin, run scripts/selfhost/opensearch-roles.sh (infra repo; docs/self-hosted-eks.md#opensearch-roles: it adds both roles and both ARN forms, keeps every existing mapping entry, then verifies), or run: '
                'PUT _plugins/_security/api/roles/relayhistory_reader {"index_permissions":[...]}')
 
 

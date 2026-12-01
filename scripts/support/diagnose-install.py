@@ -1266,10 +1266,11 @@ def classify_opensearch(result, target, role_arn=''):
             separators=(',', ':'))
         return ('FAIL', 'OpenSearch '+host+' refused the search indexer (403 from fine-grained access control): its role is not mapped'
                 +(' (it arrived as '+who['user']+')' if who.get('user') else '')+'.',
-                'As the OpenSearch admin (install guide step 7, opensearch-roles-via-cluster.sh), run: '
+                'As the OpenSearch admin, run scripts/selfhost/opensearch-roles.sh (infra repo; docs/self-hosted-eks.md#opensearch-roles: '
+                'it adds both roles and both ARN forms, keeps every existing mapping entry, then verifies), or run: '
                 'PUT _plugins/_security/api/roles/relayhistory_indexer '+role_body+'  and  '
                 'PUT _plugins/_security/api/rolesmapping/relayhistory_indexer {"backend_roles":'+roles+'}'
-                '  (both forms: with and without the role\'s IAM path; PUT replaces the mapping, so include any backend roles it already has).')
+                '  (both forms: with and without the role\'s IAM path; a mapping PUT replaces the mapping, so include any backend_roles, and_backend_roles, users and hosts it already has).')
     if status == 403:
         return ('FAIL', 'OpenSearch '+host+' refused the search indexer (403 from the domain access policy'
                 +(': '+re.sub(r'\s+', ' ', body)[:160] if body else '')+').',
