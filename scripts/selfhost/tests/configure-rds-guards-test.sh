@@ -168,7 +168,9 @@ pass "release_absent: only helm's own 'Error: release: not found' is fresh; unre
 
 # The API persisted the Secret but its reply was lost. A retry must delete
 # only the UID and version carrying this attempt's marker.
-out="$(lib "$(cat <<'OWNERSHIP'
+# The snippet is written to a file first: Bash 3.2 mis-parses a quoted here-doc
+# nested in "$(...)" and expands its $WORK in this shell.
+cat >"$tmp/ownership.sh" <<'OWNERSHIP'
   mkdir -p "$WORK/owned"
   k() {
     case "$1" in
@@ -193,7 +195,7 @@ out="$(lib "$(cat <<'OWNERSHIP'
   login_secret_delete
   [[ -z "$REKEY_SECRET_LIVE" && "$(wc -l <"$WORK/deletes")" -eq 2 ]]
 OWNERSHIP
-)" 2>&1)" || fail "ambiguous create or foreign Secret reconciliation: $out"
+out="$(lib "$(cat "$tmp/ownership.sh")" 2>&1)" || fail "ambiguous create or foreign Secret reconciliation: $out"
 [[ "$out" == *"kubectl --context ctx delete --raw"* ]] || fail "master cleanup: no guarded recovery command"
 pass "ambiguous create retains ownership for retry; UID-conditional cleanup skips foreign Secrets"
 
