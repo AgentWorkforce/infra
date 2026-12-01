@@ -22,6 +22,7 @@ from uuid import UUID, uuid4, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from guard import Plan, guarded_cleanup, require
+import static_storage
 
 BINDING = Path("/etc/azure-app-proof/subscription-id")
 BASE = Path("/var/lib/azure-app-proof")
@@ -159,6 +160,7 @@ class Adapter:
     def __init__(self, plan, arm, store, check=False):
         self.parent, self.cluster, self.nodes = plan.paths()
         self.arm, self.store, self.check = arm, store, check
+        self.static_expected = None
 
     def get(self, path, version):
         status, obj = self.arm.call("GET", HOST + path + version)
@@ -236,6 +238,9 @@ class Adapter:
             result["cluster"] = dict(id=self.cluster, uid=uid, nodes=self.nodes, run=obj["tags"]["runId"])
             if result["parent"] and self.cluster in result["parent"]["inventory"]:
                 result["parent"]["inventory"][self.cluster] = uid
+        if self.static_expected is not None:
+            static_storage.recheck_disks(self, plan, self.store)
+            static_storage.verify_view(result, plan, self.store, allow_pending=True)
         return result
 
     def single_operator(self, plan):
@@ -362,6 +367,8 @@ def partial_cleanup(adapter, plan, intent, receipt):
             return None
 
     def inspect():
+        if getattr(adapter, "static_expected", None) is not None:
+            adapter.read(plan)  # Repeat static disk UID/profile + closed-inventory fence on every partial recheck.
         parent = adapter.get(p, RG)
         cluster = adapter.get(c, AKS)
         nodes = adapter.get(n, RG)
@@ -422,7 +429,7 @@ def partial_cleanup(adapter, plan, intent, receipt):
             require((nodes.get("tags") or {}).get("runId", plan.run) == plan.run, "node tag")
             for tags in adapter.items(n, partial=True).values():
                 require(tags.get("runId", plan.run) == plan.run, "conflicting node resource")
-            known_inventory = optional("node-inventory")
+            known_inventory = adapter.static_expected if getattr(adapter, "static_expected", None) is not None else optional("node-inventory")
             if known_inventory is not None:
                 require(all(known_inventory.get(k) == v for k,v in adapter.items(n).items()),
                         "unexpected node resource")
@@ -445,7 +452,7 @@ def partial_cleanup(adapter, plan, intent, receipt):
         require(parent is None, "parent reappeared")
         if nodes is not None:
             prior = optional("partial-link")
-            expected = optional("node-inventory")
+            expected = adapter.static_expected if getattr(adapter, "static_expected", None) is not None else optional("node-inventory")
             require(prior and prior["uid"] and prior["nodeBirth"] and isinstance(expected,dict),
                     "unverified orphan")
             require(dict(link, uid=prior["uid"]) == prior, "orphan relationship changed")
@@ -500,8 +507,14 @@ def main():
             require(re.fullmatch(r"[a-z0-9]{5,50}", registry), "invalid intended registry")
             store.put("create-intent", dict(storage="st"+plan.run, registry=registry, parent=p, nodes=n, cluster=c, run=plan.run,
                       absentIds=list(plan.paths()), operation=str(uuid4()), parentRequest=str(uuid4()), started=int(time.time())))
+            store.put("static-policy", static_storage.policy(plan))
             return
         intent = store.read("create-intent")
+        if (store.folder / "static-baseline").exists():
+            adapter.static_expected = static_storage.reconcile(adapter, plan, store)
+        elif (store.folder / "static-policy").exists():
+            require(store.read("static-policy") == static_storage.policy(plan), "static policy mismatch")
+            require(not any((store.folder / ("static-intent-" + name)).exists() or adapter.get(slot["id"], static_storage.DISK_API) is not None for name, slot in zip(static_storage.SLOTS, static_storage.policy(plan)["slots"])), "unregistered static disk or missing baseline")
         parent = store.read("parent201")
         if args.mode == "seal":
             cluster = cluster_identity(store)
@@ -526,6 +539,8 @@ def main():
             if journal is None:
                 partial_cleanup(adapter, plan, intent, parent)
             else:
+                if adapter.static_expected is not None:
+                    journal = dict(journal, nodeInventory=adapter.static_expected)
                 guarded_cleanup(adapter, plan, journal)
         except Checked:
             print("ownership verified")
