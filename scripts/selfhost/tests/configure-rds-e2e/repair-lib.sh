@@ -4,9 +4,10 @@ fail=0
 # (rdsLayout, the migration owner Secret, the search bootstrap Secret): with
 # databaseGuard.repair the chart sets them itself.
 if [[ -z "${KEEP_CUSTOMER_VALUES:-}" ]]; then
+  SOURCE_VALUES="$CUSTOMER_VALUES"   # the selected fixture (env.sh default: values-poc.yaml)
   CUSTOMER_VALUES="$W/customer/values-poc-bare.yaml"
   yq 'del(.["sessions-pipeline"].worker.migrations.rdsLayout) | del(.["sessions-pipeline"].worker.migrations.hoopdb) | del(.["sessions-pipeline"].searchIndexer.bootstrap.existingSecret)' \
-    "$W/customer/values-poc.yaml" >"$CUSTOMER_VALUES"
+    "$SOURCE_VALUES" >"$CUSTOMER_VALUES"
   HELM_VALUES=(-f "$INFRA/charts/agent-relay/values-eks.yaml" -f "$INFRA/charts/agent-relay/values-eks-native.yaml" -f "$W/customer/values-ca.yaml" -f "$CUSTOMER_VALUES")
 fi
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
@@ -82,7 +83,10 @@ db_rows_ok() {
 }
 # jobs_ok: every Job of the release completed, but the search bootstrap (no OpenSearch here).
 jobs_ok() {
-  [[ -z "$(k get jobs -l app.kubernetes.io/instance=agent-relay -o json | jq -r '.items[] | select(.metadata.name | test("search-indexer-bootstrap") | not) | select((.status.succeeded // 0) < 1) | .metadata.name')" ]]
+  local json bad
+  json="$(k get jobs -l app.kubernetes.io/instance=agent-relay -o json)" || return 1
+  bad="$(jq -er '[.items[] | select(.metadata.name | test("search-indexer-bootstrap") | not) | select((.status.succeeded // 0) < 1) | .metadata.name] | join(" ")' <<<"$json")" || return 1
+  [[ -z "$bad" ]]
 }
 # repair_restarts <file>: the Deployments the repair hook itself restarted (by annotation).
 repair_restarts() {

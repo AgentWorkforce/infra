@@ -38,7 +38,7 @@ YAML
 sleep 5
 follow_job agent-relay-db-repair "$OUT/repair-1.log"
 helm_ar upgrade --set databaseGuard.repair.enabled=true --timeout 10m >"$OUT/helm-1.txt" 2>&1; rc=$?
-sleep 2; k logs job/agent-relay-db-repair >"$OUT/repair-1.log" 2>&1 || true
+join_follows
 sed 's/^/    run 1| /' "$OUT/repair-1.log"
 snapshot "$OUT/mid"
 check "run 1 fails at the restart, after rewriting the URL" '[[ $rc != 0 ]] && grep -q "restarting the Deployments that read them failed" "$OUT/repair-1.log"'
@@ -53,7 +53,7 @@ sleep 5
 k delete job agent-relay-db-repair --ignore-not-found --wait=true >/dev/null
 follow_job agent-relay-db-repair "$OUT/repair-2.log"
 helm_ar upgrade --set databaseGuard.repair.enabled=true --timeout 20m >"$OUT/helm-2.txt" 2>&1; rc=$?
-sleep 3
+join_follows
 sed 's/^/    run 2| /' "$OUT/repair-2.log"
 snapshot "$OUT/after"
 check "run 2 succeeds" '[[ $rc == 0 ]]'

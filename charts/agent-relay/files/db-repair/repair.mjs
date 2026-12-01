@@ -64,13 +64,17 @@ async function getSecret(name) {
 }
 const decode = (s, key) => (s?.data?.[key] === undefined ? undefined : Buffer.from(s.data[key], "base64").toString("utf8"));
 
+// Errors that are about the login itself: a wrong password, a role or
+// database that does not exist, a login not permitted. Anything else (a
+// timeout, a network or TLS error) says nothing about the password.
+const LOGIN_ERRORS = new Set(["28P01", "28000", "3D000", "42704"]);
 async function tryLogin(t, c) {
   try {
     const client = await connect(t, c, "agent-relay-db-repair");
     await client.end().catch(() => {});
     return { ok: true };
   } catch (err) {
-    return { ok: false, err };
+    return { ok: false, err, loginError: LOGIN_ERRORS.has(err?.code) };
   }
 }
 
@@ -166,6 +170,8 @@ async function main() {
   for (const group of Object.keys(DEFAULT_DB)) {
     const names = new Set(items.filter((it) => it.spec.group === group && it.c && !RESERVED_DB.has(it.c.database.toLowerCase())).map((it) => it.c.database));
     if (names.size > 1) refuse(`the ${group} URLs name more than one database (${[...names].join(", ")}); they must share one`);
+    const unread = items.find((it) => it.spec.group === group && it.cur.url && !it.c);
+    if (names.size === 0 && unread) refuse(`${unread.t.secret}: ${unread.t.key} holds a URL whose database cannot be read (not postgres://user:password@host:port/database); write it in that form (the master login is fine) and run helm again`);
     dbs[group] = [...names][0] ?? DEFAULT_DB[group];
   }
   const groups = [...new Set(items.map((it) => it.spec.group))];
@@ -187,10 +193,14 @@ async function main() {
     const kc = kept ? parse(kept.trim()) : null;
     const keptPw = kc && kc.user === L.login && kc.password ? [kc.password] : [];
     for (const password of [...(saved[L.login] ? [saved[L.login]] : []), ...keptPw, ...L.candidates]) {
-      if ((await tryLogin(L.items[0].t, { ...server, user: L.login, password, database: dbs[L.group] })).ok) {
+      const c = { ...server, user: L.login, password, database: dbs[L.group] };
+      const r = await tryLogin(L.items[0].t, c);
+      if (r.ok) {
         L.working = password;
         break;
       }
+      // Never decide a password is wrong (and reset it) on a connection error.
+      if (!r.loginError) refuse(`could not check login ${L.login}: ${connectProblem(r.err, c, L.items[0].t)}; nothing was changed, run helm again once the database answers`);
     }
   }
   const allWorking = [...logins.values()].every((L) => L.working);
@@ -255,7 +265,7 @@ async function main() {
     if (!allWorking) {
       refuse("no master login to repair with: no Secret URL logs in as the database master (databaseGuard.masterLogins, or a login with CREATEROLE and CREATEDB), "
         + "and databaseGuard.repair.masterSecret is unset. Create a Secret with the master's username and password "
-        + `(kubectl -n ${config.namespace} create secret generic rds-master --from-literal=username=postgres --from-literal=password=...) `
+        + `(kubectl -n ${config.namespace} create secret generic rds-master --from-literal=username=postgres --from-literal=password=... --from-literal=host=<RDS endpoint>) `
         + "and set databaseGuard.repair.masterSecret.name=rds-master");
     }
     // Every login works (from its Secret or the saved plan): no database change.
@@ -306,7 +316,10 @@ async function main() {
     const keys = await patchSecret(name, (s) => {
       const data = {};
       for (const { it, url } of want.get(name)) {
-        const v = newValue(it.t, readValue(it.t, decode(s, it.t.key)), url);
+        const fresh = decode(s, it.t.key);
+        if ((fresh ?? null) !== (it.cur.raw ?? null) && fresh !== url && readValue(it.t, fresh).url !== url)
+          refuse(`${it.t.secret}: ${it.t.key} changed while the repair ran; nothing more was written to it: run helm again`);
+        const v = newValue(it.t, readValue(it.t, fresh), url);
         if (v !== null) data[it.t.key] = v;
       }
       if (name === planSecret) {
@@ -380,7 +393,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
     let hoopLayout = null;
     if (groups.includes("hoopdb")) {
       const hdb = dbs.hoopdb;
-      if (!(hdb in dbOwner)) {
+      if (!Object.hasOwn(dbOwner, hdb)) {
         if (roleExists.has("session_directory_search_worker")) refuse(`this database server already belongs to another HoopDb install (role session_directory_search_worker exists, database ${hdb} does not); use a separate instance`);
         hoopLayout = "fresh";
       } else if (dbOwner[hdb] === "hoopdb_owner") {
@@ -401,7 +414,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
     // Control and Relaycast: tables another login created (an earlier run as the
     // master) would make the dedicated owner's migrations fail. Never re-owned.
     for (const [group, owner] of [["control", "control_owner"], ["relaycast", "relaycast_owner"]]) {
-      if (!groups.includes(group) || !(dbs[group] in dbOwner)) continue;
+      if (!groups.includes(group) || !Object.hasOwn(dbOwner, dbs[group])) continue;
       const rows = await onDb(dbs[group], async (c) => (await c.query(`SELECT pg_catalog.pg_get_userbyid(c.relowner) AS owner, count(*)::int AS n
           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
@@ -442,7 +455,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
 
     // 8. Databases and logins (rds-setup.sh pre).
     for (const g of groups) {
-      if (dbs[g] in dbOwner) continue;
+      if (Object.hasOwn(dbOwner, dbs[g])) continue;
       await admin.query(`CREATE DATABASE ${id(dbs[g])}`);
       log(`  database ${dbs[g]}: created`);
     }

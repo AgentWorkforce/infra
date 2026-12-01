@@ -418,9 +418,12 @@ The hook runs only when relaycast uses PostgreSQL. `helm template --no-hooks`
 (and any tool that applies rendered manifests) skips it; the migrate Jobs still
 refuse a wrong login, later and less readably.
 
-Both checks, and the repair below, refuse a PostgreSQL server older than 16
-in one line, before any login is judged (the HoopDb RDS security model needs
-16 or later):
+The repair below, and the hook check (not the render-time lookup) on the
+dedicated `hoopdb_owner` layout (`rdsLayout: separate-database`) or with the
+repair on, refuse a PostgreSQL server older than 16 in one line, before any
+login is judged (the HoopDb RDS security model needs 16 or later). An existing
+PostgreSQL 15 install on the legacy administrator-owned layout, or without
+HoopDb, is not refused and upgrades as before:
 
 ```text
 PostgreSQL 15 found; HoopDb needs 16+; create a PostgreSQL 16/17 instance and point the Secrets at it

@@ -145,6 +145,18 @@ under helm template). The repair's Role may patch or delete only these. */ -}}
 {{- toJson ($names | uniq | sortAlpha) -}}
 {{- end }}
 
+{{- /* root, suffix, max: <release>-<suffix>, or, when that is longer than max,
+the release cut short plus a hash of the whole release name, so two long
+release names in one namespace never share these objects. */ -}}
+{{- define "agent-relay.dbRepair.name" -}}
+{{- $full := printf "%s-%s" .root.Release.Name .suffix -}}
+{{- if le (len $full) (int .max) -}}
+{{- $full -}}
+{{- else -}}
+{{- printf "%s-%s-%s" (.root.Release.Name | trunc (sub (int .max) (add (len .suffix) 8) | int) | trimSuffix "-") (.root.Release.Name | sha256sum | trunc 6) .suffix -}}
+{{- end -}}
+{{- end }}
+
 {{- /* The read API and ingest edge Deployments (their charts' names). */ -}}
 {{- define "agent-relay.dbRepair.activateDeployments" -}}
 {{- $sp := index .Values "sessions-pipeline" | default dict -}}
@@ -161,7 +173,11 @@ under helm template). The repair's Role may patch or delete only these. */ -}}
 {{- toJson ($names | uniq | sortAlpha) -}}
 {{- end }}
 
+{{- /* root, live: the live Deployment and Job names, looked up once per render
+(the same lists go into the Role). */ -}}
 {{- define "agent-relay.dbRepair.config" -}}
+{{- $live := .live | default dict -}}
+{{- with .root -}}
 {{- $r := dig "repair" dict (.Values.databaseGuard | default dict) | default dict -}}
 {{- $ms := $r.masterSecret | default dict -}}
 {{- $sp := index .Values "sessions-pipeline" | default dict -}}
@@ -175,11 +191,12 @@ under helm template). The repair's Role may patch or delete only these. */ -}}
   "masterSecret" (dict "name" (toString ($ms.name | default "")) "usernameKey" (toString ($ms.usernameKey | default "username")) "passwordKey" (toString ($ms.passwordKey | default "password")) "hostKey" (toString ($ms.hostKey | default "host")))
   "host" (toString ($r.host | default ""))
   "sqlDir" "/sql"
-  "repairDeployments" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "apps/v1" "kind" "Deployment") | fromJsonArray)
-  "repairJobs" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "batch/v1" "kind" "Job") | fromJsonArray)
+  "repairDeployments" ($live.deployments | default list)
+  "repairJobs" ($live.jobs | default list)
   "activateDeployments" (include "agent-relay.dbRepair.activateDeployments" . | fromJsonArray)
   "activateRestartSecrets" (without $restart "")
   "migrateWaitSeconds" (int64 (dig "activate" "migrationWaitSeconds" 1500 $r))) -}}
+{{- end -}}
 {{- end }}
 
 {{- /* root, hook: only the pre-install hook carries its own copy of the
@@ -194,7 +211,7 @@ Job mounts rds-ca itself, which keeps the release record small. */ -}}
 lib.mjs: |
   {{- $root.Files.Get "files/db-guard/lib.mjs" | nindent 2 }}
 targets.json: {{ include "agent-relay.dbGuard.targets" $root | quote }}
-config.json: {{ include "agent-relay.dbRepair.config" $root | quote }}
+config.json: {{ include "agent-relay.dbRepair.config" (dict "root" $root "live" .live) | quote }}
 {{- if .hook }}
 {{- with include "agent-relay.rdsCa" $root }}
 rds-ca.crt: {{ $root.Files.Get (printf "files/rds-ca/%s-bundle.pem" (fromJson .).bundle) | toJson }}

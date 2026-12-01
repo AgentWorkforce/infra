@@ -45,6 +45,7 @@ export function kube(method, path, body, contentType = "application/json") {
       timeout: 15000,
     }, (res) => {
       let data = "";
+      res.on("error", reject);
       res.on("data", (d) => (data += d));
       res.on("end", () => {
         let parsed = null;
@@ -97,7 +98,8 @@ export async function restartReaders(secrets, { onlyUnready = false, reason, all
     if (onlyUnready) {
       const want = d.spec?.replicas ?? 1;
       const st = d.status ?? {};
-      if ((st.availableReplicas ?? 0) >= want && (st.updatedReplicas ?? 0) >= want && !st.unavailableReplicas) continue;
+      const seen = (st.observedGeneration ?? 0) >= (d.metadata.generation ?? 1);
+      if (seen && (st.availableReplicas ?? 0) >= want && (st.updatedReplicas ?? 0) >= want && !st.unavailableReplicas) continue;
     }
     if (!allowed.has(d.metadata.name)) {
       manual.push(`kubectl -n ${config.namespace} rollout restart deployment/${d.metadata.name}`);
@@ -135,8 +137,25 @@ export async function deleteFailedJobs(secrets, { allow = [] }) {
     const complete = (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
     if (complete) continue;
     if (![...secretsOf(j.spec?.template?.spec)].some((s) => wanted.has(s))) continue;
-    await kube("DELETE", `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs/${encodeURIComponent(j.metadata.name)}`,
-      { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Background" });
+    const path = `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs/${encodeURIComponent(j.metadata.name)}`;
+    try {
+      // Preconditions: never delete a Job that completed after it was listed.
+      await kube("DELETE", path, { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Foreground",
+        preconditions: { uid: j.metadata.uid, resourceVersion: j.metadata.resourceVersion } });
+    } catch (err) {
+      if (err.status === 409 || err.status === 404) continue; // changed or gone: Helm decides
+      throw err;
+    }
+    // Its Pods must be gone before Helm creates the Job again under the same name.
+    for (let i = 0; i < 60; i++) {
+      try {
+        await kube("GET", path);
+      } catch (err) {
+        if (err.status === 404) break;
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
     deleted.push(j.metadata.name);
   }
   return deleted;

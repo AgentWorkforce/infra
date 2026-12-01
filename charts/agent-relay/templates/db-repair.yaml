@@ -22,7 +22,9 @@ kubectl logs job/<release>-db-repair
 {{- include "agent-relay.dbRepair.check" . }}
 {{- $g := .Values.databaseGuard | default dict -}}
 {{- $r := $g.repair | default dict -}}
-{{- $name := printf "%s-db-repair" .Release.Name | trunc 52 | trimSuffix "-" -}}
+{{- $name := include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-repair" "max" 52) -}}
+{{- /* One lookup of the live objects for both the Role and the config. */ -}}
+{{- $live := dict "deployments" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "apps/v1" "kind" "Deployment") | fromJsonArray) "jobs" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "batch/v1" "kind" "Job") | fromJsonArray) -}}
 {{- $labels := dict "app.kubernetes.io/name" "db-repair" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 {{- $secrets := include "agent-relay.dbRepair.secretNames" . | fromJsonArray -}}
 {{- $master := dig "masterSecret" "name" "" $r | toString -}}
@@ -60,14 +62,14 @@ rules:
   # migrate Job that failed on the master login keeps its name, so Helm never
   # reruns it) may be deleted, by name, for Helm to create again.
   - { apiGroups: [apps], resources: [deployments], verbs: [list] }
-  {{- with include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "apps/v1" "kind" "Deployment") | fromJsonArray }}
+  {{- with $live.deployments }}
   - apiGroups: [apps]
     resources: [deployments]
     resourceNames: {{ toJson . }}
     verbs: [patch]
   {{- end }}
   - { apiGroups: [batch], resources: [jobs], verbs: [list] }
-  {{- with include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "batch/v1" "kind" "Job") | fromJsonArray }}
+  {{- with $live.jobs }}
   - apiGroups: [batch]
     resources: [jobs]
     resourceNames: {{ toJson . }}
@@ -93,7 +95,7 @@ metadata:
   labels: {{- toYaml $labels | nindent 4 }}
   annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $pre) | nindent 4 }}
 data:
-  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" true) | nindent 2 }}
+  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" true "live" $live) | nindent 2 }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -119,7 +121,7 @@ idempotent) and Helm removes the previous one. */ -}}
 {{- $owner := dict -}}
 {{- range (include "agent-relay.dbGuard.targets" . | fromJsonArray) }}{{ if and (eq .role "HoopDb owner") (eq .format "url") (not $owner) }}{{ $owner = . }}{{ end }}{{ end -}}
 {{- if and $owner (dig "activate" "enabled" true $r) }}
-{{- $act := printf "%s-db-activate" .Release.Name | trunc 46 | trimSuffix "-" -}}
+{{- $act := include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-activate" "max" 46) -}}
 {{- $alabels := merge (dict "app.kubernetes.io/name" "db-activate") (omit $labels "app.kubernetes.io/name") -}}
 {{- $env := list (dict "name" "HOOPDB_OWNER_URL" "valueFrom" (dict "secretKeyRef" (dict "name" $owner.secret "key" $owner.key))) -}}
 {{- range $t := (include "agent-relay.dbGuard.targets" . | fromJsonArray) -}}
@@ -174,7 +176,7 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels: {{- toYaml $alabels | nindent 4 }}
 data:
-  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" false) | nindent 2 }}
+  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" false "live" $live) | nindent 2 }}
 ---
 apiVersion: batch/v1
 kind: Job
