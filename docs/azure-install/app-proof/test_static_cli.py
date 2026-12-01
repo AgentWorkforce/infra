@@ -106,28 +106,31 @@ class StaticCliTest(unittest.TestCase):
         self.assertFalse(observed['rootAttested'])
         self.assertEqual(f.store.rows, before)
 
-    def test_runner_prepares_yaml_only_if_missing_using_fake_python(self):
-        # Exercise the exact runner command with an owned fake interpreter.
-        # No pip, install, network or test subprocess is actually invoked.
+    def test_offline_runner_never_installs_and_reports_missing_yaml(self):
         runner = Path(__file__).resolve().parents[3] / 'scripts/selfhost/tests/run-tests.sh'
-        commands = [line for line in runner.read_text().splitlines()
-                    if line.startswith('python3 -c "import yaml"')]
-        self.assertEqual(len(commands), 1)
-        root = Path(self.tmp.name)
-        fake = root / 'python3'
+        command = runner.read_text().split('# BEGIN SELFHOST_YAML_PREFLIGHT\n',1)[1].split('# END SELFHOST_YAML_PREFLIGHT',1)[0]
+        root = Path(self.tmp.name); fake = root / 'python3'; log = root / 'calls'
         fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$CALLS"\n'
-                        'if [ "$1" = -c ]; then exit "$MISSING"; fi\n'
-                        '[ "$*" = "-m pip install --quiet --break-system-packages pyyaml==6.0.2" ]\n')
+                        '[ "$1" = -c ] || exit 77\nexit "$MISSING"\n')
         fake.chmod(0o700)
-        log = root / 'calls'
         for missing in (0, 1):
             with self.subTest(missing=missing):
                 log.write_text('')
-                result = subprocess.run(['/bin/bash', '-c', commands[0]],
-                                        env={'PATH':str(root), 'CALLS':str(log), 'MISSING':str(missing)},
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                self.assertEqual(result.returncode, 0)
-                self.assertEqual(len(log.read_text().splitlines()), 1 + missing)
+                result = subprocess.run(['/bin/bash','-c',command],env={'PATH':str(root),'CALLS':str(log),'MISSING':str(missing)},stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                self.assertEqual(result.returncode,missing);self.assertEqual(log.read_text().splitlines(),['-c import yaml'])
+                if missing:self.assertIn(b'Prepare the pinned test dependencies first',result.stderr)
+                else:self.assertEqual(result.stderr,b'')
+        repo = runner.parents[3]; workflow = (repo/'.github/workflows/lint.yml').read_text()
+        self.assertLess(workflow.index('name: Install self-hosted operator test dependencies'),workflow.index('name: Self-hosted operator script tests'))
+        self.assertEqual((runner.parent/'requirements.txt').read_text(),'PyYAML==6.0.2\n')
+
+    def test_cli_check_refuses_absent_pending_intent_without_writing(self):
+        f=self.fixture
+        def crash(*args):raise RuntimeError('synthetic pre-PUT crash')
+        with self.assertRaises(RuntimeError):f.create(crash)
+        before=deepcopy(f.store.rows)
+        with self.assertRaisesRegex(ValueError,'^static_birth_reconciliation_required$'):self.run_cli('check')
+        self.assertEqual(f.store.rows,before);self.assertEqual(f.puts,[])
 
     def test_missing_or_mismatched_original_inventory_cannot_authorize_baseline(self):
         f = self.fixture

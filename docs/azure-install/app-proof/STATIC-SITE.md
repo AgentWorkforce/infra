@@ -164,3 +164,20 @@ actual post-bind gates; repin bootstrap installed-file hashes/public receipt
 projection and exact source admission; qualify fresh provider response shapes
 without permissive defaults; obtain actual new Root baseline/registration and
 new budget/funding review. Chart85ce and all old frozen sources stay unchanged.
+
+## Offline test prerequisites and refusal recovery
+
+Prepare test dependencies explicitly before the offline runner, preferably in a
+virtual environment: `python3 -m pip install -r scripts/selfhost/tests/requirements.txt`.
+CI has a separate pinned dependency setup step. The offline runner only checks
+that PyYAML is present; it never installs packages or contacts an index.
+
+Inspection reports only allowlisted local refusal codes. In particular,
+`static_birth_reconciliation_required` also covers an absent pending disk: use
+reviewed GET-only reconciliation, not another PUT. Unknown/provider exceptions
+use `static_site_refused`; raw provider diagnostics are never printed.
+Creation rechecks its existing guard/window after intent fsync and immediately
+before PUT. An expired window leaves the intent for reconciliation. A final
+inspection GET revalidates each registered birth/profile. Cleanup accepts a
+registered disk's typed absence only after an exact parent-delete record exists;
+a pre-delete list/GET disagreement refuses before deletion.

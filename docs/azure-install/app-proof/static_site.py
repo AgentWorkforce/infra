@@ -66,7 +66,29 @@ def main():
                           'status': 'PASS', 'run': plan.run, 'provisioning': 'STATIC_SITE_ONLY'}))
 
 
+SAFE_REFUSALS = frozenset(('static_birth_reconciliation_required', 'static_inspection_expired',
+                           'static_cleanup_already_started', 'static_ready_disks_absent',
+                           'static_registered_disk_missing', 'static_registered_birth_changed',
+                           'static_foreign_inventory'))
+
+
+def refusal_code(error):
+    if isinstance(error, ValueError) and len(error.args) == 1:
+        code = error.args[0]
+        if isinstance(code, str) and code in SAFE_REFUSALS:
+            return code
+    return 'static_site_refused'
+
+
+def cli():
+    try:
+        main()
+        return 0
+    except Exception as error:
+        # Fixed local recovery codes only. Never echo provider/credential errors.
+        print('static site refused: '+refusal_code(error), file=sys.stderr)
+        return 1
+
+
 if __name__ == '__main__':
-    try: main()
-    except Exception as e:
-        print('static site refused: '+type(e).__name__, file=sys.stderr); sys.exit(1)
+    sys.exit(cli())

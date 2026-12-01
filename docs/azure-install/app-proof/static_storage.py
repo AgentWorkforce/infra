@@ -163,6 +163,7 @@ def create(adapter, plan, store, put, *, clock=time.time, armed=lambda: False):
             intent = dict(id=slot['id'], requestId=request, started=clock(),
                           bodySha256=digest(body(plan, slot, request)), freshAbsence=True)
             store.put(key, intent)  # fsync before any PUT
+            need(armed() and clock()+300 < cutoff, 'static_creation_window')
             try:
                 put(slot['id'], DISK_API, body(plan, slot, request), request)
             except (TimeoutError, ConnectionError):
@@ -204,6 +205,8 @@ def reconcile(adapter, plan, store, clock=time.time, *, persist=True):
     for slot in p['slots']:
         intent = optional(store, 'static-intent-'+slot['slot'])
         birth = optional(store, 'static-birth-'+slot['slot'])
+        # Read-only inspection cannot resolve even an absent pending PUT.
+        need(persist or intent is None or birth is not None, 'static_birth_reconciliation_required')
         obj = adapter.get(slot['id'], DISK_API)
         if obj is None:
             continue
@@ -239,7 +242,12 @@ def inspect_ready(adapter, plan, store, clock=time.time):
     view = adapter.read(plan)
     need(all(view[g] is not None for g in ('parent', 'cluster', 'nodes')), 'static_ready_anchors_absent')
     verify_view(view, plan, store)
-    need(all(adapter.get(slot['id'], DISK_API) is not None for slot in policy(plan)['slots']), 'static_ready_disks_absent')
+    for slot in policy(plan)['slots']:
+        obj = adapter.get(slot['id'], DISK_API)
+        need(obj is not None, 'static_ready_disks_absent')
+        birth = store.read('static-birth-'+slot['slot'])
+        observed = disk_birth(plan, slot, store.read('static-intent-'+slot['slot']), obj, clock())
+        need(all(birth[k] == v for k, v in observed.items()), 'static_registered_birth_changed')
     return dict(schema='guard-static-site-ready-observation/v1', run=plan.run,
                 policySha256=digest(policy(plan)), baselineSha256=digest(store.read('static-baseline')),
                 registrationSha256=digest(store.read('static-ready')),
@@ -254,6 +262,11 @@ def recheck_disks(adapter, plan, store, clock=time.time):
     for slot in policy(plan)['slots']:
         obj = adapter.get(slot['id'], DISK_API)
         if obj is None:
+            birth = optional(store, 'static-birth-'+slot['slot'])
+            deleting = [optional(store, key) for key in ('delete-parent', 'partial-delete-parent-0', 'partial-delete-parent-1', 'partial-delete-parent-2')]
+            deleting = [record for record in deleting if record is not None]
+            need(birth is None or (deleting and all(record == {'path':plan.paths()[0]} for record in deleting)),
+                 'static_registered_disk_missing')
             continue
         birth = store.read('static-birth-'+slot['slot'])
         observed = disk_birth(plan, slot, store.read('static-intent-'+slot['slot']), obj, clock())

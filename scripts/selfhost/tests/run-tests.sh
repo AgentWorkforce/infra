@@ -10,12 +10,16 @@ REPO_ROOT="$(cd -- "${SELFHOST_DIR}/../.." && pwd)"
 RECOVERY_DIR="${REPO_ROOT}/charts/agent-relay/scripts"
 # Run the scripts under TEST_BASH (for example /bin/bash 3.2 on macOS).
 TEST_BASH="${TEST_BASH:-bash}"
+# BEGIN SELFHOST_YAML_PREFLIGHT
+# Dependency installation belongs to explicit setup, never the offline runner.
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  printf '%s\n' 'PyYAML is required. Prepare the pinned test dependencies first: python3 -m pip install -r scripts/selfhost/tests/requirements.txt' >&2
+  exit 1
+fi
+# END SELFHOST_YAML_PREFLIGHT
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_prepare_gcp_edge.py' -v
 # configure-rds.sh's final verdict block, run with fixture reports.
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_configure_rds_verdict.py' -v
-# Prepare the existing pinned test dependency before discovery. This setup may
-# fetch a public wheel; the subsequent proof tests use fake providers only.
-python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --break-system-packages "pyyaml==6.0.2"
 # Disposable Azure proof guard: fake provider responses only, no cloud or cluster.
 python3 -B -m unittest discover -s "${REPO_ROOT}/docs/azure-install/app-proof" -p 'test_*.py' -v
 # The Node helper uses injected API responses; it never contacts a cluster.

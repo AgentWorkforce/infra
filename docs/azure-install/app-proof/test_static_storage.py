@@ -157,6 +157,59 @@ class StaticTest(unittest.TestCase):
             other.arm.call.assert_not_called()
         finally: other.doCleanups()
 
+    def test_creation_window_is_rechecked_after_reads_and_durable_intent(self):
+        for change in ('clock','armed'):
+            with self.subTest(change=change):
+                self.setUp(); clock=[1300]; active=[True];original=self.store.put
+                def persist(key,value):
+                    original(key,value)
+                    if key=='static-intent-pg1':
+                        if change=='clock':clock[0]=self.store.read('create-intent')['started']+21600-299
+                        else:active[0]=False
+                self.store.put=persist
+                with self.assertRaisesRegex(ValueError,'^static_creation_window$'):
+                    s.create(self,self.plan,self.store,self.put,clock=lambda:clock[0],armed=lambda:active[0])
+                self.assertIn('static-intent-pg1',self.store.rows);self.assertEqual(self.puts,[])
+
+    def test_readonly_absent_pending_intent_refuses_without_persistence(self):
+        def crash(*args):raise RuntimeError('synthetic pre-PUT crash')
+        with self.assertRaises(RuntimeError):self.create(crash)
+        before=deepcopy(self.store.rows)
+        with self.assertRaisesRegex(ValueError,'^static_birth_reconciliation_required$'):
+            s.reconcile(self,self.plan,self.store,clock=lambda:1300,persist=False)
+        self.assertEqual(self.store.rows,before);self.assertFalse(self.puts)
+        self.assertEqual(s.reconcile(self,self.plan,self.store,clock=lambda:1300),{})
+        self.assertFalse(self.puts)
+
+    def test_inspect_final_get_revalidates_birth_and_profile_readonly(self):
+        for change in ('uid','sku'):
+            with self.subTest(change=change):
+                self.setUp();self.create();original=StaticTest.get.__get__(self,StaticTest);calls=[0];path=self.puts[0];before=deepcopy(self.store.rows)
+                def get(resource,api):
+                    if resource==path:
+                        calls[0]+=1
+                        if calls[0]==3:
+                            if change=='uid':self.objects[path]['properties']['uniqueId']=str(uuid4())
+                            else:self.objects[path]['sku']['name']='Premium_LRS'
+                    return original(resource,api)
+                self.get=get
+                with self.assertRaisesRegex(ValueError,'static_registered_birth_changed|static_disk_profile'):
+                    s.inspect_ready(self,self.plan,self.store,clock=lambda:1300)
+                self.assertEqual(self.store.rows,before);self.assertEqual(len(self.puts),3)
+                self.get=original
+
+    def test_registered_disk_404_requires_recorded_parent_delete(self):
+        self.create();path=self.puts[0];self.objects.pop(path);before=deepcopy(self.store.rows)
+        with self.assertRaisesRegex(ValueError,'^static_registered_disk_missing$'):
+            s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        self.assertEqual(self.store.rows,before)
+        for key in ('delete-parent','partial-delete-parent-0','partial-delete-parent-1','partial-delete-parent-2'):
+            with self.subTest(key=key):
+                self.store.rows=deepcopy(before);self.store.put(key,{'path':self.p})
+                s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+        self.store.rows=deepcopy(before);self.store.put('delete-parent',{'path':'/foreign'})
+        with self.assertRaises(ValueError):s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+
     def test_static_manifest_candidate_maps_exact_claims_no_dynamic_provisioner(self):
         from static_manifests import build
         r = self.create(); out = build(self.plan,r,str(uuid4()),str(uuid4()))

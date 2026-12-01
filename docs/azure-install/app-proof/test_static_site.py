@@ -1,4 +1,7 @@
 import hashlib
+import os
+import io
+from contextlib import redirect_stderr
 import json
 import tempfile
 import unittest
@@ -18,8 +21,20 @@ class CustodyTest(unittest.TestCase):
         self.path = self.root/'root-static-baseline.json'; self.save()
     def save(self):
         self.path.write_text(json.dumps(self.approval)); self.sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
-    def test_actual_nonroot_custody_refuses(self):
-        with self.assertRaisesRegex(ValueError, '^unsafe custody$'): m.read_baseline_document(self.store,str(self.path),self.sha)
+    def test_nonroot_custody_refuses_independently_of_runner_uid(self):
+        original=Path.lstat
+        def nonroot(path):
+            fields=list(original(path));fields[4]=1001
+            return os.stat_result(fields)
+        with patch.object(Path,'lstat',nonroot):
+            with self.assertRaisesRegex(ValueError,'^unsafe custody$'):m.read_baseline_document(self.store,str(self.path),self.sha)
+    def test_cli_refusal_codes_are_allowlisted_and_never_raw_messages(self):
+        for message,code in [('static_birth_reconciliation_required','static_birth_reconciliation_required'),('static_inspection_expired','static_inspection_expired'),('provider-secret-diagnostic','static_site_refused')]:
+            err=io.StringIO()
+            with patch.object(m,'main',side_effect=ValueError(message)),redirect_stderr(err):result=m.cli()
+            self.assertEqual(result,1);self.assertEqual(err.getvalue(),'static site refused: '+code+'\n')
+            self.assertNotIn('provider-secret-diagnostic',err.getvalue())
+
     def test_exact_paths_hashes_and_bound_inventory_with_simulated_root_metadata(self):
         # Root ownership is simulated only here; no live/root file or authority is authored.
         with patch.object(m,'protected') as check:
