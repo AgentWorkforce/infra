@@ -33,6 +33,8 @@ release_ok() {
   check "helm test: no FAIL row beyond what kind cannot provide" '[[ -z "$unexpected" ]]'
   [[ -z "$unexpected" ]] || echo "$unexpected"
 }
+# file_mode <path>: its permission bits in octal (600), on GNU and BSD alike.
+file_mode() { python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$1"; }
 no_secret_output() { # files...: no URL, generated password or the master password
   ! grep -Eq 'postgres(ql)?://[^ ]*:[^ @]+@|(^|[^0-9a-f])[0-9a-f]{48}([^0-9a-f]|$)' "$@" && ! grep -qF "$MASTER_PW" "$@"
 }
