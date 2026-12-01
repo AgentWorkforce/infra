@@ -748,6 +748,7 @@ jobs:
         python3 ci/agent-relay/test_install_pack.py -v
         python3 ci/agent-relay/test_release_manifest.py -v
         python3 ci/agent-relay/test_search_limits.py -v
+        python3 ci/agent-relay/test_session_list_filters.py -v
         python3 ci/agent-relay/test_search_cadence.py -v
         python3 ci/agent-relay/test_search_bounded_repair.py -v
         python3 ci/sessions-pipeline-search-preflight/test_chart.py -v
