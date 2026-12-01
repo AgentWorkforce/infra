@@ -367,6 +367,8 @@ def partial_cleanup(adapter, plan, intent, receipt):
             return None
 
     def inspect():
+        if getattr(adapter, "static_expected", None) is not None:
+            adapter.read(plan)  # Repeat static disk UID/profile + closed-inventory fence on every partial recheck.
         parent = adapter.get(p, RG)
         cluster = adapter.get(c, AKS)
         nodes = adapter.get(n, RG)

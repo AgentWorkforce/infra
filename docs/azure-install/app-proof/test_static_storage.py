@@ -136,6 +136,26 @@ class StaticTest(unittest.TestCase):
         self.setUp(); self.create(); self.store.put('delete-parent',{'path':self.p})
         with self.assertRaises(ValueError): s.inspect_ready(self,self.plan,self.store,clock=lambda:1300)
 
+    def test_real_partial_path_rechecks_disk_uid_before_delete(self):
+        from test_partial import PartialTest
+        from uuid import uuid4
+        self.create()
+        other = PartialTest('test_parent_only'); other.setUp()
+        try:
+            other.a.static_expected = {}
+            calls = []
+            def fresh_read(plan):
+                calls.append(1)
+                # Drift between two ownership sweeps, keeping list timestamp intact.
+                if len(calls) == 2:
+                    self.objects[self.puts[0]]['properties']['uniqueId'] = str(uuid4())
+                s.recheck_disks(self,self.plan,self.store,clock=lambda:1300)
+            other.a.read = fresh_read
+            with self.assertRaisesRegex(ValueError,'registered_birth_changed'): other.run_guard()
+            self.assertEqual(len(calls),2)
+            other.arm.call.assert_not_called()
+        finally: other.doCleanups()
+
     def test_static_manifest_candidate_maps_exact_claims_no_dynamic_provisioner(self):
         from static_manifests import build
         r = self.create(); out = build(self.plan,r,str(uuid4()),str(uuid4()))
