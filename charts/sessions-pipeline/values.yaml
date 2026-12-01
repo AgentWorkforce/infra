@@ -357,6 +357,8 @@ supabaseActivation:
 # readApi key refuses to render, so two readers cannot run.
 sessionReadApi:
   enabled: false
+  sessionListFilters:
+    enabled: false
   coordinationOverlaps:
     enabled: true
 

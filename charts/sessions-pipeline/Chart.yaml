@@ -32,7 +32,7 @@ dependencies:
     repository: file://../session-ingest-api
   - name: session-read-api
     alias: sessionReadApi
-    version: 0.2.19
+    version: 0.2.20
     repository: file://../session-read-api
     condition: sessionReadApi.enabled
   - name: cluster
