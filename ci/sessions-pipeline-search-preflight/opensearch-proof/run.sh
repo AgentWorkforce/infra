@@ -140,7 +140,7 @@ os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_MGET_ROLE" >/dev/
 scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "" \
   '^PASS indexer health' '^FAIL indexer mget: .*lacks indices:data/read/mget.*#572' \
   'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
-  '^PASS indexer bulk' '^RESULT indexer: FAIL \(mget\)'
+  '^SKIP indexer bulk: Bulk write probe not sent' '^RESULT indexer: FAIL \(mget\)'
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE" >/dev/null
 # Whether OpenSearch needs the cluster permission for <index>/_mget depends on its version
