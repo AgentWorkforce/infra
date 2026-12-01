@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import static_site as m
+import static_storage as storage
+from copy import deepcopy
 
 
 class CustodyTest(unittest.TestCase):
@@ -56,5 +58,75 @@ class CustodyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '^static_creator_evidence_set$'): m.read_baseline_document(self.store,str(self.path),self.sha)
             self.setUp(); (self.root/'parent201').write_text('tampered')
             with self.assertRaisesRegex(ValueError, '^static_creator_evidence_hash$'): m.read_baseline_document(self.store,str(self.path),self.sha)
+
+    def coherent_creator(self, cluster_name='cluster201', cluster_uid='uid'):
+        from test_static_storage import StaticTest
+        f=StaticTest('test_three_disk_registration_then_guard_cleanup');f.setUp()
+        f.store.folder=self.root
+        values={name:deepcopy(snapshot['document']) for name,snapshot in f.creator_evidence.items()}
+        values[cluster_name]=values.pop('cluster201');values[cluster_name]['uid']=cluster_uid
+        refs=[]
+        for name,value in values.items():
+            path=self.root/name;path.write_bytes(storage.wire(value))
+            refs.append({'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
+        self.approval=dict(schema='root-reviewed-static-site-baseline/v1',rootApproved=True,
+                           run=f.plan.run,policySha256=storage.digest(storage.policy(f.plan)),
+                           view=deepcopy(f.view),creatorEvidence=refs)
+        self.save()
+        return f
+
+    def test_baseline_consumes_only_exact_referenced_cluster_evidence(self):
+        for selected_uid,alternate_uid,accepted in [('uid','foreign',True),('foreign','uid',False)]:
+            with self.subTest(selected_uid=selected_uid):
+                f=self.coherent_creator('cluster-get-identity',selected_uid)
+                # This optional file is deliberately NOT in creatorEvidence.
+                (self.root/'cluster201').write_text(json.dumps({'cluster':f.c,'uid':alternate_uid}))
+                f.store.rows['cluster201']={'cluster':f.c,'uid':alternate_uid}
+                with patch.object(m,'protected'):
+                    approval,snapshots=m.read_baseline_bundle(f.store,str(self.path),self.sha)
+                if accepted:
+                    result=storage.baseline(f,f.plan,approval,creator_evidence=snapshots)
+                    self.assertEqual(result['creatorEvidence'],approval['creatorEvidence'])
+                else:
+                    with self.assertRaisesRegex(ValueError,'^static_creator_identity$'):
+                        storage.baseline(f,f.plan,approval,creator_evidence=snapshots)
+
+    def test_real_cli_carries_verified_bytes_without_reopening_creator_files(self):
+        f=self.coherent_creator();f.store.rows.pop('static-baseline')
+        class LockedStore(type(f.store)):
+            def lock(self):
+                from contextlib import nullcontext
+                return nullcontext()
+        f.store.__class__=LockedStore
+        def adapter(*args):
+            # Between verification and baseline, every file changes. Only the
+            # already captured approved snapshots may determine this baseline.
+            for r in self.approval['creatorEvidence']:Path(r['path']).write_text('{"substituted":true}')
+            return f
+        original=Path.read_bytes;reads=[]
+        def read(path):
+            if path.name in ('parent201','cluster201','node-birth','root-creator-inventory.json'):
+                reads.append(path.name)
+            return original(path)
+        with patch.object(m,'protected'),patch.object(m,'subscription',return_value=f.plan.subscription), \
+             patch.object(m,'Store',return_value=f.store),patch.object(m,'Arm',return_value=None), \
+             patch.object(m,'Adapter',side_effect=adapter),patch.object(Path,'read_bytes',read), \
+             patch('sys.argv',['static_site.py','baseline',f.plan.run,'--baseline',str(self.path),'--sha256',self.sha]):
+            m.main()
+        self.assertEqual(sorted(reads),['cluster201','node-birth','parent201','root-creator-inventory.json'])
+        self.assertEqual(f.store.read('static-baseline')['creatorEvidence'],self.approval['creatorEvidence'])
+
+    def test_captured_raw_or_parsed_substitution_and_missing_snapshots_refuse(self):
+        f=self.coherent_creator()
+        with patch.object(m,'protected'):
+            approval,snapshots=m.read_baseline_bundle(f.store,str(self.path),self.sha)
+        for changed,code in [('document','static_creator_snapshot_changed'),('raw','static_creator_evidence_hash')]:
+            with self.subTest(changed=changed):
+                altered=deepcopy(snapshots)
+                altered['cluster201'][changed]=({'cluster':f.c,'uid':'foreign'} if changed=='document' else b'{"uid":"foreign"}')
+                with self.assertRaisesRegex(ValueError,'^'+code+'$'):
+                    storage.baseline(f,f.plan,approval,creator_evidence=altered)
+        with self.assertRaisesRegex(ValueError,'^static_creator_snapshots$'):
+            storage.baseline(f,f.plan,approval)
 
 if __name__ == '__main__': unittest.main()

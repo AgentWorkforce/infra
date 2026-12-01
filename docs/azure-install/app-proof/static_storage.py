@@ -11,11 +11,13 @@ import time
 import calendar
 from decimal import Decimal
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import UUID, uuid4
 
 DISK_API = '?api-version=2024-03-02'
 SLOTS = ('pg1', 'pg2', 'relaycast')
 CLAIMS = ('hoopdb-1', 'hoopdb-2', 'relaycast-data')
+BIRTH_TOLERANCE_SECONDS = 60
 
 
 def need(v, code):
@@ -64,7 +66,33 @@ def original_node_inventory(store, baseline_view):
     return dict(original)
 
 
-def baseline(adapter, plan, approval):
+def creator_snapshots(approval, evidence):
+    """Consume only the four captured, hash-bound creator records, never a fallback file."""
+    refs = approval['creatorEvidence']
+    names = [Path(r['path']).name for r in refs]
+    need(len(names) == len(set(names)) == 4
+         and {'parent201', 'node-birth', 'root-creator-inventory.json'} <= set(names)
+         and len(set(names) & {'cluster201', 'cluster-get-identity'}) == 1,
+         'static_creator_evidence_set')
+    need(isinstance(evidence, dict) and set(evidence) == set(names), 'static_creator_snapshots')
+    parsed = {}
+    for r, name in zip(refs, names):
+        snapshot = evidence[name]
+        need(isinstance(snapshot, dict) and set(snapshot) == {'raw', 'document'}
+             and isinstance(snapshot['raw'], bytes) and len(snapshot['raw']) <= 4*1024*1024
+             and hashlib.sha256(snapshot['raw']).hexdigest() == r['sha256'], 'static_creator_evidence_hash')
+        document = json.loads(snapshot['raw'])
+        need(document == snapshot['document'], 'static_creator_snapshot_changed')
+        parsed[name] = document
+    inventory = parsed['root-creator-inventory.json']
+    need(set(inventory) == {'schema', 'run', 'view'}
+         and inventory['schema'] == 'root-observed-static-site-creator-inventory/v1'
+         and inventory['run'] == approval['run'] and inventory['view'] == approval['view'],
+         'static_creator_inventory_binding')
+    return parsed
+
+
+def baseline(adapter, plan, approval, *, creator_evidence=None):
     """Root reviews original creator evidence, not cleanup-discovered ownership."""
     p = policy(plan)
     need(set(approval) == {'schema', 'rootApproved', 'run', 'policySha256', 'view', 'creatorEvidence'}, 'static_baseline_keys')
@@ -77,6 +105,7 @@ def baseline(adapter, plan, approval):
     expected = approval.get('view')
     need(isinstance(expected, dict) and set(expected) == {'parent', 'cluster', 'nodes'}, 'static_baseline_view')
     original_node_inventory(adapter.store, expected)
+    creators = creator_snapshots(approval, creator_evidence)
     for _ in range(2):
         actual = adapter.read(plan)
         need(actual == expected, 'static_baseline_drift')
@@ -85,9 +114,10 @@ def baseline(adapter, plan, approval):
          and cluster['id'] == p['cluster'] and cluster['run'] == plan.run and cluster['nodes'] == p['nodes']
          and nodes['id'] == p['nodes'] and nodes['managedBy'] == p['cluster']
          and nodes['birth'] != 'managedBy-only' and nodes['birth'] and cluster['uid'], 'static_baseline_identity')
-    creator_parent = adapter.store.read('parent201')
-    creator_cluster = optional(adapter.store, 'cluster201') or adapter.store.read('cluster-get-identity')
-    creator_node = adapter.store.read('node-birth')
+    creator_parent = creators['parent201']
+    cluster_name, = creators.keys() & {'cluster201', 'cluster-get-identity'}
+    creator_cluster = creators[cluster_name]
+    creator_node = creators['node-birth']
     need(creator_parent['id'] == p['parent'] and creator_parent['birth'] == parent['birth']
          and creator_cluster['cluster'] == p['cluster'] and creator_cluster['uid'] == cluster['uid']
          and creator_node['birth'] == nodes['birth'], 'static_creator_identity')
@@ -130,7 +160,8 @@ def disk_birth(plan, slot, intent, obj, now):
     uid = props.get('uniqueId')
     need(isinstance(uid, str) and re.fullmatch(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', uid) and UUID(uid).int != 0, 'static_disk_uid')
     created = props.get('timeCreated')
-    need(Decimal(str(intent['started'])) <= stamp(created) <= Decimal(str(now))+60, 'static_disk_time')
+    need(Decimal(str(intent['started']))-BIRTH_TOLERANCE_SECONDS <= stamp(created)
+         <= Decimal(str(now))+BIRTH_TOLERANCE_SECONDS, 'static_disk_time')
     return dict(id=slot['id'], slot=slot['slot'], uniqueId=uid, createdAt=created,
                 policySha256=digest(policy(plan)), requestId=intent['requestId'],
                 bodySha256=intent['bodySha256'], source='PROVIDER_GET_NOT_PUT_ACK')
@@ -176,7 +207,9 @@ def create(adapter, plan, store, put, *, clock=time.time, armed=lambda: False):
             birth = observed
         listed = adapter.items(p['nodes'])
         matches = [v for k, v in listed.items() if k.casefold() == slot['id'].casefold()]
-        need(len(matches) == 1 and stamp(birth['createdAt']) == stamp(matches[0]) and Decimal(str(intent['started'])) <= stamp(matches[0]) <= Decimal(str(clock()))+60, 'static_inventory_birth')
+        need(len(matches) == 1 and stamp(birth['createdAt']) == stamp(matches[0])
+             and Decimal(str(intent['started']))-BIRTH_TOLERANCE_SECONDS <= stamp(matches[0])
+             <= Decimal(str(clock()))+BIRTH_TOLERANCE_SECONDS, 'static_inventory_birth')
         birth['inventoryCreatedTime'] = matches[0]
         store.put('static-birth-'+slot['slot'], birth)
     births = [store.read('static-birth-'+s) for s in SLOTS]
@@ -222,7 +255,9 @@ def reconcile(adapter, plan, store, clock=time.time, *, persist=True):
             # reconcile that existing intent first; never replay its PUT.
             need(persist, 'static_birth_reconciliation_required')
             matches = [v for k, v in adapter.items(p['nodes']).items() if k.casefold() == slot['id'].casefold()]
-            need(len(matches) == 1 and stamp(observed['createdAt']) == stamp(matches[0]) and Decimal(str(intent['started'])) <= stamp(matches[0]) <= Decimal(str(clock()))+60, 'static_inventory_birth')
+            need(len(matches) == 1 and stamp(observed['createdAt']) == stamp(matches[0])
+                 and Decimal(str(intent['started']))-BIRTH_TOLERANCE_SECONDS <= stamp(matches[0])
+                 <= Decimal(str(clock()))+BIRTH_TOLERANCE_SECONDS, 'static_inventory_birth')
             observed['inventoryCreatedTime'] = matches[0]
             store.put('static-birth-'+slot['slot'], observed)
     view = adapter.read(plan)

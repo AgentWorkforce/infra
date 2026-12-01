@@ -29,10 +29,13 @@ class StaticTest(unittest.TestCase):
         self.store.put('cluster201', {'cluster':c,'uid':'uid'})
         self.store.put('node-birth', {'birth':'nb'})
         self.store.put('node-inventory', self.view['nodes']['inventory'])
+        creator_documents = {name:self.store.read(name) for name in ('parent201', 'cluster201', 'node-birth')}
+        creator_documents['root-creator-inventory.json'] = dict(schema='root-observed-static-site-creator-inventory/v1', run=self.plan.run, view=deepcopy(self.view))
+        self.creator_evidence = {name:dict(raw=s.wire(value), document=deepcopy(value)) for name,value in creator_documents.items()}
         approval = dict(schema='root-reviewed-static-site-baseline/v1', rootApproved=True, run=self.plan.run,
                         policySha256=s.digest(s.policy(self.plan)), view=deepcopy(self.view),
-                        creatorEvidence=[{'path':'/synthetic/actual-creator.json', 'sha256':'a'*64}])
-        self.store.put('static-baseline', s.baseline(self, self.plan, approval))
+                        creatorEvidence=[{'path':'/synthetic/'+name, 'sha256':s.digest(value)} for name,value in creator_documents.items()])
+        self.store.put('static-baseline', s.baseline(self, self.plan, approval, creator_evidence=self.creator_evidence))
     def read(self, plan): return deepcopy(self.view)
     def items(self, group): return deepcopy(self.view['nodes']['inventory'])
     def get(self, path, api): return deepcopy(self.objects.get(path))
@@ -281,7 +284,54 @@ class StaticTest(unittest.TestCase):
     def test_baseline_and_managedby_only_refuse(self):
         b = self.store.read('static-baseline'); a = dict(schema='root-reviewed-static-site-baseline/v1',rootApproved=True,run=self.plan.run,policySha256=s.digest(s.policy(self.plan)),view=deepcopy(b['view']),creatorEvidence=b['creatorEvidence'])
         self.view['nodes']['birth'] = 'managedBy-only'; a['view'] = deepcopy(self.view)
-        with self.assertRaisesRegex(ValueError, '^static_baseline_identity$'): s.baseline(self,self.plan,a)
+        name = 'root-creator-inventory.json'; value = self.creator_evidence[name]['document']; value['view'] = deepcopy(self.view)
+        self.creator_evidence[name]['raw'] = s.wire(value)
+        next(r for r in a['creatorEvidence'] if r['path'].endswith('/'+name))['sha256'] = s.digest(value)
+        with self.assertRaisesRegex(ValueError, '^static_baseline_identity$'): s.baseline(self,self.plan,a,creator_evidence=self.creator_evidence)
         self.assertFalse(self.puts)
+
+    def skewed_put(self, created, inventory=None):
+        def put(*args):
+            self.put(*args)
+            self.objects[args[0]]['properties']['timeCreated'] = created
+            key = self.n+'/providers/'+args[0].split('/providers/')[1].lower()
+            self.view['nodes']['inventory'][key] = inventory or created
+        return put
+
+    def test_symmetric_birth_tolerance_get_and_inventory_at_fractional_start(self):
+        # Local intent start1000; provider fractional timestamps may precede it
+        # slightly, but both GET and list must identify exactly the same birth.
+        for created in ('1970-01-01T00:16:39.5Z', '1970-01-01T00:15:40Z', '1970-01-01T00:17:40Z'):
+            with self.subTest(created=created):
+                self.setUp()
+                s.create(self,self.plan,self.store,self.skewed_put(created),clock=lambda:1000,armed=lambda:True)
+                self.assertEqual(len(self.puts),3)
+                self.assertEqual(self.store.read('static-birth-pg1')['inventoryCreatedTime'],created)
+        for created in ('1970-01-01T00:15:39.5Z', '1970-01-01T00:17:40.5Z'):
+            with self.subTest(created=created):
+                self.setUp()
+                with self.assertRaisesRegex(ValueError,'^static_disk_time$'):
+                    s.create(self,self.plan,self.store,self.skewed_put(created),clock=lambda:1000,armed=lambda:True)
+                self.assertEqual(len(self.puts),1);self.assertNotIn('static-birth-pg1',self.store.rows)
+
+    def test_reconcile_fractional_birth_and_exact_inventory_agreement(self):
+        created = '1970-01-01T00:16:39.5Z'
+        def crash(*args):
+            self.skewed_put(created)(*args)
+            raise RuntimeError('synthetic after PUT')
+        with self.assertRaisesRegex(RuntimeError,'synthetic after PUT'):
+            s.create(self,self.plan,self.store,crash,clock=lambda:1000,armed=lambda:True)
+        s.reconcile(self,self.plan,self.store,clock=lambda:1000)
+        self.assertEqual(self.store.read('static-birth-pg1')['inventoryCreatedTime'],created)
+        self.assertEqual(len(self.puts),1)
+        self.setUp()
+        with self.assertRaisesRegex(ValueError,'^static_inventory_birth$'):
+            s.create(self,self.plan,self.store,self.skewed_put(created,'1970-01-01T00:16:40Z'),clock=lambda:1000,armed=lambda:True)
+
+    def test_extra_disk_tag_is_not_an_ownership_exception(self):
+        def tagged(*args):
+            self.put(*args);self.objects[args[0]]['tags']['externalPolicyTag']='extra'
+        with self.assertRaisesRegex(ValueError,'^static_disk_profile$'):self.create(tagged)
+        self.assertNotIn('static-birth-pg1',self.store.rows)
 
 if __name__ == '__main__': unittest.main()

@@ -47,6 +47,12 @@ attestation; this helper does not invent provider observations or signatures.
 The file and reference bytes are hash checked under existing root custody;
 foreign parents, aliases, missing/extra evidence and mismatches refuse before
 constructing the credential-capable ARM adapter.
+The CLI carries the four verified byte/parsed snapshots into `baseline`;
+baseline rechecks each approved digest and consumes only that exact set, never
+an optional unreferenced cluster record or a later reopen of creator files.
+The public `read_baseline_document` mapping return is retained; source callers
+of `baseline` must supply its explicit `creator_evidence` snapshots. Missing or
+substituted snapshots refuse, rather than falling back to unrelated store keys.
 
 `baseline` performs two fresh complete ownership reads. It binds the existing
 immutable creator records, non-relational managed-group birth, exact parent and
@@ -57,6 +63,14 @@ The baseline's pre-disk node inventory must equal the protected original
 `node-inventory` creator receipt. Missing or different originals refuse at
 baseline admission and on later reconciliation/ownership sweeps; a Root flag
 or matching resource tags cannot replace that receipt.
+
+Disk GET and inventory births must agree exactly and fall between intent start
+minus 60 seconds and current time plus 60 seconds, accommodating bounded provider/
+local clock skew without changing the six-hour creation cutoff or retry limits.
+Fresh absence, the exact body/request nonce, unique disk UID/profile and two
+matching GETs remain required. Disk tags are an exact closed set: external tag
+policies that add or rewrite tags are unsupported and cause refusal. This proof
+does not grant an exception for policy-injected or otherwise unknown tags.
 
 ## Guard-owned creation and registration
 
