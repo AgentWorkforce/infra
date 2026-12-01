@@ -30,9 +30,15 @@ for _ in $(seq 1 90); do
   [[ "${n:-0}" -ge 50 && "${u:-0}" -ge 1 ]] && break
   sleep 10
 done
+# relaycast's own migrations refuse the master, so its tables stay clean; one
+# table the master made there covers the relaycast runtime grants the re-own
+# must restore (DML for relaycast_runtime, checked by the guard).
+docker exec -i "$PG_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d relaycast \
+  -c "CREATE TABLE IF NOT EXISTS public.legacy_notes (id serial PRIMARY KEY, body text); INSERT INTO public.legacy_notes (body) VALUES ('kept')" >/dev/null
 owned0="$(master_owned_rel relaycontrol)"; users0="$(rdsq relaycontrol 'select count(*) from public.users')"; orgs0="$(rdsq relaycontrol 'select count(*) from public.organizations')"
 echo "state: relaycontrol relations owned by the master=$owned0 users=$users0 organizations=$orgs0; relaycast=$(master_owned_rel relaycast) hoopdb=$(master_owned_rel hoopdb)"
 check "precondition: relay-control's migrations ran as the master (its tables are the master's)" '[[ "$owned0" -ge 50 && "$users0" -ge 1 ]]'
+check "precondition: a master-owned relaycast table" '[[ "$(master_owned_rel relaycast)" == 2 ]]'
 check "precondition: HoopDb holds nothing of the master's (as in the rehearsal)" '[[ "$(master_owned_rel hoopdb)" == 0 ]]'
 
 # 1. The repair without the flag refuses, naming it.
@@ -60,6 +66,8 @@ check "helm upgrade with reownMasterObjects succeeds" '[[ $rc == 0 ]]'
 check "the repair re-owned relaycontrol to control_owner" 'grep -qE "relaycontrol: re-owned to control_owner: schemas=[0-9]+ relations=[1-9]" "$OUT/repair.log"'
 check "the db-guard check then passed every login" 'grep -q "^ok: .* database login(s) verified" "$OUT/db-guard.log"'
 check "relaycontrol: no relation owned by the master" '[[ "$(master_owned_rel relaycontrol)" == 0 ]]'
+check "the repair re-owned relaycast to relaycast_owner" 'grep -qE "relaycast: re-owned to relaycast_owner: schemas=0 relations=1 " "$OUT/repair.log" && [[ "$(master_owned_rel relaycast)" == 0 ]]'
+check "relaycast: the runtime contract on the re-owned table (DML, its sequence), row kept" '[[ "$(rdsq relaycast "select has_table_privilege(\$\$relaycast_runtime\$\$, \$\$public.legacy_notes\$\$, \$\$SELECT,INSERT,UPDATE,DELETE\$\$) and has_sequence_privilege(\$\$relaycast_runtime\$\$, \$\$public.legacy_notes_id_seq\$\$, \$\$USAGE\$\$) and (select count(*) from public.legacy_notes) = 1")" == t ]]'
 check "relaycontrol: the seed admin and organization are kept" '[[ "$(rdsq relaycontrol "select count(*) from public.users")" -ge "$users0" && "$(rdsq relaycontrol "select count(*) from public.organizations")" -ge "$orgs0" ]]'
 check "the activation Job completed" 'wait_activation "$OUT"'
 status "$OUT" >/dev/null

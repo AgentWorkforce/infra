@@ -29,7 +29,7 @@ import { randomBytes } from "node:crypto";
 import { targets, parse, connect, connectProblem, pgTooOldMessage, MIN_SERVER_VERSION_NUM } from "./lib.mjs";
 import { config, run, log, kube, nsPath, restartReaders, deleteFailedJobs } from "./common.mjs";
 import { refuse, readValue, urlParts, buildUrl, newValue, loadSql } from "./shape.mjs";
-import { ownershipDecision, reownMasterObjects } from "./reown.mjs";
+import { ownershipDecision, reownMasterObjects, RELAYCAST_RUNTIME_GRANTS } from "./reown.mjs";
 
 const MASTERS = new Set(JSON.parse(process.env.DB_GUARD_MASTER_LOGINS || "[]").map((m) => String(m).toLowerCase()));
 
@@ -505,7 +505,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE relaycast_owner IN SCHEMA public GRANT SELECT,
 REVOKE TEMP, CREATE ON DATABASE ${db} FROM PUBLIC;
 GRANT TEMP ON DATABASE ${db} TO relaycast_owner;
 GRANT CONNECT ON DATABASE ${db} TO relaycast_owner, relaycast_runtime;`);
-        if (reown.has("relaycast")) log(`  ${dbs.relaycast}: re-owned to relaycast_owner: ${await reownMasterObjects(c, dbs.relaycast, "relaycast_owner")}`);
+        if (reown.has("relaycast")) log(`  ${dbs.relaycast}: re-owned to relaycast_owner: ${await reownMasterObjects(c, dbs.relaycast, "relaycast_owner", { after: RELAYCAST_RUNTIME_GRANTS })}`);
       });
       log(`  ${dbs.relaycast}: ready`);
     }

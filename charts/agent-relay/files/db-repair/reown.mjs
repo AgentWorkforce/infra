@@ -13,6 +13,12 @@
 //     transaction rolls back and the repair refuses, naming it;
 //   - nothing is dropped and every row is kept. PostgreSQL 16+ (the master
 //     holds ADMIN on the owner it created, and SET on it from the repair).
+// Relaycast: tables the master created carry no grants to relaycast_runtime
+// (relaycast_owner's default privileges cover only tables it creates later,
+// and an owner change keeps the old ACL), so the same transaction restores the
+// runtime contract the guard checks (relaycast's verifyIdentity): DML on every
+// table, SELECT only on the _engine_migrations ledger, SELECT/USAGE/UPDATE on
+// sequences, granted as relaycast_owner.
 // scripts/selfhost/configure-rds.sh --reown-master-objects runs the same SQL.
 import { refuse } from "./shape.mjs";
 
@@ -117,12 +123,27 @@ BEGIN
 END
 $reown$`;
 
+// Run after REOWN_DO, in the same transaction, for relaycast only.
+export const RELAYCAST_RUNTIME_GRANTS = [
+  "SET LOCAL ROLE relaycast_owner",
+  "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO relaycast_runtime",
+  "GRANT SELECT, USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA public TO relaycast_runtime",
+  `DO $ledger$ BEGIN
+  IF to_regclass('public._engine_migrations') IS NOT NULL THEN
+    REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public._engine_migrations FROM relaycast_runtime;
+    GRANT SELECT ON public._engine_migrations TO relaycast_runtime;
+  END IF;
+END $ledger$`,
+  "RESET ROLE",
+];
+
 /**
  * Hands the master's objects in the database `client` is connected to (as the
- * master) to `owner`, in one transaction. Returns the NOTICE's counts line.
- * Refuses (after a rollback) on any error.
+ * master) to `owner`, in one transaction; `after` (statements) runs in the same
+ * transaction before COMMIT. Returns the NOTICE's counts line. Refuses (after
+ * a rollback) on any error.
  */
-export async function reownMasterObjects(client, db, owner) {
+export async function reownMasterObjects(client, db, owner, { after = [] } = {}) {
   let moved = "";
   const onNotice = (n) => {
     const m = /^REOWNED (.*)$/u.exec(n?.message ?? "");
@@ -134,6 +155,7 @@ export async function reownMasterObjects(client, db, owner) {
     await client.query("SET LOCAL lock_timeout = '30s'");
     await client.query("SELECT pg_catalog.set_config('agent_relay.reown_owner', $1, true)", [owner]);
     await client.query(REOWN_DO);
+    for (const sql of after) await client.query(sql);
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});

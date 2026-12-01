@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { ownershipDecision, reownMasterObjects, REOWN_DO } from "../../../charts/agent-relay/files/db-repair/reown.mjs";
+import { ownershipDecision, reownMasterObjects, REOWN_DO, RELAYCAST_RUNTIME_GRANTS } from "../../../charts/agent-relay/files/db-repair/reown.mjs";
 import { RepairError } from "../../../charts/agent-relay/files/db-repair/shape.mjs";
 
 const base = { db: "relaycontrol", owner: "control_owner", master: "postgres" };
@@ -56,6 +56,22 @@ test("one transaction: BEGIN, lock timeout, the owner as a bound parameter, the 
   assert.deepEqual(c.calls.map((x) => x.sql.split(" ")[0]), ["BEGIN", "SET", "SELECT", "DO", "COMMIT"]);
   assert.deepEqual(c.calls[2].params, ["control_owner"]);
   assert.equal(c.listenerCount("notice"), 0);
+});
+
+test("relaycast: the runtime grants run inside the same transaction, as relaycast_owner, ledger read-only", async () => {
+  const c = fakeClient();
+  await reownMasterObjects(c, "relaycast", "relaycast_owner", { after: RELAYCAST_RUNTIME_GRANTS });
+  const order = c.calls.map((x) => x.sql.split(" ")[0]);
+  assert.deepEqual(order, ["BEGIN", "SET", "SELECT", "DO", "SET", "GRANT", "GRANT", "DO", "RESET", "COMMIT"]);
+  assert.match(RELAYCAST_RUNTIME_GRANTS[0], /^SET LOCAL ROLE relaycast_owner$/u);
+  assert.match(RELAYCAST_RUNTIME_GRANTS[3], /REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public\._engine_migrations FROM relaycast_runtime/u);
+  assert.ok(!RELAYCAST_RUNTIME_GRANTS.some((s) => /TO PUBLIC|GRANT ALL/u.test(s)));
+});
+
+test("a failed grant after the re-own rolls the whole transaction back", async () => {
+  const c = fakeClient({ failOn: "GRANT SELECT, USAGE" });
+  await assert.rejects(reownMasterObjects(c, "relaycast", "relaycast_owner", { after: RELAYCAST_RUNTIME_GRANTS }), RepairError);
+  assert.equal(c.calls.at(-1).sql, "ROLLBACK");
 });
 
 test("a failure rolls back and refuses, naming the database and owner", async () => {
