@@ -805,8 +805,37 @@ verify_saved_logins() {
 # with none given, the pending journal's), as the master, from a Job. See
 # --rekey-missing-logins above. Dies unless every login proved its new password
 # and the passwords were saved to $STATE_DIR/passwords and read back.
+# rekey_lock_acquire: one re-key per STATE_DIR at a time. Held from before the
+# journal is read or written, through the Job, until the passwords are saved
+# (released then, or by the EXIT trap). Two overlapping runs could otherwise
+# each write the shared journal, and one would save passwords its Job never
+# checked. A lock whose owner (pid and host) is a run on this host that is no
+# longer alive is taken over; a lock from another host is never broken.
+REKEY_LOCK_HELD=""
+rekey_lock_acquire() {
+  local lock="$STATE_DIR/rekey.lock" host owner opid ohost _
+  [[ -z "$REKEY_LOCK_HELD" ]] || return 0
+  host="$(uname -n)"
+  mkdir -p "$STATE_DIR" || die "could not prepare $STATE_DIR; nothing was changed"
+  for _ in 1 2; do
+    if mkdir "$lock" 2>/dev/null; then
+      REKEY_LOCK_HELD="$lock"
+      printf '%s %s\n' "$$" "$host" >"$lock/owner" || die "could not write the re-key lock $lock; nothing was changed"
+      return 0
+    fi
+    owner="$(cat "$lock/owner" 2>/dev/null || true)"; opid="${owner%% *}"; ohost="${owner#* }"
+    if [[ "$opid" =~ ^[0-9]+$ && "$ohost" == "$host" ]] && ! kill -0 "$opid" 2>/dev/null; then
+      info "taking over the re-key lock of run $opid on $host (no longer running)"
+      rm -rf "$lock"; continue
+    fi
+    die "another --rekey-missing-logins run holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+  done
+  die "could not take the re-key lock $lock; nothing was changed"
+}
+rekey_lock_release() { [[ -z "${REKEY_LOCK_HELD:-}" ]] || { rm -rf "$REKEY_LOCK_HELD" && REKEY_LOCK_HELD=""; }; }
 rekey_logins() {
   local pend roles=() r master job=agent-relay-rekey-logins sd ok_all=1 state
+  rekey_lock_acquire
   pend="$(rekey_dir)"
   if rekey_pending; then
     cmp -s "$pend/target" <(rekey_target) || die "the pending re-key journal $pend is for another target; nothing was changed"
@@ -862,6 +891,7 @@ rekey_logins() {
       || die "the saved password of $r does not read back as written: the journal $pend is kept; rerun with --rekey-missing-logins"
   done
   rm -rf "$pend"
+  rekey_lock_release
   info "${#roles[@]} login(s) re-keyed: each signed in with its new password; saved in $STATE_DIR/passwords (read back), journal removed"
 }
 
@@ -1088,7 +1118,7 @@ case "$ADMIN_EMAIL" in
 esac
 WORK="$(mktemp -d)"
 # Retry cleanup of any short-lived Secret this run still owns.
-trap 'master_secret_delete; login_secret_delete || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+trap 'master_secret_delete; login_secret_delete || true; rekey_lock_release; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
 
 # The install diagnostic (scripts/support/diagnose-install.py): the copy next to
 # this script (a release checkout), else the release's own, else the old pin.
