@@ -158,6 +158,14 @@ test("(d) a 2xx that is not the OpenSearch answer never passes", () => {
   assert.equal(p.classifyOpenSearch(c, "health", ok200('{"cluster_name":"x","status":"yellow"}')).status, "PASS");
   assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"took":1,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}')).status, "PASS");
   assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"hits":{"total":{"value":0}}}')).status, "FAIL");
+  // A 200 with failed shards or a timeout is not a pass.
+  const partial = p.classifyOpenSearch(reader, "search", ok200('{"timed_out":false,"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"shard":0,"reason":{"type":"node_disconnected_exception","reason":"node left"}}]},"hits":{"total":{"value":0},"hits":[]}}'));
+  assert.equal(partial.status, "FAIL");
+  assert.match(partial.cause, /incomplete \(1 of 2 shards failed; node_disconnected_exception: node left\)/);
+  assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"timed_out":true,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[]}}')).status, "FAIL");
+  const denied = p.classifyOpenSearch(reader, "search", ok200('{"_shards":{"total":1,"successful":0,"failed":1,"failures":[{"reason":{"type":"security_exception","reason":"no permissions for [indices:data/read/search] and User [name=r]"}}]},"hits":{"hits":[]}}'));
+  assert.equal(denied.status, "FAIL");
+  assert.match(denied.cause, /fine-grained access control/);
   // allow_no_indices over no matching index: 200 with zero shards proves nothing.
   const none = p.classifyOpenSearch({ ...reader, release: "ar" }, "search", ok200('{"took":0,"_shards":{"total":0,"successful":0,"failed":0},"hits":{"total":{"value":0},"hits":[]}}'));
   assert.equal(none.status, "WARN");

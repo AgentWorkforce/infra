@@ -41,7 +41,7 @@ printf 'subjectAltName=DNS:search.preflight.test,DNS:sts.preflight.test,DNS:cred
 openssl x509 -req -in "$WORK/server.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 -extfile "$WORK/san.ext" -out "$WORK/server.crt" 2>/dev/null
 echo "pod-identity-token-$(openssl rand -hex 8)" >"$WORK/token"
 echo wrong-token >"$WORK/wrong-token"
-chmod 644 "$WORK"/*
+chmod 755 "$WORK"; chmod 644 "$WORK"/*  # the probe runs as uid 1000, whatever the host uid
 
 docker network create $P-net >/dev/null
 docker run -d --name $P-os --network $P-net --network-alias opensearch -p 127.0.0.1::9200 \
@@ -55,6 +55,12 @@ docker run -d --name $P-proxy --network $P-net \
 
 OS_PORT=$(docker port $P-os 9200/tcp | head -1 | sed 's/.*://')
 os() { curl -sk -u "admin:$ADMIN_PW" -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:$OS_PORT$2" ${3:+-d "$3"}; }
+# Setup writes must succeed: a failed role or mapping change would test the previous one.
+osw() {
+  local code
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -u "admin:$ADMIN_PW" -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:$OS_PORT$2" ${3:+-d "$3"})
+  [[ "$code" == 2* ]] || { echo "setup failed: $1 $2 (HTTP $code)" >&2; exit 1; }
+}
 # The indexer's own _mget, as OpenSearch answers it for the internal user the proxy maps the
 # indexer role to: the preflight must agree with it (OS_IMAGE picks the OpenSearch version).
 indexer_mget_status() { curl -sk -o /dev/null -w '%{http_code}' -u "indexer-user:$USER_PW" -H 'Content-Type: application/json' \
@@ -71,8 +77,8 @@ echo "OpenSearch $(os GET / | python3 -c 'import json,sys; print(json.load(sys.s
 
 INDEXER_ARN=arn:aws:iam::111122223333:role/relay-indexer
 READER_ARN=arn:aws:iam::111122223333:role/relay-reader
-os PUT /_plugins/_security/api/internalusers/indexer-user "{\"password\":\"$USER_PW\",\"backend_roles\":[\"$INDEXER_ARN\"]}" >/dev/null
-os PUT /_plugins/_security/api/internalusers/reader-user "{\"password\":\"$USER_PW\",\"backend_roles\":[\"$READER_ARN\"]}" >/dev/null
+osw PUT /_plugins/_security/api/internalusers/indexer-user "{\"password\":\"$USER_PW\",\"backend_roles\":[\"$INDEXER_ARN\"]}" >/dev/null
+osw PUT /_plugins/_security/api/internalusers/reader-user "{\"password\":\"$USER_PW\",\"backend_roles\":[\"$READER_ARN\"]}" >/dev/null
 # The documented bodies (terraform/modules/aws/search/README.md), from the probe module itself.
 roles=$(docker run --rm -v "$ROOT/charts/sessions-pipeline/files:/f:ro" "$NODE_IMAGE" node --input-type=module -e \
   'import * as p from "/f/search-preflight.mjs"; console.log(JSON.stringify(p.indexerRoleBody("relayhistory"))); console.log(JSON.stringify(p.readerRoleBody("relayhistory")))')
@@ -80,7 +86,7 @@ INDEXER_ROLE=$(sed -n 1p <<<"$roles"); READER_ROLE=$(sed -n 2p <<<"$roles")
 NO_MGET_ROLE=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); r["cluster_permissions"].remove("indices:data/read/mget"); r["index_permissions"][0]["allowed_actions"].remove("indices:data/read/mget*"); print(json.dumps(r))' "$INDEXER_ROLE")
 # The #572 regression exactly: the index-level mget* stays, only the cluster permission is missing.
 NO_CLUSTER_MGET_ROLE=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); r["cluster_permissions"].remove("indices:data/read/mget"); print(json.dumps(r))' "$INDEXER_ROLE")
-map() { os PUT "/_plugins/_security/api/rolesmapping/$1" "{\"backend_roles\":[\"$2\"]}" >/dev/null; }
+map() { osw PUT "/_plugins/_security/api/rolesmapping/$1" "{\"backend_roles\":[\"$2\"]}"; }
 unmap() { os DELETE "/_plugins/_security/api/rolesmapping/$1" >/dev/null || true; }
 
 probe() { # image role [env...]: the hook's command and env, with the proof's stand-ins
@@ -118,14 +124,14 @@ scenario "a. no Pod Identity association" $BUN indexer 1 "-e AWS_CONTAINER_CREDE
 scenario "a. agent refuses the token" $BUN indexer 1 "-e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/certs/wrong-token" \
   '^FAIL indexer credentials: The EKS Pod Identity agent refused credentials \(http 400'
 # Fresh install: the bootstrap has not created the index yet.
-os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null; map relayhistory_indexer $INDEXER_ARN
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE"; map relayhistory_indexer $INDEXER_ARN
 scenario "d. documented role, index not created yet (fresh install)" $BUN indexer 0 "" \
   '^PASS indexer health' '^WARN indexer index: relayhistory-transcript-events does not exist yet' 'fix: After the install, run: helm test' '^RESULT indexer: PASS'
 if os GET '/_cat/indices/relayhistory*,*preflight*?h=index' | grep -q .; then echo "FAILED: the probe created an index"; fail=$((fail+1)); fi
 
 # The bootstrap has created the index (helm test after install, or an upgrade).
-os PUT /relayhistory-transcript-events '{"settings":{"number_of_replicas":0}}' >/dev/null
-os PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"kept"}' >/dev/null
+osw PUT /relayhistory-transcript-events '{"settings":{"number_of_replicas":0}}'
+osw PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"kept"}'
 snapshot() { os GET '/_cat/indices/relayhistory*,*preflight*?h=index,docs.count,docs.deleted&s=index'; os GET '/relayhistory-transcript-events/_count'; }
 before=$(snapshot)
 
@@ -136,13 +142,13 @@ scenario "b+d. role not mapped (FGAC 403)" $BUN indexer 1 "" \
   'PUT _plugins/_security/api/rolesmapping/relayhistory_indexer \{"backend_roles":\["arn:aws:iam::111122223333:role/relay-indexer"\]\}' \
   '^FAIL indexer mget' '^SKIP indexer bulk: Bulk write probe not sent'
 
-os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_MGET_ROLE" >/dev/null; map relayhistory_indexer $INDEXER_ARN
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_MGET_ROLE"; map relayhistory_indexer $INDEXER_ARN
 scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "" \
   '^PASS indexer health' '^FAIL indexer mget: .*lacks indices:data/read/mget.*#572' \
   'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
   '^SKIP indexer bulk: Bulk write probe not sent' '^RESULT indexer: FAIL \(mget\)'
 
-os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE" >/dev/null
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE"
 # Whether OpenSearch needs the cluster permission for <index>/_mget depends on its version
 # (the customer's domain did, #572); 2.19 does not. Whatever this version does, the
 # preflight's verdict must equal the indexer's own request.
@@ -158,14 +164,14 @@ else
     '^PASS indexer mget' '^RESULT indexer: PASS'
 fi
 
-os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE"
 scenario "d. after the documented mapping (Bun)" $BUN indexer 0 "" \
   '^PASS indexer mget: _mget on relayhistory-transcript-events allowed' '^PASS indexer bulk: _bulk write on relayhistory-transcript-events allowed' '^RESULT indexer: PASS'
 scenario "d. after the documented mapping (Node)" "$NODE_IMAGE" indexer 0 "" '^PASS indexer identity' '^RESULT indexer: PASS'
 
-os PUT /_plugins/_security/api/roles/relayhistory_indexer '{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/read/mget*"]}]}' >/dev/null
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/read/mget*"]}]}'
 scenario "d. cluster bulk but no index write" $BUN indexer 1 "" '^FAIL indexer bulk: .*fine-grained access control'
-os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE"
 os POST /relayhistory-transcript-events/_refresh >/dev/null
 after=$(snapshot)
 if [ "$before" = "$after" ] && ! os GET '/relayhistory-transcript-events/_search?q=_id:agent-relay-preflight*' | grep -q agent-relay-preflight; then
@@ -176,7 +182,7 @@ fi
 
 scenario "e. reader not mapped" $BUN reader 1 "" '^FAIL reader search: .*fine-grained access control' \
   'PUT _plugins/_security/api/roles/relayhistory_reader \{"index_permissions":\[\{"index_patterns":\["relayhistory-\*"\],"allowed_actions":\["read"\]\}\]\}'
-os PUT /_plugins/_security/api/roles/relayhistory_reader "$READER_ROLE" >/dev/null; map relayhistory_reader $READER_ARN
+osw PUT /_plugins/_security/api/roles/relayhistory_reader "$READER_ROLE"; map relayhistory_reader $READER_ARN
 scenario "e. reader mapped" $BUN reader 0 "" '^PASS reader identity: Signed in as arn:aws:sts::111122223333:assumed-role/relay-reader/' '^PASS reader search' '^RESULT reader: PASS'
 
 scenario "d. wrong region (SigV4 scope)" $BUN indexer 1 "-e PREFLIGHT_OPENSEARCH_REGION=eu-west-1" '^FAIL indexer health: .*rejected the SigV4 signature' 'fix: Set the OpenSearch region'

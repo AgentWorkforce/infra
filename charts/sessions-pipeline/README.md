@@ -26,7 +26,10 @@ names the cause and the fix (`searchPreflight` in `values.yaml`, on by default):
 | `search` (reader) | signed read-only search on `<prefix>-*` | FGAC 403 with the `relayhistory_reader` body and mapping; the same policy/region cases. Before any index exists the search covers no shard, so it is a `WARN index` (not proven) |
 
 The probe creates nothing in OpenSearch: `_mget` and `_search` are reads, and
-the `_bulk` probe is an update without upsert of an id that does not exist. On a
+the `_bulk` probe, sent only right after `_mget` answered for the existing index,
+is an update without upsert of an id that does not exist. (Only an index deleted
+in the instant between those two requests could be auto-created by that update,
+if the domain allows `action.auto_create_index`.) On a
 fresh install the bootstrap Job has not created the index yet, and OpenSearch
 lets `_mget`/`_bulk` on a missing index through unchecked, so the preflight
 prints `WARN indexer index: ... not proven yet` and passes; the same checks run

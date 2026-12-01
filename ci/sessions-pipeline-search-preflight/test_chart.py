@@ -177,6 +177,20 @@ class ReadApi(unittest.TestCase):
         self.assertEqual(env(job['containers'][0])['PREFLIGHT_ROLE'], 'reader')
         self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {'https://' + BARE})
 
+    def test_reader_backend_is_trimmed_like_the_read_api(self):
+        vals = {'sessionReadApi': {**self.VALUES['sessionReadApi'],
+                                   'search': {**self.VALUES['sessionReadApi']['search'], 'backend': ' opensearch '}}}
+        p = preflight(render(SP, files=SP_INDEXER + [SP / 'ci/read-api-values.yaml', self.values_file(vals)]))
+        self.assertIn('Job/ci-search-preflight-reader', p)
+
+    def test_site_corrects_a_mixed_case_reader_host(self):
+        files = [AR / 'values-eks.yaml', AR / 'values-eks-native.yaml', ROOT / 'examples/aws/values.yaml']
+        objs = render(AR, '--set', 'site.opensearchUrl=', '--set', 'sessions-pipeline.sessionReadApi.search.opensearch.url=Search.Example.com',
+                      '--set', 'sessions-pipeline.searchIndexer.search.opensearch.url=search.example.com',
+                      '--set', 'sessions-pipeline.sessionReadApi.search.opensearch.region=us-east-1',
+                      '--set', 'sessions-pipeline.searchIndexer.search.opensearch.region=us-east-1', files=files)
+        self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {'https://Search.Example.com', 'https://search.example.com'})
+
     def test_reader_runs_its_own_probe_runtime(self):
         vals = {'sessionReadApi': {**self.VALUES['sessionReadApi'], 'probeRuntime': 'node'}}
         p = preflight(render(SP, files=SP_INDEXER + [SP / 'ci/read-api-values.yaml', self.values_file(vals)]))

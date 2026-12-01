@@ -264,6 +264,15 @@ export function classifyOpenSearch(c, op, res, who = {}) {
       if (!j.hits || typeof j.hits !== "object" || Array.isArray(j.hits) || !Array.isArray(j.hits.hits)) return notOpenSearch("JSON without hits.hits");
       // allow_no_indices answers 200 over zero shards when nothing matches: nothing was checked.
       if (j._shards && j._shards.total === 0) return readerIndexMissing(c);
+      // Partial results are on by default: a 200 can still carry failed shards or a timeout.
+      const failures = (j._shards && Array.isArray(j._shards.failures)) ? j._shards.failures : [];
+      if (failures.some((f) => /security_exception|no permissions for/.test(JSON.stringify(f))))
+        return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(failures[0].reason || failures[0]) }, who);
+      if ((j._shards && j._shards.failed > 0) || j.timed_out === true) {
+        const why = failures.length ? `${failures[0].reason?.type || "error"}: ${String(failures[0].reason?.reason || "").slice(0, 120)}` : (j.timed_out ? "timed out" : "failed shards");
+        return r("FAIL", op, `The signed read of ${c.pattern} on OpenSearch ${host} was incomplete (${j._shards?.failed || 0} of ${j._shards?.total || "?"} shards failed${j.timed_out ? ", timed out" : ""}; ${why}).`,
+          "Check the domain's health (red or relocating shards) in the AWS console, then rerun.");
+      }
       return r("PASS", op, `Signed read of ${c.pattern} accepted.`);
     }
     if (op === "mget") {
