@@ -38,6 +38,8 @@ DEFAULT_CONTROL_PATHS = [
 OPTIONS = {
     'EKS_ALB_INGRESS_NAME': 'name',
     'EKS_INGRESS_CLASS': 'className',
+    'EKS_ALB_SCHEME': 'scheme',
+    'EKS_ALB_INBOUND_CIDRS': 'inboundCidrs',
     'EKS_ALB_DOMAIN': 'domain',
     'EKS_ALB_CERT_ARN': 'certificateArn',
     'EKS_ALB_HISTORY': 'history.enabled',
@@ -58,6 +60,12 @@ OPTIONS = {
 
 CASES = {
     'defaults': {},
+    'internal scheme': {'EKS_ALB_SCHEME': 'internal'},
+    'internet-facing scheme set explicitly': {'EKS_ALB_SCHEME': 'internet-facing'},
+    'internal scheme with inbound CIDRs': {'EKS_ALB_SCHEME': 'internal',
+                                           'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8,192.168.0.0/16,fd00::/8'},
+    'inbound CIDR edge forms': {'EKS_ALB_INBOUND_CIDRS': '0.0.0.0/0,255.255.255.255/32,::/0,2001:db8::1/128,fe80::1:2:3:4/64'},
+    'one inbound CIDR, history off': {'EKS_ALB_INBOUND_CIDRS': '203.0.113.0/24', 'EKS_ALB_HISTORY': 'false'},
     'history off': {'EKS_ALB_HISTORY': 'false'},
     'history read-only': {'EKS_ALB_HISTORY_READ_ONLY': 'true'},
     'read-only, ingest explicitly off, own read API': {
@@ -83,6 +91,16 @@ CASES = {
 
 # (script env, chart-only extra values, message fragment in the chart error).
 REFUSALS = {
+    'scheme not allowed': ({'EKS_ALB_SCHEME': 'public'}, {}, 'eksIngress.scheme must be internet-facing or internal'),
+    'scheme in capitals': ({'EKS_ALB_SCHEME': 'Internal'}, {}, 'eksIngress.scheme must be internet-facing or internal'),
+    'inbound CIDRs with a space': ({'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8, 192.168.0.0/16'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound CIDR without a mask': ({'EKS_ALB_INBOUND_CIDRS': '10.0.0.1'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound IPv4 octet over 255': ({'EKS_ALB_INBOUND_CIDRS': '999.999.999.999/24'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound IPv4 prefix over 32': ({'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/33'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound IPv6 malformed': ({'EKS_ALB_INBOUND_CIDRS': '::::/64'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound IPv6 prefix over 128': ({'EKS_ALB_INBOUND_CIDRS': 'fd00::/129'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound CIDRs trailing comma': ({'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8,'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+    'inbound CIDRs quoted': ({'EKS_ALB_INBOUND_CIDRS': '"10.0.0.0/8"'}, {}, 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
     'domain missing': ({'EKS_ALB_DOMAIN': ''}, {}, 'eksIngress.domain'),
     'certificate missing': ({'EKS_ALB_CERT_ARN': ''}, {}, 'eksIngress.certificateArn'),
     'read-only with ingest on': ({'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'true'}, {}, 'history.readOnly=true needs'),
@@ -185,6 +203,36 @@ class EksAlbIngress(unittest.TestCase):
                 self.assertIn('eksIngress.enabled must be true or false', result.stderr)
                 self.assertNotIn('kind: Ingress', result.stdout)
 
+    def test_scheme_defaults_to_internet_facing(self):
+        for values in (chart_values({}), {**chart_values({}), 'scheme': None, 'inboundCidrs': None}):
+            with self.subTest(values=values):
+                result = helm(values)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                annotations = ingress(result.stdout)['metadata']['annotations']
+                self.assertEqual(annotations['alb.ingress.kubernetes.io/scheme'], 'internet-facing')
+                self.assertNotIn('alb.ingress.kubernetes.io/inbound-cidrs', annotations)
+        annotations = ingress(script({}).stdout)['metadata']['annotations']
+        self.assertEqual(annotations['alb.ingress.kubernetes.io/scheme'], 'internet-facing')
+        self.assertNotIn('alb.ingress.kubernetes.io/inbound-cidrs', annotations)
+
+    def test_internal_scheme_and_cidrs_render(self):
+        env = {'EKS_ALB_SCHEME': 'internal', 'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8,fd00::/8'}
+        got, want = self.assert_same(env)
+        for doc in (got, want):
+            annotations = doc['metadata']['annotations']
+            self.assertEqual(annotations['alb.ingress.kubernetes.io/scheme'], 'internal')
+            self.assertEqual(annotations['alb.ingress.kubernetes.io/inbound-cidrs'], '10.0.0.0/8,fd00::/8')
+
+    def test_scheme_applies_to_extra_edges(self):
+        values = {**chart_values({'EKS_ALB_SCHEME': 'internal'}), 'extraEdges': [{
+            'name': 'agent-relay-public', 'certificateArn': EXTRA_CERT,
+            'hosts': {'dashboard': 'public.example.com', 'api': 'api.public.example.com',
+                      'cast': 'cast.public.example.com', 'history': 'history.public.example.com'}}]}
+        result = helm(values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for doc in [d for d in yaml.safe_load_all(result.stdout) if d]:
+            self.assertEqual(doc['metadata']['annotations']['alb.ingress.kubernetes.io/scheme'], 'internal')
+
     def test_chart_only_labels_differ(self):
         got = ingress(helm(chart_values({})).stdout)
         self.assertEqual(got['metadata']['labels'],
@@ -279,6 +327,11 @@ class EksAlbIngress(unittest.TestCase):
     def test_chart_only_refusals(self):
         bad = {
             'both edges': ({}, ['--set', 'gkeIngress.enabled=true'], 'exclusive'),
+            'scheme false': ({'scheme': False}, [], 'eksIngress.scheme must be internet-facing or internal'),
+            'scheme a number': ({'scheme': 1}, [], 'eksIngress.scheme must be internet-facing or internal'),
+            'scheme empty': ({'scheme': ''}, [], 'eksIngress.scheme must be internet-facing or internal'),
+            'inbound CIDRs false': ({'inboundCidrs': False}, [], 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
+            'inbound CIDRs a list': ({'inboundCidrs': ['10.0.0.0/8']}, [], 'eksIngress.inboundCidrs must be comma-separated CIDRs'),
             'string boolean': ({'history': {'enabled': 'yes'}}, [], 'history.enabled must be true or false'),
             'string ingest': ({'ingest': {'enabled': 'true'}}, [], 'ingest.enabled must be true, false or null'),
             'control path /': ({'controlPaths': ['/']}, [], 'controlPaths entry'),

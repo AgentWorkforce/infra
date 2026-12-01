@@ -154,6 +154,7 @@ case "$*" in
   *"scale deployment/"*) [[ "${MOCK_RESTORE_FAIL:-0}" == 1 ]] && exit 1; exit 0 ;;
   *"get job "*"-o json"*) echo '{"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}' ;;
   *"logs job/agent-relay-diagnose-os-"*) printf 'AR\tOS\t%s\nAR\tDONE\n' "${MOCK_OS_RESULT:-}" ;;
+  *"get nodes"*) echo '{"items":[]}' ;;   # every node an Auto Mode node
   *"get deployments"*)
     if [[ -n "${MOCK_DEPLOYMENTS:-}" ]] && grep -q 'scale deployment -l' "$MOCK_LOG"; then
       jq '.items[].spec.replicas = 0' <<<"$MOCK_DEPLOYMENTS"; exit 0
@@ -228,6 +229,8 @@ case "$*" in
   *"eks list-pod-identity-associations"*)
     [[ -n "${MOCK_AWS_ERROR:-}" ]] && { echo "$MOCK_AWS_ERROR" >&2; exit 253; }
     python3 -c 'import json,os;print(json.dumps({"associations":[{"serviceAccount":s,"associationId":"a-"+str(i).zfill(10),"namespace":"agent-relay"} for i,s in enumerate(json.loads(os.environ.get("MOCK_ASSOCIATIONS","[]")))]}))' ;;
+  # An EKS Auto Mode cluster: the Pod Identity Agent is built in (no add-on).
+  *"eks describe-cluster"*) echo '{"cluster":{"computeConfig":{"enabled":true}}}' ;;
   *"eks describe-pod-identity-association"*) echo '{"association":{"roleArn":"arn:aws:iam::123456789012:role/sessions"}}' ;;
   *"secretsmanager get-secret-value"*) echo '{"username":"postgres","password":"mock-master-password"}' ;;
   *"eks create-pod-identity-association"*) echo '{"association":{"associationId":"a-new0000000"}}' ;;

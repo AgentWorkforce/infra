@@ -40,6 +40,8 @@ python3 -B -m unittest discover -s "${REPO_ROOT}/docs/azure-install/app-proof" -
 # The Node helper uses injected API responses; it never contacts a cluster.
 node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"
+# --check-backends/--apply/--verify with stub kubectl and aws (TEST_BASH applies).
+TEST_BASH="${TEST_BASH}" python3 -m unittest discover -s "${TEST_DIR}" -p 'test_eks_alb_ingress_modes.py' -v
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
 # The configure-rds kind e2e scripts (run only on a Docker host) parse here.
 for e2e in "${TEST_DIR}"/configure-rds-e2e/*.sh; do
