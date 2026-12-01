@@ -365,6 +365,10 @@ sessionReadApi:
 # default. Run it with exactly one replica. Its ServiceAccount must carry the
 # Pod Identity association Terraform creates for the search indexer role.
 searchIndexer:
+  # Runtime consumer only; requires a qualified bounded-repair services image.
+  # This does not enable committed discovery or qualify native latency.
+  boundedRepair:
+    enabled: false
   # Requires a qualified services image that supports seconds cadence.
   # Null preserves its legacy five-minute default. Runtime only: no bootstrap
   # Job rotation. The unchanged 30-minute lookback must exceed this interval.

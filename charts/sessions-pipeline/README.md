@@ -454,12 +454,29 @@ and the live creation-to-read/summary proof remain separate requirements.
 The nativeBrief image must match the migration image and active sibling worker
 images; the chart deliberately refuses an independent brief image override.
 
+## Bounded consumer repair
+
+`searchIndexer.boundedRepair.enabled=true` renders
+`CONSUMER_BOUNDED_REPAIR_ENABLED=true` only on the runtime search indexer.
+It requires `searchIndexer.enabled=true` and a qualified services image with the
+bounded repair contract. Default false renders no flag. Bootstrap environments,
+Job identities, credentials, IAM and the existing processing guards are unchanged.
+Changing the services image remains a separate bootstrap/rollout review.
+
+The source contract bounds each discovery/repair turn's work counts while
+retaining durable progress and ordinary retries. It does not enable committed
+discovery, reserve fresh execution capacity, repair the unmanaged mutable-manifest
+commit-authority gap or guarantee native read/summary latency. Qualify the selected
+image and backend separately; do not run a legacy consumer against the same
+backend while opting into bounded repair. Roll back by disabling the flag;
+retain existing retry/dead-letter state.
+
 ## Reserved first-summary capacity
 
 `worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
 (backfill lane) with a dedicated fresh Deployment. Both use the same qualified
-nativeBrief image, workspace list, database/CA/model credentials, model and quota
-settings. Existing migration and active-sibling image equality remains required.
+nativeBrief image, workspace list, database/CA/model credentials and model.
+Existing migration and active-sibling image equality remains required.
 `windowSeconds` defaults to 120 (1..3600) and `freshReplicas` to 1 (1..10); each fresh
 replica reserves one active model call. Use the existing `sweepSeconds` setting
 (e.g. 5), then validate capacity and creation-to-recorded-summary time under load.
@@ -478,6 +495,32 @@ egress policies. Defaults add no Deployment, lane env, secret or policy.
 Shared caps retain their documented concurrent-worker softness; adding fresh
 replicas increases that existing concurrency bound. Provision and validate the
 model budget for the selected replica count.
+
+`worker.nativeBrief.firstSummary.reservedDailyAttempts` defaults to `0`, preserving
+equal caps. A positive reserve requires the pair and must be a strict integer
+smaller than the configured positive `globalDailyCap`. The backfill lane receives
+`globalDailyCap - reservedDailyAttempts`; the fresh lane keeps the existing global
+cap (default 2000), and both retain the existing per-session cap (default 10).
+This partitions headroom inside the existing spend ceiling; it never adds model
+attempts. Both workers still count the same install-wide attempt total, so fresh
+attempts can make backfill stop sooner. Existing concurrent-admission softness
+remains; this is not an atomic budget reservation. The source treats zero cap as
+deny-all, not unlimited; the chart keeps its existing positive-cap validation and
+refuses a reserve that would leave backfill with zero attempts. Disable the pair
+only after resetting the reserve to zero. All other model/lease/privacy guards
+and selectors remain unchanged.
+
+## Bounded partial-search policy
+
+`sessionReadApi.search.partialSessions` keeps its existing unset, `refuse` and
+`skip` behavior. The explicit `skip-bounded` mode requires a separately qualified
+new service image; the hosted Lambda does not support it. That source mode
+recomputes a bounded partial-session exclusion set on every page and rechecks
+before returning. Overflow, an undecided check or newly partial IDs outside the
+excluded set refuse with 503 rather than return unexcluded rows. Incomplete
+metadata carries only `reason: session_partial`, not session IDs or counts.
+This is not an atomic cross-store or per-hit epoch/ABA guarantee. The chart
+only selects the enum; it does not change defaults, images or backend guards.
 
 ### Azure SAS socket stage-worker key root
 

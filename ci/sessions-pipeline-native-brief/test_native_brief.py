@@ -183,6 +183,57 @@ class NativeBrief(unittest.TestCase):
         names = {d['metadata']['name'] for d in self.render(values) if d['kind'] == 'Deployment'}
         self.assertEqual(names, {'custom-native', 'custom-native-fresh'})
 
+    def test_first_summary_reserves_existing_global_headroom_only_for_backfill(self):
+        values = self.analytics_selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        baseline = self.render(values)
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 500
+        changed = self.render(values)
+        self.assertEqual(len(baseline), len(changed))
+        differences = []
+        for before, after in zip(baseline, changed):
+            if before == after:
+                continue
+            self.assertEqual(after['kind'], 'Deployment')
+            pod = after['spec']['template']['spec']
+            env = pod['containers'][0]['env']
+            lane = next(e['value'] for e in env if e['name'] == 'SESSION_BRIEF_FIRST_SUMMARY_LANE')
+            self.assertEqual(lane, 'backfill')
+            cap = next(e for e in env if e['name'] == 'SESSION_BRIEF_GLOBAL_DAILY_CAP')
+            self.assertEqual(cap['value'], '1500')
+            cap['value'] = '2000'
+            self.assertEqual(after, before, 'only the backfill global cap may change')
+            differences.append(lane)
+        self.assertEqual(differences, ['backfill'])
+        for deployment in [d for d in self.render(values) if d['kind'] == 'Deployment']:
+            env = {e['name']: e.get('value') for e in deployment['spec']['template']['spec']['containers'][0]['env']}
+            self.assertEqual(env['SESSION_BRIEF_SESSION_DAILY_CAP'], '10')
+            self.assertEqual(env['SESSION_BRIEF_GLOBAL_DAILY_CAP'], '2000' if env['SESSION_BRIEF_FIRST_SUMMARY_LANE'] == 'fresh' else '1500')
+        # Reserve is against the selected existing cap, not an additional allowance.
+        values['nativeBrief']['globalDailyCap'] = 11
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 10
+        caps = [e['value'] for d in self.render(values) if d['kind'] == 'Deployment'
+                for e in d['spec']['template']['spec']['containers'][0]['env'] if e['name'] == 'SESSION_BRIEF_GLOBAL_DAILY_CAP']
+        self.assertCountEqual(caps, ['1', '11'])
+        values['components']['session-brief']['env'] = [{'name': 'SESSION_BRIEF_GLOBAL_DAILY_CAP', 'value': '2000'}]
+        self.render(values, 'nativeBrief manages SESSION_BRIEF_GLOBAL_DAILY_CAP')
+
+    def test_first_summary_reserve_zero_is_compatible_and_invalid_reserves_are_refused(self):
+        values = self.selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        baseline = self.render(values)
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 0
+        self.assertEqual(baseline, self.render(values))
+        for reserve in (-1, 0.5, '1', True, 10000000, 2000, 2001):
+            with self.subTest(reserve=reserve):
+                values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = reserve
+                self.render(values, 'reservedDailyAttempts')
+        values['nativeBrief']['firstSummary'] = {'enabled': False, 'reservedDailyAttempts': 1}
+        self.render(values, 'requires firstSummary.enabled=true')
+        values['nativeBrief']['firstSummary'] = {'enabled': True, 'reservedDailyAttempts': 0}
+        values['nativeBrief']['globalDailyCap'] = 0
+        self.render(values, 'globalDailyCap must be an integer 1')
+
     def test_first_summary_refuses_invalid_config_and_unmanaged_override(self):
         for settings in (True, {'enabled': 'true'}, {'enabled': True, 'windowSeconds': 0},
                          {'enabled': True, 'windowSeconds': 3601}, {'enabled': True, 'windowSeconds': '90'},
