@@ -377,7 +377,11 @@ bounded() {
   watchdog=$!
   set +m
   wait "$pid" && rc=0 || rc=$?
-  kill -- "-$watchdog" 2>/dev/null || true
+  # Cancel the watchdog only if the command finished before the deadline. Once
+  # it has fired, let it finish: the command may exit on TERM while a helper
+  # it started ignores TERM, and only the watchdog's KILL of the whole group
+  # reaches that helper.
+  [[ -e "$WORK/timed-out.$pid" ]] || kill -- "-$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
   # Blame the deadline only when the watchdog fired, not for any other signal.
   if [[ -e "$WORK/timed-out.$pid" ]]; then
@@ -492,47 +496,36 @@ check_class_params() {
 }
 
 # The verdict over one snapshot: {namespace, ingress, backends: [{service,
-# port}], targetGroups: [{name, resource, states: [...]}]}. First line READY or
-# NOTREADY, then one line per finding. The controller tags each target group
-# ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port> (resource
-# here), so each backend needs a group with exactly its tag. Only if no group
-# on the ALB carries that tag does it fall back to the name the controller
-# gives a group, k8s-<namespace, 8 alphanumerics>-<service, 8>-<hash>
-# (Services that share a prefix are counted together, so it says so), and if
-# no group follows that pattern either, to the count and health of every group
-# on the ALB. A group with no targets is not healthy.
+# port}], targetGroups: [{name, resource, binding, states: [...]}]}. First line
+# READY or NOTREADY, then one line per finding. A group belongs to a backend
+# only through an exact binding: the controller's tag
+# ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port> (resource),
+# or a TargetGroupBinding in the namespace whose serviceRef is that Service and
+# port and whose targetGroupARN is this group (binding, "<service>:<port>").
+# Names, shared prefixes and group counts are never proof: an old Service's
+# healthy groups must not pass for a new one. So each backend needs a group of
+# its own, every such group needs targets, all exactly healthy, and with no
+# binding at all nothing is READY.
 # shellcheck disable=SC2016 # a jq program: $names are jq variables
 TG_VERDICT='
-def san: gsub("[^A-Za-z0-9]"; "");
 .namespace as $ns
 | .ingress as $ing
 | .targetGroups as $tgs
-| ([$tgs[] | select((.resource // "") != "")] | length > 0) as $tagged
-| ([$tgs[] | select(.name | startswith("k8s-"))] | length > 0) as $named
-| (if $tagged then
-     [.backends[]
-      | "\($ns)/\($ing)-\(.service):\(.port)" as $r
-      | {backends: ["\(.service):\(.port)"], want: 1,
-         groups: [$tgs[] | select(.resource == $r)]}]
-   elif $named then
-     [.backends | group_by("k8s-" + ($ns | san)[0:8] + "-" + (.service | san)[0:8] + "-")[]
-      | ("k8s-" + ($ns | san)[0:8] + "-" + (.[0].service | san)[0:8] + "-") as $p
-      | {backends: map("\(.service):\(.port)"), want: length,
-         groups: [$tgs[] | select(.name | startswith($p))]}]
-   else
-     [{backends: [.backends[] | "\(.service):\(.port)"], want: (.backends | length), groups: $tgs}]
-   end) as $sets
-| [ $sets[]
-    | (if (.groups | length) < .want
-       then "FAIL \(.backends | join(", ")): \(.groups | length) target group(s) for \(.want) backend(s)"
-       else empty end),
-      (.groups[]
-       | if (.states | length) == 0 then "FAIL target group \(.name): no targets"
-         elif all(.states[]; . == "healthy") then "PASS target group \(.name): \(.states | length) healthy"
-         else "FAIL target group \(.name): \(.states | join(" "))" end) ] as $lines
-| ((if $tagged then []
-    elif $named then ["WARN no target group carries the controller tag ingress.k8s.aws/resource: matched groups to backends by name prefix k8s-<namespace>-<service>- (Services sharing a prefix are counted together)"]
-    else ["WARN no target group carries ingress.k8s.aws/resource or a k8s-<namespace>-<service>- name: checked the count and health of every target group on this ALB"] end) + $lines) as $all
+| ([$tgs[] | select((.resource // "") != "" or (.binding // "") != "")] | length > 0) as $bound
+| [.backends[]
+   | "\($ns)/\($ing)-\(.service):\(.port)" as $r
+   | "\(.service):\(.port)" as $b
+   | {backend: $b, groups: [$tgs[] | select(.resource == $r or .binding == $b)]}] as $sets
+| [ (if $bound then empty else
+       "FAIL no target group on this ALB carries the controller tag ingress.k8s.aws/resource or has a TargetGroupBinding in \($ns): no group can be tied to a backend" end),
+    ($sets[]
+     | (if (.groups | length) == 0
+        then "FAIL \(.backend): no target group bound to this backend (tag \($ns)/\($ing)-\(.backend) or a TargetGroupBinding)"
+        else empty end),
+       (.groups[]
+        | if (.states | length) == 0 then "FAIL target group \(.name): no targets"
+          elif all(.states[]; . == "healthy") then "PASS target group \(.name): \(.states | length) healthy"
+          else "FAIL target group \(.name): \(.states | join(" "))" end)) ] as $all
 | (if any($all[]; startswith("FAIL")) then "NOTREADY" else "READY" end), $all[]'
 
 # One snapshot of the ALB's target groups; prints the verdict lines, or
@@ -540,7 +533,7 @@ def san: gsub("[^A-Za-z0-9]"; "");
 # pipe: a killed command's leftover child (a credential helper) could hold a
 # pipe open past the deadline.
 tg_snapshot() { # hostname region ingress-name
-  local lbs lb scheme name arn states out="$WORK/aws.out" doc="$WORK/doc.json" err="$WORK/aws.err" arns=() names=() i
+  local lbs lb scheme name arn kind states out="$WORK/aws.out" doc="$WORK/doc.json" err="$WORK/aws.err" arns=() names=() i
   aws_error() { printf "NOTREADY\nFAIL can't %s: %s\n" "$1" "$(head -c 300 "$err" | tr '\n' ' ')"; }
   awsb elbv2 describe-load-balancers --region "$2" --output json > "$out" 2> "$err" ||
     { aws_error "list load balancers in $2"; return; }
@@ -569,13 +562,23 @@ tg_snapshot() { # hostname region ingress-name
     jq -s '.[0] + ([.[1].TagDescriptions[]? | {(.ResourceArn): ([.Tags[]? | select(.Key == "ingress.k8s.aws/resource") | .Value][0] // "")}] | add // {})' \
       "$WORK/tags.json" "$out" > "$WORK/tags.next" && mv "$WORK/tags.next" "$WORK/tags.json"
   done
+  # TargetGroupBindings in the namespace (the controller makes one per backend;
+  # EKS Auto Mode's are eks.amazonaws.com): target group ARN -> "service:port".
+  # A kind that is missing or unreadable adds no binding, so proves nothing.
+  echo '{}' > "$WORK/tgb.json"
+  for kind in targetgroupbindings.elbv2.k8s.aws targetgroupbindings.eks.amazonaws.com; do
+    kubeb get "$kind" -o json > "$WORK/tgb.out" 2>/dev/null || continue
+    jq -s '.[0] + ([.[1].items[]? | select((.spec.targetGroupARN // "") != "" and (.spec.serviceRef.name // "") != "")
+                    | {(.spec.targetGroupARN): "\(.spec.serviceRef.name):\(.spec.serviceRef.port)"}] | add // {})' \
+      "$WORK/tgb.json" "$WORK/tgb.out" > "$WORK/tgb.next" 2>/dev/null && mv "$WORK/tgb.next" "$WORK/tgb.json"
+  done
   : > "$WORK/tgs.jsonl"
   for (( i = 0; i < ${#arns[@]}; i++ )); do
     awsb elbv2 describe-target-health --region "$2" --target-group-arn "${arns[i]}" --output json > "$out" 2> "$err" ||
       { aws_error "read target health of ${names[i]}"; return; }
     states="$(jq -c '[.TargetHealthDescriptions[]?.TargetHealth.State]' "$out")"
-    jq -cn --arg n "${names[i]}" --arg a "${arns[i]}" --argjson s "$states" --slurpfile t "$WORK/tags.json" \
-      '{name: $n, resource: ($t[0][$a] // ""), states: $s}' >> "$WORK/tgs.jsonl"
+    jq -cn --arg n "${names[i]}" --arg a "${arns[i]}" --argjson s "$states" --slurpfile t "$WORK/tags.json" --slurpfile g "$WORK/tgb.json" \
+      '{name: $n, resource: ($t[0][$a] // ""), binding: ($g[0][$a] // ""), states: $s}' >> "$WORK/tgs.jsonl"
   done
   backends | jq -R 'split(" ") | {service: .[0], port: (.[1] | tonumber)}' | jq -s . > "$WORK/backends.json"
   jq -n --arg ns "$NS" --arg ing "$3" --slurpfile b "$WORK/backends.json" --slurpfile t "$WORK/tgs.jsonl" \

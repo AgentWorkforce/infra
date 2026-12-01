@@ -45,6 +45,10 @@ case "${args[0]} ${args[1]}" in
     [[ -f "$f" ]] || { echo "Error from server (NotFound): not found" >&2; exit 1; }
     cat "$f" ;;
   "get ingress") cat "$FIX/ingress-host" 2>/dev/null || true ;;
+  "get targetgroupbindings."*)
+    f="$FIX/${args[1]}.json"
+    [[ -f "$f" ]] || { echo "error: the server doesn't have a resource type \"${args[1]}\"" >&2; exit 1; }
+    cat "$f" ;;
   "apply -f") cp "${args[2]}" "$FIX/applied.yaml"; echo 'ingress.networking.k8s.io/agent-relay configured' ;;
   *) echo "unexpected kubectl $*" >&2; exit 3 ;;
 esac
@@ -52,6 +56,13 @@ esac
 
 AWS = r'''#!/usr/bin/env bash
 printf 'aws %s\n' "$*" >> "$FIX/calls.log"
+if [[ -e "$FIX/aws-stall-ignores-term" ]]; then
+  # aws exits on TERM, but the credential helper it started ignores TERM: only KILL stops it.
+  python3 -c 'import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open(os.environ["FIX"] + "/helper.pid", "w").write(str(os.getpid())); time.sleep(30)' &
+  while [[ ! -s "$FIX/helper.pid" ]]; do sleep 0.05; done
+  trap 'exit 143' TERM
+  wait
+fi
 if [[ -e "$FIX/aws-stall" ]]; then
   # A stalled credential helper: a child of aws that would outlive a kill of aws alone.
   sleep 30 &
@@ -266,7 +277,8 @@ class Modes(unittest.TestCase):
         self.target_groups([])
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('0 target group(s) for 5 backend(s)', r.stdout)
+        self.assertIn('FAIL relay-control:80: no target group bound to this backend', r.stdout)
+        self.assertIn('FAIL no target group on this ALB carries the controller tag', r.stdout)
         self.assertIn('FAIL not ready after 0s', r.stdout)
 
     def test_verify_group_with_no_targets_is_not_healthy(self):
@@ -291,7 +303,7 @@ class Modes(unittest.TestCase):
         self.target_groups(TG_NAMES[:4])
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('FAIL agent-relay-read-api:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertIn('FAIL agent-relay-read-api:80: no target group bound to this backend', r.stdout)
         self.assertNotIn('WARN', r.stdout)
 
     def test_verify_renamed_backend_with_old_groups_is_not_ready(self):
@@ -300,7 +312,7 @@ class Modes(unittest.TestCase):
         self.service('agent-relay-ingest-v2', 80)
         r = self.run_script('--apply', EKS_ALB_INGEST_SERVICE='agent-relay-ingest-v2')
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn('FAIL agent-relay-ingest-v2:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertIn('FAIL agent-relay-ingest-v2:80: no target group bound to this backend', r.stdout)
         # Once its group exists and is healthy, it passes.
         self.target_groups(TG_NAMES + ['k8s-relayeks-agentrel-6666666666'])
         self.tags({**{n: f'{NS}/agent-relay-{svc}:{port}' for n, (svc, port) in zip(TG_NAMES, BACKENDS)},
@@ -316,12 +328,12 @@ class Modes(unittest.TestCase):
         self.tags(tags)
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertIn('FAIL relay-control:80: no target group bound to this backend', r.stdout)
         tags[TG_NAMES[0]] = f'{NS}/agent-relay-relay-control:8080'
         self.tags(tags)
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertIn('FAIL relay-control:80: no target group bound to this backend', r.stdout)
 
     def test_verify_ignores_untagged_groups_of_other_ingresses(self):
         self.target_groups(TG_NAMES + ['k8s-other-thing-7777777777'])
@@ -329,22 +341,52 @@ class Modes(unittest.TestCase):
         r = self.run_script('--verify')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_verify_untagged_groups_fall_back_to_name_prefix(self):
+    def test_verify_untagged_groups_are_never_ready(self):
+        # Without the controller tag or a TargetGroupBinding no group is tied to a backend:
+        # names, prefixes and counts are not proof, even with every group healthy.
         self.tags({})
         r = self.run_script('--verify')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL no target group on this ALB carries the controller tag', r.stdout)
+        self.assertIn('FAIL relay-control:80: no target group bound to this backend', r.stdout)
+        self.assertNotIn('PASS every backend', r.stdout)
+
+    def test_verify_untagged_renamed_backend_does_not_pass_on_old_groups(self):
+        # Review repro: untagged groups, a replacement ingest Service sharing the old one's
+        # 8-character prefix, and only the old (healthy) groups on the ALB.
+        self.tags({})
+        self.service('agent-relay-ingest-v2', 80)
+        r = self.run_script('--apply', EKS_ALB_INGEST_SERVICE='agent-relay-ingest-v2')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL agent-relay-ingest-v2:80: no target group bound to this backend', r.stdout)
+        self.assertNotIn('PASS every backend', r.stdout)
+
+    def tgbs(self, kind, by_name):
+        # {target group name: (service, port)} as TargetGroupBindings of one API group.
+        self.write(f'{kind}.json', {'items': [
+            {'spec': {'targetGroupARN': self.arn(n), 'serviceRef': {'name': svc, 'port': port}}}
+            for n, (svc, port) in by_name.items()]})
+
+    def test_verify_target_group_bindings_tie_groups_to_backends(self):
+        # EKS Auto Mode style: no controller tag, but a TargetGroupBinding per backend.
+        self.tags({})
+        self.tgbs('targetgroupbindings.eks.amazonaws.com', dict(zip(TG_NAMES, BACKENDS)))
+        r = self.run_script('--verify')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('WARN no target group carries the controller tag', r.stdout)
-        # Both History Services share the k8s-relayeks-agentrel- prefix: one group is not enough.
-        self.target_groups(TG_NAMES[:4])
+        self.assertIn('PASS every backend has a target group and every target is healthy', r.stdout)
+        # A binding for another port of the same Service is not this backend's.
+        self.tgbs('targetgroupbindings.eks.amazonaws.com',
+                  {**dict(zip(TG_NAMES, BACKENDS)), TG_NAMES[0]: ('relay-control', 8080)})
         r = self.run_script('--verify')
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('FAIL agent-relay-ingest-edge:80, agent-relay-read-api:80: 1 target group(s) for 2 backend(s)', r.stdout)
-        # A group for another backend does not stand in for the control API's.
-        self.target_groups(TG_NAMES[1:] + ['k8s-relayeks-relayweb-9999999999'])
-        self.health('k8s-relayeks-relayweb-9999999999', 'healthy')
-        r = self.run_script('--verify')
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('FAIL relay-control:80: 0 target group(s) for 1 backend(s)', r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL relay-control:80: no target group bound to this backend', r.stdout)
+        # The old ingest Service's binding does not count for its replacement.
+        self.tgbs('targetgroupbindings.elbv2.k8s.aws', dict(zip(TG_NAMES, BACKENDS)))
+        (self.fix / 'targetgroupbindings.eks.amazonaws.com.json').unlink()
+        self.service('agent-relay-ingest-v2', 80)
+        r = self.run_script('--verify', EKS_ALB_INGEST_SERVICE='agent-relay-ingest-v2')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('FAIL agent-relay-ingest-v2:80: no target group bound to this backend', r.stdout)
 
     def test_verify_tags_unreadable_fails(self):
         (self.fix / 'tags-denied').touch()
@@ -425,6 +467,30 @@ class Modes(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(alive(), f'helper {helper} outlived the deadline')
 
+    def test_helper_ignoring_term_still_gets_kill(self):
+        # aws exits on the watchdog's TERM; its helper ignores TERM. The watchdog must still
+        # send KILL to the whole group rather than be cancelled once aws has exited.
+        import time
+        (self.fix / 'aws-stall-ignores-term').touch()
+        r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='1', EKS_ALB_POLL_SECONDS='1')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('timed out after', r.stdout)
+        helper = (self.fix / 'helper.pid').read_text().strip()
+
+        def alive():
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', helper], capture_output=True, text=True).stdout.strip()
+            return bool(state) and not state.startswith('Z')
+        # By the time the script has returned, the KILL has been sent; allow a moment to reap.
+        for _ in range(20):
+            if not alive():
+                break
+            time.sleep(0.1)
+        try:
+            self.assertFalse(alive(), f'helper {helper} ignored TERM and outlived the deadline')
+        finally:
+            if alive():
+                os.kill(int(helper), 9)
+
     def test_no_stray_watchdog_sleeps(self):
         # Each bounded call that finishes early must take its watchdog's sleep with it.
         r = self.run_script('--verify', EKS_ALB_WAIT_SECONDS='4242')
@@ -450,20 +516,6 @@ class Modes(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAIL can't list load balancers in eu-west-1", r.stdout)
         self.assertIn('AccessDenied', r.stdout)
-
-    def test_verify_unrecognised_group_names_fall_back_to_count_and_health(self):
-        names = [f'custom-tg-{i}' for i in range(5)]
-        self.tags({})
-        self.target_groups(names)
-        for n in names:
-            self.health(n, 'healthy')
-        r = self.run_script('--verify')
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('WARN no target group carries ingress.k8s.aws/resource or a k8s-<namespace>-<service>- name', r.stdout)
-        self.target_groups(names[:4])
-        r = self.run_script('--verify')
-        self.assertEqual(r.returncode, 1)
-        self.assertIn('4 target group(s) for 5 backend(s)', r.stdout)
 
     # Options -----------------------------------------------------------------
     def test_print_mode_never_calls_kubectl_or_aws(self):

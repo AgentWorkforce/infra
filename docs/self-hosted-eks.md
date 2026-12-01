@@ -230,14 +230,18 @@ EKS_ALB_SCHEME=internal \
 `elasticloadbalancing:DescribeLoadBalancers`, `DescribeTargetGroups`,
 `DescribeTags` and `DescribeTargetHealth`; `EKS_ALB_KUBE_CONTEXT` selects the kubectl context and
 `AWS_REGION` the region (default: the one in the ALB's DNS name). Each
-backend needs a target group with the controller's tag
+backend needs a target group bound to exactly that Service and port: the
+controller's tag
 `ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port>` (read with
-`elasticloadbalancing:DescribeTags`), so an old Service's or port's healthy
-group never stands in for a new one. If no group carries that tag, it falls
-back, with a WARN, to the controller's name prefix
-`k8s-<namespace>-<service>-` (Services sharing 8 characters are counted
-together), then to the count of all groups. Every AWS and kubectl call inside
-the wait gets only the time left, so a stalled call cannot outlast it. A
+`elasticloadbalancing:DescribeTags`), or a TargetGroupBinding in the namespace
+(`elbv2.k8s.aws`, or `eks.amazonaws.com` on EKS Auto Mode; read with
+`get targetgroupbindings`) whose `serviceRef` is that Service and port and
+whose `targetGroupARN` is the group. Group names, shared name prefixes and
+group counts are never taken as proof, so an old Service's or port's healthy
+group never stands in for a new one; with no binding, `--verify` fails. Every
+AWS and kubectl call inside the wait gets only the time left (TERM, then KILL
+to the call's whole process group 2 s later), so a stalled call or credential
+helper cannot outlast it. A
 failed call is a failure, never a pass. `--verify` does not read the ALB's
 security group, so the inbound CIDRs are checked only against the
 IngressClassParams, before apply.
