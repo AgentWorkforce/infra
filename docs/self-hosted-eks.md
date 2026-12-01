@@ -369,13 +369,19 @@ again later.
 | Area | What it checks |
 | --- | --- |
 | migrations | the newest Job of each kind completed (needs the Role below) |
-| workloads | each Deployment has its ready replicas (needs the Role below) |
+| workloads | each Deployment has its ready replicas on the current revision and no pod crash-looping or stuck (`CrashLoopBackOff`, image pull, config error, or 3+ restarts with a crash in the last 2 minutes, even while it shows Ready), with the cause line the container left (needs the Role below) |
 | database | each Secret's URL connects over verify-full TLS and passes relaycast's identity rules: the same check as the install-time `databaseGuard` (docs/self-hosted-rds-manual-setup.md §1.13) |
 | ca | each CA bundle parses and matches the `caSha256`/`sha256` values pin |
 | pod identity | every running pod that uses the S3 bucket got AWS credentials (EKS Pod Identity or IRSA) injected (needs the Role below) |
 | s3 | `s3.<region>.amazonaws.com/<bucket>` answers and the bucket exists in that region (network only, unauthenticated) |
-| search | the OpenSearch endpoint answers over HTTPS (network only) |
+| search | the OpenSearch endpoint answers over HTTPS (network only). `indexer` and `reader`: the search indexer and read API Deployments the values enable exist, are fully ready and have no crash-looping pod, with its cause (for example `error: pipeline consumer secret is not JSON`) and the `kubectl logs --previous` command (needs the Role below). `preflight indexer`/`preflight reader`: the result of the search preflight test Pods below that this release renders (a Pod kept from before a role or the preflight was turned off is ignored), which run first; a failed one is `FAIL` with its cause (needs the Role below; without it, one `preflight` row says `skip`). If the Pod list cannot be read, a Deployment that looks ready is `skip`, never `ok`, because the crash-loop check did not run. Causes are redacted (URLs, credential-named values, Authorization headers, AWS key ids, long opaque tokens) |
 | search preflight | separate test Pods (`<release>-search-preflight-indexer-test`, `-reader-test`), run as the indexer's and read API's ServiceAccounts: Pod Identity credentials, STS identity, TCP/TLS to OpenSearch (a timeout names the security group) and signed FGAC probes, with the fix for each failure. The same checks run as pre-install/pre-upgrade hooks ([sessions-pipeline README](../charts/sessions-pipeline/README.md#search-preflight-opensearch)) |
+
+`helm test` stops at the first test Pod that fails. The preflight test Pods run
+before the status Pod (hook weight), so a failed preflight fails `helm test` and
+the table is not printed; `kubectl -n agent-relay logs <release>-search-preflight-indexer-test`
+shows the fix lines. With `helm test --filter name=<release>-status` the table
+reads the preflight Pods of the last full run.
 
 The rows that read the Kubernetes API need a read-only Role (list Jobs,
 Deployments and Pods; no Secrets). Creating it needs RBAC rights that the
