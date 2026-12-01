@@ -232,6 +232,17 @@ test("a principal-pinned full owner cannot self-approve across names or agent id
   assert.equal(calls.length, 0);
 });
 
+test("a dormant agent-id pin does not create a self-approval conflict on a principal pin", async (t) => {
+  const principalId = "prn_801000000000000041";
+  const { request, approve } = setup(t, { ...full, principalIdSha256: sha256(principalId) });
+  const requester = { ...other, id: skip.id, principalId: "prn_801000000000000042" };
+  const pending = await request(requester, ownerTierRequest());
+  assert.equal(pending.approver, skip.name);
+  const rotated = { ...skip, id: "301000000000000041", principalId };
+  const approved = await approve(rotated, pending);
+  assert.equal(approved.outcome, "issued", approved.reasons.join(" "));
+});
+
 test("unresolved historical participants route principal-pinned approvals to the owner", async (t) => {
   const principalId = "prn_801000000000000007";
   const earlierRegistration = "301000000000000008";

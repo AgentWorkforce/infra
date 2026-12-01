@@ -84,7 +84,8 @@ const allowlist = JSON.parse(readFileSync(allowlistPath, "utf8")) as Allowlist;
 const tokenFile = process.env.BROKER_RELAY_TOKEN_FILE;
 const ownerDelegates = hostFileSource(process.env.BROKER_OWNER_DELEGATES_FILE ?? DEFAULT_OWNER_DELEGATES_FILE, allowlist);
 if (positionals[0] === "owner-delegates") {
-  // Read-only: no state, no audit, no Relay call. Agent ids and expiries only; the file holds no secret.
+  // Read-only: no state, audit or Relay call. Each grant reports its stored
+  // principal and/or legacy agent id, plus its expiry.
   const { grants, problems } = allowlist.ownerDelegates === undefined ? { grants: [], problems: ["owner delegation is off: the allowlist has no ownerDelegates block"] } : ownerDelegates.load(new Date());
   process.stdout.write(JSON.stringify({ source: allowlist.ownerDelegates?.source ?? null, file: ownerDelegates.where, valid: grants.length, grants: grants.map((g) => ({ agentId: g.agentId, principalId: g.principalId, expiresAt: g.expiresAt })), problems }, null, 2) + "\n");
   process.exit(0);

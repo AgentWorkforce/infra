@@ -453,6 +453,9 @@ test("the host file can pin a stable principal and rejects duplicate or malforme
   assert.equal(approved.outcome, "issued", approved.reasons.join(" "));
   assert.equal(calls.length, 1);
   assert.equal(audit().find((event) => event.kind === "approved")?.ownerDelegation?.agentId, rotated.id);
+  assert.ok(approved.ownerNotice?.includes(`Relay principal id ${principalId}, `));
+  assert.ok(approved.ownerNotice?.includes("Remove that principal id"));
+  assert.ok(!approved.ownerNotice?.includes(rotated.id));
   const malformed = setup({ file: grantFileBody([
     { principalId, expiresAt }, { ...grant(), principalId }, { ...grant("301000000000000024"), principalId: "" },
   ]) }).source.load(NOW);

@@ -120,8 +120,8 @@ export function fullOwnerIdMatches(grant: FullOwnerDelegate, sender: Pick<Princi
 
 export function fullOwnerConflict(request: CredentialRequest, requester: Principal, delegate: FullOwnerDelegate, approver?: Principal): string | undefined {
   if (!requester.agentId) return "the requester must be verified by Relay";
-  if (fullOwnerIdMatches(delegate, requester) || fullOwnerAgentIdMatches(delegate, requester.agentId) ||
-      requester.name === delegate.agent || (approver && sameRelayIdentity(approver, requester))) {
+  if (fullOwnerIdMatches(delegate, requester) || requester.name === delegate.agent ||
+      (approver && sameRelayIdentity(approver, requester))) {
     return "a requester cannot approve its own request";
   }
   if (delegate.principalIdSha256 !== undefined) {

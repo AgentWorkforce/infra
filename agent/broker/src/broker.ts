@@ -464,13 +464,13 @@ export class Broker {
       // The broker verified who the delegate is, not that the owner said the words it relayed: the owner is told, every time.
       const account = this.deps.allowlist.accounts[p.request.account];
       const result = reply.outcome === "issued" ? `credentials expire ${reply.expiration}` : `no credentials were issued (${reply.reasons.join("; ")})`;
+      const pin = owner.principalId ?? owner.agentId;
+      const pinType = owner.principalId === undefined ? "agent id" : "principal id";
       const revoke = owner.source === "allowlist"
         ? "To revoke this grant, remove it through a reviewed allowlist change."
-        : owner.principalId === undefined
-          ? "Not yours? Remove that agent id from the broker host's owner-delegates file."
-          : "Not yours? Remove that principal pin from the broker host's owner-delegates file.";
+        : `Not yours? Remove that ${pinType} from the broker host's owner-delegates file.`;
       const noticeResult = owner.source === "allowlist" && reply.outcome !== "issued" ? "no credentials were issued" : result;
-      const noticeGrant = owner.source === "allowlist" ? "" : `Relay agent id ${owner.agentId}, `;
+      const noticeGrant = owner.source === "allowlist" ? "" : `Relay ${pinType} ${pin}, `;
       return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (${noticeGrant}grant until ${owner.expiresAt}); ${noticeResult}. ${revoke}` };
     });
   }
