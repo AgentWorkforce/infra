@@ -198,6 +198,19 @@ SQL
 again="$(job /t/reown.sh -e REOWN_SQL=/t/reown.sql -e REOWN_TARGETS="$REOWN_TARGETS" 2>&1)" || fail "PG$major re-own rerun: $again"
 grep -qx 'REOWNED relaycontrol -> control_owner: schemas=0 relations=0 sequences=0 types=0 routines=0' <<<"$again" || fail "PG$major re-own rerun is not a no-op: $again"
 pass "PG$major re-own: an unhandled object rolls the database's transaction back; then every kind moves to control_owner in one transaction, rows unchanged, the extension untouched, control_owner can migrate, a rerun is a no-op; relaycast's re-owned tables get relaycast_runtime's contract (DML, ledger read-only, sequences)"
+# A database whose only master-owned object is a standalone composite type
+# (no relation of the master's): the check still counts it, and the re-own moves it.
+m relaycast <<<"CREATE TYPE public.pair_only AS (a int, b int)"
+comp="$(job /t/check.sh -e PGOPTIONS='-c default_transaction_read_only=on')"
+grep -qx 'DB relaycast owner=postgres master_owned=1 tables=0 views=0 sequences=0 types=1 routines=0 schemas=0 other=0 rows=none' <<<"$comp" \
+  || fail "PG$major composite only: not counted: $comp"
+# (relaycontrol holds a second user by now, so: data present, not in place OK.)
+[[ "$(lib db_decision <<<"$comp")" == "data present: STOP. 1 master-owned object(s)"*"--reown-master-objects hands them"* ]] || fail "PG$major composite only: decision: $comp"
+cout="$(job /t/reown.sh -e REOWN_SQL=/t/reown.sql -e REOWN_TARGETS="$REOWN_TARGETS" 2>&1)" || fail "PG$major composite only: re-own: $cout"
+grep -qx 'REOWNED relaycast -> relaycast_owner: schemas=0 relations=0 sequences=0 types=1 routines=0' <<<"$cout" || fail "PG$major composite only: re-own counts: $cout"
+grep -q '^DB relaycast owner=postgres master_owned=0 ' <<<"$(job /t/check.sh -e PGOPTIONS='-c default_transaction_read_only=on')" || fail "PG$major composite only: still the master's"
+as relaycast_owner "$CAST_PW" relaycast >/dev/null <<<"ALTER TYPE public.pair_only ADD ATTRIBUTE c int" || fail "PG$major composite only: relaycast_owner cannot ALTER TYPE it"
+pass "PG$major composite only: a standalone composite type as the master's only object is counted (decision: not in place OK), re-owned, and its owner can ALTER TYPE it"
 
 # --- The re-key ------------------------------------------------------------------
 # Dedicated logins the master created (it holds ADMIN on them, PG16+), the
