@@ -162,6 +162,11 @@ op item get "Local Kind Google OAuth client" --vault "AI Agents" --reveal --form
   | jq '{client_id: (.fields[]|select(.label=="client_id").value), client_secret: (.fields[]|select(.label=="client_secret").value)}' \
   | ssh -T agentrelay@100.104.148.105 'cd <checkout>/infra && make -s local-google-oidc'
 ```
+**Another OIDC provider (for example Okta).** Pipe `{"issuer": "https://<org>.okta.com",
+"client_id": "<client id>", "client_secret": "<client secret>", "display_name": "Okta"}` to `make local-oidc`
+(the same command; it stores the same file). `ci/agent-relay/okta-e2e/browser.sh`
+does this with a throwaway Okta app and users, and signs in with Playwright.
+
 All generated database/service credentials stay in `.kind/local/credentials.json`
 (0600); never commit `.kind`.
 

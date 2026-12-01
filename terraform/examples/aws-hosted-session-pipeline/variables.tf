@@ -188,13 +188,23 @@ variable "briefs_enabled" {
   default     = false
 }
 
+variable "overlap_alerts" {
+  description = "Mirror the old stack's overlapAlerts settings: add its object-root S3/KMS grants. Must equal the overlapAlerts schedule's enabled state. Default off; private environment settings and production activation have separate gates."
+  type        = bool
+  default     = false
+  validation {
+    condition     = var.overlap_alerts == lookup(var.optional_schedules, "overlapAlerts", false)
+    error_message = "overlap_alerts and optional_schedules.overlapAlerts must both be true to enable the lane; omit the schedule or set it false when overlap_alerts is false."
+  }
+}
+
 variable "optional_schedules" {
-  description = "Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete): key => enabled. Absent keys plan nothing."
+  description = "Optional schedule groups the old stack declared per stage (analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete, overlapAlerts): key => enabled. Absent keys plan nothing."
   type        = map(bool)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.optional_schedules) : contains(["analysisCache", "semanticCopy", "analysisJob", "bufferedSearchFeed", "bufferedErasureDelete"], k)])
-    error_message = "optional_schedules keys: analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete."
+    condition     = alltrue([for k in keys(var.optional_schedules) : contains(["analysisCache", "semanticCopy", "analysisJob", "bufferedSearchFeed", "bufferedErasureDelete", "overlapAlerts"], k)])
+    error_message = "optional_schedules keys: analysisCache, semanticCopy, analysisJob, bufferedSearchFeed, bufferedErasureDelete, overlapAlerts."
   }
 }
 

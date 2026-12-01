@@ -18,4 +18,4 @@ dependencies:
   repository: oci://ghcr.io/open-telemetry/opentelemetry-helm-charts
   version: 0.178.0
 digest: sha256:317e071bf8d1678028eb5faebf958e8650e04a91ae3dbbaf61ca281975337fbb
-generated: "2026-11-30T20:19:38.814214-08:00"
+generated: "2026-11-30T21:54:37.430152-08:00"
