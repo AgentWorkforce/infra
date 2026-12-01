@@ -153,7 +153,7 @@ expect_refused() { # name grep-pattern... ; runs helm install --dry-run=server
   ok "$name"
 }
 
-# 1. Every URL logs in as the RDS master (the Automation Anywhere rehearsal).
+# 1. Every URL logs in as the RDS master (a customer rehearsal).
 write_secrets postgres
 expect_refused "render guard refuses the master login in every URL" \
   'AR_DB_LOGIN: the database credentials' \
