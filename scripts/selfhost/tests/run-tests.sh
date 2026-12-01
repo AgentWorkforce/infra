@@ -18,8 +18,14 @@ node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
 # The configure-rds kind e2e scripts (run only on a Docker host) parse here.
-for e2e in "${TEST_DIR}"/configure-rds-e2e/*.sh "${TEST_DIR}"/configure-rds-e2e/shims/*; do
-  case "$(head -n1 "$e2e")" in *bash*|*/sh*) "${TEST_BASH}" -n "$e2e" || { echo "not ok - ${e2e} does not parse" >&2; exit 1; } ;; esac
+for e2e in "${TEST_DIR}"/configure-rds-e2e/*.sh; do
+  "${TEST_BASH}" -n "$e2e"
+done
+shell_shebang='^#![[:space:]]*([^[:space:]]*/)?(env[[:space:]]+(-S[[:space:]]+)?)?(ba)?sh([[:space:]]|$)'
+for shim in "${TEST_DIR}"/configure-rds-e2e/shims/*; do
+  if [[ "$(head -n1 "$shim")" =~ $shell_shebang ]]; then
+    "${TEST_BASH}" -n "$shim"
+  fi
 done
 echo "ok - every configure-rds e2e script parses"
 # configure-rds.sh's guarded steps one by one (backup, decision, re-key, setup-key port).
