@@ -277,7 +277,6 @@ _KEY = r'(?i)(["\']?' + _CRED_KEY + r'["\']?\s*'
 _KV_KEY = re.compile(_KEY + r'([:=])[ \t]*)')
 _BLOCK_INDICATOR = re.compile(r'[|>][-+0-9]*[ \t]*(?:#.*)?$')
 _PLAIN_VALUE = re.compile(r'[^\s"\'#](?:(?!\s#).)*')
-_EQ_VALUE = re.compile(r'[^\s"\']\S*')
 # key: |  /  key: >-2  # note   (a YAML block scalar: the indented lines below are the value)
 _KV_BLOCK = re.compile(_KEY + r':[ \t]*)[|>][-+0-9]*[ \t]*(#.*)?$')
 # key: "first line ...   (a quoted value that continues on the next lines)
@@ -353,6 +352,21 @@ def redact_line(line):
     return ''.join(out)
 
 
+def _shell_token_end(text, start):
+    """End of a key=value value: up to whitespace, but a quote inside it runs to its
+    closing quote (credentials={"password":"a b"}); an unclosed one runs to the end."""
+    i = start
+    while i < len(text) and not text[i].isspace():
+        if text[i] in ('"', "'"):
+            close = _closing_quote(text[i+1:], text[i])
+            if close < 0:
+                return len(text)
+            i += close+2
+            continue
+        i += 1
+    return i
+
+
 def _redact_key_values(text):
     """Mask the values of credential-named keys, in one left-to-right pass. A harmless
     key (secretName) keeps its value, and the scan goes on inside that value: it can
@@ -377,11 +391,14 @@ def _redact_key_values(text):
                 if _BLOCK_INDICATOR.match(text, start):
                     continue
                 value = _PLAIN_VALUE.match(text, start)
+                if not value:
+                    continue
+                end = value.end()
             else:
-                value = _EQ_VALUE.match(text, start)
-            if not value:
-                continue
-            end, masked = value.end(), 'REDACTED'
+                end = _shell_token_end(text, start)
+                if end == start:
+                    continue
+            masked = 'REDACTED'
         out.append(text[pos:start])
         out.append(masked)
         pos = scan = end

@@ -1656,6 +1656,15 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn('short-secret', out, text)
             self.assertIn('demo' if 'demo' in text else '/x', out, text)
 
+    def test_quoted_parts_inside_an_assignment(self):
+        cases = ('credentials={"password":"short secret"}', 'password= token="SYNTH_FIRST SYNTH_SECOND"',
+                 "PASSWORD=pre'mid dle'post", 'secret=x"unclosed tail SYNTH_TAIL')
+        for text in cases:
+            out = diag.redact_text(text+' after')
+            for secret in ('short', 'secret"', 'SYNTH_FIRST', 'SYNTH_SECOND', 'mid', 'dle', 'SYNTH_TAIL'):
+                self.assertNotIn(secret, out.replace('credentials=', '').replace('secret=', ''), text)
+        self.assertTrue(diag.redact_text('credentials={"password":"short secret"} after').endswith(' after'))
+
     def test_long_line_of_harmless_keys(self):
         line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
         out = diag.redact_text(line)
