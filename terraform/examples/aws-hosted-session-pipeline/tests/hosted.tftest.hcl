@@ -491,10 +491,13 @@ run "overlap_group_declared_disabled" {
   assert {
     condition = (
       toset(keys(aws_cloudwatch_event_rule.schedule)) == toset(["overlap_alerts"]) &&
+      toset(keys(aws_cloudwatch_event_target.schedule)) == toset(["overlap_alerts"]) &&
       aws_cloudwatch_event_rule.schedule["overlap_alerts"].state == "DISABLED" &&
       length(aws_lambda_permission.pipeline) == 4 &&
       length(jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement) == 4 &&
-      length(jsondecode(aws_kms_key_policy.transcripts.policy).Statement) == 2
+      length(jsondecode(aws_kms_key_policy.transcripts.policy).Statement) == 2 &&
+      !contains([for st in jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement : st.Sid], "SessionPipelineOverlapAlertsObjects") &&
+      !contains([for st in jsondecode(aws_kms_key_policy.transcripts.policy).Statement : st.Sid], "SessionPipelineOverlapAlertsKeysViaS3")
     )
     error_message = "A declared disabled overlap group adds only its schedule, target and invoke permission; no object grants."
   }
