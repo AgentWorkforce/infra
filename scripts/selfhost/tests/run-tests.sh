@@ -24,6 +24,7 @@ done
 echo "ok - every configure-rds e2e script parses"
 # configure-rds.sh's guarded steps one by one (backup, decision, re-key, setup-key port).
 bash "${TEST_DIR}/configure-rds-guards-test.sh"
+TEST_BASH="${TEST_BASH}" bash "${TEST_DIR}/opensearch-roles-test.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "${tmp_root}"' EXIT
 

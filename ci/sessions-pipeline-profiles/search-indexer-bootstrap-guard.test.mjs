@@ -59,6 +59,9 @@ describe("bootstrap guard orchestration", () => {
     const out = 'SearchIndexError: search index: unavailable (credentials)\n retryable: true,\n      at request (opensearch.ts:498:15)\n\nBun v1.4.2 (Linux arm64)';
     assert.match(failureCause(out, "https://vpc-x.es.amazonaws.com"), /no AWS credentials to sign OpenSearch vpc-x\.es\.amazonaws\.com requests.*Pod Identity association/u);
     assert.equal(failureCause("boom: something broke\n    at x\nBun v1.4.2 (Linux arm64)"), "search bootstrap failed: boom: something broke");
+    assert.match(failureCause("SearchIndexError: search index: http_401 (unauthorized)\n"), /rejected the request signature .*region/u);
+    assert.doesNotMatch(failureCause("SearchIndexError: search index: http_401 (unauthorized)\n"), /access policy|opensearch-roles/u);
+    assert.match(failureCause("SearchIndexError: search index: http_403 (security_exception)\n"), /domain access policy.*opensearch-roles\.sh/u);
   });
 
   test("an unrelated failure gets no activation hint", async () => {

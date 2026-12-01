@@ -263,6 +263,29 @@ performs that temporary-Secret flow around `helm upgrade`, and on
 `pre` and `post`, the services image and optional PostgreSQL client image must
 be immutable digest references.
 
+## OpenSearch roles: opensearch-roles.sh
+
+With an FGAC OpenSearch domain, `opensearch-roles.sh` creates or updates the
+`relayhistory_indexer` (including `indices:data/read/mget`, #572) and
+`relayhistory_reader` roles, adds each IAM role ARN to its mapping with and
+without its IAM path, keeps every existing mapping entry, and reads both back.
+`--check` only verifies. It reaches a VPC domain through a temporary relay pod
+(or `--direct` from inside the VPC), signs with SigV4 (`OS_AUTH=sigv4`) or the
+internal master user (`OS_AUTH=basic`), and writes only after every initial
+role and mapping read succeeded (existing ones change only by additive JSON
+Patch). Run it as the domain's FGAC admin before the install, or when the
+search preflight prints a `403 from fine-grained access control` line:
+
+```sh
+export INDEXER_ROLE_ARN=<arn> READER_ROLE_ARN=<arn> OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region>
+bash opensearch-roles.sh           # apply, then verify
+bash opensearch-roles.sh --check   # verify only
+```
+
+Details: [docs/self-hosted-eks.md](../../docs/self-hosted-eks.md#opensearch-roles).
+Offline tests: `tests/opensearch-roles-test.sh` (in `tests/run-tests.sh`); a
+real-OpenSearch proof: `ci/sessions-pipeline-search-preflight/opensearch-proof/roles-script.sh`.
+
 ## Verification safety properties
 
 Both scripts:
@@ -570,6 +593,7 @@ Run:
 ```bash
 bash -n pre-upgrade-check.sh
 bash -n verify-agent-relay.sh
+bash -n opensearch-roles.sh
 ```
 
 If ShellCheck is installed:
@@ -577,4 +601,5 @@ If ShellCheck is installed:
 ```bash
 shellcheck pre-upgrade-check.sh
 shellcheck verify-agent-relay.sh
+shellcheck opensearch-roles.sh
 ```
