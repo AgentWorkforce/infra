@@ -10,7 +10,9 @@
 #       program on 127.0.0.1:18787 receives nothing
 #   23  a Secret the identity may not read: the backup fails and nothing changes
 # PG_MAJOR (default 17) picks the server. Logs: $W/log-onsite-<step>.txt and
-# $W/onsite-*/. Give CLUSTER / PG_CONTAINER / W to keep it apart from another run.
+# $W/onsite-*/. Give CLUSTER / PG_CONTAINER / W to keep it apart from another run;
+# step 22 binds the host's 127.0.0.1:18787, so two runs on one host must not be
+# in step 22 at the same time (the second's precondition fails).
 set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 export PG_MAJOR="${PG_MAJOR:-17}"
