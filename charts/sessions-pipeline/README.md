@@ -43,7 +43,8 @@ created it), a hook creates one of the same name for the Job (`lookup` decides;
 a live ServiceAccount is never shadowed or deleted). Helm deletes it when the
 hook phase ends, before it creates the release's own (Pod Identity associations
 name the ServiceAccount, not its UID). So after a failed install, fix the cause
-and rerun the same `helm upgrade --install`; no uninstall is needed.
+and run the same command again as `helm upgrade` (or `helm upgrade --install`):
+the failed release is kept, and no uninstall is needed.
 
 ```sh
 kubectl -n <namespace> logs job/<release>-search-preflight-indexer   # after a failed install/upgrade

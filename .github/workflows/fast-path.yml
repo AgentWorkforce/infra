@@ -750,6 +750,8 @@ jobs:
         python3 ci/agent-relay/test_search_limits.py -v
         python3 ci/agent-relay/test_search_cadence.py -v
         python3 ci/agent-relay/test_search_bounded_repair.py -v
+        python3 ci/sessions-pipeline-search-preflight/test_chart.py -v
+        node --test ci/sessions-pipeline-search-preflight/preflight.test.mjs
         python3 ci/agent-relay/test_search_streaming.py -v
         python3 ci/agent-relay/test_search_staged.py -v
         python3 ci/agent-relay/test_native_history_connection.py -v

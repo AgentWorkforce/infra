@@ -823,6 +823,9 @@ command helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --lo
 sed -n '/^Agent Relay install status/,/^\(HEALTHY\|UNHEALTHY\)/p' "$WORK/status.txt"
 STATUS_VERDICT="$(grep -oE '^(HEALTHY|UNHEALTHY)' "$WORK/status.txt" | tail -n1 || true)"
 [[ -n "$STATUS_VERDICT" ]] || { info "helm test printed no status table:"; tail -n 5 "$WORK/status.txt" | sed 's/^/      /'; }
+# The sessions-pipeline search preflight's test Pods (searchPreflight.helmTest):
+# one line per OpenSearch problem, with its fix.
+grep -E '^(FAIL|WARN|RESULT) (indexer|reader)' "$WORK/status.txt" | sed 's/^/    search preflight: /' || true
 # The full diagnostic, after the rollouts: migrations, Secrets, database logins
 # and CA, Pod Identity, the search bootstrap and a signed OpenSearch request
 # from inside the cluster, S3, and every Deployment. Its JSON feeds the table.

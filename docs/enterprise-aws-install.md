@@ -447,6 +447,25 @@ to an upgrade, or `--atomic` to a database-changing installation. If the
 upgrade rotates or creates RDS logins, use the same migrate-then-post ordering
 rather than waiting on Deployments first.
 
+**Search preflight.** With OpenSearch, `helm install` and every `helm upgrade`
+first run `<release>-search-preflight-indexer` and `-reader` (sessions-pipeline
+`searchPreflight`, on by default) as the indexer's and read API's own
+ServiceAccounts, so a missing Pod Identity association, a security group that
+drops 443, or an unmapped FGAC role stops the install with one line instead of
+a search-indexer CrashLoopBackOff. Read the cause and fix with
+`kubectl -n "$NAMESPACE" logs job/$RELEASE-search-preflight-indexer`
+(each line is `FAIL <workload> <check>: <cause> | fix: <fix>`: the exact
+`aws eks create-pod-identity-association` command, the security group rule, or
+the `relayhistory_indexer`/`relayhistory_reader` role and mapping to `PUT`),
+fix it, and run the same Helm command again as `helm upgrade`: the failed
+release is kept, and no uninstall is needed. A bare `site.opensearchUrl` host
+is corrected to `https://<host>`. The index does not exist until the search
+bootstrap Job has run, so a first install can only warn about `_mget`/`_bulk`
+(`WARN indexer index`); `helm test "$RELEASE" -n "$NAMESPACE" --logs` (which
+`configure-rds.sh` runs) repeats the checks against the created index. The
+upgrader's `--first-install` uses `--no-hooks`, so run that `helm test` after
+it. Details: [sessions-pipeline README, Search preflight](../charts/sessions-pipeline/README.md#search-preflight-opensearch).
+
 **Checkpoint:** required Jobs complete and workloads become ready. Inspect a
 failed Job or missing image/profile instead of bypassing a verifier.
 
