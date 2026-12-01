@@ -1,0 +1,84 @@
+// Unit tests of databaseGuard.repair.reownMasterObjects
+// (charts/agent-relay/files/db-repair/reown.mjs): the decision, and the one
+// transaction it runs, against a fake pg client.
+//   node --test ci/agent-relay/db-repair/reown.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { ownershipDecision, reownMasterObjects, REOWN_DO } from "../../../charts/agent-relay/files/db-repair/reown.mjs";
+import { RepairError } from "../../../charts/agent-relay/files/db-repair/shape.mjs";
+
+const base = { db: "relaycontrol", owner: "control_owner", master: "postgres" };
+
+test("nothing owned by another login: nothing to do", () => {
+  assert.deepEqual(ownershipDecision({ ...base, rows: [], reown: false }), { action: "ok" });
+  assert.deepEqual(ownershipDecision({ ...base, rows: [], reown: true }), { action: "ok" });
+});
+
+test("master-owned tables, flag off: refused, and the message names the flag and keeps the reset path", () => {
+  const d = ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 110 }], reown: false });
+  assert.equal(d.action, "refuse");
+  assert.match(d.message, /110 table\(s\) owned by "postgres"/u);
+  assert.match(d.message, /--set databaseGuard\.repair\.reownMasterObjects=true/u);
+  assert.match(d.message, /nothing dropped, every row kept/u);
+  assert.match(d.message, /configure-rds\.sh --reset-databases/u);
+});
+
+test("master-owned tables, flag on: re-owned", () => {
+  assert.deepEqual(ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 110 }], reown: true }), { action: "reown", n: 110 });
+});
+
+test("another login's tables are refused even with the flag (and the flag is not offered)", () => {
+  for (const rows of [[{ owner: "someone_else", n: 3 }], [{ owner: "postgres", n: 110 }, { owner: "someone_else", n: 1 }]]) {
+    const d = ownershipDecision({ ...base, rows, reown: true });
+    assert.equal(d.action, "refuse");
+    assert.match(d.message, /only objects the master login "postgres" owns, never another login's/u);
+    assert.doesNotMatch(d.message, /reownMasterObjects=true/u);
+  }
+});
+
+function fakeClient({ failOn, notice = "REOWNED schemas=1 relations=110 sequences=2 types=3 routines=0" } = {}) {
+  const c = new EventEmitter();
+  c.calls = [];
+  c.query = async (sql, params) => {
+    c.calls.push({ sql: sql.slice(0, 40), params });
+    if (failOn && sql.startsWith(failOn)) throw Object.assign(new Error("REOWN: the master login still owns 1 object(s)"), { code: "P0001" });
+    if (sql.startsWith("DO $reown$") && notice) c.emit("notice", { message: notice });
+    return { rows: [] };
+  };
+  return c;
+}
+
+test("one transaction: BEGIN, lock timeout, the owner as a bound parameter, the DO block, COMMIT", async () => {
+  const c = fakeClient();
+  const moved = await reownMasterObjects(c, "relaycontrol", "control_owner");
+  assert.equal(moved, "schemas=1 relations=110 sequences=2 types=3 routines=0");
+  assert.deepEqual(c.calls.map((x) => x.sql.split(" ")[0]), ["BEGIN", "SET", "SELECT", "DO", "COMMIT"]);
+  assert.deepEqual(c.calls[2].params, ["control_owner"]);
+  assert.equal(c.listenerCount("notice"), 0);
+});
+
+test("a failure rolls back and refuses, naming the database and owner", async () => {
+  const c = fakeClient({ failOn: "DO $reown$" });
+  await assert.rejects(reownMasterObjects(c, "relaycontrol", "control_owner"), (err) => {
+    assert.ok(err instanceof RepairError);
+    assert.match(err.message, /relaycontrol's master-owned objects to control_owner .*rolled back, nothing changed/u);
+    return true;
+  });
+  assert.deepEqual(c.calls.map((x) => x.sql.split(" ")[0]), ["BEGIN", "SET", "SELECT", "DO", "ROLLBACK"]);
+  assert.equal(c.listenerCount("notice"), 0);
+});
+
+test("no NOTICE from the DO block is not success", async () => {
+  await assert.rejects(reownMasterObjects(fakeClient({ notice: "" }), "relaycast", "relaycast_owner"), RepairError);
+});
+
+test("the SQL never drops, refuses the master or a privileged owner, needs PostgreSQL 16 and checks what is left", () => {
+  assert.doesNotMatch(REOWN_DO, /\bDROP\b|\bTRUNCATE\b|\bDELETE\b|REASSIGN OWNED/u);
+  assert.match(REOWN_DO, /server_version_num'\)::int < 160000/u);
+  assert.match(REOWN_DO, /tgt = current_user OR \(SELECT rolsuper OR rolcreaterole OR rolcreatedb/u);
+  assert.match(REOWN_DO, /pg_catalog\.pg_shdepend/u);
+  assert.match(REOWN_DO, /e\.deptype = 'e'/u); // extension members are left alone
+  // The schema pattern reaches PostgreSQL as pg\_toast (a literal underscore).
+  assert.ok(REOWN_DO.includes("NOT LIKE 'pg\\_toast%'"));
+});

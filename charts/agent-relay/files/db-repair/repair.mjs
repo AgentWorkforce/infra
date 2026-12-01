@@ -12,7 +12,10 @@
 //      with CREATEROLE and CREATEDB);
 //   3. refuses PostgreSQL older than 16, a HoopDb already migrated by the
 //      master (legacy layout), and a Control/Relaycast database whose tables
-//      another login owns: it never re-owns or drops anything;
+//      another login owns. With databaseGuard.repair.reownMasterObjects, tables
+//      the master owns there are handed to the dedicated owner in place
+//      (reown.mjs) instead; another login's are still refused. It never drops
+//      anything;
 //   4. creates the databases, one owner and one runtime login per service
 //      (generated passwords; a login whose Secret already holds a working
 //      password keeps it), and the dedicated HoopDb owner layout;
@@ -26,6 +29,7 @@ import { randomBytes } from "node:crypto";
 import { targets, parse, connect, connectProblem, pgTooOldMessage, MIN_SERVER_VERSION_NUM } from "./lib.mjs";
 import { config, run, log, kube, nsPath, restartReaders, deleteFailedJobs } from "./common.mjs";
 import { refuse, readValue, urlParts, buildUrl, newValue, loadSql } from "./shape.mjs";
+import { ownershipDecision, reownMasterObjects } from "./reown.mjs";
 
 const MASTERS = new Set(JSON.parse(process.env.DB_GUARD_MASTER_LOGINS || "[]").map((m) => String(m).toLowerCase()));
 
@@ -412,7 +416,9 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
       }
     }
     // Control and Relaycast: tables another login created (an earlier run as the
-    // master) would make the dedicated owner's migrations fail. Never re-owned.
+    // master) would make the dedicated owner's migrations fail. Refused, or with
+    // reownMasterObjects, the master's handed to the owner once it exists (below).
+    const reown = new Map(); // group -> number of master-owned relations
     for (const [group, owner] of [["control", "control_owner"], ["relaycast", "relaycast_owner"]]) {
       if (!groups.includes(group) || !Object.hasOwn(dbOwner, dbs[group])) continue;
       const rows = await onDb(dbs[group], async (c) => (await c.query(`SELECT pg_catalog.pg_get_userbyid(c.relowner) AS owner, count(*)::int AS n
@@ -422,7 +428,12 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
             AND pg_catalog.pg_get_userbyid(c.relowner) <> $1
             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
           GROUP BY 1 ORDER BY 2 DESC`, [owner])).rows);
-      if (rows.length) refuse(`database ${dbs[group]} already holds ${rows.map((r) => `${r.n} table(s) owned by "${r.owner}"`).join(", ")}, created before its dedicated owner ${owner} existed (an earlier run as the master login); the repair never re-owns or drops tables. If ${dbs[group]} holds no data you need, drop it (scripts/selfhost/configure-rds.sh --reset-databases does) and run helm again`);
+      const d = ownershipDecision({ db: dbs[group], owner, master: master.user, rows, reown: config.reownMasterObjects === true });
+      if (d.action === "refuse") refuse(d.message);
+      if (d.action === "reown") {
+        reown.set(group, d.n);
+        log(`  ${dbs[group]}: ${d.n} table(s) owned by the master login; handed to ${owner} once it exists (reownMasterObjects)`);
+      }
     }
 
     // 7. Passwords: keep what works; else the saved plan's, else the Secret's
@@ -475,6 +486,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
           await c.query(`ALTER DATABASE ${db} OWNER TO control_owner`);
         }
         if (plan.has("control_api_runtime")) await c.query(`GRANT CONNECT ON DATABASE ${db} TO control_api_runtime`);
+        if (reown.has("control")) log(`  ${dbs.control}: re-owned to control_owner: ${await reownMasterObjects(c, dbs.control, "control_owner")}`);
       });
       log(`  ${dbs.control}: ready`);
     }
@@ -493,6 +505,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE relaycast_owner IN SCHEMA public GRANT SELECT,
 REVOKE TEMP, CREATE ON DATABASE ${db} FROM PUBLIC;
 GRANT TEMP ON DATABASE ${db} TO relaycast_owner;
 GRANT CONNECT ON DATABASE ${db} TO relaycast_owner, relaycast_runtime;`);
+        if (reown.has("relaycast")) log(`  ${dbs.relaycast}: re-owned to relaycast_owner: ${await reownMasterObjects(c, dbs.relaycast, "relaycast_owner")}`);
       });
       log(`  ${dbs.relaycast}: ready`);
     }

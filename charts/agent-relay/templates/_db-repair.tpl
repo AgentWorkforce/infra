@@ -92,6 +92,10 @@ which Helm renders before every subchart, so the subcharts see the values. */ -}
 {{- end -}}
 {{- end -}}
 {{- $_ := include "agent-relay.dbRepair.sqlImage" . -}}
+{{- $r := dig "repair" dict (.Values.databaseGuard | default dict) | default dict -}}
+{{- if and (hasKey $r "reownMasterObjects") (not (kindIs "bool" $r.reownMasterObjects)) -}}
+{{- fail "databaseGuard.repair.reownMasterObjects must be true or false" -}}
+{{- end -}}
 {{- end }}
 
 {{- /* SQL files (supabase/bootstrap) from the sessions-pipeline services image:
@@ -190,6 +194,7 @@ release names in one namespace never share these objects. */ -}}
   "revision" (toString .Release.Revision)
   "masterSecret" (dict "name" (toString ($ms.name | default "")) "usernameKey" (toString ($ms.usernameKey | default "username")) "passwordKey" (toString ($ms.passwordKey | default "password")) "hostKey" (toString ($ms.hostKey | default "host")))
   "host" (toString ($r.host | default ""))
+  "reownMasterObjects" (eq (toString (dig "reownMasterObjects" false $r)) "true")
   "sqlDir" "/sql"
   "repairDeployments" ($live.deployments | default list)
   "repairJobs" ($live.jobs | default list)

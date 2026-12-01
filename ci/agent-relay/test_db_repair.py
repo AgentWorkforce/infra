@@ -10,10 +10,13 @@
 - On, the HoopDb layout values configure-rds.sh writes are filled when unset,
   an explicit value wins, and the legacy master-owner layout, a non-rds
   databaseMode and an externalSecrets-managed Secret are refused.
+- databaseGuard.repair.reownMasterObjects is off by default, reaches the
+  hook's config only as a boolean, and changes no rendered object or RBAC.
 - The pure helpers pass their node unit tests (ci/agent-relay/db-repair).
 Needs the chart's dependencies built (scripts/selfhost/helm-deps.sh).
 """
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import unittest
@@ -200,8 +203,27 @@ class On(unittest.TestCase):
 
     def test_scripts_are_in_the_configmap(self):
         data = find(self.docs, 'ConfigMap', 'agent-relay-db-repair')['data']
-        for f in ('repair.mjs', 'activate.mjs', 'common.mjs', 'shape.mjs', 'lib.mjs', 'targets.json', 'config.json'):
+        for f in ('repair.mjs', 'activate.mjs', 'common.mjs', 'shape.mjs', 'reown.mjs', 'lib.mjs', 'targets.json', 'config.json'):
             self.assertIn(f, data)
+
+    def test_reown_off_by_default(self):
+        cfg = json.loads(find(self.docs, 'ConfigMap', 'agent-relay-db-repair')['data']['config.json'])
+        self.assertIs(cfg['reownMasterObjects'], False)
+
+    def test_reown_on(self):
+        docs = render(*ON, '--set', 'databaseGuard.repair.reownMasterObjects=true')
+        cfg = json.loads(find(docs, 'ConfigMap', 'agent-relay-db-repair')['data']['config.json'])
+        self.assertIs(cfg['reownMasterObjects'], True)
+        # Nothing else changes: the same objects, the same Role.
+        role = lambda d: find(d, 'Role', 'agent-relay-db-repair')['rules']
+        self.assertEqual(role(docs), role(self.docs))
+        self.assertEqual(sorted((d['kind'], d['metadata']['name']) for d in docs),
+                         sorted((d['kind'], d['metadata']['name']) for d in self.docs))
+
+    def test_reown_not_a_bool(self):
+        out = helm(*ON, '--set-string', 'databaseGuard.repair.reownMasterObjects=yes')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('databaseGuard.repair.reownMasterObjects must be true or false', out.stderr)
 
     def test_no_hooks_render(self):
         out = helm(*ON, '--no-hooks')
@@ -267,7 +289,8 @@ class Helpers(unittest.TestCase):
         node = shutil.which('node')
         if not node:
             self.skipTest('node is not installed')
-        out = subprocess.run([node, '--test', 'ci/agent-relay/db-repair/shape.test.mjs', 'ci/agent-relay/db-repair/jobs.test.mjs'], capture_output=True, text=True, cwd=ROOT)
+        out = subprocess.run([node, '--test', 'ci/agent-relay/db-repair/shape.test.mjs', 'ci/agent-relay/db-repair/jobs.test.mjs',
+                              'ci/agent-relay/db-repair/reown.test.mjs'], capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
 
