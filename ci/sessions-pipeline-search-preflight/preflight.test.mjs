@@ -36,12 +36,9 @@ test("mixed-case hosts are checked, bad ports are a config failure", async () =>
   assert.match(lines.join("\n"), /^FAIL indexer config: The OpenSearch URL "https:\/\/search.example.com:65536" is not a base https origin/m);
 });
 
-test("a denied or unproven _mget never leads to an index-creating _bulk", () => {
-  assert.match(p.bulkProbe(c, { status: "PASS" }, "x"), /^\{"update":/);
-  for (const m of [{ status: "FAIL" }, { status: "WARN" }]) {
-    const body = p.bulkProbe(c, m, "x");
-    assert.match(body, /^\{"delete":\{"_index":"relayhistory-transcript-events","_id":"agent-relay-preflight-x"\}\}\n$/);
-  }
+test("a denied or unproven _mget sends no _bulk at all", () => {
+  assert.match(p.bulkProbe(c, { status: "PASS" }, "x"), /^\{"update":\{"_index":"relayhistory-transcript-events","_id":"agent-relay-preflight-x"\}\}\n\{"doc":\{\}\}\n$/);
+  for (const m of [{ status: "FAIL" }, { status: "WARN" }, { status: "SKIP" }]) assert.equal(p.bulkProbe(c, m, "x"), null);
 });
 
 test("SigV4 matches the AWS test suite (get-vanilla)", () => {

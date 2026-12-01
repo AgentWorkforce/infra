@@ -196,12 +196,14 @@ function missingPermission(body) {
 }
 
 /** The index does not exist yet: _mget and _bulk cannot be proven without creating it. */
-/** The _bulk probe body: an update without upsert only after _mget proved the index exists;
- * otherwise a delete, which never auto-creates an index. Neither writes a document. */
+/** The _bulk probe body, or null: sent only after _mget proved the index exists. Then an
+ * update without upsert of a missing id writes nothing (item 404 document_missing). Without
+ * that proof any write probe could auto-create the index or leave a deleted-document marker,
+ * so none is sent (the _mget failure already prints the full role, bulk included). */
 export function bulkProbe(c, mgetResult, id) {
   return mgetResult.status === "PASS"
     ? `{"update":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n{"doc":{}}\n`
-    : `{"delete":{"_index":"${c.index}","_id":"agent-relay-preflight-${id}"}}\n`;
+    : null;
 }
 
 /** The reader: no index matches the pattern yet, so a 200 search proves no read permission. */
@@ -445,12 +447,9 @@ export async function run(env = process.env, print = console.log) {
       } else {
         const m = classifyOpenSearch(c, "mget", mget, who);
         emit(m);
-        // Only an _mget that answered for the existing index proves it exists. Then an update
-        // without upsert of a missing id writes nothing (item 404 document_missing). Otherwise
-        // (a denied _mget) a delete: it never auto-creates a missing index, and on an existing
-        // one a delete of an id that does not exist writes no document (item 404 not_found).
         const action = bulkProbe(c, m, id);
-        emit(classifyOpenSearch(c, "bulk", await signed(c, credentials, "POST", "/_bulk", action, "application/x-ndjson"), who));
+        if (action) emit(classifyOpenSearch(c, "bulk", await signed(c, credentials, "POST", "/_bulk", action, "application/x-ndjson"), who));
+        else emit(r("SKIP", "bulk", "Bulk write probe not sent: _mget did not answer for the index, so a write probe could change it. The role printed for _mget includes bulk."));
       }
     } else {
       emit(classifyOpenSearch(c, "search", await signed(c, credentials, "POST", `/${c.pattern}/_search?ignore_unavailable=true&allow_no_indices=true`, JSON.stringify({ size: 0, query: { match_none: {} } })), who));

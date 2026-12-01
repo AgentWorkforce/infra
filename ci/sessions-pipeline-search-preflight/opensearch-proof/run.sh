@@ -55,7 +55,16 @@ docker run -d --name $P-proxy --network $P-net \
 
 OS_PORT=$(docker port $P-os 9200/tcp | head -1 | sed 's/.*://')
 os() { curl -sk -u "admin:$ADMIN_PW" -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:$OS_PORT$2" ${3:+-d "$3"}; }
-for _ in $(seq 1 90); do os GET /_cluster/health 2>/dev/null | grep -q '"status"' && break; sleep 2; done
+# The indexer's own _mget, as OpenSearch answers it for the internal user the proxy maps the
+# indexer role to: the preflight must agree with it (OS_IMAGE picks the OpenSearch version).
+indexer_mget_status() { curl -sk -o /dev/null -w '%{http_code}' -u "indexer-user:$USER_PW" -H 'Content-Type: application/json' \
+  -X POST "https://127.0.0.1:$OS_PORT/relayhistory-transcript-events/_mget?realtime=true&_source=false" -d '{"ids":["agent-relay-proof"]}'; }
+# OpenSearch before 2.12 ignores OPENSEARCH_INITIAL_ADMIN_PASSWORD and keeps admin:admin.
+for _ in $(seq 1 90); do
+  os GET /_cluster/health 2>/dev/null | grep -q '"status"' && break
+  [ "$ADMIN_PW" != admin ] && { ADMIN_PW=admin; os GET /_cluster/health 2>/dev/null | grep -q '"status"' && break; ADMIN_PW='Preflight-Proof-9x!'; }
+  sleep 2
+done
 os GET /_cluster/health | grep -q '"status"' || { echo "OpenSearch did not start"; docker logs $P-os | tail -20; exit 1; }
 for _ in $(seq 1 60); do docker logs $P-proxy 2>&1 | grep -q 'proxy ready' && break; sleep 2; done
 echo "OpenSearch $(os GET / | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"]["number"])') with the security plugin is up"
@@ -125,7 +134,7 @@ scenario "b+d. role not mapped (FGAC 403)" $BUN indexer 1 "" \
   '^PASS indexer credentials' "^PASS indexer identity: Signed in as arn:aws:sts::111122223333:assumed-role/relay-indexer/" \
   '^FAIL indexer health: .*403 from fine-grained access control\): its role is not mapped' \
   'PUT _plugins/_security/api/rolesmapping/relayhistory_indexer \{"backend_roles":\["arn:aws:iam::111122223333:role/relay-indexer"\]\}' \
-  '^FAIL indexer mget' '^FAIL indexer bulk'
+  '^FAIL indexer mget' '^SKIP indexer bulk: Bulk write probe not sent'
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_MGET_ROLE" >/dev/null; map relayhistory_indexer $INDEXER_ARN
 scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "" \
@@ -134,10 +143,20 @@ scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "
   '^PASS indexer bulk' '^RESULT indexer: FAIL \(mget\)'
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE" >/dev/null
-scenario "d. #572 exactly: index-level mget* kept, cluster indices:data/read/mget missing" $BUN indexer 1 "" \
-  '^PASS indexer health' '^FAIL indexer mget: .*403 from fine-grained access control.*#572' \
-  'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
-  '^RESULT indexer: FAIL \(mget\)'
+# Whether OpenSearch needs the cluster permission for <index>/_mget depends on its version
+# (the customer's domain did, #572); 2.19 does not. Whatever this version does, the
+# preflight's verdict must equal the indexer's own request.
+real=$(indexer_mget_status)
+echo "    the indexer's own _mget with only the index-level mget*: HTTP $real ($OS_IMAGE)"
+if [ "$real" = 403 ]; then
+  scenario "d. #572 exactly: cluster indices:data/read/mget missing (this version refuses it)" $BUN indexer 1 "" \
+    '^PASS indexer health' '^FAIL indexer mget: .*403 from fine-grained access control.*#572' \
+    'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
+    '^RESULT indexer: FAIL \(mget'
+else
+  scenario "d. #572 exactly: cluster indices:data/read/mget missing (this version allows it, so must the preflight)" $BUN indexer 0 "" \
+    '^PASS indexer mget' '^RESULT indexer: PASS'
+fi
 
 os PUT /_plugins/_security/api/roles/relayhistory_indexer "$INDEXER_ROLE" >/dev/null
 scenario "d. after the documented mapping (Bun)" $BUN indexer 0 "" \
