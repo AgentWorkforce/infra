@@ -592,7 +592,8 @@ class LocalTests(unittest.TestCase):
                 "client_id": "0oa", "client_secret": "x", "display_name": 7}))
             with self.assertRaises(local_stack.StackError):
                 stack.google_oidc()
-            for bad in ("http://example.okta.com", "https://example.okta.com:8443", "https://u:p@example.okta.com"):
+            for bad in ("http://example.okta.com", "https://example.okta.com:8443", "https://u:p@example.okta.com",
+                        "https://.okta.com", "https://example..okta.com", "https://-x.okta.com", "https://localhost"):
                 (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": bad, "client_id": "0oaexample", "client_secret": "x"}))
                 with self.assertRaises(local_stack.StackError):
                     stack.google_oidc()

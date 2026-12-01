@@ -97,6 +97,13 @@ open(out + "/guide-console.sh", "w").write(block_after("Prefer the Okta console?
 open(out + "/guide-off.sh", "w").write(block_after("To remove the stored secret"))
 EOF
 grep -q -- '--rawfile' "$WORK/guide-console.sh" || fail "guide console block has no --rawfile (stale guide?)"
+# Run only reviewed commands: the blocks must match guide-blocks.sha256. When
+# the guide changes, read the new blocks, then update that file
+# (cd "$WORK" && sha256sum guide-console.sh guide-off.sh).
+(cd "$WORK" && sha256 -c "$HERE/guide-blocks.sha256" >/dev/null 2>&1) || {
+  diff <(cd "$WORK" && sha256 guide-console.sh guide-off.sh) "$HERE/guide-blocks.sha256" >&2 || true
+  fail "the guide's console/turn-off commands differ from the reviewed ones in guide-blocks.sha256; review them in $GUIDE and update that file"
+}
 echo "# guide commands from $GUIDE"
 
 # --- cluster ---------------------------------------------------------------

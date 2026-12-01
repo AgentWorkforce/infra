@@ -31,6 +31,10 @@ class ControlRefusal(unittest.TestCase):
         self.assertFalse(self.check("Accounts from evil.example can't sign in here. Use your example.com account."))
         self.assertFalse(self.check("Accounts from other-example.com can't sign in here. Use your other.example account."))
 
+    def test_domain_case_is_ignored(self):
+        message = "Accounts from other-example.com can't sign in here. Use your example.com account."
+        self.assertTrue(verdict(OTHER, dict(REFUSED, siteMessage=message), HOST, "Example.com"))
+
     def test_no_code_from_okta_fails(self):
         result = dict(REFUSED, callbacks=[], siteMessage="Accounts from other-example.com can't sign in here. Use your example.com account.")
         self.assertFalse(verdict(OTHER, result, HOST, "example.com"))
@@ -43,6 +47,7 @@ class MemberAndOkta(unittest.TestCase):
         self.assertTrue(verdict(case, good, HOST, "example.com"))
         self.assertFalse(verdict(case, dict(good, role="owner"), HOST, "example.com"))
         self.assertFalse(verdict(case, dict(good, email=None), HOST, "example.com"))
+        self.assertFalse(verdict(case, dict(good, usageStatus=200), HOST, "example.com"))  # owner-only must be denied
 
     def test_okta_refusal_must_not_return_a_code(self):
         case = {"email": "o@example.com", "expect": "okta_refused"}

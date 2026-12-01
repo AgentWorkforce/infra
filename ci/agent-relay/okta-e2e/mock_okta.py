@@ -24,6 +24,7 @@ TOKEN = os.environ.get("MOCK_TOKEN", "mock-okta-token")
 GROUP = {"id": "00gmockgroup", "profile": {"name": os.environ.get("MOCK_GROUP", "Agent Relay Users")}}
 SECRET = os.environ.get("MOCK_CLIENT_SECRET", "mock-client-secret")
 APPS = []
+MALFORMED = object()  # body() result for an unparseable body (JSON null is a valid body)
 ASSIGNED = []
 
 
@@ -74,18 +75,18 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"errorCode": "E0000007"})
 
     def body(self):
-        """The JSON body, or None after logging the raw body and replying 400."""
+        """The JSON body, or MALFORMED after logging the raw body and replying 400."""
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         try:
             return json.loads(raw or b"{}")
         except ValueError:
             self.record(raw.decode("utf-8", "replace"))
             self.reply(400, {"errorCode": "E0000003", "errorSummary": "Malformed JSON"})
-            return None
+            return MALFORMED
 
     def do_POST(self):
         body = self.body()
-        if body is None:
+        if body is MALFORMED:
             return
         url = self.record(body)
         if not self.authed():
@@ -101,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         body = self.body()
-        if body is None:
+        if body is MALFORMED:
             return
         url = self.record(body)
         if not self.authed():

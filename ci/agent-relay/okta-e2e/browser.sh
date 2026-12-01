@@ -53,7 +53,8 @@ cleanup() {
   local rc=$? i
   for ((i = ${#CLEANUP[@]} - 1; i >= 0; i--)); do
     eval "${CLEANUP[$i]}" || {
-      echo "not ok - cleanup step failed: ${CLEANUP[$i]%% *} (run $RUN_ID: in $ORG remove any app labelled \"Agent Relay e2e $RUN_ID\", and the group, users and authentication policy named $RUN_ID*)" >&2
+      # The step text holds only URLs and object IDs, never the token.
+      echo "not ok - cleanup step failed: ${CLEANUP[$i]} (run $RUN_ID: in $ORG remove any app labelled \"Agent Relay e2e $RUN_ID\", and the group, users and authentication policy named $RUN_ID*)" >&2
       [ "$rc" != 0 ] || rc=1; }
   done
   rm -rf "$WORK"
@@ -105,10 +106,15 @@ APP_ID="$(jq -r .id <<<"$APP")"
 CLIENT_ID="$(jq -r .credentials.oauthClient.client_id <<<"$APP")"
 ( umask 077; jq -jr .credentials.oauthClient.client_secret <<<"$APP" > "$WORK/client-secret" ); unset APP
 POLICY_ID=
-delete_app_and_policy() { # the policy can only go once no app uses it
+delete_app_and_policy() { # the policy can only go once no app uses it; fails if either remains
   okta -X POST "$ORG/api/v1/apps/$APP_ID/lifecycle/deactivate" >/dev/null || true
-  okta -X DELETE "$ORG/api/v1/apps/$APP_ID" >/dev/null && echo "# cleanup: deleted app $APP_ID"
-  [ -z "$POLICY_ID" ] || { okta -X DELETE "$ORG/api/v1/policies/$POLICY_ID" >/dev/null && echo "# cleanup: deleted policy $RUN_ID"; }
+  okta -X DELETE "$ORG/api/v1/apps/$APP_ID" >/dev/null ||
+    { echo "not ok - could not delete Okta app $APP_ID (policy ${POLICY_ID:-none} left with it)" >&2; return 1; }
+  echo "# cleanup: deleted app $APP_ID"
+  [ -n "$POLICY_ID" ] || return 0
+  okta -X DELETE "$ORG/api/v1/policies/$POLICY_ID" >/dev/null ||
+    { echo "not ok - could not delete Okta policy $POLICY_ID" >&2; return 1; }
+  echo "# cleanup: deleted policy $RUN_ID"
 }
 CLEANUP+=("delete_app_and_policy")
 okta -X PUT "$ORG/api/v1/apps/$APP_ID/groups/$GROUP_ID" --data-binary '{}' >/dev/null
@@ -163,8 +169,12 @@ if ! jq -e '.oidc.displayName == "Okta"' <<<"${cfg:-null}" >/dev/null 2>&1; then
 fi
 # Control answering is not the whole site: the dashboard may still be rolling
 # out after the reconcile.
-"${KCTL[@]}" rollout status deployment --timeout=300s >/dev/null ||
-  fail "deployments in agent-relay did not finish rolling out"
+# One name at a time: older kubectl clients need a resource name.
+for d in $("${KCTL[@]}" get deployments -o name); do
+  "${KCTL[@]}" rollout status "$d" --timeout=300s >/dev/null || {
+    "${KCTL[@]}" get deployments,pods -o wide >&2 || true
+    fail "$d in agent-relay did not finish rolling out"; }
+done
 ok "login-config offers Okta ($(jq -c '{methods, oidc}' <<<"$cfg"))"
 
 # --- browser -------------------------------------------------------------------------

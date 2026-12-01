@@ -888,7 +888,9 @@ def oidc_client(value, where):
     provider's published issuer, which may end in "/". It must use the default
     https port, the only one the local OIDC egress policy opens."""
     issuer = value.get("issuer") or GOOGLE_ISSUER
-    if not (isinstance(issuer, str) and re.fullmatch(r"https://[^/:?#@\s]+(:443)?(/[^?#@\s]*)?", issuer)):
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    if not (isinstance(issuer, str)
+            and re.fullmatch(r"https://" + label + r"(?:\." + label + r")+(:443)?(/[^?#@\s]*)?", issuer)):
         raise StackError(where + ": issuer must be an https URL on port 443, without query, fragment or credentials")
     google = issuer.rstrip("/") == GOOGLE_ISSUER  # either spelling gets Google's client-id check
     if not (isinstance(value.get("client_id"), str) and value["client_id"]

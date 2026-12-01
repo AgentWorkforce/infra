@@ -5,6 +5,8 @@
 
 cases.json (0600, written by browser.sh) is
   {"site": "https://relay.kind.agentrelay.com", "edge": "127.0.0.1",
+   "spki": "<base64 sha256 SPKI>,..."   (local edge keys whose TLS errors are ignored),
+   "allowedDomain": "example.com"      (the stack's allowed email domain),
    "cases": [{"name": ..., "email": ..., "password": ..., "expect": "member" | "okta_refused" | "control_refused"}]}
 Passwords are filled into the page and never printed. Prints one JSON result
 per case and exits 1 if any case does not match its expectation. Screenshots of
@@ -72,9 +74,10 @@ def verdict(case, result, host, allowed_domain):
         # Okta authenticated the person (a code came back); Control refused the session.
         # Control's domain refusal, naming this person's domain and the allowed one.
         rejected = case["email"].rsplit("@", 1)[1]
-        want = "Accounts from " + rejected + " can't sign in here. Use your " + allowed_domain + " account."
+        # Control lowercases domains; compare without case.
+        want = ("Accounts from " + rejected + " can't sign in here. Use your " + allowed_domain + " account.").casefold()
         ok = (result.get("sessionStatus") == 401 and result.get("finalHost") == host
-              and "error" not in result and code_returned and want in (result.get("siteMessage") or ""))
+              and "error" not in result and code_returned and want in (result.get("siteMessage") or "").casefold())
     else:
         ok = False
     return ok
@@ -122,8 +125,10 @@ def run_case(browser, case):
             m = re.search(r"(not allowed to access this app|not assigned to the client application)", text, re.I)
             result["oktaMessage"] = m.group(0) if m else None
         else:
-            # The visible refusal text (verdict() requires Control's exact domain message).
-            m = re.search(r"[^\n]{0,160}(can't sign in|cannot sign in|not allowed|not permitted)[^\n]{0,160}", text, re.I)
+            # Control's domain refusal if shown anywhere on the page, else the first
+            # refusal-like line (verdict() requires the exact domain message).
+            m = (re.search(r"Accounts from \S+ can't sign in here\. Use your \S+ account\.", text, re.I)
+                 or re.search(r"[^\n]{0,160}(can't sign in|cannot sign in|not allowed|not permitted)[^\n]{0,160}", text, re.I))
             result["siteMessage"] = m.group(0).strip() if m else None
         status, body = session(page)
         result["sessionStatus"] = status
