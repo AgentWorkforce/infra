@@ -181,7 +181,7 @@ export function classifyTls(c, res) {
 }
 
 function missingPermission(body) {
-  const m = /no permissions for \[([^\]]+)\]/.exec(body || "");
+  const m = /no permissions for \[(.+?)\](?= and User|"|$)/.exec(body || "");
   return m ? m[1] : "";
 }
 

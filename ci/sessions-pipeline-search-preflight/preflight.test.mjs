@@ -98,6 +98,9 @@ test("(d) _mget 403 (#572): the documented role and mapping, both ARN forms", ()
   assert.ok(x.fix.includes(`PUT _plugins/_security/api/roles/relayhistory_indexer ${JSON.stringify(p.indexerRoleBody("relayhistory"))}`));
   assert.ok(x.fix.includes('PUT _plugins/_security/api/rolesmapping/relayhistory_indexer {"backend_roles":["arn:aws:iam::111122223333:role/relay/relay-indexer","arn:aws:iam::111122223333:role/relay-indexer"]}'));
   assert.ok(p.indexerRoleBody("relayhistory").cluster_permissions.includes("indices:data/read/mget"));
+  // On an existing index OpenSearch names the shard action (seen in the local proof).
+  const shard = p.classifyOpenSearch(cc, "mget", fgac("indices:data/read/mget[shard]"), { roles: ["relayhistory_indexer"] });
+  assert.match(shard.cause, /lacks indices:data\/read\/mget\[shard\]\./);
 });
 
 test("(d) unmapped role, bulk item 403, missing index", () => {
