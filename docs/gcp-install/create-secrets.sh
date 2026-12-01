@@ -45,15 +45,22 @@ cluster_has() { # cluster_has SECRET KEY
   [ -f "$WORK/$1.json" ] && python3 -c 'import json,sys; sys.exit(0 if sys.argv[2] in (json.load(open(sys.argv[1])).get("data") or {}) else 1)' "$WORK/$1.json" "$2"
 }
 
+# Work on a copy of the local folder: generated keys and the introspect copy go
+# there first, and reach $S only after every check below has passed, so a
+# refused run leaves the folder exactly as it was.
+STAGE="$WORK/stage"
+mkdir -p "$STAGE"
+cp -R "$S/." "$STAGE/"
+
 # Generate a key only when neither the folder nor the cluster has it.
 missing=""
 for k in $GENERATED; do
-  [ -s "$S/agent-relay-secrets/$k" ] && continue
+  [ -s "$STAGE/agent-relay-secrets/$k" ] && continue
   if cluster_has agent-relay-secrets "$k"; then missing="$missing $k"; continue; fi
   if [ "$k" = SUMMARY_MASTER_KEYS ]; then
-    printf 'k1:%s' "$(openssl rand -hex 32)" >"$S/agent-relay-secrets/$k"
+    printf 'k1:%s' "$(openssl rand -hex 32)" >"$STAGE/agent-relay-secrets/$k"
   else
-    openssl rand -hex 32 | tr -d '\n' >"$S/agent-relay-secrets/$k"
+    openssl rand -hex 32 | tr -d '\n' >"$STAGE/agent-relay-secrets/$k"
   fi
 done
 if [ -n "$missing" ]; then
@@ -61,13 +68,13 @@ if [ -n "$missing" ]; then
   echo "Nothing changed. Restore $S from your secret store (step 8), then run this again." >&2
   exit 3
 fi
-if [ ! -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ] \
-   || ! cmp -s "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret"; then
-  if cluster_has agent-relay-ingest-edge-runtime introspect-secret && [ -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; then
+if [ ! -s "$STAGE/agent-relay-ingest-edge-runtime/introspect-secret" ] \
+   || ! cmp -s "$STAGE/agent-relay-secrets/relaycontrol-introspect-secret" "$STAGE/agent-relay-ingest-edge-runtime/introspect-secret"; then
+  if cluster_has agent-relay-ingest-edge-runtime introspect-secret && [ -s "$STAGE/agent-relay-ingest-edge-runtime/introspect-secret" ]; then
     echo "agent-relay-ingest-edge-runtime introspect-secret differs from relaycontrol-introspect-secret locally; nothing changed" >&2
     exit 3
   fi
-  cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret"
+  cp "$STAGE/agent-relay-secrets/relaycontrol-introspect-secret" "$STAGE/agent-relay-ingest-edge-runtime/introspect-secret"
 fi
 
 # Plan every Secret before changing any: refuse on the first difference.
@@ -105,15 +112,25 @@ print(name, "add", len(add))
 PY
 : >"$WORK/plan"
 for n in $NAMES; do
-  python3 "$WORK/plan.py" "$WORK" "$S" "$n" >>"$WORK/plan" \
+  python3 "$WORK/plan.py" "$WORK" "$STAGE" "$n" >>"$WORK/plan" \
     || { echo "Nothing changed. Make the local folder match the cluster (restore it from your secret store), then run this again." >&2; exit 3; }
+done
+
+# Every check passed: save what this run made in the copy (generated keys, the
+# introspect copy) to $S before the cluster gets it, so the folder never lacks
+# a key the cluster has.
+for n in $NAMES; do
+  for f in "$STAGE/$n"/*; do
+    [ -f "$f" ] || continue
+    cmp -s "$f" "$S/$n/${f##*/}" 2>/dev/null || cp "$f" "$S/$n/${f##*/}"
+  done
 done
 
 while read -r n action count; do
   case "$action" in
     create)
       # create fails if someone created the Secret since it was read: run again.
-      kubectl -n "$NS" create secret generic "$n" --from-file="$S/$n" >/dev/null \
+      kubectl -n "$NS" create secret generic "$n" --from-file="$STAGE/$n" >/dev/null \
         || { echo "secret/$n: create refused (it appeared while this ran); run this again" >&2; exit 4; }
       echo "secret/$n created" ;;
     add)

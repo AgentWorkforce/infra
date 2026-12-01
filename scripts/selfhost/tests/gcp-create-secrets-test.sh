@@ -107,6 +107,21 @@ before="$(snap)"; set +e; run_cs "$M"; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q 'agent-relay-read-api: .*db-url' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "mismatch: expected exit 3 naming db-url, cluster unchanged"
 pass "a local value that differs from the cluster stops, changing nothing"
 
+tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s ' "$f"; cksum <"$f"; done) | cksum; }
+B="$ROOT/both"; cp -R "$F" "$B"; cp -R "$MOCK_STORE" "$ROOT/store-saved"
+rm -f "$B/agent-relay-secrets/selfhost-setup-key" "$B/agent-relay-ingest-edge-runtime/introspect-secret"
+python3 - "$MOCK_STORE/agent-relay-secrets.json" <<'PY'
+import json, sys
+o = json.load(open(sys.argv[1])); del o["data"]["selfhost-setup-key"]; json.dump(o, open(sys.argv[1], "w"))
+PY
+printf 'SYNTHETIC-other' >"$B/search-indexer-runtime/db-url"
+folder_before="$(tree_sum "$B")"; before="$(snap)"; set +e; run_cs "$B"; rc=$?; set -e
+[ "$rc" = 3 ] || fail "refusal with keys to generate: expected exit 3, got $rc"
+[ "$folder_before" = "$(tree_sum "$B")" ] || fail "refusal with keys to generate: the local folder changed"
+[ "$before" = "$(snap)" ] || fail "refusal with keys to generate: the cluster changed"
+pass "a refused run leaves the local folder and the cluster unchanged, even with a key to generate"
+rm -rf "$MOCK_STORE"; mv "$ROOT/store-saved" "$MOCK_STORE"
+
 A="$ROOT/add"; cp -R "$F" "$A"; printf 'SYNTHETIC-new' >"$A/search-indexer-owner/new-key"
 before="$(snap)"; run_cs "$A" || fail "add: exited non-zero"
 grep -q 'search-indexer-owner added 1' "$ROOT/out" || fail "add: expected one added key"
@@ -128,7 +143,9 @@ sum="$(cat "$H"/agent-relay-secrets/* | cksum)"
 SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1 || fail "helper rerun failed"
 [ "$sum" = "$(cat "$H"/agent-relay-secrets/* | cksum)" ] || fail "helper rerun changed a local key"
 rm -f "$H/agent-relay-secrets/selfhost-encryption-key" secrets.yaml
+hfolder="$(tree_sum "$H")"
 set +e; SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$hfolder" = "$(tree_sum "$H")" ] || fail "helper incomplete folder: the local folder changed"
 [ "$rc" = 3 ] && grep -q selfhost-encryption-key "$ROOT/out" && [ ! -e secrets.yaml ] && [ ! -e "$H/agent-relay-secrets/selfhost-encryption-key" ] \
   || fail "helper incomplete folder: expected exit 3, nothing written"
 pass "helper: generates on a first install only; an incomplete folder stops"
