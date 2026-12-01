@@ -313,7 +313,15 @@ lib "mv() { return 1; }; rekey_retire_journal '$pend'" >/dev/null 2>&1 && fail "
 [[ -s "$pend/journal" && -s "$pend/pw-control_owner" ]] || fail "journal: a failed retirement changed the journal"
 lib "rekey_retire_journal '$pend'" || fail "journal: retirement failed"
 [[ -z "$(ls -A "$tmp/state/rekey-pending")" ]] || fail "journal: left $(ls -A "$tmp/state/rekey-pending")"
-pass "re-key journal: retired by one rename (a failed rename keeps it whole for the replay), nothing left behind"
+# A retired copy an interrupted run left behind is swept, including by the next re-key.
+mkdir -p "$tmp/state/rekey-pending/.done-1-2"; printf x >"$tmp/state/rekey-pending/.done-1-2/pw-control_owner"
+lib 'rekey_sweep_done' || fail "journal sweep failed"
+[[ -z "$(ls -A "$tmp/state/rekey-pending")" ]] || fail "journal sweep: left $(ls -A "$tmp/state/rekey-pending")"
+mkdir -p "$tmp/state/rekey-pending/.done-3-4"; printf x >"$tmp/state/rekey-pending/.done-3-4/pw-control_owner"
+lib 'rekey_lock_acquire; rekey_sweep_done; rekey_lock_release' || fail "journal sweep under the lock failed"
+[[ ! -e "$tmp/state/rekey-pending/.done-3-4" ]] || fail "journal sweep under the lock: left the copy"
+grep -q '^  rekey_sweep_done$' "$SCRIPT" && grep -q '^rekey_sweep_done$' "$SCRIPT" || fail "journal sweep: not called by every run and by the re-key"
+pass "re-key journal: retired by one rename (a failed rename keeps it whole for the replay); copies an interrupted run left behind are swept by the next run"
 
 pass "re-key lock: one run per STATE_DIR (a second is refused before the journal or a Job); another host's or an unwritten lock is never broken; a displaced owner's release keeps the replacement's lock; of three concurrent runs, fresh or recovering a dead run's lock, exactly one writes the journal"
 

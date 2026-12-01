@@ -861,6 +861,17 @@ rekey_lock_release() { # only our own lock: a replacement owner's is left alone
 # rekey_retire_journal <pend>: one rename takes the finished journal out of the
 # pending path (interrupted before it, the complete journal replays; after it,
 # none is pending); the renamed copy is then deleted.
+# rekey_sweep_done: removes retired journal copies a run left behind when it
+# stopped between the rename and the delete (their passwords are already saved
+# and read back in $STATE_DIR/passwords). Until then they sit in the 0700
+# rekey-pending folder with their 0600 files.
+rekey_sweep_done() {
+  local d
+  for d in "$STATE_DIR"/rekey-pending/.done-*; do
+    [[ -e "$d" ]] || continue
+    rm -rf "$d" || info "could not remove the retired journal copy $d (saved passwords); remove it by hand"
+  done
+}
 rekey_retire_journal() {
   local done_dir="$STATE_DIR/rekey-pending/.done-$$-$RANDOM$RANDOM"
   mv "$1" "$done_dir" || die "every password is saved and read back, but the journal $1 could not be retired; remove it, then rerun"
@@ -869,6 +880,7 @@ rekey_retire_journal() {
 rekey_logins() {
   local pend roles=() r master job=agent-relay-rekey-logins sd ok_all=1 state
   rekey_lock_acquire
+  rekey_sweep_done
   pend="$(rekey_dir)"
   if rekey_pending; then
     cmp -s "$pend/target" <(rekey_target) || die "the pending re-key journal $pend is for another target; nothing was changed"
@@ -1480,6 +1492,8 @@ run_pre() {
   set -e
   return "$rc"
 }
+# Every run clears retired journal copies an interrupted re-key left behind.
+rekey_sweep_done
 if ! run_pre; then
   # The dedicated logins exist, but their passwords were saved on another machine.
   missing="$(sed -n 's/.*STATE_DIR lacked saved passwords for: *\([^;]*\);.*/\1/p' "$WORK/pre.log" | tail -n1)"

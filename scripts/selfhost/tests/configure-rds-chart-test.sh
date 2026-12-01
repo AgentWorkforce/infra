@@ -643,6 +643,8 @@ for race in before-read at-patch; do
   esac
   ! grep -q '^helm .*upgrade' "$log" || fail "ingest race: reached helm"
 done
+# Back to the fixture every other case here uses (no ingest-edge Secret in the
+# backup), and the create path for that Secret.
 rm -f "$tmp/secrets/agent-relay-ingest-edge-runtime.json"
 if guard_run MOCK_CREATE_CONFLICT=agent-relay-ingest-edge-runtime; then fail "create conflict: went on"; fi
 expect_out "could not create agent-relay-ingest-edge-runtime (it appeared after the backup?)" "create conflict"
