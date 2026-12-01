@@ -75,8 +75,7 @@ Like agent-relay's `databaseGuard`, the hooks carry
 `agent-relay-upgrade.sh --first-install` (`helm install --no-hooks`) still creates a
 Helm release, so run `helm test` after it. `helm template` + apply (Alchemy) creates
 no release and no test Pods: check OpenSearch there with
-`scripts/support/diagnose-install.py --only search` and `--only pod-identity`. Either way, after such
-an install.
+`scripts/support/diagnose-install.py --only search` and `--only pod-identity` after the apply.
 
 ## AWS RDS native customer profile
 
