@@ -4,7 +4,7 @@
 #
 #   ci/sessions-pipeline-search-preflight/opensearch-proof/roles-script.sh
 #
-# Needs Docker, curl, jq and python3 (about 1 GB of images); nothing touches AWS.
+# Needs Docker, curl, jq, openssl and python3 (about 1 GB of images); nothing touches AWS.
 # SigV4 cannot be proven here (OpenSearch itself does not verify SigV4; run.sh's
 # proxy does that for the preflight). Every name is run-scoped (osr-<pid>-*) and
 # ports are picked by Docker/the OS. Scenarios:
@@ -87,7 +87,7 @@ echo "    the indexer's _mget before the script: HTTP $code $(head -c 160 "$WORK
 # OpenSearch answers _mget 200 with a per-document 403 security_exception (2.19),
 # or a request-level 403 (versions/domains that check it at cluster level, #572).
 check "c1. _mget without indices:data/read/mget is refused (403 security_exception)" \
-  bash -c '[ "$1" = 403 ] || jq -e ".docs[0].error.type == \"security_exception\"" "$2" >/dev/null' _ "$code" "$WORK/mget"
+  bash -c '{ [ "$1" = 403 ] && grep -q security_exception "$2"; } || { [ "$1" = 200 ] && jq -e ".docs[0].error.type == \"security_exception\"" "$2" >/dev/null; }' _ "$code" "$WORK/mget"
 before=$(snapshot)
 roles -- --check
 check "c1. --check fails on the missing _mget and the missing path form, writes nothing" \

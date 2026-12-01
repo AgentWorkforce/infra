@@ -112,7 +112,7 @@ export function fgacFix(c, who = {}) {
     + `it adds both roles and both ARN forms, keeps every existing mapping entry, then verifies), or run: `
     + `PUT _plugins/_security/api/roles/${name} ${JSON.stringify(body)}  and  `
     + `PUT _plugins/_security/api/rolesmapping/${name} {"backend_roles":${roles}}`
-    + `  (both forms: with and without the role's IAM path; a mapping PUT replaces the mapping, so include any backend roles, users and hosts it already has).`;
+    + `  (both forms: with and without the role's IAM path; a mapping PUT replaces the mapping, so include any backend_roles, and_backend_roles, users and hosts it already has).`;
 }
 
 // ---- classification (pure; ci/sessions-pipeline-search-preflight tests these) --

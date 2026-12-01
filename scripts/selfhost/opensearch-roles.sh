@@ -58,7 +58,8 @@
 #   deleted on exit.
 #   --direct                 no relay pod: this machine reaches the endpoint
 #                            (a runner inside the VPC). OPENSEARCH_URL
-#                            (https://host[:port]) overrides the endpoint.
+#                            (https://host[:port]) overrides the endpoint and
+#                            implies --direct.
 #                            OPENSEARCH_CA_FILE adds a CA bundle;
 #                            OPENSEARCH_INSECURE=true skips TLS verification
 #                            (test clusters only).
@@ -123,6 +124,7 @@ trap 'exit 143' TERM
 # ---- where OpenSearch is ----------------------------------------------------
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
 EP="${OPENSEARCH_URL:-${OPENSEARCH_ENDPOINT:-}}"
+[[ -z "${OPENSEARCH_URL:-}" ]] || DIRECT=1   # a URL this machine reaches itself
 if [[ -z "$EP" ]]; then
   [[ -n "${OPENSEARCH_DOMAIN:-}" && -n "$REGION" ]] ||
     { echo 'set OPENSEARCH_ENDPOINT (the VPC endpoint host), or OPENSEARCH_DOMAIN and AWS_REGION' >&2; exit 2; }
@@ -187,12 +189,19 @@ else
     die "could not create the relay pod in $RELAY_NAMESPACE"
   "${KC[@]}" wait --for=condition=Ready "pod/$POD" --timeout="${RELAY_WAIT:-180s}" >/dev/null ||
     die "relay pod did not start (image pull? kubectl -n $RELAY_NAMESPACE describe pod $POD)"
-  "${KC[@]}" port-forward "pod/$POD" "$LPORT:9443" >/dev/null 2>&1 &
-  CLEANUPS+=("kill $!")
+  # Something already listening there would receive the admin credentials.
+  ! curl -sk --noproxy '*' -o /dev/null --max-time 2 "https://127.0.0.1:$LPORT/" ||
+    die "local port $LPORT is already in use; set OS_RELAY_PORT to a free port"
+  "${KC[@]}" port-forward "pod/$POD" "$LPORT:9443" >"$PRIV/pf.log" 2>&1 &
+  PF_PID=$!
+  CLEANUPS+=("kill $PF_PID")
+  pf_up=0
   for _ in $(seq 30); do
-    curl -sk --noproxy '*' -o /dev/null --max-time 2 "https://127.0.0.1:$LPORT/" && break
+    kill -0 "$PF_PID" 2>/dev/null || die "kubectl port-forward exited: $(head -c 300 "$PRIV/pf.log")"
+    if curl -sk --noproxy '*' -o /dev/null --max-time 2 "https://127.0.0.1:$LPORT/"; then pf_up=1; break; fi
     sleep 1
   done
+  ((pf_up)) || die "the port-forward to $POD never answered on 127.0.0.1:$LPORT: $(head -c 300 "$PRIV/pf.log")"
   # The TCP connection must go to the local port-forward, never to an HTTPS proxy.
   CONNECT=(--noproxy '*' --connect-to "$HOST:$PORT:127.0.0.1:$LPORT")
 fi
@@ -201,6 +210,7 @@ fi
 # ERR) to $PRIV/code, prints the body; returns nonzero unless 2xx.
 os() {
   local auth=() code
+  [[ -z "${PF_PID:-}" ]] || kill -0 "$PF_PID" 2>/dev/null || die "kubectl port-forward exited; stopping before another request"
   [[ "$OS_AUTH" == sigv4 ]] && auth=(--aws-sigv4 "aws:amz:$REGION:es")
   : >"$PRIV/body"
   code="$(curl -sS -o "$PRIV/body" -w '%{http_code}' --max-time "${OS_TIMEOUT:-30}" \

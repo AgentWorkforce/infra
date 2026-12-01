@@ -229,13 +229,15 @@ With an FGAC OpenSearch domain, `opensearch-roles.sh` creates or updates the
 without its IAM path, keeps every existing mapping entry, and reads both back.
 `--check` only verifies. It reaches a VPC domain through a temporary relay pod
 (or `--direct` from inside the VPC), signs with SigV4 (`OS_AUTH=sigv4`) or the
-internal master user (`OS_AUTH=basic`), and writes nothing unless every read
-succeeded. Run it as the domain's FGAC admin before the install, or when the
+internal master user (`OS_AUTH=basic`), and writes only after every initial
+role and mapping read succeeded (existing ones change only by additive JSON
+Patch). Run it as the domain's FGAC admin before the install, or when the
 search preflight prints a `403 from fine-grained access control` line:
 
 ```sh
-INDEXER_ROLE_ARN=<arn> READER_ROLE_ARN=<arn> OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> \
-  bash opensearch-roles.sh [--check]
+export INDEXER_ROLE_ARN=<arn> READER_ROLE_ARN=<arn> OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region>
+bash opensearch-roles.sh           # apply, then verify
+bash opensearch-roles.sh --check   # verify only
 ```
 
 Details: [docs/self-hosted-eks.md](../../docs/self-hosted-eks.md#opensearch-roles).

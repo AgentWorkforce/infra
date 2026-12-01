@@ -1270,7 +1270,7 @@ def classify_opensearch(result, target, role_arn=''):
                 'it adds both roles and both ARN forms, keeps every existing mapping entry, then verifies), or run: '
                 'PUT _plugins/_security/api/roles/relayhistory_indexer '+role_body+'  and  '
                 'PUT _plugins/_security/api/rolesmapping/relayhistory_indexer {"backend_roles":'+roles+'}'
-                '  (both forms: with and without the role\'s IAM path; a mapping PUT replaces the mapping, so include any backend roles, users and hosts it already has).')
+                '  (both forms: with and without the role\'s IAM path; a mapping PUT replaces the mapping, so include any backend_roles, and_backend_roles, users and hosts it already has).')
     if status == 403:
         return ('FAIL', 'OpenSearch '+host+' refused the search indexer (403 from the domain access policy'
                 +(': '+re.sub(r'\s+', ' ', body)[:160] if body else '')+').',

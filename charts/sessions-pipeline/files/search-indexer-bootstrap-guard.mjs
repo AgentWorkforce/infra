@@ -84,8 +84,9 @@ export function failureCause(output, opensearchUrl = "") {
       return `search bootstrap failed: no AWS credentials to sign OpenSearch ${host} requests (credentials): `
         + `create the EKS Pod Identity association (or IRSA role) for the search indexer's ServiceAccount. ${after}`;
     if (/403|forbidden|unauthori[sz]ed/iu.test(`${code} ${detail}`))
-      return `search bootstrap failed: OpenSearch ${host} refused the request (${detail || code}): map the search indexer's IAM role `
-        + `in OpenSearch (scripts/selfhost/opensearch-roles.sh in the infra repo) and check Pod Identity. ${after}`;
+      return `search bootstrap failed: OpenSearch ${host} refused the request (${detail || code}): check the domain access policy allows `
+        + `the search indexer's IAM role (es:ESHttp*); for a fine-grained access control 403 (security_exception), map the role in OpenSearch `
+        + `(scripts/selfhost/opensearch-roles.sh in the infra repo); and check Pod Identity. ${after}`;
     return `search bootstrap failed: OpenSearch ${host}: ${code}${detail ? ` (${detail})` : ""}. ${after}`;
   }
   if (ACTIVATION_FAILURE.test(output)) return `search bootstrap failed before the search logins were activated. ${ACTIVATION_FIX}`;

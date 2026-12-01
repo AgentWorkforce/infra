@@ -39,6 +39,11 @@ if cfg:
     mode = stat.S_IMODE(os.stat(cfg).st_mode)
     with open(log, 'a') as f:
         f.write(json.dumps({'cfg_mode': oct(mode), 'cfg': open(cfg).read()}) + '\n')
+# The local port-forward answers only while the stub kubectl port-forward runs
+# (STUB_PF exists); STUB_PF_BUSY makes something else answer there first.
+if (url or '').startswith('https://127.0.0.1:') and not (os.path.exists(os.environ.get('STUB_PF', '/nonexistent')) or os.environ.get('STUB_PF_BUSY')):
+    if '-w' in args: sys.stdout.write('000')
+    sys.exit(7)
 path = re.sub(r'^https://[^/]+', '', url or '')
 state = json.load(open(state_file))
 def reply(code, body=''):
@@ -111,7 +116,8 @@ cat >"$T/bin/kubectl" <<'SH'
 #!/usr/bin/env bash
 printf 'kubectl %s\n' "$*" >>"$STUB_KLOG"
 case " $* " in
-  *" port-forward "*) exec sleep 30 ;;
+  *" port-forward "*) [[ -n "${STUB_PF_DIES:-}" ]] && { echo 'error: unable to listen on any of the requested ports' >&2; exit 1; }
+                      : >"$STUB_PF"; trap 'rm -f "$STUB_PF"; exit 0' TERM; sleep 30 & wait ;;
 esac
 exit 0
 SH
@@ -120,13 +126,13 @@ chmod +x "$T/bin/"*
 IDX=arn:aws:iam::111122223333:role/workloads/relay-indexer
 IDX_SHORT=arn:aws:iam::111122223333:role/relay-indexer
 RD=arn:aws:iam::111122223333:role/relay-reader
-export STUB_LOG="$T/log" STUB_STATE="$T/state.json" STUB_KLOG="$T/klog"
+export STUB_LOG="$T/log" STUB_STATE="$T/state.json" STUB_KLOG="$T/klog" STUB_PF="$T/pf-up"
 pw="$T/pw"; printf 'Stub-Admin-Pw"1\\' >"$pw"
 
 run() { # [env...] -- args...: runs the script in --direct basic mode against the stub
   local envs=()
   while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
-  : >"$STUB_LOG"; : >"$STUB_KLOG"
+  : >"$STUB_LOG"; : >"$STUB_KLOG"; rm -f "$STUB_PF"
   set +e
   env PATH="$T/bin:$PATH" OPENSEARCH_URL=https://search.stub.test OS_AUTH=basic OS_ADMIN_PASSWORD_FILE="$pw" \
     INDEXER_ROLE_ARN="$IDX" READER_ROLE_ARN="$RD" ${envs[@]+"${envs[@]}"} \
@@ -159,7 +165,8 @@ if command -v node >/dev/null; then
 fi
 
 # Credentials only in a 0600 config file, never in argv.
-! grep '"argv"' "$STUB_LOG" | grep -q 'Stub-Admin-Pw' || fail "password not in curl argv"
+argv="$(grep '"argv"' "$STUB_LOG")"
+! grep -q 'Stub-Admin-Pw' <<<"$argv" || fail "password not in curl argv"
 grep -q '"cfg_mode": "0o600"' "$STUB_LOG" || fail "curl config is 0600"
 grep -qF '"cfg": "user = \"admin:Stub-Admin-Pw\\\"1\\\\\"\n"' "$STUB_LOG" || fail "password quoted for the curl config"
 ok "basic auth: password only in the 0600 curl config, escaped"
@@ -176,7 +183,8 @@ run -- --direct
 [[ $rc == 0 ]] || fail "update exits 0 (rc $rc)"
 q '.rolesmapping.relayhistory_indexer | {backend_roles, users, hosts} == {"backend_roles":["arn:aws:iam::111122223333:role/other-team","'"$IDX"'","'"$IDX_SHORT"'"],"users":["ops-user"],"hosts":["10.0.0.0/8"]}' ||
   fail "existing backend roles, users and hosts kept: $(jq -c .rolesmapping.relayhistory_indexer "$STUB_STATE")"
-grep '"method": "PATCH"' "$STUB_LOG" | grep -q '"put": "rolesmapping/relayhistory_indexer"' || fail "an existing mapping is changed with PATCH"
+patches="$(grep '"method": "PATCH"' "$STUB_LOG")"
+grep -q '"put": "rolesmapping/relayhistory_indexer"' <<<"$patches" || fail "an existing mapping is changed with PATCH"
 [[ "$(grep '"method": "PUT"' "$STUB_LOG" | grep -o '"put": "[^"]*"')" == '"put": "roles/relayhistory_reader"' ]] ||
   fail "only the absent reader role is PUT; nothing existing is replaced"
 grep -q 'not written' "$T/out" && grep -q 'mapping relayhistory_reader already has everything' "$T/out" || fail "a mapping that is already right is not written"
@@ -228,7 +236,8 @@ ok "concurrent change between read and write is kept (additive PATCH)"
 state '{"roles":{},"rolesmapping":{"relayhistory_reader":{"backend_roles":[],"users":["dash"],"hosts":[]}}}'
 run -- --direct --reader-only
 [[ $rc == 0 ]] || fail "empty backend_roles run exits 0 (rc $rc)"
-grep '"put": "rolesmapping/relayhistory_reader"' "$STUB_LOG" | grep -q '"path": "/backend_roles", "value": \["'"$RD"'"\]' ||
+writes="$(grep '"put": "rolesmapping/relayhistory_reader"' "$STUB_LOG")"
+grep -q '"path": "/backend_roles", "value": \["'"$RD"'"\]' <<<"$writes" ||
   fail "an empty backend_roles list is set whole"
 q '.rolesmapping.relayhistory_reader.users == ["dash"]' || fail "users kept when backend_roles was empty"
 ok "empty backend_roles: set whole (OpenSearch has no list to append to), users kept"
@@ -318,9 +327,10 @@ ok "usage errors exit 2"
 state '{"roles":{},"rolesmapping":{}}'
 run OS_AUTH=sigv4 OPENSEARCH_URL= OPENSEARCH_ENDPOINT=vpc-relay-abc123.us-west-2.es.amazonaws.com KUBE_CONTEXT=stub-ctx --
 [[ $rc == 0 ]] || fail "sigv4 relay run exits 0 (rc $rc)"
-grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--aws-sigv4", "aws:amz:us-west-2:es"' || fail "SigV4 scope from the endpoint's region"
-grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--noproxy", "\*", "--connect-to", "vpc-relay-abc123.us-west-2.es.amazonaws.com:443:127.0.0.1:19443"' || fail "--connect-to the port-forward, never through a proxy"
-! grep '"argv"' "$STUB_LOG" | grep -q 'STUB-SECRET-ACCESS-KEY\|STUB-SESSION-TOKEN' || fail "keys not in argv"
+argv="$(grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' || true)"
+grep -q '"--aws-sigv4", "aws:amz:us-west-2:es"' <<<"$argv" || fail "SigV4 scope from the endpoint's region"
+grep -q '"--noproxy", "\*", "--connect-to", "vpc-relay-abc123.us-west-2.es.amazonaws.com:443:127.0.0.1:19443"' <<<"$argv" || fail "--connect-to the port-forward, never through a proxy"
+! grep -q 'STUB-SECRET-ACCESS-KEY\|STUB-SESSION-TOKEN' <<<"$argv" || fail "keys not in argv"
 ! grep -q '"secret_in_env": true' "$STUB_LOG" || fail "keys not exported"
 grep -q 'x-amz-security-token: STUB-SESSION-TOKEN' "$STUB_LOG" || fail "session token in the config file"
 grep -q 'kubectl --context stub-ctx -n default run opensearch-roles-relay-' "$STUB_KLOG" || fail "relay pod created in default"
@@ -328,5 +338,22 @@ grep -q '"runAsNonRoot":true' "$STUB_KLOG" || fail "relay pod runs as non-root"
 grep -q 'TCP:vpc-relay-abc123.us-west-2.es.amazonaws.com:443' "$STUB_KLOG" || fail "relay forwards to the endpoint"
 grep -q 'kubectl --context stub-ctx -n default delete pod opensearch-roles-relay-' "$STUB_KLOG" || fail "relay pod deleted on exit"
 ok "sigv4 via relay pod: signed for the domain region, keys only in the private config, pod deleted"
+
+# Something else already answers on the local port: stop before sending credentials.
+state '{"roles":{},"rolesmapping":{}}'
+run STUB_PF_BUSY=1 OPENSEARCH_URL= OPENSEARCH_ENDPOINT=vpc-relay-abc123.us-west-2.es.amazonaws.com --
+[[ $rc == 1 ]] && grep -q 'local port 19443 is already in use' "$T/out" || fail "busy local port refused (rc $rc)"
+! grep -q 'kubectl.* port-forward' "$STUB_KLOG" || fail "no port-forward over a busy port"
+# The port-forward exits: stop, never probe something else.
+run STUB_PF_DIES=1 OPENSEARCH_URL= OPENSEARCH_ENDPOINT=vpc-relay-abc123.us-west-2.es.amazonaws.com --
+[[ $rc == 1 ]] && grep -q 'kubectl port-forward exited' "$T/out" || fail "dead port-forward stops the run (rc $rc)"
+[[ "$(puts)" == 0 ]] && ! grep -q '_security' "$STUB_LOG" || fail "no OpenSearch request after the port-forward died"
+grep -q 'delete pod opensearch-roles-relay-' "$STUB_KLOG" || fail "relay pod deleted after a failed port-forward"
+ok "relay: busy local port and a dead port-forward stop before any OpenSearch request"
+
+# OPENSEARCH_URL implies --direct: no relay pod.
+run OPENSEARCH_URL=https://search.stub.test --
+[[ $rc == 0 ]] && ! grep -q ' run ' "$STUB_KLOG" || fail "OPENSEARCH_URL runs direct (rc $rc)"
+ok "OPENSEARCH_URL implies --direct"
 
 echo "# $pass passed"

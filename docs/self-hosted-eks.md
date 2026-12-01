@@ -97,10 +97,10 @@ indexer. [`scripts/selfhost/opensearch-roles.sh`](../scripts/selfhost/opensearch
 does it once per domain, as the domain's FGAC admin:
 
 ```bash
-INDEXER_ROLE_ARN=<indexer role ARN> READER_ROLE_ARN=<reader role ARN> \
-OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> KUBE_CONTEXT=<cluster context> \
-  scripts/selfhost/opensearch-roles.sh            # apply, then verify
-scripts/selfhost/opensearch-roles.sh --check      # (same env) verify only; writes nothing
+export INDEXER_ROLE_ARN=<indexer role ARN> READER_ROLE_ARN=<reader role ARN> \
+  OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> KUBE_CONTEXT=<cluster context>
+scripts/selfhost/opensearch-roles.sh            # apply, then verify
+scripts/selfhost/opensearch-roles.sh --check    # verify only; writes nothing
 ```
 
 - **Roles.** It creates or updates `relayhistory_indexer` (write and index
@@ -112,9 +112,13 @@ scripts/selfhost/opensearch-roles.sh --check      # (same env) verify only; writ
   has; only the missing ones are added. Set `INDEX_PREFIX` when the chart's
   `indexPrefix` is not `relayhistory`.
 - **Mappings.** Each ARN is added with and without its IAM path (STS reports
-  the path-less form). Existing backend roles, users and hosts are kept. Only
-  an OpenSearch 404 means "no mapping yet": any other failed or malformed read
-  stops the script before it writes anything.
+  the path-less form). Existing backend roles, users and hosts are kept: an
+  existing role or mapping changes only through additive JSON Patch, so a
+  grant another admin adds meanwhile is not overwritten. Only the security
+  API's own 404 `NOT_FOUND` means "not there yet": any other failed or
+  malformed read stops the script before it writes anything. A role whose only
+  entry for the pattern has a document- or field-level restriction is refused;
+  grants beyond what the workload needs are kept and shown as a WARN.
 - **Verify.** It reads back both roles and both mappings and exits 1 unless
   every required permission and both ARN forms are there and nothing that was
   mapped before was dropped. `--check` runs only this part.
@@ -129,8 +133,8 @@ scripts/selfhost/opensearch-roles.sh --check      # (same env) verify only; writ
   Hub is blocked) in `RELAY_NAMESPACE` (default `default`) forwards to the
   domain through a port-forward, and is deleted on exit. TLS and the SigV4 host
   stay the real endpoint. From a machine inside the VPC, `--direct` skips the
-  pod. Without `es:DescribeDomain`, set `OPENSEARCH_ENDPOINT` to the VPC
-  endpoint host.
+  pod (and so does setting `OPENSEARCH_URL`). Without `es:DescribeDomain`, set
+  `OPENSEARCH_ENDPOINT` to the VPC endpoint host.
 
 The search indexer picks the mapping up without a restart. Afterwards
 `helm test` repeats the search preflight against the real index
