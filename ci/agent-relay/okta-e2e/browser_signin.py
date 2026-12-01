@@ -90,9 +90,17 @@ def run_case(browser, case):
             and callbacks.append(sorted(re.findall(r"(?:^|&)([^=&]+)=", urlsplit(f.url).query))
                                  + (["error=access_denied"] if "error=access_denied" in f.url else [])))
     try:
-        page.goto(SITE + "/login", wait_until="networkidle")
         button = page.get_by_role("button", name=re.compile("Continue with Okta")).or_(
             page.get_by_role("link", name=re.compile("Continue with Okta")))
+        for attempt in range(6):  # the dashboard may still be settling after a reconcile
+            page.goto(SITE + "/login", wait_until="networkidle")
+            try:
+                button.first.wait_for(timeout=20000)
+                break
+            except Exception as wait_error:  # Playwright's TimeoutError
+                if type(wait_error).__name__ != "TimeoutError" or attempt == 5:
+                    raise
+        result["loginAttempts"] = attempt + 1
         button.first.click(timeout=30000)
         page.wait_for_url(re.compile(r"^https://[^/]*okta\.com/"), timeout=30000)
         result["oktaHost"] = urlsplit(page.url).hostname

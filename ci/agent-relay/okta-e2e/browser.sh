@@ -161,6 +161,10 @@ if ! jq -e '.oidc.displayName == "Okta"' <<<"${cfg:-null}" >/dev/null 2>&1; then
   "${KCTL[@]}" logs deployment/relay-control --tail=25 2>&1 | grep -v -i -e secret -e token >&2 || true
   fail "login-config never offered Okta: ${cfg:-no response}"
 fi
+# Control answering is not the whole site: the dashboard may still be rolling
+# out after the reconcile.
+"${KCTL[@]}" rollout status deployment --timeout=300s >/dev/null ||
+  fail "deployments in agent-relay did not finish rolling out"
 ok "login-config offers Okta ($(jq -c '{methods, oidc}' <<<"$cfg"))"
 
 # --- browser -------------------------------------------------------------------------
