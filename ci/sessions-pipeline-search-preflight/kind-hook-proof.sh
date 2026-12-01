@@ -45,7 +45,7 @@ kubectl create namespace $NS >/dev/null
 args=(-n $NS -f charts/sessions-pipeline/ci/search-indexer-values.yaml --set hoopdb.enabled=false
       --set runtimeRole.bootstrapJob.enabled=false --set functionDefaultRevoke.bootstrapJob.enabled=false
       --set "searchIndexer.image.repository=${BUN_REF%@*}" --set "searchIndexer.image.digest=${BUN_REF#*@}"
-      --set worker.acknowledgeWorkloadRename=true
+      --set worker.acknowledgeWorkloadRename=true --set acknowledgeStorageRename=true
       --set searchPreflight.eksClusterName=proof-eks --timeout 4m)
 upgrade() { helm upgrade --install $REL charts/sessions-pipeline "${args[@]}" "$@" 2>&1; }
 joblog() { kubectl -n $NS logs job/$REL-search-preflight-indexer 2>&1 || true; }
