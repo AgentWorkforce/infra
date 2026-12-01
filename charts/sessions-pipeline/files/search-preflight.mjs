@@ -266,8 +266,9 @@ export function classifyOpenSearch(c, op, res, who = {}) {
       if (j._shards && j._shards.total === 0) return readerIndexMissing(c);
       // Partial results are on by default: a 200 can still carry failed shards or a timeout.
       const failures = (j._shards && Array.isArray(j._shards.failures)) ? j._shards.failures : [];
-      if (failures.some((f) => /security_exception|no permissions for/.test(JSON.stringify(f))))
-        return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(failures[0].reason || failures[0]) }, who);
+      // The security failure decides the fix even when another shard failed first.
+      const denied = failures.find((f) => /security_exception|no permissions for/.test(JSON.stringify(f)));
+      if (denied) return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(denied.reason || denied) }, who);
       if ((j._shards && j._shards.failed > 0) || j.timed_out === true) {
         const why = failures.length ? `${failures[0].reason?.type || "error"}: ${String(failures[0].reason?.reason || "").slice(0, 120)}` : (j.timed_out ? "timed out" : "failed shards");
         return r("FAIL", op, `The signed read of ${c.pattern} on OpenSearch ${host} was incomplete (${j._shards?.failed || 0} of ${j._shards?.total || "?"} shards failed${j.timed_out ? ", timed out" : ""}; ${why}).`,

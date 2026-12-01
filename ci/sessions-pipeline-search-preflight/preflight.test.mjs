@@ -166,6 +166,10 @@ test("(d) a 2xx that is not the OpenSearch answer never passes", () => {
   const denied = p.classifyOpenSearch(reader, "search", ok200('{"_shards":{"total":1,"successful":0,"failed":1,"failures":[{"reason":{"type":"security_exception","reason":"no permissions for [indices:data/read/search] and User [name=r]"}}]},"hits":{"hits":[]}}'));
   assert.equal(denied.status, "FAIL");
   assert.match(denied.cause, /fine-grained access control/);
+  // The security failure decides the fix even when another shard failed first.
+  const mixed = p.classifyOpenSearch(reader, "search", ok200('{"_shards":{"total":2,"successful":0,"failed":2,"failures":[{"reason":{"type":"node_disconnected_exception","reason":"node left"}},{"reason":{"type":"security_exception","reason":"no permissions for [indices:data/read/search] and User [name=r]"}}]},"hits":{"hits":[]}}'));
+  assert.match(mixed.cause, /lacks indices:data\/read\/search/);
+  assert.match(mixed.fix, /relayhistory_reader/);
   // allow_no_indices over no matching index: 200 with zero shards proves nothing.
   const none = p.classifyOpenSearch({ ...reader, release: "ar" }, "search", ok200('{"took":0,"_shards":{"total":0,"successful":0,"failed":0},"hits":{"total":{"value":0},"hits":[]}}'));
   assert.equal(none.status, "WARN");
