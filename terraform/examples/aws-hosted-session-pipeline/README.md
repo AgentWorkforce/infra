@@ -103,7 +103,10 @@ else (#owner-decisions 252490231752855552), so a flag such as `SEARCH_INDEX_SKIP
   read by an operator with approved access after the queue's separately approved creation. Plan artifacts can
   contain an unknown output and are not proof of that resolved URL. Preserve every other live variable except
   `SEARCH_INDEX_SKIP_CURRENT_ENABLED`, whose live value is represented by `search_index_skip_current_enabled`
-  instead of a map entry. Queue creation and environment adoption remain separate plans: adopt the
+  instead of a map entry. That input renders the literal `"true"` when enabled and omits the variable when false.
+  If the live environment explicitly stores `"false"` or another value for that flag, keep environment management
+  off: the current input cannot preserve that value unchanged. Resolve that representation in a separately reviewed
+  compatibility change before adoption. Queue creation and environment adoption remain separate plans: adopt the
   live environment unchanged first, then propose the URL change with its own reviewed gate allow and approval.
   Keep the briefs event source mapping disabled until consumption is separately approved. When environment
   management is off, the pipeline's existing environment writer owns this variable until the code-only handoff.
