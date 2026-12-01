@@ -107,7 +107,8 @@ class SessionsPipelineHook(unittest.TestCase):
         self.assertEqual(cm['data']['search-preflight.mjs'], SCRIPT.read_text())
         self.assertEqual(cm['metadata']['annotations']['helm.sh/hook-weight'], '-10')
         sa = p['ServiceAccount/agent-relay-search-indexer']
-        self.assertEqual(sa['metadata']['annotations']['helm.sh/hook'], 'pre-install')
+        # pre-upgrade too: the retry of a failed first install (lookup gates it on a live cluster).
+        self.assertEqual(sa['metadata']['annotations']['helm.sh/hook'], 'pre-install,pre-upgrade')
         self.assertIn('hook-succeeded', sa['metadata']['annotations']['helm.sh/hook-delete-policy'])
         self.assertIn('hook-failed', sa['metadata']['annotations']['helm.sh/hook-delete-policy'])
 

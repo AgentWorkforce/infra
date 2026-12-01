@@ -13,10 +13,13 @@ and scripts/ci/charts.sh allows it; the workloads enforce nothing less without
 it. searchPreflight.helmTest renders the same checks as `helm test` Pods.
 
 When the chart creates the ServiceAccount (serviceAccount.create /
-serviceAccountCreate), it does not exist yet at pre-install: a pre-install
-hook creates one of the same name for the Job and Helm deletes it when the
-hook phase ends (hook-succeeded/hook-failed), before it creates the release's
-own. Pod Identity associations name the ServiceAccount, not its UID.
+serviceAccountCreate) and it does not exist yet (a fresh install, or the
+`helm upgrade --install` that retries a failed first install, which never
+created it), a pre-install/pre-upgrade hook creates one of the same name for
+the Job (lookup decides; a live ServiceAccount is never touched). Helm deletes
+it when the hook phase ends (hook-succeeded/hook-failed), before it creates
+the release's own. Pod Identity associations name the ServiceAccount, not its
+UID.
 */ -}}
 {{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $p := .Values.searchPreflight | default dict -}}
@@ -68,11 +71,15 @@ data:
 {{- end }}
 {{- $made := list -}}
 {{- range $t := $targets }}
-{{- if and $t.createSa (not (has $t.sa $made)) }}
+{{- /* Only while no ServiceAccount of this name exists (lookup; empty under
+helm template): a fresh install, or the upgrade --install that retries a
+failed first install, whose release ServiceAccount was never created. A live
+ServiceAccount is never shadowed or deleted (before-hook-creation would). */ -}}
+{{- if and $t.createSa (not (has $t.sa $made)) (not (lookup "v1" "ServiceAccount" $.Release.Namespace $t.sa)) }}
 {{- $made = append $made $t.sa }}
 ---
-# Pre-install only: the release's own ServiceAccount of this name does not
-# exist yet. Deleted when the hook phase ends, before Helm creates that one.
+# The release's own ServiceAccount of this name does not exist yet. Deleted
+# when the hook phase ends, before Helm creates (or re-creates) that one.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -80,7 +87,7 @@ metadata:
   namespace: {{ $.Release.Namespace | quote }}
   labels: {{- toYaml $labels | nindent 4 }}
   annotations:
-    helm.sh/hook: pre-install
+    helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-9"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
     agentworkforce.dev/preflight: "true"
