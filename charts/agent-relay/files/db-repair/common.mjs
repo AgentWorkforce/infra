@@ -116,47 +116,74 @@ export async function restartReaders(secrets, { onlyUnready = false, reason, all
   return { restarted, manual };
 }
 
+const isComplete = (j) => (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
+
 /**
  * Deletes the release's failed or unfinished Jobs that read any of `secrets` (a migrate Job
  * that failed on the master login keeps its name, so Helm would never rerun
  * it): Helm creates each again in this upgrade, with the repaired Secret.
  * Only names in `allow` (rendered into the Role); returns the deleted names.
  */
-export async function deleteFailedJobs(secrets, { allow = [] }) {
+export async function deleteFailedJobs(secrets, { allow = [], api = kube, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitSeconds = config.jobDeleteWaitSeconds ?? 120 } = {}) {
   const wanted = new Set(secrets);
   const allowed = new Set(allow);
   const deleted = [];
   if (wanted.size === 0 || allowed.size === 0) return deleted;
+  const ns = encodeURIComponent(config.namespace);
   const sel = encodeURIComponent(`app.kubernetes.io/instance=${config.release}`);
-  const list = await kube("GET", `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs?labelSelector=${sel}`);
-  for (const j of list.items ?? []) {
-    if (!allowed.has(j.metadata.name)) continue;
+  const list = await api("GET", `/apis/batch/v1/namespaces/${ns}/jobs?labelSelector=${sel}`);
+  for (const listed of list.items ?? []) {
+    if (!allowed.has(listed.metadata.name)) continue;
     // Failed, or still running/pending: its Pods hold the credentials they
     // started with (the master login) and would fail after this run. Only a
     // Job that already succeeded is left alone.
-    const complete = (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
-    if (complete) continue;
-    if (![...secretsOf(j.spec?.template?.spec)].some((s) => wanted.has(s))) continue;
-    const path = `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs/${encodeURIComponent(j.metadata.name)}`;
-    try {
-      // Preconditions: never delete a Job that completed after it was listed.
-      await kube("DELETE", path, { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Foreground",
-        preconditions: { uid: j.metadata.uid, resourceVersion: j.metadata.resourceVersion } });
-    } catch (err) {
-      if (err.status === 409 || err.status === 404) continue; // changed or gone: Helm decides
-      throw err;
-    }
-    // Its Pods must be gone before Helm creates the Job again under the same name.
-    for (let i = 0; i < 60; i++) {
+    if (isComplete(listed)) continue;
+    if (![...secretsOf(listed.spec?.template?.spec)].some((s) => wanted.has(s))) continue;
+    const name = listed.metadata.name;
+    const path = `/apis/batch/v1/namespaces/${ns}/jobs/${encodeURIComponent(name)}`;
+    // Preconditions (uid, resourceVersion) never delete a Job that completed
+    // after it was read. A 409 means only that it changed: read it again and
+    // retry while it is still incomplete; never treat it as done.
+    let j = listed;
+    let gone = false;
+    for (let attempt = 1; ; attempt++) {
       try {
-        await kube("GET", path);
+        await api("DELETE", path, { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Foreground",
+          preconditions: { uid: j.metadata.uid, resourceVersion: j.metadata.resourceVersion } });
+        break;
       } catch (err) {
-        if (err.status === 404) break;
+        if (err.status === 404) { gone = true; break; }
+        if (err.status !== 409) throw err;
+      }
+      try {
+        j = await api("GET", path);
+      } catch (err) {
+        if (err.status === 404) { gone = true; break; }
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 2000));
+      // Replaced by a new Job of the same name: the listed one is gone, and the
+      // new one was created after the Secrets were repaired. Never adopt it.
+      if (j.metadata?.uid !== listed.metadata.uid) { gone = true; break; }
+      if (isComplete(j)) { j = null; break; } // finished meanwhile: Helm keeps it
+      if (attempt >= 10) throw new Error(`Job ${name} kept changing; could not delete it (tried ${attempt} times)`);
     }
-    deleted.push(j.metadata.name);
+    if (j === null) continue;
+    // Its Pods must be gone before Helm creates the Job again under the same
+    // name. Not gone in time is a failure: the run stops and keeps its plan,
+    // so the next run deletes it again.
+    const deadline = Date.now() + waitSeconds * 1000;
+    while (!gone) {
+      try {
+        const cur = await api("GET", path);
+        if (cur?.metadata?.uid !== listed.metadata.uid) { gone = true; break; } // already replaced
+      } catch (err) {
+        if (err.status === 404) { gone = true; break; }
+        throw err;
+      }
+      if (Date.now() >= deadline) throw new Error(`Job ${name} was still being deleted after ${waitSeconds}s (a finalizer or stuck Pod?)`);
+      await sleep(2000);
+    }
+    deleted.push(name);
   }
   return deleted;
 }

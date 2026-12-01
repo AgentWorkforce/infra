@@ -354,7 +354,7 @@ async function main() {
     ({ restarted, manual } = await restartReaders(restartSet, { reason: `db-repair revision ${rev}`, allow: config.repairDeployments ?? [] }));
     deleted = await deleteFailedJobs(restartSet, { allow: config.repairJobs ?? [] });
   } catch (err) {
-    refuse(`the Secrets are repaired, but restarting the Deployments that read them failed (${err.message}); run helm again: the repair restarts them from its saved plan`);
+    refuse(`the Secrets are repaired, but restarting the Deployments or deleting the failed Jobs that read them failed (${err.message}); the plan is kept: run helm again and the repair finishes from it`);
   }
   if (restarted.length) log(`  restarted ${restarted.join(", ")} (they read a changed Secret)`);
   for (const cmd of manual) log(`  WARNING: not this release's at render time, so not restarted here; restart it: ${cmd}`);
