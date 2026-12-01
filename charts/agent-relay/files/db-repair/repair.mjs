@@ -345,7 +345,7 @@ async function main() {
   }
   if (restarted.length) log(`  restarted ${restarted.join(", ")} (they read a changed Secret)`);
   for (const cmd of manual) log(`  WARNING: not this release's at render time, so not restarted here; restart it: ${cmd}`);
-  if (deleted.length) log(`  deleted failed Job(s) ${deleted.join(", ")}: helm creates them again in this upgrade, with the repaired Secrets`);
+  if (deleted.length) log(`  deleted failed or unfinished Job(s) ${deleted.join(", ")}: helm creates them again in this upgrade, with the repaired Secrets`);
   await patchSecret(planSecret, (s) => (decode(s, PLAN_KEY) === undefined ? {} : { [PLAN_KEY]: null }), { annotate: false });
   log(`ok: ${updated.size} Secret(s) now hold dedicated logins; the db-guard check verifies them next`);
 }

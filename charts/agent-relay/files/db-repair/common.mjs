@@ -115,7 +115,7 @@ export async function restartReaders(secrets, { onlyUnready = false, reason, all
 }
 
 /**
- * Deletes the release's failed Jobs that read any of `secrets` (a migrate Job
+ * Deletes the release's failed or unfinished Jobs that read any of `secrets` (a migrate Job
  * that failed on the master login keeps its name, so Helm would never rerun
  * it): Helm creates each again in this upgrade, with the repaired Secret.
  * Only names in `allow` (rendered into the Role); returns the deleted names.
@@ -129,8 +129,11 @@ export async function deleteFailedJobs(secrets, { allow = [] }) {
   const list = await kube("GET", `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs?labelSelector=${sel}`);
   for (const j of list.items ?? []) {
     if (!allowed.has(j.metadata.name)) continue;
-    const failed = (j.status?.conditions ?? []).some((c) => c.type === "Failed" && c.status === "True");
-    if (!failed || (j.status?.succeeded ?? 0) > 0) continue;
+    // Failed, or still running/pending: its Pods hold the credentials they
+    // started with (the master login) and would fail after this run. Only a
+    // Job that already succeeded is left alone.
+    const complete = (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
+    if (complete) continue;
     if (![...secretsOf(j.spec?.template?.spec)].some((s) => wanted.has(s))) continue;
     await kube("DELETE", `/apis/batch/v1/namespaces/${encodeURIComponent(config.namespace)}/jobs/${encodeURIComponent(j.metadata.name)}`,
       { kind: "DeleteOptions", apiVersion: "v1", propagationPolicy: "Background" });

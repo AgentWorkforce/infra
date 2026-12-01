@@ -467,7 +467,7 @@ What happens, in order:
    `SUMMARY_MASTER_KEYS`) is untouched; no Secret is replaced. The HoopDb
    logins no service reads yet are kept as `hoopdb-login-url-<login>` keys next
    to `HOOPDB_MIGRATION_URL`. Deployments that read a changed Secret restart,
-   and this release's failed Jobs that read one (a migrate Job that failed on
+   and this release's failed or unfinished Jobs that read one (a migrate Job that failed on
    the master login keeps its name, so Helm would never rerun it) are deleted
    for Helm to create again in the same upgrade.
 3. The check above then verifies every new login.

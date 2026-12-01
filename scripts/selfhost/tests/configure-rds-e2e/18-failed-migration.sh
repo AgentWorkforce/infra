@@ -23,7 +23,7 @@ helm_ar upgrade "${ONLY[@]}" --set databaseGuard.repair.enabled=true --timeout 1
 join_follows
 sed 's/^/    repair| /' "$OUT/repair.log"
 check "helm upgrade with the flag succeeds" '[[ $rc == 0 ]]'
-check "the repair deleted the failed migrate Job" 'grep -q "deleted failed Job(s) .*$job" "$OUT/repair.log"'
+check "the repair deleted the failed migrate Job" 'grep -q "deleted failed or unfinished Job(s) .*$job" "$OUT/repair.log"'
 check "Helm created it again (a new Job, same name)" '[[ "$(k get job "$job" -o jsonpath="{.metadata.uid}")" != "$uid_before" ]]'
 check "the new migrate Job succeeded with the repaired login" 'k wait --for=condition=complete "job/$job" --timeout=300s >/dev/null'
 check "relaycast rolled out and is Ready" \
