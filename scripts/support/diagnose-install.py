@@ -352,16 +352,22 @@ def redact_line(line):
 
 def _redact_key_values(text):
     """Mask the values of credential-named keys. A harmless key (secretName) keeps its
-    value, but that value is scanned again: it can run into the next key
-    ({secretName: demo, password: x})."""
-    def keep(m, masked):
-        if _sensitive_key(m.group(1)):
-            return m.group(1)+masked
-        value = m.group(2)
-        return m.group(1)+(_redact_key_values(value) if len(value) < len(text) else value)
-    text = _KV_QUOTED.sub(lambda m: keep(m, m.group(2)[0]+'REDACTED'+m.group(2)[0]), text)
-    text = _KV_COLON.sub(lambda m: keep(m, 'REDACTED'), text)
-    return _KV_EQ.sub(lambda m: keep(m, 'REDACTED'), text)
+    value, but the scan resumes inside that value: it can run into the next key
+    ({secretName: demo, password: x}). Iterative, so a long line cannot exhaust the stack."""
+    for rx, masked in ((_KV_QUOTED, lambda v: v[0]+'REDACTED'+v[0]), (_KV_COLON, lambda v: 'REDACTED'),
+                       (_KV_EQ, lambda v: 'REDACTED')):
+        pos = 0
+        while True:
+            m = rx.search(text, pos)
+            if not m:
+                break
+            if _sensitive_key(m.group(1)):
+                value = masked(m.group(2))
+                text = text[:m.start(2)]+value+text[m.end(2):]
+                pos = m.start(2)+len(value)
+            else:
+                pos = m.start(2)   # after the key: always progress
+    return text
 
 
 class _RedactState:
@@ -1215,13 +1221,23 @@ def pod_identity_agent_check(options, report, cluster_name, base, profile=''):
     def kubectl_json(*args):
         return run(['kubectl', '--context', options.context, '--request-timeout='+str(options.timeout)+'s', *args, '-o', 'json'],
                    options.timeout+2, env=kube_auth_env(options))
-    cluster = read(lambda: aws_json(options, ['eks', 'describe-cluster', '--name', cluster_name, *base[2:]]).get('cluster') or {})
+    def field(obj, key):
+        # A response without its object is unreadable, never an empty (healthy-looking) one.
+        if not isinstance(obj, dict) or not isinstance(obj.get(key), dict):
+            raise DiagnosticError('invalid-response')
+        return obj[key]
+    cluster = read(lambda: field(aws_json(options, ['eks', 'describe-cluster', '--name', cluster_name, *base[2:]]), 'cluster'))
     addon = daemonset = standard = 'not-read'
     if isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True:
         # Auto Mode nodes carry eks.amazonaws.com/compute-type=auto; any other node needs the add-on.
-        standard = read(lambda: len(kubectl_json('get', 'nodes', '-l', 'eks.amazonaws.com/compute-type!=auto').get('items') or []))
+        def count_nodes():
+            items = kubectl_json('get', 'nodes', '-l', 'eks.amazonaws.com/compute-type!=auto').get('items')
+            if not isinstance(items, list):
+                raise DiagnosticError('invalid-response')
+            return len(items)
+        standard = read(count_nodes)
     if standard != 0:
-        addon = read(lambda: aws_json(options, ['eks', 'describe-addon', *base, '--addon-name', 'eks-pod-identity-agent']).get('addon') or {})
+        addon = read(lambda: field(aws_json(options, ['eks', 'describe-addon', *base, '--addon-name', 'eks-pod-identity-agent']), 'addon'))
         if not (isinstance(addon, dict) and addon.get('status') == 'ACTIVE'):
             daemonset = read(lambda: kubectl_json('--namespace', 'kube-system', 'get', 'daemonset', 'eks-pod-identity-agent'))
     report.add('podidentity-agent', *pod_identity_agent_status(cluster, addon, daemonset, standard,

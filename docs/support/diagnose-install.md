@@ -153,7 +153,11 @@ fine-grained role mapping (install step 7) are not evaluated.
 
 The AWS identity needs `eks:ListPodIdentityAssociations`,
 `eks:DescribePodIdentityAssociation` and, for the simulation,
-`iam:SimulatePrincipalPolicy`.
+`iam:SimulatePrincipalPolicy`. The `podidentity-agent` row also needs
+`eks:DescribeCluster`, `eks:DescribeAddon` (on clusters that are not Auto Mode
+only, or Auto Mode clusters with other node groups), and in Kubernetes `list`
+on nodes (Auto Mode) and `get` on DaemonSets in `kube-system`; without them the
+row is `UNKNOWN`.
 
 ## Database checks from inside the cluster
 

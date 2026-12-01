@@ -1656,6 +1656,12 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn('short-secret', out, text)
             self.assertIn('demo' if 'demo' in text else '/x', out, text)
 
+    def test_long_line_of_harmless_keys(self):
+        line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
+        out = diag.redact_text(line)
+        self.assertNotIn('short-secret', out)
+        self.assertEqual(out.count('secretName: demo'), 5000)
+
     def test_diff_context_line_inside_one_sides_value(self):
         out = diag.redact_text('@@ -1,2 +1,2 @@\n-message: |\n+password: |\n   short-private-value token=abc password=def\n next: shown')
         for secret in ('short-private-value', 'abc', 'def'):
