@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline tests for the self-hosted operator scripts and the agent-relay
-# recovery scripts. Every external command (kubectl, helm, gcloud, curl,
-# openssl, timeout) is mocked; nothing contacts a cluster or cloud.
+# recovery scripts. Cloud/cluster calls use fakes; Azure tests first use real
+# local Helm rendering/packaging, GNU-compatible date and Python/PyYAML.
+# The runner installs nothing and contacts no cluster, cloud or package index.
 set -euo pipefail
 
 TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,9 +11,32 @@ REPO_ROOT="$(cd -- "${SELFHOST_DIR}/../.." && pwd)"
 RECOVERY_DIR="${REPO_ROOT}/charts/agent-relay/scripts"
 # Run the scripts under TEST_BASH (for example /bin/bash 3.2 on macOS).
 TEST_BASH="${TEST_BASH:-bash}"
+# BEGIN SELFHOST_YAML_PREFLIGHT
+# Dependency installation belongs to explicit setup, never the offline runner.
+if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  printf '%s\n' 'PyYAML is required. Prepare the pinned test dependencies first: python3 -m pip install -r scripts/selfhost/tests/requirements.txt' >&2
+  exit 1
+fi
+# END SELFHOST_YAML_PREFLIGHT
+# BEGIN SELFHOST_LOCAL_TOOLS_PREFLIGHT
+# These run before discovery and before the later shell fixtures' mock PATH.
+if ! command -v helm >/dev/null 2>&1 || ! helm version --short >/dev/null 2>&1; then
+  printf '%s\n' 'A working local Helm is required for offline rendering/packaging (CI uses v4.3.1). Prepare it before running these tests.' >&2
+  exit 1
+fi
+if ! command -v date >/dev/null 2>&1 || \
+   ! date_epoch="$(date -u -d '@0' '+%s' 2>/dev/null)" || [[ "$date_epoch" != 0 ]] || \
+   ! date_calendar="$(date -d '1970-01-01 00:00:00 UTC' '+%s' 2>/dev/null)" || [[ "$date_calendar" != 0 ]]; then
+  printf '%s\n' 'GNU-compatible date -d is required for the offline expiry calendar test. On macOS, put GNU coreutils gnubin before BSD date in PATH.' >&2
+  exit 1
+fi
+unset date_epoch date_calendar
+# END SELFHOST_LOCAL_TOOLS_PREFLIGHT
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_prepare_gcp_edge.py' -v
 # configure-rds.sh's final verdict block, run with fixture reports.
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_configure_rds_verdict.py' -v
+# Disposable Azure proof guard: fake provider responses only, no cloud or cluster.
+python3 -B -m unittest discover -s "${REPO_ROOT}/docs/azure-install/app-proof" -p 'test_*.py' -v
 # The Node helper uses injected API responses; it never contacts a cluster.
 node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"

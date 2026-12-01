@@ -15,6 +15,9 @@ guard.py implements the ownership protocol used by app_cleanup.py. Root journals
 Root owns the single-writer boundary for this disposable namespace. Hold a protected run lock through completion and exclude outstanding create/update operations and other operators. Supply independently journaled parent 201 and prior absence, cluster create intent and provider operation/UID correlation, node group creation identity and complete paginated inventories. Normalize ARM IDs consistently at ingestion. A birth field must distinguish replacement (for example a correlated creation event); a name, tag or repeated resource ID cannot supply it. Read errors, partial pagination and ambiguous operations must raise; only a verified 404 maps to None. Persist checkpoint receipts under Root custody before submission. delete_and_wait must target only the supplied ID, wait for the accepted operation and return ambiguous outcomes to the guard for fresh reconciliation; never blindly retry by name. A final GET and subsequent DELETE are separate operations. A concurrent writer outside this trust boundary can replace a resource in between. Root must retain manual custody if single-operator control is lost. The guard is executable against a supplied adapter; the synthetic implementation performs no Azure operations.
 
 Offline checks: python3 -m unittest discover -v and bash -n validate.sh from this directory.
+Prepare the [real local test prerequisites](STATIC-SITE.md#offline-test-prerequisites-and-refusal-recovery)
+first: Python/PyYAML, Helm rendering/packaging and GNU-compatible `date -d`.
+The self-hosted test runner checks these before discovery; cloud/cluster calls use fakes.
 
 ### Installed native/CI guard comparison
 

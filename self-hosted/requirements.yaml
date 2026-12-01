@@ -2858,7 +2858,20 @@ compatibility:
         sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
-      notes: 'Carries 0.7.111. eksIngress.scheme (internet-facing, the default, or internal) and eksIngress.inboundCidrs (comma-separated source CIDRs; empty, the default, adds no annotation) set the ALB scheme and inbound-cidrs annotations on every EKS edge, matching EKS_ALB_SCHEME and EKS_ALB_INBOUND_CIDRS in scripts/selfhost/eks-alb-ingress.sh (which also gains --check-backends, --apply and --verify). Defaults render unchanged apart from the chart version.'
+      notes: 'Carries 0.7.112. eksIngress.scheme (internet-facing, the default, or internal) and eksIngress.inboundCidrs (comma-separated source CIDRs; empty, the default, adds no annotation) set the ALB scheme and inbound-cidrs annotations on every EKS edge, matching EKS_ALB_SCHEME and EKS_ALB_INBOUND_CIDRS in scripts/selfhost/eks-alb-ingress.sh (which also gains --check-backends, --apply and --verify). Defaults render unchanged apart from the chart version.'
+    - id: agent-relay-0.7.112
+      status: planned
+      charts: { agent-relay: 0.7.112, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.79, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.111. databaseGuard.repair.reownMasterObjects (off by default): when relay-control''s or relaycast''s migrations ran as the master login, the repair refuses and its message names the flag; on, the objects the master owns in the release''s relaycontrol and relaycast databases (schemas, tables, views, sequences, types including standalone composite types, routines; not extension members) are handed to control_owner / relaycast_owner in one transaction per database, nothing dropped and every row kept, and relaycast_runtime''s grants on the re-owned relaycast tables are restored in the same transaction. Control is re-owned only when the release runs relay-control''s migrations (its control_owner URL is a target); otherwise the repair refuses. HoopDb is never re-owned; another login''s objects, or anything else the master owns there, still refuse. Off, manifests are unchanged apart from the chart version.'
     - id: agent-relay-0.7.111
       status: planned
       charts: { agent-relay: 0.7.111, relay-control: 0.4.27, relay-webapp: 0.2.8 }
@@ -7482,6 +7495,13 @@ entries:
       It refuses PostgreSQL older than 16, a HoopDb already migrated by the
       master, tables another login owns and a missing Secret; it needs
       databaseGuard.repair.masterSecret once no Secret URL holds the master.
+      Control or Relaycast objects the master owns (its migrations ran as the
+      master) are refused unless databaseGuard.repair.reownMasterObjects=true,
+      which hands its schemas, tables, views, sequences, types and routines
+      (not extension members) to the dedicated owner in one transaction per
+      database, restoring relaycast_runtime's grants; HoopDb is never re-owned,
+      and Control only when the release runs relay-control's migrations (its
+      control_owner URL is a target; otherwise the repair refuses).
     chart: agent-relay
     values:
       - databaseGuard.enabled
@@ -7495,6 +7515,7 @@ entries:
       - databaseGuard.repair.host
       - databaseGuard.repair.sqlImage
       - databaseGuard.repair.imagePullSecrets
+      - databaseGuard.repair.reownMasterObjects
       - databaseGuard.repair.activate.enabled
     profiles: [agent-relay]
     status: shipped

@@ -703,18 +703,21 @@ jobs:
       run: ci/actors-s3/render.sh
     - name: relaycast PostgreSQL backend render assertions
       run: ci/relaycast/render.sh
+    - name: Install self-hosted operator test dependencies
+      run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
     - name: Self-hosted operator script tests
       run: scripts/selfhost/tests/run-tests.sh
     - name: Support diagnostics tests
       run: python3 -m unittest discover -s scripts/support/tests -p 'test_*.py' -v
     - name: CI deploy script tests
       run: |
-        python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --break-system-packages "pyyaml==6.0.2"
         python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_deploy.py' -v
     - name: CI Terraform script tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_terraform.py' -v
     - name: RDS eraser role with a non-superuser owner
       run: scripts/selfhost/tests/rds-erase-search-postgres-test.sh
+    - name: db-repair re-own on PostgreSQL 16-18 (composite-only master objects)
+      run: ci/agent-relay/db-repair/reown-postgres-test.sh
     - name: Customer handoff package smoke
       run: ci/customer-handoff/smoke.sh
     - name: sessions-pipeline profile render matrix
