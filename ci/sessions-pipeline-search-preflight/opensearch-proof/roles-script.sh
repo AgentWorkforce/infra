@@ -8,8 +8,8 @@
 # SigV4 cannot be proven here (OpenSearch itself does not verify SigV4; run.sh's
 # proxy does that for the preflight). Every name is run-scoped (osr-<pid>-*) and
 # ports are picked by Docker/the OS. Scenarios:
-#   c1  a mapped role without indices:data/read/mget: the indexer's _mget is 403
-#       and --check fails, writing nothing
+#   c1  a mapped role without indices:data/read/mget: the indexer's _mget is a
+#       403 security_exception (per document on 2.19) and --check fails, writing nothing
 #   a   an existing mapping with other backend roles, users and hosts: apply
 #       keeps them all and adds both ARN forms; the role keeps its other grants
 #   c2  after apply, the same _mget as the same user is 200; --check passes
@@ -84,7 +84,10 @@ osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"description":"cust
 osw PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "{\"backend_roles\":[\"$OTHER\",\"$IDX_SHORT\"],\"users\":[\"ops-user\"],\"hosts\":[\"10.0.0.0/8\"]}"
 code=$(mget_as_indexer)
 echo "    the indexer's _mget before the script: HTTP $code $(head -c 160 "$WORK/mget")"
-check "c1. _mget without indices:data/read/mget is refused (403)" test "$code" = 403
+# OpenSearch answers _mget 200 with a per-document 403 security_exception (2.19),
+# or a request-level 403 (versions/domains that check it at cluster level, #572).
+check "c1. _mget without indices:data/read/mget is refused (403 security_exception)" \
+  bash -c '[ "$1" = 403 ] || jq -e ".docs[0].error.type == \"security_exception\"" "$2" >/dev/null' _ "$code" "$WORK/mget"
 before=$(snapshot)
 roles -- --check
 check "c1. --check fails on the missing _mget and the missing path form, writes nothing" \
@@ -112,7 +115,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def go(self):
         n = int(self.headers.get('Content-Length') or 0); body = self.rfile.read(n) if n else None
         if self.command == 'GET' and self.path == fault:
-            self.send_response(500); self.end_headers(); self.wfile.write(b'{"error":"injected"}'); return
+            data = b'{"error":"injected"}'
+            self.send_response(500); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
         req = urllib.request.Request(up + self.path, data=body, method=self.command,
               headers={k: v for k, v in self.headers.items() if k.lower() in ('authorization', 'content-type')})
         try: r = urllib.request.urlopen(req, context=ctx); code, data = r.status, r.read()
@@ -128,6 +132,8 @@ PY
 python3 "$WORK/fault.py" "https://127.0.0.1:$OS_PORT" /_plugins/_security/api/rolesmapping/relayhistory_reader "$WORK/p.crt" "$WORK/p.key" >"$WORK/proxy-port" &
 PROXY_PID=$!
 for _ in $(seq 1 50); do [ -s "$WORK/proxy-port" ] && break; sleep 0.1; done
+# A hand-made reader role with the drifted pattern relayhistory* (a mapping needs its role).
+osw PUT /_plugins/_security/api/roles/relayhistory_reader '{"index_permissions":[{"index_patterns":["relayhistory*"],"allowed_actions":["read"]}]}'
 osw PUT /_plugins/_security/api/rolesmapping/relayhistory_reader '{"backend_roles":[],"users":["dashboards-reader"]}'
 before=$(snapshot)
 roles OPENSEARCH_URL="https://127.0.0.1:$(cat "$WORK/proxy-port")" --
@@ -152,8 +158,11 @@ check "a. indexer role keeps its description and audit-* grant, gains cluster an
   <<<"$(os GET /_plugins/_security/api/roles/relayhistory_indexer)"
 code=$(mget_as_indexer)
 echo "    the indexer's _mget after the script: HTTP $code $(head -c 160 "$WORK/mget")"
-check "c2. the same _mget as the same user now passes (200, docs[0].found)" \
-  bash -c '[ "$1" = 200 ] && jq -e ".docs[0].found == true" "$2" >/dev/null' _ "$code" "$WORK/mget"
+check "c2. the same _mget as the same user now passes (200, docs[0].found, no error)" \
+  bash -c '[ "$1" = 200 ] && jq -e ".docs[0].found == true and (.docs[0] | has(\"error\") | not)" "$2" >/dev/null' _ "$code" "$WORK/mget"
+check "a. reader role keeps its drifted relayhistory* entry and gains relayhistory-*" \
+  jq -e '.relayhistory_reader.index_permissions | any(.index_patterns == ["relayhistory*"]) and any(.index_patterns == ["relayhistory-*"])' \
+  <<<"$(os GET /_plugins/_security/api/roles/relayhistory_reader)"
 roles -- --check
 check "c2. --check passes after apply" bash -c '[ "$1" = 0 ]' _ "$rc"
 before=$(snapshot); roles --
