@@ -543,3 +543,22 @@ the chart refuses duplicates and indirect values. In SAS socket mode,
 and `worker.components.session-brief.enabled` must be false. The three stage
 workers can be enabled. Image defaults are unchanged.
 This does not add Azure support to brief, analysis, advisor or erase paths.
+
+### Exact session-list filters (default off)
+
+`sessionReadApi.sessionListFilters.enabled: true` renders
+`READ_API_SESSION_LIST_FILTERS=true` only on the runtime Read API. The leaf
+`session-read-api` chart uses `sessionListFilters.enabled`. False (the default)
+omits the variable and preserves the image's existing list-filter refusals.
+The value must be a boolean; the managed variable cannot be set through
+`extraEnv`. Jobs, bootstrap identity, consumers and other reader flags are
+unchanged by this option.
+
+Enable only after adopting a qualified services image that supports the exact
+list-filter contract and verifying migration
+`20261105062400_session_directory_exact_filters.sql` and its required RPCs/role
+grants through that image's normal migration and verification path. The image
+must implement exact full project identity and inclusive `since`/`until` filters
+before pagination on `GET /v1/sessions`. This chart does not install that schema,
+select a new image, enable the option in any profile, or qualify native latency.
+Do not infer compatibility from rendering this opt-in against an older image.

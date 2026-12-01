@@ -94,6 +94,12 @@ digest:
     writerDatabaseUrl:
       existingSecret: ""
       key: READ_API_DIGEST_NARRATIVE_DB_URL
+# Exact structured project and inclusive since/until filters on GET /v1/sessions.
+# Requires a qualified services image and verified exact-list-filter migration/RPCs.
+# Off omits READ_API_SESSION_LIST_FILTERS and preserves legacy list refusals.
+sessionListFilters:
+  enabled: false
+
 summaries:
   # READ_API_LIST_SHORT_SUMMARY_ENABLED: GET /v1/sessions serves the opt-in
   # includeShortSummary=recorded (each row's recorded short summary, at most

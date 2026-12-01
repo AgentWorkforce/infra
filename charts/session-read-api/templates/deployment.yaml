@@ -90,6 +90,9 @@ spec:
             - { name: READ_API_ORIGIN, value: {{ $c.origin | quote }} }
             - { name: READ_API_COMPLETE_SINCE, value: {{ $c.completeSince | quote }} }
             - { name: READ_API_DIRECTORY_WORKSPACES, value: {{ trim $c.directoryWorkspaces | quote }} }
+            {{- if $c.sessionListFilters.enabled }}
+            - { name: READ_API_SESSION_LIST_FILTERS, value: "true" }
+            {{- end }}
             {{- if $c.login.advertisesSync }}
             - { name: RELAYHISTORY_SELFHOST_LOGIN_ADVERTISES_SYNC, value: "true" }
             {{- end }}
