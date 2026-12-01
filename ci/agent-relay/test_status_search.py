@@ -66,7 +66,7 @@ class StatusSearchRows(unittest.TestCase):
             {'role': 'indexer', 'deployment': 'agent-relay-search-indexer'},
             {'role': 'reader', 'deployment': 'agent-relay-read-api'},
         ])
-        self.assertTrue(cfg['searchPreflight'])
+        self.assertEqual(cfg['searchPreflight'], ['indexer', 'reader'])
 
     def test_fullname_overrides(self):
         cfg = config(render('--set', 'sessions-pipeline.searchIndexer.fullnameOverride=idx',
@@ -87,13 +87,25 @@ class StatusSearchRows(unittest.TestCase):
         cfg = config(render('--set', 'sessions-pipeline.searchIndexer.enabled=false',
                             '--set', 'sessions-pipeline.sessionReadApi.enabled=false'))
         self.assertEqual(cfg['searchWorkloads'], [])
-        self.assertFalse(cfg['searchPreflight'])
+        self.assertEqual(cfg['searchPreflight'], [])
 
-    def test_preflight_off(self):
-        cfg = config(render('--set', 'sessions-pipeline.searchPreflight.enabled=false'))
-        self.assertFalse(cfg['searchPreflight'])
-        cfg = config(render('--set', 'sessions-pipeline.searchPreflight.helmTest=false'))
-        self.assertFalse(cfg['searchPreflight'])
+    def test_sessions_pipeline_component_off(self):
+        docs = render('--set', 'components.sessionsPipeline=false')
+        self.assertFalse([d for d in docs if d['kind'] == 'Deployment' and 'search-indexer' in d['metadata']['name']])
+        cfg = config(docs)
+        self.assertEqual(cfg['searchWorkloads'], [])
+        self.assertEqual(cfg['searchPreflight'], [])
+
+    def test_preflight_roles_match_the_rendered_test_pods(self):
+        for args in [(), ('--set', 'sessions-pipeline.searchIndexer.enabled=false'),
+                     ('--set', 'sessions-pipeline.searchPreflight.enabled=false'),
+                     ('--set', 'sessions-pipeline.searchPreflight.helmTest=false')]:
+            docs = render(*args)
+            rendered = sorted(d['metadata']['labels']['app.kubernetes.io/component'] for d in docs
+                              if d['kind'] == 'Pod' and d['metadata'].get('labels', {}).get('app.kubernetes.io/name') == 'search-preflight')
+            self.assertEqual(sorted(config(docs)['searchPreflight']), rendered, args)
+        self.assertEqual(config(render())['searchPreflight'], ['indexer', 'reader'])
+        self.assertEqual(config(render('--set', 'sessions-pipeline.searchPreflight.enabled=false'))['searchPreflight'], [])
 
     def test_rbac_role_unchanged(self):
         docs = render('--set', 'databaseGuard.statusTest.rbac.create=true')

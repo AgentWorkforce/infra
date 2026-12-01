@@ -55,8 +55,11 @@ const ns = encodeURIComponent(cfg.namespace);
 const sel = encodeURIComponent(`app.kubernetes.io/instance=${cfg.release}`);
 
 let pods = [];
+// Set when the Pod list failed: the pod-level checks (crash loops, preflight
+// results) then say they did not run instead of passing on no evidence.
+let podsError = "";
 if (rbac) {
-  try { pods = (await kube(`/api/v1/namespaces/${ns}/pods?labelSelector=${sel}`)).items; } catch {}
+  try { pods = (await kube(`/api/v1/namespaces/${ns}/pods?labelSelector=${sel}`)).items; } catch (err) { podsError = err.message || String(err); }
 }
 /** The first line a failed Job's Pod left in its termination message. */
 function jobCause(job) {
@@ -105,7 +108,7 @@ if (!rbac) add("workloads", "deployments", "skip", `${howTo}: kubectl -n ${cfg.n
 else try {
   deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
   for (const d of deps.filter((x) => !searchDeps.has(x.metadata.name)).sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
-    const h = deploymentHealth(d, pods);
+    const h = deploymentHealth(d, podsError ? null : pods, Date.now(), podsError);
     add("workloads", d.metadata.name, h.status, h.detail);
   }
 } catch (err) {
@@ -201,10 +204,17 @@ for (const u of [...new Set(cfg.search ?? [])]) {
 if (!(cfg.search ?? []).length) add("search", "opensearch", "skip", "no OpenSearch URL configured");
 
 // --- Search workloads and the search preflight -----------------------------------
-for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods, namespace: cfg.namespace, howTo }))
+for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods: podsError ? null : pods, podsError, namespace: cfg.namespace, howTo }))
   add("search", r.check, r.status, r.detail);
-if (rbac && pods.length) for (const r of preflightRows(pods, cfg.namespace)) add("search", r.check, r.status, r.detail);
-else if (!rbac && cfg.searchPreflight) add("search", "preflight", "skip", `${howTo}: kubectl -n ${cfg.namespace} logs -l app.kubernetes.io/name=search-preflight (the preflight test Pods fail helm test on their own)`);
+// cfg.searchPreflight: the roles whose preflight test Pod this release renders;
+// a Pod kept from before a role or the preflight was turned off is not read.
+const preflightRoles = Array.isArray(cfg.searchPreflight) ? cfg.searchPreflight : [];
+if (preflightRoles.length) {
+  const preflightLog = `kubectl -n ${cfg.namespace} logs -l app.kubernetes.io/name=search-preflight`;
+  if (!rbac) add("search", "preflight", "skip", `${howTo}: ${preflightLog} (the preflight test Pods fail helm test on their own)`);
+  else if (podsError) add("search", "preflight", "skip", `Kubernetes API unavailable (${podsError}): preflight results not read; ${preflightLog}`);
+  else for (const r of preflightRows(pods, cfg.namespace, preflightRoles)) add("search", r.check, r.status, r.detail);
+}
 
 // --- Table ------------------------------------------------------------------------
 const w = (k) => Math.max(...rows.map((r) => String(r[k]).length));

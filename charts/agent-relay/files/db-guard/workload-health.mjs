@@ -13,7 +13,22 @@ const BAD_WAITING = new Set([
 export const FLAP_RESTARTS = 3;
 export const FLAP_WINDOW_MS = 120_000;
 
-const scrub = (s) => String(s ?? "").replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']+/giu, "<url>").trim();
+// Container messages are free text (a log tail): mask anything credential-like
+// before it reaches the table. Best effort, the same shapes the support
+// tools redact: URLs (userinfo included), key=value / key: value / "key":"value"
+// for credential-named keys, Authorization schemes, AWS access key ids and long
+// opaque tokens (Kubernetes/DNS names, paths and words are kept).
+const CRED_KEY = String.raw`[A-Za-z0-9_.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|master[_-]?keys?|encryption[_-]?key|credential|authorization|cookie|session[_-]?key)[A-Za-z0-9_.-]*`;
+const CRED_KV = new RegExp(String.raw`(["']?${CRED_KEY}["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}\]]+)`, "giu");
+const OPAQUE_KEEP = (t) => /^[a-z0-9]+(?:[-._][a-z0-9]+){2,}$/u.test(t) || /^[A-Za-z_-]+$/u.test(t) || (t.includes("/") && !/[0-9]/u.test(t));
+export const scrub = (s) => String(s ?? "")
+  .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"']+/giu, "<url>")
+  .replace(/\b(Bearer|Basic|SSWS)\s+[A-Za-z0-9._~+/=-]{8,}/gu, "$1 <redacted>")
+  // "credentials: <cause>" is the search preflight's check name, not a value.
+  .replace(CRED_KV, (m, k, v) => (/^credentials\s*:\s*$/u.test(k) ? m : `${k}${/^["']/u.test(v) ? v[0] : ""}<redacted>${/^["']/u.test(v) ? v[0] : ""}`))
+  .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gu, "<redacted>")
+  .replace(/(?<![A-Za-z0-9_:/.-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_])/gu, (t) => (OPAQUE_KEEP(t) ? t : "<redacted>"))
+  .trim();
 // The line that names the error (a stack trace may follow it), else the last line.
 const lastLine = (s) => {
   const lines = scrub(s).split("\n").map((l) => l.trim()).filter(Boolean);
@@ -54,11 +69,13 @@ export function podTrouble(pod, now = Date.now()) {
 }
 
 /**
- * One Deployment's row: { status: "ok" | "FAIL", detail }. Fully rolled out on
- * the current revision with every replica ready and available, and no pod of it
- * crash-looping or stuck (podTrouble).
+ * One Deployment's row: { status: "ok" | "FAIL" | "skip", detail }. Fully
+ * rolled out on the current revision with every replica ready and available,
+ * and no pod of it crash-looping or stuck (podTrouble). `pods` null means the
+ * Pod list could not be read (podsError): a rolled-out Deployment is then skip,
+ * never ok, because the crash-loop check did not run.
  */
-export function deploymentHealth(d, pods = [], now = Date.now()) {
+export function deploymentHealth(d, pods = [], now = Date.now(), podsError = "") {
   const want = d.spec?.replicas ?? 1;
   const st = d.status ?? {};
   const ready = st.readyReplicas ?? 0;
@@ -67,7 +84,9 @@ export function deploymentHealth(d, pods = [], now = Date.now()) {
   const current = (st.observedGeneration ?? 0) >= (d.metadata?.generation ?? 1);
   // Old-revision pods still count as ready/available: require that none remain.
   const rolled = current && updated >= want && (st.replicas ?? updated) === updated && ready >= want && (st.availableReplicas ?? 0) >= want;
-  const trouble = podsOf(d, pods).map((p) => podTrouble(p, now)).find(Boolean) ?? "";
+  const trouble = pods === null ? "" : podsOf(d, pods).map((p) => podTrouble(p, now)).find(Boolean) ?? "";
+  if (rolled && pods === null)
+    return { status: "skip", detail: `${ready}/${want} ready, but the Pod list failed (${podsError || "unreadable"}): crash-loop check did not run` };
   if (rolled && !trouble) return { status: "ok", detail: `${ready}/${want} ready` };
   const counts = `${ready}/${want} ready, ${updated}/${want} on the current revision${current ? "" : " (rollout not observed yet)"}`;
   return { status: "FAIL", detail: trouble ? `${counts}; ${trouble}` : counts };
@@ -79,7 +98,7 @@ export function deploymentHealth(d, pods = [], now = Date.now()) {
  * status test cannot read the Kubernetes API (no rbac.create): skip rows that
  * say how to check by hand.
  */
-export function searchWorkloadRows({ workloads = [], deps, pods = [], namespace, howTo, now = Date.now() }) {
+export function searchWorkloadRows({ workloads = [], deps, pods = [], podsError = "", namespace, howTo, now = Date.now() }) {
   const rows = [];
   for (const w of workloads) {
     const label = w.role === "indexer" ? "search indexer" : "read API (search reader)";
@@ -89,9 +108,9 @@ export function searchWorkloadRows({ workloads = [], deps, pods = [], namespace,
     }
     const d = deps.find((x) => x.metadata?.name === w.deployment);
     if (!d) { rows.push({ check: w.role, status: "FAIL", detail: `${label}: Deployment ${w.deployment} not found in namespace ${namespace} although the values enable it` }); continue; }
-    const h = deploymentHealth(d, pods, now);
+    const h = deploymentHealth(d, pods, now, podsError);
     rows.push({ check: w.role, status: h.status,
-      detail: h.status === "ok" ? `${label} deployment/${w.deployment} ${h.detail}`
+      detail: h.status !== "FAIL" ? `${label} deployment/${w.deployment} ${h.detail}`
         : `${label} deployment/${w.deployment} ${h.detail} | log: kubectl -n ${namespace} logs deploy/${w.deployment} --previous`
           + (w.role === "indexer" ? "; cause lookup: scripts/support/diagnose-install.py --only search" : "") });
   }
@@ -102,10 +121,13 @@ export function searchWorkloadRows({ workloads = [], deps, pods = [], namespace,
  * Rows for the sessions-pipeline search preflight helm test Pods
  * (app.kubernetes.io/name=search-preflight, no job-name: the hook Jobs' Pods
  * are not tests). They run before this Pod (hook weight). A failed one is a
- * FAIL with the cause it left in its termination message.
+ * FAIL with the cause it left in its termination message. Only `roles` (the
+ * preflight test Pods this release renders) count: Helm keeps test Pods, so one
+ * from before a role or the preflight was turned off is ignored.
  */
-export function preflightRows(pods = [], namespace) {
-  const tests = pods.filter((p) => p.metadata?.labels?.["app.kubernetes.io/name"] === "search-preflight" && !p.metadata?.labels?.["job-name"]);
+export function preflightRows(pods = [], namespace, roles = []) {
+  const tests = pods.filter((p) => p.metadata?.labels?.["app.kubernetes.io/name"] === "search-preflight" && !p.metadata?.labels?.["job-name"]
+    && roles.includes(p.metadata?.labels?.["app.kubernetes.io/component"]));
   const rows = [];
   for (const p of tests.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
     const role = p.metadata.labels?.["app.kubernetes.io/component"] ?? p.metadata.name;

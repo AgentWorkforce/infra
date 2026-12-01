@@ -300,9 +300,10 @@ for area in migrations workloads s3 search; do
 done
 grep -qE '^  migrations  +relaycast-migrate ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: no per-Job migrations row with rbac.create"; }
 # The search indexer and read API get their own rows (Deployment and pods), not workloads rows.
-for role in indexer reader; do
-  grep -qE "^  search  +$role  +(ok|FAIL)  " "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: no search $role row with rbac.create"; }
-done
+# kind has no OpenSearch and the search runtime lacks USAGE on sessions here: the
+# indexer never becomes ready, so its row must FAIL (the false-pass this guards).
+grep -qE '^  search  +indexer  +FAIL  .*deployment/agent-relay-search-indexer' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: the unready search indexer is not a FAIL row"; }
+grep -qE '^  search  +reader  +(ok|FAIL)  ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: no search reader row with rbac.create"; }
 ! grep -qE '^  workloads  +agent-relay-(search-indexer|read-api) ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: search workloads counted twice"; }
 grep -q '^UNHEALTHY: ' "$WORK/status.txt" || fail "status table has no verdict"
 ! grep -Eq 'postgres(ql)?://' "$WORK/status.txt" || fail "a URL reached the status output"

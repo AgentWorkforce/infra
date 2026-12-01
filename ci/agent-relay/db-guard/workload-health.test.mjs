@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  podsOf, podTrouble, deploymentHealth, searchWorkloadRows, preflightRows, FLAP_WINDOW_MS,
+  podsOf, podTrouble, deploymentHealth, searchWorkloadRows, preflightRows, scrub, FLAP_WINDOW_MS,
 } from "../../../charts/agent-relay/files/db-guard/workload-health.mjs";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -138,7 +138,7 @@ const pf = (role, phase, message, exitCode = phase === "Failed" ? 1 : 0) => ({
 });
 
 test("preflightRows: a failed preflight is a FAIL row with its cause", () => {
-  const rows = preflightRows([pf("indexer", "Failed", "mget: 403 security_exception no permissions for [indices:data/read/mget[shard]]"), pf("reader", "Succeeded")], "agent-relay");
+  const rows = preflightRows([pf("indexer", "Failed", "mget: 403 security_exception no permissions for [indices:data/read/mget[shard]]"), pf("reader", "Succeeded")], "agent-relay", ["indexer", "reader"]);
   assert.deepEqual(rows.map((r) => [r.check, r.status]), [["preflight indexer", "FAIL"], ["preflight reader", "ok"]]);
   assert.match(rows[0].detail, /indices:data\/read\/mget.*\| fix lines: kubectl -n agent-relay logs agent-relay-search-preflight-indexer-test/);
 });
@@ -146,9 +146,51 @@ test("preflightRows: a failed preflight is a FAIL row with its cause", () => {
 test("preflightRows: warnOnly findings pass but are shown; unfinished fails; Job pods ignored", () => {
   const job = pf("indexer", "Failed", "x");
   job.metadata.labels["job-name"] = "agent-relay-search-preflight-indexer";
-  const rows = preflightRows([pf("indexer", "Succeeded", "credentials: no Pod Identity association"), pf("reader", "Running"), job], "ns");
+  const rows = preflightRows([pf("indexer", "Succeeded", "credentials: no Pod Identity association"), pf("reader", "Running"), job], "ns", ["indexer", "reader"]);
   assert.deepEqual(rows.map((r) => [r.check, r.status]), [["preflight indexer", "ok"], ["preflight reader", "FAIL"]]);
   assert.match(rows[0].detail, /warnOnly findings.*no Pod Identity association/);
   assert.match(rows[1].detail, /not finished \(Running\)/);
-  assert.deepEqual(preflightRows([], "ns"), []);
+  assert.deepEqual(preflightRows([], "ns", ["indexer"]), []);
+});
+
+test("preflightRows: a kept Pod of a role (or a preflight) turned off is ignored", () => {
+  const old = [pf("indexer", "Failed", "mget: 403"), pf("reader", "Failed", "search: 403")];
+  assert.deepEqual(preflightRows(old, "ns", []), [], "preflight off: no rows from kept Pods");
+  assert.deepEqual(preflightRows(old, "ns", ["reader"]).map((r) => r.check), ["preflight reader"], "indexer turned off: its kept Pod is ignored");
+});
+
+test("an unreadable Pod list never yields ok: skip when the counts look fine, FAIL when they do not", () => {
+  assert.deepEqual(deploymentHealth(dep("d"), null, NOW, "HTTP 403"), { status: "skip", detail: "1/1 ready, but the Pod list failed (HTTP 403): crash-loop check did not run" });
+  assert.equal(deploymentHealth(dep("d", { ready: 0, available: 0 }), null, NOW, "HTTP 403").status, "FAIL");
+  const rows = searchWorkloadRows({ workloads: W, deps: [dep("agent-relay-search-indexer"), readerDep], pods: null, podsError: "timeout", namespace: "ns", howTo: "h", now: NOW });
+  assert.deepEqual(rows.map((r) => r.status), ["skip", "skip"]);
+  assert.match(rows[0].detail, /Pod list failed \(timeout\)/);
+});
+
+test("scrub masks credentials in container messages but keeps causes and names", () => {
+  const cases = [
+    ["error: password=SYNTH_PW_1 rejected", "SYNTH_PW_1"],
+    ['config {"client_secret": "SYNTH two words"}', "SYNTH two words"],
+    ["api_token: SYNTH_TOKEN_3", "SYNTH_TOKEN_3"],
+    ["Authorization: Bearer SYNTHBEARERTOKEN4", "SYNTHBEARERTOKEN4"],
+    ["AWS_SECRET_ACCESS_KEY=SYNTH/aws+secret5", "SYNTH/aws+secret5"],
+    ["key id AKIAABCDEFGHIJKLMNOP used", "AKIAABCDEFGHIJKLMNOP"],
+    ["opaque c2V0dXAta2V5LXN5bnRoZXRpYy12YWx1ZS0xMjM0NTY3OA== leaked", "c2V0dXAta2V5LXN5bnRoZXRpYy12YWx1ZS0xMjM0NTY3OA=="],
+    ["connect postgres://u:SYNTHPW6@db.internal:5432/x failed", "SYNTHPW6"],
+  ];
+  for (const [input, secret] of cases) assert.ok(!scrub(input).includes(secret), `${input} -> ${scrub(input)}`);
+  for (const keep of [
+    "search indexer: RELAYHISTORY_PIPELINE_CONSUMER_SECRET must be JSON",
+    "credentials: No EKS Pod Identity association for ServiceAccount search-indexer",
+    "pod agent-relay-search-indexer-bootstrap-4f34658d-x9k2l failed",
+    "mget: 403 security_exception no permissions for [indices:data/read/mget[shard]]",
+  ]) assert.equal(scrub(keep), keep);
+});
+
+test("podTrouble and preflightRows print scrubbed causes", () => {
+  const c = crashing();
+  c.lastState.terminated.message = "fatal error: login failed password=SYNTH_PW_7";
+  assert.ok(!podTrouble(pod("p", [c]), NOW).includes("SYNTH_PW_7"));
+  const rows = preflightRows([pf("indexer", "Failed", "health: rejected token=SYNTH_TOKEN_8")], "ns", ["indexer"]);
+  assert.ok(!rows[0].detail.includes("SYNTH_TOKEN_8"), rows[0].detail);
 });

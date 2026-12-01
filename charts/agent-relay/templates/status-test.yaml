@@ -34,15 +34,20 @@ rights the documented namespace-scoped operator Role does not have.
 {{- $lockers = append $lockers (dig "worker" dict $sp) -}}
 {{- range $c := $lockers }}{{ if and (not $s3) (dig "locker" "bucket" "" $c) }}{{ $s3 = dict "bucket" (dig "locker" "bucket" "" $c) "region" (dig "locker" "region" "us-east-1" $c) "provider" (dig "locker" "provider" "s3" $c | toString) "endpoint" (dig "locker" "endpoint" "" $c | toString) }}{{ end }}{{ end -}}
 {{- /* The search workloads the values turn on, by Deployment name (area search
-rows), and whether the search preflight test Pods run before this one. */ -}}
+rows), and the roles whose search preflight test Pod this release renders
+(the conditions of sessions-pipeline templates/search-preflight.yaml): a Pod
+Helm kept from a run before the preflight or a role was turned off is not read. */ -}}
 {{- $searchWorkloads := list -}}
-{{- $preflight := false -}}
+{{- $preflight := list -}}
 {{- if dig "sessionsPipeline" true (.Values.components | default dict) }}
 {{- $si := dig "searchIndexer" dict $sp -}}
 {{- if dig "enabled" false $si }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "indexer" "deployment" (default (printf "%s-search-indexer" .Release.Name) (dig "fullnameOverride" "" $si))) }}{{ end -}}
 {{- $ra := dig "sessionReadApi" dict $sp -}}
 {{- if dig "enabled" false $ra }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "reader" "deployment" (default (printf "%s-read-api" .Release.Name) (dig "fullnameOverride" "" $ra))) }}{{ end -}}
-{{- $preflight = and (dig "searchPreflight" "enabled" true $sp) (dig "searchPreflight" "helmTest" true $sp) (gt (len $search) 0) -}}
+{{- if and (dig "searchPreflight" "enabled" true $sp) (dig "searchPreflight" "helmTest" true $sp) }}
+{{- if and (dig "enabled" false $si) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) }}{{ $preflight = append $preflight "indexer" }}{{ end -}}
+{{- if and (dig "enabled" false $ra) (eq (trim (toString (dig "search" "backend" "" $ra))) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) }}{{ $preflight = append $preflight "reader" }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "caSha256" $sha "search" ($search | uniq) "s3" $s3 "searchWorkloads" $searchWorkloads "searchPreflight" $preflight -}}
 {{- $labels := dict "app.kubernetes.io/name" "agent-relay-status" "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
