@@ -8,8 +8,10 @@
 # The operator's path, with no uninstall anywhere:
 #  1. helm upgrade --install (fresh) stops at pre-install; the Job log and the
 #     Pod's termination message carry the one-line cause and the
-#     create-pod-identity-association line; the hook's temporary ServiceAccount
-#     is gone again; no workload was created.
+#     create-pod-identity-association line; no workload was created. The
+#     hook's temporary ServiceAccount is gone (Helm 4), or, because Helm 3 does
+#     not clean up earlier successful hooks when a later one fails, still there
+#     with the release's ownership metadata, so the release adopts it.
 #  2. The same helm upgrade --install again (a retry of the failed first
 #     install runs the pre-upgrade hooks): the release ServiceAccount was never
 #     created, so the temporary one is made again and the Job starts and
@@ -21,10 +23,16 @@
 #     it, and it is neither shadowed nor replaced (same UID).
 #  5. helm test runs the same check as a test Pod and prints it with --logs.
 #  6. searchPreflight.enabled=false renders no preflight object.
+#  7. Uninstall, a failed fresh install, uninstall again, then a passing
+#     install: a ServiceAccount left by step 7's failed hooks is adopted, not
+#     refused as a conflict.
+# HELM=<path> selects the Helm binary (run it with 3.10, current 3.x and 4.x).
 # The services image is replaced by the public Bun image (the script needs only
 # Bun); the workloads themselves are not expected to start.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+HELM=${HELM:-helm}
+helm() { "$HELM" "$@"; }
 CLUSTER=${CLUSTER:-spf-hooks}
 NS=agent-relay
 REL=ar
@@ -34,6 +42,13 @@ if [ -z "${BUN_REF:-}" ]; then
   BUN_REF=docker.io/oven/bun@$(docker inspect --format '{{index .RepoDigests 0}}' oven/bun:1.2.19 | sed 's/.*@//')
 fi
 pass=0; fail=0
+# absent | adoptable (left by Helm 3 after a failed hook, carries this release's
+# ownership metadata) | other
+sa_state() {
+  local rel
+  rel=$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null) || { echo absent; return; }
+  [ "$rel" = "$REL" ] && echo adoptable || echo other
+}
 ok() { echo "OK   $*"; pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=$((fail+1)); }
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
@@ -62,7 +77,7 @@ grep -q '^FAIL indexer credentials: No EKS Pod Identity association for ServiceA
 msg=$(kubectl -n $NS get pods -l app.kubernetes.io/name=search-preflight -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}' 2>/dev/null || true)
 echo "    termination message: $msg"
 grep -q 'credentials: No EKS Pod Identity association' <<<"$msg" && ok "termination message" || bad "termination message"
-kubectl -n $NS get sa $SA >/dev/null 2>&1 && bad "temporary ServiceAccount left behind" || ok "temporary ServiceAccount deleted"
+st=$(sa_state); [ "$st" != other ] && ok "temporary ServiceAccount: $st" || bad "temporary ServiceAccount left without release ownership"
 kubectl -n $NS get deploy $REL-search-indexer >/dev/null 2>&1 && bad "workloads created despite the failed preflight" || ok "no workload created"
 helm status $REL -n $NS 2>/dev/null | grep -q 'STATUS: failed' && ok "the failed release is kept (no uninstall)" || bad "release status"
 
@@ -76,12 +91,12 @@ log=$(joblog)
 again=$(kubectl -n $NS get job $REL-search-preflight-indexer -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
 [ -n "$again" ] && [ "$again" != "$first" ] && ok "the retry ran a new preflight Job" || bad "no new preflight Job on the retry"
 grep -q '^FAIL indexer credentials: No EKS Pod Identity association' <<<"$log" && ok "the Job started as the ServiceAccount and reported the cause" || bad "retry Job log: $log"
-kubectl -n $NS get sa $SA >/dev/null 2>&1 && bad "temporary ServiceAccount left behind" || ok "temporary ServiceAccount deleted"
+st=$(sa_state); [ "$st" != other ] && ok "temporary ServiceAccount: $st" || bad "temporary ServiceAccount left without release ownership"
 
 echo "== 3. cause fixed (warnOnly stands in for Pod Identity): the same retry succeeds"
 if out=$(upgrade --set searchPreflight.warnOnly=true); then ok "helm upgrade --install succeeded"; else bad "retry: $out"; fi
-owner=$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.helm\.sh/hook}' 2>&1)
-[ "$owner" = "$REL|" ] && ok "the release owns the real ServiceAccount" || bad "ServiceAccount: '$owner'"
+[ "$(sa_state)" = adoptable ] && helm get manifest $REL -n $NS | grep -Eq "^  name: \"?$SA\"?$" \
+  && ok "the release owns the ServiceAccount (in its manifest, with its ownership metadata)" || bad "ServiceAccount ownership"
 kubectl -n $NS get deploy $REL-search-indexer >/dev/null 2>&1 && ok "workloads created" || bad "no indexer Deployment"
 kubectl -n $NS get job $REL-search-preflight-indexer >/dev/null 2>&1 && bad "succeeded hook Job kept" || ok "succeeded hook Job deleted"
 kubectl -n $NS get configmap $REL-search-preflight >/dev/null 2>&1 && bad "hook ConfigMap kept" || ok "hook ConfigMap deleted"
@@ -109,6 +124,18 @@ kubectl -n $NS delete job,pod,configmap -l app.kubernetes.io/name=search-preflig
 upgrade --set searchPreflight.enabled=false >/dev/null && ok "upgrade without preflight" || bad "opt-out upgrade"
 [ -z "$(kubectl -n $NS get job,pod,configmap -l app.kubernetes.io/name=search-preflight -o name)" ] && ok "no preflight object rendered" || bad "preflight objects with enabled=false"
 [ "$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.uid}')" = "$uid" ] && ok "ServiceAccount kept" || bad "ServiceAccount changed"
+
+echo "== 7. uninstall; failed fresh install; uninstall; passing install"
+helm uninstall $REL -n $NS >/dev/null 2>&1 || true
+kubectl -n $NS delete job,pod,configmap -l app.kubernetes.io/name=search-preflight --ignore-not-found >/dev/null
+for _ in $(seq 1 30); do [ "$(sa_state)" = absent ] && break; sleep 2; done
+[ "$(sa_state)" = absent ] && ok "uninstall removed the ServiceAccount" || bad "ServiceAccount after uninstall: $(sa_state)"
+helm install $REL charts/sessions-pipeline "${args[@]}" >/dev/null 2>&1 && bad "install should fail" || ok "fresh install blocked"
+echo "    ServiceAccount after the failed install: $(sa_state)"
+helm uninstall $REL -n $NS >/dev/null 2>&1 || true
+echo "    ServiceAccount after uninstalling the failed release: $(sa_state)"
+if out=$(helm install $REL charts/sessions-pipeline "${args[@]}" --set searchPreflight.warnOnly=true 2>&1); then ok "install after a failed install and uninstall"; else bad "install: $out"; fi
+[ "$(sa_state)" = adoptable ] && ok "the release owns the ServiceAccount" || bad "ServiceAccount: $(sa_state)"
 
 echo "RESULT: $pass passed, $fail failed (helm $(helm version --short))"
 [ "$fail" = 0 ]

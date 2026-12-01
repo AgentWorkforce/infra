@@ -5155,6 +5155,7 @@ internal_env:
   - { name: PREFLIGHT_URL_VALUE, chart: sessions-pipeline, why: "Search preflight plumbing: the values path its messages name; never a credential." }
   - { name: PREFLIGHT_SERVICE_ACCOUNT, chart: sessions-pipeline, why: "Search preflight plumbing: the ServiceAccount the hook Pod runs as, for the printed association line; never a credential." }
   - { name: PREFLIGHT_NAMESPACE, chart: sessions-pipeline, why: "Search preflight plumbing: the release namespace (fieldRef) for the printed association line; never a credential." }
+  - { name: PREFLIGHT_SCRIPT, chart: sessions-pipeline, why: "Search preflight plumbing: the helm test Pod's copy of files/search-preflight.mjs (no ConfigMap, so a filtered helm test creates nothing else); never a credential." }
   - { name: PREFLIGHT_RELEASE, chart: sessions-pipeline, why: "Search preflight plumbing: the release name for the printed helm test line; never a credential." }
   - { name: SESSION_BRIEF_QUEUE_URL, chart: sessions-pipeline, why: "Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this." }
   - { name: SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN, chart: sessions-pipeline, why: "Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential." }

@@ -6090,6 +6090,7 @@ Rendered by the charts but not a requirement or an option: fixed by the chart or
 | `PREFLIGHT_URL_VALUE` | sessions-pipeline | Search preflight plumbing: the values path its messages name; never a credential. |
 | `PREFLIGHT_SERVICE_ACCOUNT` | sessions-pipeline | Search preflight plumbing: the ServiceAccount the hook Pod runs as, for the printed association line; never a credential. |
 | `PREFLIGHT_NAMESPACE` | sessions-pipeline | Search preflight plumbing: the release namespace (fieldRef) for the printed association line; never a credential. |
+| `PREFLIGHT_SCRIPT` | sessions-pipeline | Search preflight plumbing: the helm test Pod's copy of files/search-preflight.mjs (no ConfigMap, so a filtered helm test creates nothing else); never a credential. |
 | `PREFLIGHT_RELEASE` | sessions-pipeline | Search preflight plumbing: the release name for the printed helm test line; never a credential. |
 | `SESSION_BRIEF_QUEUE_URL` | sessions-pipeline | Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this. |
 | `SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN` | sessions-pipeline | Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential. |

@@ -83,9 +83,13 @@ class SessionsPipelineHook(unittest.TestCase):
     def test_renders_as_the_indexer(self):
         objs = render(SP, files=SP_INDEXER)
         p = preflight(objs)
-        self.assertEqual(sorted(p), ['ConfigMap/ci-search-preflight', 'ConfigMap/ci-search-preflight-test',
+        self.assertEqual(sorted(p), ['ConfigMap/ci-search-preflight',
                                      'Job/ci-search-preflight-indexer', 'Pod/ci-search-preflight-indexer-test',
                                      'ServiceAccount/agent-relay-search-indexer'])
+        # The test Pod is self-contained (helm test --filter name=<pod> creates nothing else).
+        tpod = p['Pod/ci-search-preflight-indexer-test']['spec']
+        self.assertEqual(env(tpod['containers'][0])['PREFLIGHT_SCRIPT'], SCRIPT.read_text())
+        self.assertNotIn('script', [v['name'] for v in tpod['volumes']])
         job = p['Job/ci-search-preflight-indexer']
         ann = job['metadata']['annotations']
         self.assertEqual(ann['helm.sh/hook'], 'pre-install,pre-upgrade')

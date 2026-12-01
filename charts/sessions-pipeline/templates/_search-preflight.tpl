@@ -35,7 +35,11 @@ containers:
   - name: preflight
     image: {{ $t.image | quote }}
     imagePullPolicy: {{ $t.pullPolicy }}
+    {{- if .inline }}
+    command: [/bin/sh, -c, 'printf "%s" "$PREFLIGHT_SCRIPT" > /tmp/search-preflight.mjs && exec bun run /tmp/search-preflight.mjs']
+    {{- else }}
     command: [bun, run, /preflight/search-preflight.mjs]
+    {{- end }}
     terminationMessagePolicy: FallbackToLogsOnError
     env:
       - { name: PREFLIGHT_ROLE, value: {{ $t.role | quote }} }
@@ -53,6 +57,10 @@ containers:
       - { name: PREFLIGHT_RELEASE, value: {{ .root.Release.Name | quote }} }
       - { name: PREFLIGHT_WARN_ONLY, value: {{ dig "warnOnly" false $p | toString | quote }} }
       - { name: HOME, value: /tmp }
+      {{- with .inline }}
+      - name: PREFLIGHT_SCRIPT
+        value: {{ . | quote }}
+      {{- end }}
     securityContext:
       allowPrivilegeEscalation: false
       readOnlyRootFilesystem: true
@@ -61,10 +69,14 @@ containers:
       {{- toYaml (dig "resources" (dict "requests" (dict "cpu" "20m" "memory" "64Mi") "limits" (dict "memory" "256Mi")) $p) | nindent 6 }}
     volumeMounts:
       - { name: tmp, mountPath: /tmp }
+      {{- if not .inline }}
       - { name: script, mountPath: /preflight, readOnly: true }
+      {{- end }}
 volumes:
   - name: tmp
     emptyDir: { medium: Memory, sizeLimit: 16Mi }
+  {{- if not .inline }}
   - name: script
     configMap: { name: {{ .configMap | quote }} }
+  {{- end }}
 {{- end -}}

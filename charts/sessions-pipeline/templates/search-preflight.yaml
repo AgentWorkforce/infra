@@ -50,7 +50,11 @@ UID.
 {{- $labels := dict "app.kubernetes.io/name" "search-preflight" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 {{- $phases := list (dict "hook" "pre-install,pre-upgrade" "suffix" "" "cmWeight" "-10" "podWeight" "-5" "cmDelete" "before-hook-creation,hook-succeeded" "podDelete" "before-hook-creation,hook-succeeded") -}}
 {{- if dig "helmTest" true $p }}{{ $phases = append $phases (dict "hook" "test" "suffix" "-test" "cmWeight" "-10" "podWeight" "0" "cmDelete" "before-hook-creation" "podDelete" "before-hook-creation") }}{{ end -}}
+{{- /* The script ConfigMap is a pre-install/pre-upgrade hook only. The test
+Pods carry the script inline (PREFLIGHT_SCRIPT), so `helm test --filter
+name=<pod>` needs no second hook object. */ -}}
 {{- range $ph := $phases }}
+{{- if ne $ph.hook "test" }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -62,12 +66,11 @@ metadata:
     helm.sh/hook: {{ $ph.hook }}
     helm.sh/hook-weight: {{ $ph.cmWeight | quote }}
     helm.sh/hook-delete-policy: {{ $ph.cmDelete }}
-    {{- if ne $ph.hook "test" }}
     agentworkforce.dev/preflight: "true"
-    {{- end }}
 data:
   search-preflight.mjs: |
     {{- $script | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- $made := list -}}
 {{- range $t := $targets }}
@@ -91,6 +94,12 @@ metadata:
     helm.sh/hook-weight: "-9"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
     agentworkforce.dev/preflight: "true"
+    # Helm 3 does not delete earlier successful hooks when a later one (the
+    # preflight Job) fails, so after a failed install this ServiceAccount stays.
+    # The release's ownership metadata lets the next install or upgrade adopt
+    # it as the release's own instead of refusing it as a conflict.
+    meta.helm.sh/release-name: {{ $.Release.Name | quote }}
+    meta.helm.sh/release-namespace: {{ $.Release.Namespace | quote }}
     {{- with $t.saAnnotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -99,7 +108,7 @@ automountServiceAccountToken: false
 {{- end }}
 {{- range $ph := $phases }}
 {{- range $t := $targets }}
-{{- $podSpec := include "sessions-pipeline.searchPreflight.podSpec" (dict "root" $ "t" $t "p" $p "configMap" (printf "%s%s" $base $ph.suffix)) }}
+{{- $podSpec := include "sessions-pipeline.searchPreflight.podSpec" (dict "root" $ "t" $t "p" $p "configMap" $base "inline" (ternary $script "" (eq $ph.hook "test"))) }}
 ---
 {{- if eq $ph.hook "test" }}
 apiVersion: v1
