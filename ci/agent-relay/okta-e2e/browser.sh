@@ -135,7 +135,18 @@ if grep -q -F -f <(jq -r .client_secret "$OIDC_FILE") "$WORK/oidc.log"; then fai
 ok "local stack reconciled with the Okta app (allowed domain $DOMAIN)"
 
 EDGE="${LOCAL_EDGE:-127.0.0.1}"
-cfg="$(curl -fsS -k --resolve "relay.kind.agentrelay.com:443:$EDGE" "$SITE/cloud/api/v1/auth/login-config")"
+KCTL=(kubectl --kubeconfig "$STATE/kubeconfig" -n agent-relay)
+cfg=
+for _ in $(seq 36); do  # Control may still be rolling out after the reconcile
+  cfg="$(curl -fsS -k --resolve "relay.kind.agentrelay.com:443:$EDGE" "$SITE/cloud/api/v1/auth/login-config" 2>/dev/null)" &&
+    jq -e '.oidc.displayName' <<<"$cfg" >/dev/null && break
+  sleep 5
+done
+if ! jq -e '.oidc.displayName' <<<"${cfg:-null}" >/dev/null 2>&1; then
+  "${KCTL[@]}" get pods -l app.kubernetes.io/name=relay-control -o wide >&2 || true
+  "${KCTL[@]}" logs deployment/relay-control --tail=25 2>&1 | grep -v -i -e secret -e token >&2 || true
+  fail "login-config never offered OIDC: ${cfg:-no response}"
+fi
 jq -e '.oidc.displayName == "Okta"' <<<"$cfg" >/dev/null || fail "login-config: $(jq -c '{methods, oidc}' <<<"$cfg")"
 ok "login-config offers Okta ($(jq -c '{methods, oidc}' <<<"$cfg"))"
 

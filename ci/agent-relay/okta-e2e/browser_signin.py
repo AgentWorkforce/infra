@@ -30,7 +30,12 @@ def okta_sign_in(page, email, password):
     if page.locator('input[name="identifier"]').count():
         page.fill('input[name="identifier"]', email)
         page.locator('input[type="submit"], button[type="submit"]').first.click()
-        page.wait_for_selector('input[name="credentials.passcode"], input[type="password"]', timeout=30000)
+        # A person not assigned to the app is refused right after the identifier.
+        secret_box = page.locator('input[name="credentials.passcode"], input[type="password"]')
+        refused = page.get_by_text(re.compile("not assigned to the client application|not allowed to access this app", re.I))
+        secret_box.or_(refused).first.wait_for(timeout=30000)
+        if not secret_box.count():
+            return
         page.fill('input[name="credentials.passcode"], input[type="password"]', password)
     else:
         page.fill('input[name="username"], #okta-signin-username', email)
@@ -38,19 +43,27 @@ def okta_sign_in(page, email, password):
     page.locator('input[type="submit"], button[type="submit"]').first.click()
 
 
+def fetch_status(page, path):
+    """GET from inside the page: the browser's host mapping and cookies apply
+    (page.request would bypass the --host-resolver-rules mapping)."""
+    if urlsplit(page.url).hostname != HOST:
+        page.goto(SITE + "/login", wait_until="domcontentloaded")
+    return page.evaluate("""async (path) => {
+        const r = await fetch(path, {credentials: "include", headers: {accept: "application/json"}});
+        let body = {}; try { body = await r.json(); } catch (e) {}
+        return [r.status, body];
+    }""", path)
+
+
 def session(page):
-    response = page.request.get(SITE + "/cloud/api/auth/session")
-    try:
-        body = response.json()
-    except Exception:
-        body = {}
-    return response.status, body
+    return fetch_status(page, "/cloud/api/auth/session")
 
 
 def run_case(browser, case):
     context = browser.new_context(ignore_https_errors=True)
     page = context.new_page()
     result = {"case": case["name"], "expect": case["expect"]}
+    shot = False
     callbacks = []  # query keys (never values) of each OIDC callback the browser reached
     page.on("framenavigated", lambda f: f == page.main_frame and urlsplit(f.url).path == "/login/oidc/callback"
             and callbacks.append(sorted(re.findall(r"(?:^|&)([^=&]+)=", urlsplit(f.url).query))
@@ -71,29 +84,30 @@ def run_case(browser, case):
             pass
         final = urlsplit(page.url)
         result["finalHost"], result["finalPath"] = final.hostname, final.path
+        # Evidence of where the person ended up, before any check navigates away.
+        page.screenshot(path=EVIDENCE + "/" + case["name"] + ".png", full_page=True)
+        shot = True
+        text = page.inner_text("body")[:4000]
+        if final.hostname != HOST:
+            m = re.search(r"(not allowed to access this app|not assigned to the client application)", text, re.I)
+            result["oktaMessage"] = m.group(0) if m else None
+        else:
+            m = re.search(r"[^\n]{0,80}(can't sign in|cannot sign in|not allowed|not permitted)[^\n]{0,80}", text, re.I)
+            result["siteMessage"] = m.group(0).strip() if m else None
         status, body = session(page)
         result["sessionStatus"] = status
         if status == 200:
             result["email"] = body.get("user", {}).get("email")
             result["role"] = body.get("currentOrganization", {}).get("role")
             result["organization"] = body.get("currentOrganization", {}).get("name")
-            result["organizationId"] = body.get("currentOrganization", {}).get("id")
-            org = result["organizationId"]
+            org = body.get("currentOrganization", {}).get("id")
             if org:
-                usage = page.request.get(SITE + "/cloud/api/v1/organizations/" + org + "/usage?days=7")
-                result["usageStatus"] = usage.status  # owner-only: a member gets 403
-        text = page.inner_text("body")[:4000]
-        if final.hostname != HOST:
-            m = re.search(r"(not allowed to access this app|not assigned to the client application|"
-                          r"access to this application|not allowed)", text, re.I)
-            result["oktaMessage"] = m.group(0) if m else None
-        else:
-            m = re.search(r"(not allowed|isn't allowed|not permitted|domain|couldn't sign you in|sign-in failed|error)[^\n]{0,120}", text, re.I)
-            result["siteMessage"] = m.group(0) if m else None
+                result["usageStatus"] = fetch_status(page, "/cloud/api/v1/organizations/" + org + "/usage?days=7")[0]  # owner-only
     except Exception as error:  # noqa: BLE001 - report every case
         result["error"] = type(error).__name__ + ": " + str(error).splitlines()[0][:300]
     finally:
-        page.screenshot(path=EVIDENCE + "/" + case["name"] + ".png", full_page=True)
+        if not shot:
+            page.screenshot(path=EVIDENCE + "/" + case["name"] + ".png", full_page=True)
         context.close()
     result["callbacks"] = callbacks
     denied_at_okta = (result.get("finalHost") != HOST and bool(result.get("oktaMessage"))) or any(
@@ -109,7 +123,7 @@ def run_case(browser, case):
     elif e == "control_refused":
         # Okta authenticated the person (a code came back); Control refused the session.
         result["pass"] = (result.get("sessionStatus") == 401 and result.get("finalHost") == HOST
-                          and "error" not in result and code_returned)
+                          and "error" not in result and code_returned and bool(result.get("siteMessage")))
     else:
         result["pass"] = False
     return result
