@@ -54,12 +54,16 @@ if [ -z "$have" ]; then
     if [ "$k" = SUMMARY_MASTER_KEYS ]; then v="k1:$v"; fi
     printf '%s' "$v" > "$T/$k"
   done
+  # Each key goes to a hidden file in the same folder, then is installed in
+  # one step, so a failed write never leaves a partial key. An empty file (an
+  # interrupted earlier write) holds no key and is replaced; a file with
+  # content is never overwritten (ln fails if it exists).
   for k in $GENERATED; do
-    # An empty file (an interrupted earlier write) holds no key: replace it.
-    if [ -e "$S/agent-relay-secrets/$k" ] && [ ! -s "$S/agent-relay-secrets/$k" ]; then
-      cat "$T/$k" > "$S/agent-relay-secrets/$k"
-    else
-      ( set -C; cat "$T/$k" > "$S/agent-relay-secrets/$k" )
+    d="$S/agent-relay-secrets/$k"; tmp="$S/agent-relay-secrets/.$k.tmp.$$"
+    cp "$T/$k" "$tmp" || { rm -f "$tmp"; echo "could not write $d" >&2; exit 1; }
+    if [ -e "$d" ] && [ ! -s "$d" ]; then mv -f "$tmp" "$d"
+    elif ln "$tmp" "$d" 2>/dev/null; then rm -f "$tmp"
+    else rm -f "$tmp"; echo "$d appeared while this ran; run this again" >&2; exit 4
     fi
   done
 fi

@@ -85,7 +85,17 @@ cat >"$BIN/mktemp" <<MOCK
 if [ -n "\${MOCK_MKTEMP_FAIL:-}" ]; then exit 1; fi
 if [ -n "\${MOCK_TMP:-}" ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
 MOCK
-chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp"
+# cp that, with MOCK_CP_FAIL set, writes half the source and then fails, as
+# a full disk would.
+REAL_CP="$(command -v cp)"
+cat >"$BIN/cp" <<MOCK
+#!/usr/bin/env bash
+if [ -n "\${MOCK_CP_FAIL:-}" ] && [ "\$#" = 2 ] && [ -f "\$1" ] && case "\${2##*/}" in .*.tmp.*) true ;; *) false ;; esac; then
+  head -c 10 "\$1" >"\$2"; exit 1
+fi
+exec "$REAL_CP" "\$@"
+MOCK
+chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp" "$BIN/cp"
 export PATH="$BIN:$PATH"
 
 NAMES="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
@@ -95,6 +105,7 @@ folder() { # folder DIR: the files cloud-sql-setup.sh pre leaves (synthetic)
 }
 snap() { for f in "$MOCK_STORE"/*.json; do [ -f "$f" ] && python3 -c 'import json,sys
 o = json.load(open(sys.argv[1])); [print(o["metadata"]["name"], k, v) for k, v in sorted(o["data"].items())]' "$f"; done | sort; }
+tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s ' "$f"; cksum <"$f"; done) | cksum; }
 run_cs() { local rc=0; SECRET_FILES="$1" "$TEST_BASH" "$CS" >"$ROOT/out" 2>&1 || rc=$?; cat "$ROOT/out" >>"$ROOT/all-out"; return $rc; }
 : >"$ROOT/all-out"
 
@@ -103,6 +114,15 @@ set +e; MOCK_OPENSSL_FAIL=1 run_cs "$O"; rc=$?; set -e
 [ "$rc" = 1 ] && [ "$osum" = "$(cd "$O" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
   || fail "openssl failure: expected exit 1, folder and cluster unchanged"
 pass "a failed openssl rand stops the first install before anything is saved"
+
+W="$ROOT/partial"; folder "$W"; ws="$(tree_sum "$W")"
+set +e; MOCK_CP_FAIL=1 run_cs "$W"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'could not write' "$ROOT/out" && [ "$ws" = "$(tree_sum "$W")" ] && [ -z "$(find "$W" -name '.*.tmp.*')" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
+  || fail "failed local write: expected exit 1, no partial key, no temporary file, nothing in the cluster"
+run_cs "$W" || fail "retry after a failed local write: exited non-zero"
+for k in $GEN; do [ "$(wc -c <"$W/agent-relay-secrets/$k" | tr -d ' ')" -ge 64 ] || fail "retry after a failed local write: $k is short"; done
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+pass "a failed local write leaves no partial key; the retry generates whole keys"
 
 E="$ROOT/empty"; folder "$E"; : >"$E/agent-relay-secrets/selfhost-encryption-key"
 run_cs "$E" || { cat "$ROOT/out" >&2; fail "first install with an empty key file: exited non-zero"; }
@@ -146,7 +166,6 @@ before="$(snap)"; set +e; run_cs "$M"; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q 'agent-relay-read-api: .*db-url' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "mismatch: expected exit 3 naming db-url, cluster unchanged"
 pass "a local value that differs from the cluster stops, changing nothing"
 
-tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do printf '%s ' "$f"; cksum <"$f"; done) | cksum; }
 B="$ROOT/both"; cp -R "$F" "$B"; cp -R "$MOCK_STORE" "$ROOT/store-saved"
 rm -f "$B/agent-relay-secrets/selfhost-setup-key" "$B/agent-relay-ingest-edge-runtime/introspect-secret"
 python3 - "$MOCK_STORE/agent-relay-secrets.json" <<'PY'

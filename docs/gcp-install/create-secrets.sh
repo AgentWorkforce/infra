@@ -146,11 +146,16 @@ for n in $NAMES; do
     [ -f "$f" ] || continue
     dest="$S/$n/${f##*/}"
     cmp -s "$f" "$dest" 2>/dev/null && continue
+    # Copy to a hidden file in the same folder first, then install it in one
+    # step, so a failed write never leaves a partial key behind.
+    tmp="$(dirname "$dest")/.${dest##*/}.tmp.$$"
+    cp "$f" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written to the cluster" >&2; exit 1; }
     if [ -e "$dest" ] && { [ ! -s "$dest" ] || [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; }; then
-      cp "$f" "$dest"
+      mv -f "$tmp" "$dest"
+    elif ln "$tmp" "$dest" 2>/dev/null; then  # fails if $dest exists: never overwrite a key
+      rm -f "$tmp"
     else
-      ( set -C; cat "$f" >"$dest" ) 2>/dev/null \
-        || { echo "$dest changed while this ran; nothing written to the cluster. Run this again." >&2; exit 4; }
+      rm -f "$tmp"; echo "$dest changed while this ran; nothing written to the cluster. Run this again." >&2; exit 4
     fi
   done
 done
