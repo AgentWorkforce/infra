@@ -3,7 +3,17 @@
 // verifyIdentity). Prints one line per URL, then the problems; exits 1 when
 // any URL fails. Never prints a URL or password.
 import { writeFileSync } from "node:fs";
-import { checkTargets, POINTER } from "./lib.mjs";
+import { checkTargets, POINTER, serverVersionProblem } from "./lib.mjs";
+
+// PostgreSQL 15 and older: one line, before any login is judged.
+const tooOld = await serverVersionProblem();
+if (tooOld) {
+  console.error(tooOld);
+  try {
+    writeFileSync("/dev/termination-log", tooOld);
+  } catch {}
+  process.exit(1);
+}
 
 const results = await checkTargets();
 

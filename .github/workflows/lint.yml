@@ -155,6 +155,7 @@ jobs:
           python3 ci/agent-relay/test_control_webapp_names.py -v
           python3 ci/agent-relay/test_eks_alb_ingress.py -v
           python3 ci/agent-relay/test_site_values.py -v
+          python3 ci/agent-relay/test_db_repair.py -v
           python3 ci/agent-relay/test_traefik_ingress.py -v
           python3 ci/agent-relay/test_gate_relayfacts_routes.py -v
           python3 ci/agent-relay/test_release_candidate.py -v
@@ -343,7 +344,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != pull_request ] \
             || git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-              | grep -Eq '^(charts/agent-relay/(templates/(_db-guard\.tpl|db-guard\.yaml)|files/db-guard/|values\.yaml|values-eks)|charts/(relaycast|relay-control|sessions-pipeline)/values\.yaml|ci/agent-relay/db-guard/|examples/aws/)'; then
+              | grep -Eq '^(charts/agent-relay/(templates/(_db-guard\.tpl|db-guard\.yaml|_db-repair\.tpl|db-repair\.yaml|site/)|files/db-guard/|files/db-repair/|values\.yaml|values-eks)|charts/(relaycast|relay-control|sessions-pipeline)/values\.yaml|ci/agent-relay/db-guard/|examples/aws/)'; then
             echo run=true >> "$GITHUB_OUTPUT"
           fi
 

@@ -159,7 +159,7 @@ expect_refused "render guard refuses the master login in every URL" \
   'AR_DB_LOGIN: the database credentials' \
   'agent-relay-secrets: database-url logs in as "postgres" (a database master/administrator login). Each service needs its own login.' \
   'search-indexer-owner: RELAYHISTORY_PIPELINE_CONSUMER_SECRET logs in as "postgres"' \
-  'Run scripts/selfhost/configure-rds.sh'
+  'Fix: create any missing Secret (even empty), then run the same helm command again with --set databaseGuard.repair.enabled=true'
 [[ "$(grep -c 'logs in as "postgres"' "$WORK/out")" == 10 ]] || fail "expected all 10 URLs reported"
 sed -n '/AR_DB_LOGIN/,$p' "$WORK/out" >"$WORK/master-message.txt"
 helm --kube-context "$CTX" status agent-relay -n "$NS" >/dev/null 2>&1 && fail "a release exists after a refused install"

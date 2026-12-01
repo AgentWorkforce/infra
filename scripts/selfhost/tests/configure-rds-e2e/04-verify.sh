@@ -24,7 +24,7 @@ check "diagnostic cluster scope exit 0" '[[ $rc == 0 ]]'
 rm -rf dbsecrets; mkdir -m 700 dbsecrets
 for s in agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner; do
   k get secret "$s" -o json > "dbsecrets/$s.json" 2>/dev/null && chmod 600 "dbsecrets/$s.json"; done
-PG_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' cfgrds-pg)"
+PG_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$PG_CONTAINER")"
 docker run --rm --network kind --add-host "$RDS_HOST:$PG_IP" -v "$INFRA/scripts/support:/s:ro" -v "$W/after/dbsecrets:/secrets:ro" \
   -v "$TEST_CA:/ca.pem:ro" pgvector/pgvector:pg${PG_MAJOR} bash -c 'apt-get -qq update >/dev/null && apt-get -qq install -y python3 >/dev/null 2>&1;
   cd /tmp && python3 /s/diagnose-install.py --scope database --secret-manifests /secrets --ca-file /ca.pem --values \
@@ -38,7 +38,7 @@ check "helm test: every database login ok" '! grep -E "^  database  " configure-
 check "helm test: every migration Job ok" '! grep -E "^  migrations  " configure-rds.log | grep -qv " ok  "'
 check "a plain verdict and Next steps end the run" 'grep -qE "^    (HEALTHY|UNHEALTHY|INCOMPLETE): " configure-rds.log && grep -q "^    Next:" configure-rds.log'
 layout="$(helm template agent-relay "$INFRA/charts/agent-relay" -n agent-relay -f "$INFRA/charts/agent-relay/values-eks.yaml" \
-  -f "$INFRA/charts/agent-relay/values-eks-native.yaml" -f "$W/customer/values-poc.yaml" 2>/dev/null \
+  -f "$INFRA/charts/agent-relay/values-eks-native.yaml" -f "$W/customer/values-ca.yaml" -f "$W/customer/values-poc.yaml" 2>/dev/null \
   | yq -N 'select(.kind == "Job" and (.metadata.name | test("worker-migrate"))) | .spec.template.spec.containers[0].env[] | select(.name == "HOOPDB_RDS_LAYOUT") | .value')"
 check "a plain helm upgrade (documented -f files only) keeps rdsLayout ($layout)" '[[ "$layout" == separate-database ]]'
 check "the guide generated the application keys" 'k get secret agent-relay-secrets -o jsonpath="{.data.selfhost-encryption-key}" | grep -q .'
