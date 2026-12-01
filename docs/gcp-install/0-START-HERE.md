@@ -470,8 +470,8 @@ bash create-secrets.sh
 
 It first prints the kubectl context and namespace it uses: check they are
 this install's. On a first install it generates the encryption keys and tokens into
-`~/.agent-relay-install/secret-files`, then creates the five Secrets. Nothing
-is printed but the Secret names.
+`~/.agent-relay-install/secret-files`, then creates the five Secrets. It
+prints the context line and one line per Secret, never a value.
 
 **Done when:** five lines that end in `created` (on a rerun, each line ends in
 `created`, `unchanged` or `existing keys unchanged`). Copy `~/.agent-relay-install` to

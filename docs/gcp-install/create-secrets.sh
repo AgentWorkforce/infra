@@ -37,8 +37,9 @@ mkdir "$LOCK" 2>/dev/null || {
   echo "another create-secrets.sh run holds $LOCK; wait for it, or remove the directory if no run is active" >&2
   exit 5
 }
+WORK=""
+trap 'if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; rmdir "$LOCK" 2>/dev/null' EXIT
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT
 rand_hex() { # 64 hex characters, or stop: never save a short or empty key
   local v; v="$(openssl rand -hex 32)" || return 1
   [ "${#v}" = 64 ] || { echo "openssl rand returned no key" >&2; return 1; }

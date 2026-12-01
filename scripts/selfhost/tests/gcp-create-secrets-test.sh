@@ -82,6 +82,7 @@ MOCK
 REAL_MKTEMP="$(command -v mktemp)"
 cat >"$BIN/mktemp" <<MOCK
 #!/usr/bin/env bash
+if [ -n "\${MOCK_MKTEMP_FAIL:-}" ]; then exit 1; fi
 if [ -n "\${MOCK_TMP:-}" ]; then d="\$MOCK_TMP/tmp.\$\$.\$RANDOM"; mkdir -p "\$d"; echo "\$d"; else exec "$REAL_MKTEMP" "\$@"; fi
 MOCK
 chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp"
@@ -187,6 +188,10 @@ before="$(snap)"; set +e; run_cs "$A"; rc=$?; set -e
 [ "$rc" = 5 ] && grep -q 'another create-secrets.sh run' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "lock held: expected exit 5, nothing changed"
 rmdir "$A/.create-secrets.lock"; rm -f "$A/search-indexer-owner/new-key-5"
 pass "a second run on the same folder waits for the first (lock), changing nothing"
+
+set +e; MOCK_MKTEMP_FAIL=1 run_cs "$A"; rc=$?; set -e
+[ "$rc" != 0 ] && [ ! -e "$A/.create-secrets.lock" ] || fail "mktemp failure: expected a failure that releases the lock"
+pass "a failure right after taking the lock still releases it"
 
 printf 'SYNTHETIC-new3' >"$A/search-indexer-owner/new-key-3"
 before="$(snap)"; set +e; MOCK_PATCH_FAIL=1 run_cs "$A"; rc=$?; set -e
