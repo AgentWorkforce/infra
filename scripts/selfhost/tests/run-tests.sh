@@ -13,6 +13,8 @@ TEST_BASH="${TEST_BASH:-bash}"
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_prepare_gcp_edge.py' -v
 # configure-rds.sh's final verdict block, run with fixture reports.
 python3 -m unittest discover -s "${TEST_DIR}" -p 'test_configure_rds_verdict.py' -v
+# Disposable Azure proof guard: fake provider responses only, no cloud or cluster.
+python3 -B -m unittest discover -s "${REPO_ROOT}/docs/azure-install/app-proof" -p 'test_*.py' -v
 # The Node helper uses injected API responses; it never contacts a cluster.
 node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"
