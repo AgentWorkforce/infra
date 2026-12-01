@@ -10,7 +10,7 @@ import { defaultDeliverer } from "../broker/src/deliver.ts";
 import { delegationConfigProblems, type Allowlist, type CredentialRequest } from "../broker/src/policy.ts";
 import { dmChannelId, type RelayAgent, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 import type { StsClient } from "../broker/src/sts.ts";
-import { fullOwnerDelegateProblems, grantExpiry, recordGrantActivations, sha256 } from "../broker/src/temporary-grants.ts";
+import { fullOwnerDelegateProblems, grantExpiry, recordGrantActivations, sha256, type FullOwnerDelegate } from "../broker/src/temporary-grants.ts";
 
 const shipped = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
 const renewal = shipped.runTagRenewal!;
@@ -36,7 +36,7 @@ test("shipped Skip grant is valid and independent of existing delegations", () =
   assert.deepEqual(delegationConfigProblems(shipped), []);
 });
 
-function setup(t: TestContext) {
+function setup(t: TestContext, fullOwnerDelegate: FullOwnerDelegate = full) {
   const dir = mkdtempSync(join(tmpdir(), "broker-temporary-grants-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const allowlist: Allowlist = {
@@ -45,7 +45,7 @@ function setup(t: TestContext) {
       [sessionsAccount]: { label: renewal.accountLabel, tier: "prod", regions: [renewal.region], roles: { elevated: sessionsRole } },
       [otherAccount]: { label: "unrelated-fixture", tier: "prod", regions: [renewal.region], roles: { elevated: `arn:aws:iam::${otherAccount}:role/test-read` } },
     },
-    fullOwnerDelegate: full,
+    fullOwnerDelegate,
     runTagRenewal: { ...renewal, priorRequestIdSha256: sha256("cb-000000000001") },
   };
   let clock = new Date(activated);
@@ -76,6 +76,7 @@ function setup(t: TestContext) {
       id,
       agentId: sender.id,
       agentName: sender.name,
+      principalId: sender.principalId,
       text,
       channelId: dmChannelId(workspaceId, sender.id, brokerIdentity.id),
       createdAt: clock.toISOString(),
@@ -190,6 +191,56 @@ test("Skip is excluded when filing, building or coordinating a request and the o
   assert.equal((await approve(skip, pending)).outcome, "error");
   assert.equal((await approve(owner, pending)).outcome, "issued");
   assert.equal(calls.length, 4);
+});
+
+test("a full owner principal pin follows a rotation and refuses a namesake, legacy fallback and another workspace", async (t) => {
+  const principalId = "prn_801000000000000001";
+  const requester = { ...other, principalId: "prn_801000000000000002" };
+  for (const agentIdSha256 of [full.agentIdSha256, undefined]) {
+    const grant = { ...full, agentIdSha256, principalIdSha256: sha256(principalId) };
+    const { request, approve, calls, audit } = setup(t, grant);
+    const pending = await request(requester, ownerTierRequest());
+    assert.equal(pending.approver, full.agent);
+    const rotated = { ...skip, id: "301000000000000006", principalId };
+    for (const namesake of [
+      { ...rotated, principalId: "prn_801000000000000003" },
+      { ...skip, principalId: "prn_801000000000000003" },
+      skip,
+    ]) assert.equal((await approve(namesake, pending)).outcome, "error");
+    const crossWorkspace = await approve({ ...rotated, workspaceId: "rw_test0002" }, pending);
+    assert.match(crossWorkspace.reasons.join(" "), /isn't in the broker's Relay workspace/);
+    const approved = await approve(rotated, pending);
+    assert.equal(approved.outcome, "issued", approved.reasons.join(", "));
+    assert.equal(calls.length, 1);
+    assert.equal(audit().find((event) => event.kind === "approved")?.ownerDelegation?.agentId, rotated.id);
+  }
+});
+
+test("a principal-pinned full owner cannot self-approve across names or agent ids", async (t) => {
+  const principalId = "prn_801000000000000004";
+  const delegate = { ...skip, principalId };
+  const { request, approve, calls } = setup(t, { ...full, principalIdSha256: sha256(principalId) });
+  const alias = { ...other, principalId };
+  const pending = await request(alias, ownerTierRequest());
+  assert.equal(pending.approver, owner.name);
+  assert.match((await approve(delegate, pending)).reasons.join(" "), /cannot approve its own request/);
+  const legacy = await request(other, ownerTierRequest());
+  assert.equal(legacy.approver, owner.name);
+  assert.match((await approve(delegate, legacy)).reasons.join(" "), /requester's stable principal must be verified/);
+  const involved = await request({ ...other, principalId: "prn_801000000000000005" }, ownerTierRequest({ involvedAgentIds: [delegate.id] }));
+  assert.match((await approve(delegate, involved)).reasons.join(" "), /built or coordinated/);
+  assert.equal(calls.length, 0);
+});
+
+test("full owner pin validation accepts a principal-only pin and rejects missing or malformed pins", () => {
+  const problems = (grant: FullOwnerDelegate) => fullOwnerDelegateProblems({ ...shipped, fullOwnerDelegate: grant });
+  const principalIdSha256 = sha256("prn_801000000000000006");
+  assert.deepEqual(problems({ ...full, agentIdSha256: undefined, principalIdSha256 }), []);
+  for (const fields of [
+    { agentIdSha256: undefined },
+    { principalIdSha256: "" },
+    { agentIdSha256: "malformed", principalIdSha256 },
+  ]) assert.deepEqual(problems({ ...full, ...fields }), ["invalid full owner delegate grant"]);
 });
 
 test("grant activation is fixed across reinstalls and absent on a replacement host", (t) => {

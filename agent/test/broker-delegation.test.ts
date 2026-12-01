@@ -57,13 +57,13 @@ const secretsReq = (over: Partial<CredentialRequest> = {}): CredentialRequest =>
 });
 const ssmReq = (over: Partial<CredentialRequest> = {}) => secretsReq({ purpose: "neon exit: run the cutover script", actions: ["ssm:SendCommand"], resources: [INSTANCE, SHELL_DOC], ...over });
 
-function fakeRelay(messages: RelayMessage[]): RelayApi {
+function fakeRelay(messages: RelayMessage[], directory = agents): RelayApi {
   return {
     async message(id) {
       return messages.find((m) => m.id === id);
     },
     async agentByName(name) {
-      return agents[name];
+      return directory[name];
     },
   };
 }
@@ -171,6 +171,29 @@ test("the delegation is bound to the Relay agent id: a re-registered neon-exit-l
   // Local mode (no Relay verification, so no agent id) never counts as the delegate either.
   const local = await broker.approve("cb-000000000001", text.split(" ")[2]!, { name: DELEGATE, address: DELEGATE, kind: "agent" });
   assert.match(local.reasons[0]!, /agent id unverified/);
+});
+
+test("a named principal pin takes precedence over the legacy id for Relay approval", async () => {
+  const principalId = "prn_801000000000000010";
+  const requester = { ...agents[WORKER]!, principalId: "prn_801000000000000011" };
+  assert.deepEqual(delegationConfigProblems(withDelegate({ agentId: undefined, principalId })), []);
+  assert.match(delegationConfigProblems(withDelegate({ principalId: DELEGATE_ID })).join(" "), /principalId must be its Relay principal id/);
+  const { broker, calls } = setup(withDelegate({ principalId }));
+  const request = msg("1000001", WORKER, JSON.stringify(secretsReq()));
+  const pending = await broker.requestViaRelay(fakeRelay([request], { ...agents, [WORKER]: requester }), request.id, BROKER);
+  assert.equal(pending.approver, DELEGATE);
+  const text = `approve ${pending.requestId} ${pending.policyDigest}`;
+  const namesake = { ...agents[DELEGATE]!, principalId: "prn_801000000000000012" };
+  const wrong = msg("1000002", DELEGATE, text, { principalId: namesake.principalId });
+  const denied = await broker.decideViaRelay(fakeRelay([wrong], { ...agents, [DELEGATE]: namesake }), wrong.id, BROKER);
+  assert.match(denied.reasons.join(" "), /principal does not match/);
+  const rotated = { ...namesake, id: "301000000000000017", principalId };
+  const right = msg("1000003", DELEGATE, text, {
+    agentId: rotated.id, principalId, channelId: dmChannelId(WS, rotated.id, agents[BROKER]!.id),
+  });
+  const approved = await broker.decideViaRelay(fakeRelay([right], { ...agents, [DELEGATE]: rotated }), right.id, BROKER);
+  assert.equal(approved.outcome, "issued", approved.reasons.join(" "));
+  assert.equal(calls.length, 1);
 });
 
 test("requesters is required: a delegation without it, or with an empty list, is unsound", () => {

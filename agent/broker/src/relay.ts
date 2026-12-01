@@ -25,6 +25,7 @@ import type { Principal } from "./policy.ts";
 export interface RelayMessage {
   id: string;
   agentId: string;
+  principalId?: string;
   agentName: string;
   agentAddress?: string;
   text: string;
@@ -34,6 +35,7 @@ export interface RelayMessage {
 
 export interface RelayAgent {
   id: string;
+  principalId?: string;
   name: string;
   type: string;
   workspaceId: string;
@@ -55,6 +57,21 @@ const MESSAGE_ID_RE = /^[0-9]{6,32}$/;
 
 export class RelayVerificationError extends Error {}
 
+export function isRelayAgentId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]{6,32}$/.test(value);
+}
+
+export function isRelayPrincipalId(value: unknown): value is string {
+  return typeof value === "string" && /^prn_[0-9]{6,32}$/.test(value);
+}
+
+/** Older Relaycast responses and rows awaiting migration may omit the principal. */
+function readPrincipalId(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (!isRelayPrincipalId(value)) throw new RelayVerificationError("Relay returned an invalid principal id");
+  return value;
+}
+
 export interface Verified {
   principal: Principal;
   text: string;
@@ -71,7 +88,10 @@ export async function verifiedMessage(api: RelayApi, messageId: string, now: Dat
   const age = now.getTime() - Date.parse(m.createdAt);
   if (!(age >= -60_000 && age <= MESSAGE_MAX_AGE_MS)) throw new RelayVerificationError(`message ${messageId} is not from the last ${MESSAGE_MAX_AGE_MS / 60_000} minutes: send it again`);
   const agent = await api.agentByName(m.agentName);
-  if (!agent || agent.id !== m.agentId) throw new RelayVerificationError("the message's sender doesn't resolve to its own agent record");
+  if (!agent || !agent.id || agent.id !== m.agentId || agent.name !== m.agentName) throw new RelayVerificationError("the message's sender doesn't resolve to its own agent record");
+  const principalId = readPrincipalId(agent.principalId);
+  const messagePrincipalId = readPrincipalId(m.principalId);
+  if (messagePrincipalId !== undefined && messagePrincipalId !== principalId) throw new RelayVerificationError("the message's principal doesn't match its sender's agent record");
   const broker = await api.agentByName(brokerName);
   if (!broker || !broker.workspaceId) throw new RelayVerificationError(`the broker's Relay identity ${brokerName} isn't known to Relay`);
   if (agent.id === broker.id) throw new RelayVerificationError("a message the broker sent itself doesn't count");
@@ -80,7 +100,7 @@ export async function verifiedMessage(api: RelayApi, messageId: string, now: Dat
   if (agent.workspaceId !== broker.workspaceId) throw new RelayVerificationError("the sender isn't in the broker's Relay workspace");
   const kind = agent.type === "human" ? "human" : agent.type === "agent" ? "agent" : undefined;
   if (!kind) throw new RelayVerificationError(`unknown Relay agent type ${JSON.stringify(agent.type)}`);
-  return { principal: { name: agent.name, address: m.agentAddress ?? agent.name, kind, agentId: agent.id, workspaceId: agent.workspaceId }, text: m.text, messageId };
+  return { principal: { name: agent.name, address: m.agentAddress ?? agent.name, kind, agentId: agent.id, workspaceId: agent.workspaceId, ...(principalId ? { principalId } : {}) }, text: m.text, messageId };
 }
 
 /** A request body: the whole message is the JSON object (a ```json fence around it is allowed). */
@@ -111,16 +131,21 @@ export function decisionFromText(text: string): Decision {
 const AGENT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
 
 /**
- * Read-only lookup of one agent's Relay identity, for pinning a delegated
- * approver's agentId: only the name, agent id and type. Never the workspace,
- * the token, or anything else the record holds.
+ * Read-only lookup for pinning a delegated approver. Never return the
+ * workspace, the token, or anything else the record holds.
  */
-export async function whois(api: RelayApi, name: string): Promise<{ name: string; agentId: string; type: string }> {
+export async function whois(api: RelayApi, name: string): Promise<{ name: string; agentId: string; type: string; principalId?: string; principalIdSha256?: string }> {
   if (!AGENT_NAME_RE.test(name)) throw new RelayVerificationError(`bad Relay agent name ${JSON.stringify(name)}`);
   const a = await api.agentByName(name);
   if (!a || !a.id) throw new RelayVerificationError(`Relay has no agent ${name}`);
   if (a.name !== name) throw new RelayVerificationError(`Relay returned a different agent for ${name}`);
-  return { name: a.name, agentId: a.id, type: a.type };
+  const principalId = readPrincipalId(a.principalId);
+  return {
+    name: a.name,
+    agentId: a.id,
+    type: a.type,
+    ...(principalId ? { principalId, principalIdSha256: createHash("sha256").update(principalId).digest("hex") } : {}),
+  };
 }
 
 /** A named client: the API edge rejects some default library User-Agents (Cloudflare 1010). */
@@ -140,9 +165,11 @@ export function relaycastApi(baseUrl: string, token: string, fetchImpl: typeof f
     async message(id) {
       const d = await get(`/v1/messages/${encodeURIComponent(id)}`);
       if (!d) return undefined;
+      const principalId = readPrincipalId(d.agent_principal_id);
       return {
         id: str(d.id),
         agentId: str(d.agent_id),
+        ...(principalId ? { principalId } : {}),
         agentName: str(d.agent_name),
         ...(typeof d.agent_address === "string" ? { agentAddress: d.agent_address } : {}),
         text: str(d.text),
@@ -154,7 +181,8 @@ export function relaycastApi(baseUrl: string, token: string, fetchImpl: typeof f
       if (!name) return undefined;
       const d = await get(`/v1/agents/${encodeURIComponent(name)}`);
       if (!d) return undefined;
-      return { id: str(d.id), name: str(d.name), type: str(d.type), workspaceId: str(d.workspace_id) };
+      const principalId = readPrincipalId(d.principal_id);
+      return { id: str(d.id), name: str(d.name), type: str(d.type), workspaceId: str(d.workspace_id), ...(principalId ? { principalId } : {}) };
     },
   };
 }

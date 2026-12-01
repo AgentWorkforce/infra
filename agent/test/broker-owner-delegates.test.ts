@@ -82,13 +82,13 @@ const secretsReq = (over: Partial<CredentialRequest> = {}): CredentialRequest =>
   ...over,
 });
 
-function fakeRelay(messages: RelayMessage[]): RelayApi {
+function fakeRelay(messages: RelayMessage[], directory = agents): RelayApi {
   return {
     async message(id) {
       return messages.find((m) => m.id === id);
     },
     async agentByName(name) {
-      return agents[name];
+      return directory[name];
     },
   };
 }
@@ -429,6 +429,36 @@ test("an owner delegate never approves its own request", async () => {
   const p = await pend(two.broker, secretsReq(), DELEGATE);
   assert.equal(p.r.ownerDelegable, true);
   assert.equal((await dm(two.broker, "some-other-agent", p.text)).outcome, "issued");
+});
+
+test("the host file can pin a stable principal and rejects duplicate or malformed principals", async () => {
+  const principalId = "prn_801000000000000020";
+  const expiresAt = grant().expiresAt;
+  const { broker, source, calls, audit } = setup({ file: grantFileBody([{ principalId, expiresAt }]) });
+  assert.deepEqual(source.load(NOW), {
+    grants: [{ principalId, expiresAt, grantedBy: OWNER, source: "host-file" }], problems: [],
+  });
+  const requester = { ...agents[WORKER]!, principalId: "prn_801000000000000021" };
+  const request = msg("1000001", WORKER, JSON.stringify(secretsReq()));
+  const pending = await broker.requestViaRelay(fakeRelay([request], { ...agents, [WORKER]: requester }), request.id, BROKER);
+  const text = `approve ${pending.requestId} ${pending.policyDigest}`;
+  const namesake = { ...agents[DELEGATE]!, principalId: "prn_801000000000000022" };
+  const wrong = msg("1000002", DELEGATE, text, { principalId: namesake.principalId });
+  assert.equal((await broker.decideViaRelay(fakeRelay([wrong], { ...agents, [DELEGATE]: namesake }), wrong.id, BROKER)).outcome, "error");
+  const rotated = { ...namesake, id: "301000000000000023", principalId };
+  const right = msg("1000003", DELEGATE, text, {
+    agentId: rotated.id, principalId, channelId: dmChannelId(WS, rotated.id, agents[BROKER]!.id),
+  });
+  const approved = await broker.decideViaRelay(fakeRelay([right], { ...agents, [DELEGATE]: rotated }), right.id, BROKER);
+  assert.equal(approved.outcome, "issued", approved.reasons.join(" "));
+  assert.equal(calls.length, 1);
+  assert.equal(audit().find((event) => event.kind === "approved")?.ownerDelegation?.agentId, rotated.id);
+  const malformed = setup({ file: grantFileBody([
+    { principalId, expiresAt }, { ...grant(), principalId }, { ...grant("301000000000000024"), principalId: "" },
+  ]) }).source.load(NOW);
+  assert.deepEqual(malformed.grants, []);
+  assert.equal(malformed.problems.filter((p) => p.endsWith("its principalId is listed more than once")).length, 2);
+  assert.match(malformed.problems[2]!, /principalId must be a Relay principal id/);
 });
 
 test("the broker's own Relay identity is never an owner delegate, and a grant counts only on a Relay-verified message", async () => {
