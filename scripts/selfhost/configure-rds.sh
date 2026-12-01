@@ -1008,7 +1008,7 @@ case "$ADMIN_EMAIL" in
 esac
 WORK="$(mktemp -d)"
 # The master login's and the re-key's short-lived Secrets never outlive the run.
-trap '[[ -z "${MASTER_SECRET_LIVE:-}" ]] || master_secret_delete; [[ -z "${REKEY_SECRET_LIVE:-}" ]] || k delete secret "$REKEY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1 || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+trap '[[ -z "${MASTER_SECRET_LIVE:-}" ]] || master_secret_delete; [[ -z "${REKEY_SECRET_LIVE:-}" ]] || k delete secret "$REKEY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1 || true; [[ -z "${VERIFY_SECRET_LIVE:-}" ]] || k delete secret "$VERIFY_SECRET_LIVE" --ignore-not-found >/dev/null 2>&1 || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
 
 # The install diagnostic (scripts/support/diagnose-install.py): the copy next to
 # this script (a release checkout), else the release's own, else the old pin.
@@ -1330,6 +1330,9 @@ fi
 if [[ "$(cat "$STATE_DIR/hoopdb-layout" 2>/dev/null)" == dedicated-owner ]]; then
   info "checking that every saved dedicated-login password signs in"
   ensure_rds_ca
+  # verify_saved_logins runs in a subshell, so its cleanup flag never reaches this
+  # shell's EXIT trap: name its Secret here (the trap's delete is idempotent).
+  VERIFY_SECRET_LIVE=agent-relay-verify-logins
   stale="$(verify_saved_logins)" || die "could not check the saved passwords (the sign-in Job did not run; above). Nothing after step 3 ran"
   if [[ -n "$stale" ]]; then
     [[ "$REKEY" == 1 ]] || die "the saved passwords of these logins no longer sign in: $stale (another machine re-keyed them, or they were changed by hand). No Secret was written. Copy that machine's $STATE_DIR/passwords here, or rerun with --rekey-missing-logins to give exactly those logins new passwords"
