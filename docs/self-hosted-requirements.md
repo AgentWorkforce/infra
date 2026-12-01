@@ -3817,7 +3817,9 @@ Control or Relaycast objects the master owns (its migrations ran as the
 master) are refused unless databaseGuard.repair.reownMasterObjects=true,
 which hands its schemas, tables, views, sequences, types and routines
 (not extension members) to the dedicated owner in one transaction per
-database, restoring relaycast_runtime's grants; HoopDb is never re-owned.
+database, restoring relaycast_runtime's grants; HoopDb is never re-owned,
+and Control only when the release runs relay-control's migrations (its
+control_owner URL is a target; otherwise the repair refuses).
 
 - Default: `enabled`
 - Choices: `enabled`: lookup check + privilege hook + helm test; statusTest.rbac.create false; `enabled-with-status-rbac`: also statusTest.rbac.create=true (configure-rds.sh sets it): migrations, workloads and Pod Identity rows; `enabled-with-repair`: also repair.enabled=true: a pre-upgrade hook replaces master-login URLs with dedicated logins (rds-setup.sh pre/post in-cluster); adds hook RBAC on the named Secrets; `disabled`: databaseGuard.enabled=false: an unusual setup the checks do not understand; wrong logins then fail only in the migrate Jobs

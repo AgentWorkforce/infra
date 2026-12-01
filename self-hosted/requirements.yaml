@@ -7432,7 +7432,9 @@ entries:
       master) are refused unless databaseGuard.repair.reownMasterObjects=true,
       which hands its schemas, tables, views, sequences, types and routines
       (not extension members) to the dedicated owner in one transaction per
-      database, restoring relaycast_runtime's grants; HoopDb is never re-owned.
+      database, restoring relaycast_runtime's grants; HoopDb is never re-owned,
+      and Control only when the release runs relay-control's migrations (its
+      control_owner URL is a target; otherwise the repair refuses).
     chart: agent-relay
     values:
       - databaseGuard.enabled

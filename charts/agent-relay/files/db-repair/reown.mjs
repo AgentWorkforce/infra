@@ -29,7 +29,7 @@ import { refuse } from "./shape.mjs";
  */
 export function ownershipDecision({ db, owner, master, rows, reown }) {
   if (!rows.length) return { action: "ok" };
-  const what = rows.map((r) => `${r.n} table(s) owned by "${r.owner}"`).join(", ");
+  const what = rows.map((r) => `${r.n} ${r.kind ?? "table(s)"} owned by "${r.owner}"`).join(", ");
   const others = rows.filter((r) => r.owner !== master);
   const n = rows.reduce((a, r) => a + Number(r.n), 0);
   if (others.length) {

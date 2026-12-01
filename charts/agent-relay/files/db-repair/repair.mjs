@@ -437,7 +437,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
         + (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proowner = r.oid
              AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')) AS n
         FROM pg_catalog.pg_roles r WHERE r.rolname = $1`, [master.user])).rows[0]?.n ?? 0));
-      if (other > 0 && !rows.some((r) => r.owner === master.user)) rows.push({ owner: master.user, n: other });
+      if (other > 0 && !rows.some((r) => r.owner === master.user)) rows.push({ owner: master.user, n: other, kind: "schema/type/routine object(s)" });
       const d = ownershipDecision({ db: dbs[group], owner, master: master.user, rows, reown: config.reownMasterObjects === true });
       if (d.action === "refuse") refuse(d.message);
       if (d.action === "reown") {

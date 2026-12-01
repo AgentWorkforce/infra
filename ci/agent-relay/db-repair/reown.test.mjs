@@ -24,6 +24,12 @@ test("master-owned tables, flag off: refused, and the message names the flag and
   assert.match(d.message, /configure-rds\.sh --reset-databases/u);
 });
 
+test("master-owned schemas, types or routines alone are named as objects, not tables", () => {
+  const d = ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 3, kind: "schema/type/routine object(s)" }], reown: false });
+  assert.match(d.message, /3 schema\/type\/routine object\(s\) owned by "postgres"/u);
+  assert.doesNotMatch(d.message, /table\(s\)/u);
+});
+
 test("master-owned tables, flag on: re-owned", () => {
   assert.deepEqual(ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 110 }], reown: true }), { action: "reown", n: 110 });
 });
