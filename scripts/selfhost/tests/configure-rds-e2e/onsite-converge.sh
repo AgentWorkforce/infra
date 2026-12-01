@@ -15,6 +15,6 @@ check "precondition: relay-control-migrate is a failed Job before the rerun" '[[
 cfg "$STATE" "$OUT/run.log"; rc=$?
 grep -E "deleted the failed Job|decision:|HEALTHY|UNHEALTHY|INCOMPLETE" "$OUT/run.log" | sed 's/^/    run| /'
 check "the in-place rerun reached the verdict (exit $rc)" 'grep -q "==> Result" "$OUT/run.log"'
-check "it deleted the failed migrate Jobs before helm upgrade" 'grep -q "deleted the failed Job relay-control-migrate" "$OUT/run.log"'
+check "it deleted the failed migrate Jobs before helm upgrade" 'grep -qE "deleted the failed Job relay-control-migrate(-[a-z0-9]+)?( |$|[^-a-z0-9])" "$OUT/run.log"'
 release_ok "$OUT"
 exit $fail

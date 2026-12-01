@@ -271,12 +271,16 @@ class H(http.server.BaseHTTPRequestHandler):
         open(os.environ['MOCK_STATE'] + '/relay-got', 'a').write(self.headers.get('Authorization', '') + '\n')
         self.send_response(201); self.end_headers(); self.wfile.write(b'{"setupKey":"SK-1","expiresAt":"soon"}')
 s = http.server.HTTPServer(('127.0.0.1', 0), H)
+with open(os.environ['MOCK_STATE'] + '/relay-port', 'w') as f: f.write(str(s.server_address[1]))
 print('Forwarding from 127.0.0.1:%d -> 8787' % s.server_address[1], flush=True)
 s.serve_forever()
 PY
 reset_mock; sec agent-relay-secrets selfhost-bootstrap-token=BOOT-TOKEN-0003 >"$tmp/secrets/agent-relay-secrets.json"
 code="$(lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
 [[ "$code" == 201 ]] || fail "setup key: HTTP $code"
+target="http://127.0.0.1:$(cat "$MOCK_STATE/relay-port")/"
+awk -v target="$target" '$1 == "curl" {seen++; if (index($NF, target) != 1) bad=1} END {exit (!seen || bad)}' "$MOCK_LOG" || fail "setup key: curl left the selected forward"
+
 [[ "$(cat "$MOCK_STATE/relay-got")" == "Bearer BOOT-TOKEN-0003" ]] || fail "setup key: relay-control did not get the token"
 grep -q 'port-forward --address 127.0.0.1 svc/agent-relay-relay-control :8787' <<<"$(sed 's/\\//g' "$MOCK_LOG")" || fail "setup key: not a kubectl-picked local port"
 ! grep -qx fixed-port "$MOCK_LOG" || fail "requested a fixed port"
