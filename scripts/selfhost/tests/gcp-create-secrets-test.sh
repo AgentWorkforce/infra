@@ -95,7 +95,14 @@ if [ -n "\${MOCK_CP_FAIL:-}" ] && [ "\$#" = 2 ] && [ -f "\$1" ] && case "\${2##*
 fi
 exec "$REAL_CP" "\$@"
 MOCK
-chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp" "$BIN/cp"
+# mv that fails with MOCK_MV_FAIL set.
+REAL_MV="$(command -v mv)"
+cat >"$BIN/mv" <<MOCK
+#!/usr/bin/env bash
+if [ -n "\${MOCK_MV_FAIL:-}" ]; then echo "mv: mock failure" >&2; exit 1; fi
+exec "$REAL_MV" "\$@"
+MOCK
+chmod +x "$BIN/kubectl" "$BIN/openssl" "$BIN/mktemp" "$BIN/cp" "$BIN/mv"
 export PATH="$BIN:$PATH"
 
 NAMES="agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner"
@@ -123,6 +130,31 @@ run_cs "$W" || fail "retry after a failed local write: exited non-zero"
 for k in $GEN; do [ "$(wc -c <"$W/agent-relay-secrets/$k" | tr -d ' ')" -ge 64 ] || fail "retry after a failed local write: $k is short"; done
 rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
 pass "a failed local write leaves no partial key; the retry generates whole keys"
+
+V="$ROOT/mvfail"; folder "$V"; : >"$V/agent-relay-secrets/selfhost-setup-key"
+set +e; MOCK_MV_FAIL=1 run_cs "$V"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'could not write' "$ROOT/out" && [ -z "$(find "$V" -name '.*.tmp.*')" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] && [ ! -e "$V/.secret-files.lock" ] \
+  || fail "failed mv: expected exit 1, no temporary file, nothing in the cluster, lock released"
+for f in "$V"/agent-relay-secrets/*; do [ ! -s "$f" ] || [ "$(wc -c <"$f" | tr -d ' ')" -ge 18 ] || fail "failed mv: a partial key was left: ${f##*/}"; done
+# Keys installed before the failure stay; the cluster is still empty, so the
+# retry is a first install that keeps them and creates the Secrets from them.
+run_cs "$V" || fail "retry after a failed mv: exited non-zero"
+python3 - "$MOCK_STORE/agent-relay-secrets.json" "$V/agent-relay-secrets" <<'PY' || fail "retry after a failed mv: folder and cluster differ"
+import base64, json, os, sys
+data = json.load(open(sys.argv[1]))["data"]; d = sys.argv[2]
+sys.exit(0 if all(data.get(k) == base64.b64encode(open(os.path.join(d, k), "rb").read()).decode() for k in os.listdir(d) if not k.startswith(".")) else 1)
+PY
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+pass "a failed mv leaves no temporary file or partial key and writes nothing to the cluster; the retry matches folder and cluster"
+
+DD="$ROOT/dirdest"; folder "$DD"; mkdir "$DD/agent-relay-secrets/selfhost-setup-key"
+set +e; run_cs "$DD"; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'not a regular file: agent-relay-secrets/selfhost-setup-key' "$ROOT/out" && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] && [ -z "$(ls -A "$DD/agent-relay-secrets/selfhost-setup-key")" ] \
+  || fail "directory at a key path: expected exit 3, nothing written into it, nothing in the cluster"
+set +e; SECRET_FILES="$DD" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'not a regular file' "$ROOT/out" && [ -z "$(ls -A "$DD/agent-relay-secrets/selfhost-setup-key")" ] || fail "helper with a directory at a key path: expected exit 3"
+rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
+pass "a directory where a key belongs stops the run before the cluster is touched"
 
 E="$ROOT/empty"; folder "$E"; : >"$E/agent-relay-secrets/selfhost-encryption-key"
 run_cs "$E" || { cat "$ROOT/out" >&2; fail "first install with an empty key file: exited non-zero"; }
@@ -202,14 +234,14 @@ grep -q 'agent-relay-secrets added 1' "$ROOT/out" && [ -z "$(comm -23 <(echo "$b
   || fail "generated key missing from the cluster only: expected it added from the folder, nothing else changed"
 pass "a generated key the folder has but the cluster lacks is added from the folder, not regenerated"
 
-mkdir "$A/.create-secrets.lock"; printf 'SYNTHETIC-new5' >"$A/search-indexer-owner/new-key-5"
+mkdir "$A/.secret-files.lock"; printf 'SYNTHETIC-new5' >"$A/search-indexer-owner/new-key-5"
 before="$(snap)"; set +e; run_cs "$A"; rc=$?; set -e
-[ "$rc" = 5 ] && grep -q 'another create-secrets.sh run' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "lock held: expected exit 5, nothing changed"
-rmdir "$A/.create-secrets.lock"; rm -f "$A/search-indexer-owner/new-key-5"
+[ "$rc" = 5 ] && grep -q 'another run' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "lock held: expected exit 5, nothing changed"
+rmdir "$A/.secret-files.lock"; rm -f "$A/search-indexer-owner/new-key-5"
 pass "a second run on the same folder waits for the first (lock), changing nothing"
 
 set +e; MOCK_MKTEMP_FAIL=1 run_cs "$A"; rc=$?; set -e
-[ "$rc" != 0 ] && [ ! -e "$A/.create-secrets.lock" ] || fail "mktemp failure: expected a failure that releases the lock"
+[ "$rc" != 0 ] && [ ! -e "$A/.secret-files.lock" ] || fail "mktemp failure: expected a failure that releases the lock"
 pass "a failure right after taking the lock still releases it"
 
 printf 'SYNTHETIC-new3' >"$A/search-indexer-owner/new-key-3"
@@ -273,4 +305,19 @@ set +e; MOCK_OPENSSL_FAIL_AFTER=3 MOCK_OPENSSL_COUNT="$ROOT/openssl-count" MOCK_
 [ "$(cat "$ROOT/openssl-count")" = 4 ] || fail "helper openssl failure after 3 keys: the failure was not reached"
 [ -z "$(ls -A "$ROOT/tmp-helper")" ] || fail "helper openssl failure after 3 keys: temporary key copies were left in TMPDIR"
 pass "helper: an openssl failure partway through leaves no temporary key copies and no saved key"
+
+HL="$ROOT/helper-lock"; folder "$HL"; mkdir "$HL/.secret-files.lock"; hls="$(tree_sum "$HL")"
+set +e; SECRET_FILES="$HL" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 5 ] && grep -q 'another run' "$ROOT/out" && [ "$hls" = "$(tree_sum "$HL")" ] || fail "helper with the folder locked: expected exit 5, nothing written"
+rmdir "$HL/.secret-files.lock"
+pass "helper: waits for another writer of the same folder (shared lock)"
+
+HM="$ROOT/helper-mvfail"; folder "$HM"; SECRET_FILES="$HM" "$TEST_BASH" "$HP" >/dev/null 2>&1 || fail "helper setup run failed"
+rm -f "$HM/agent-relay-ingest-edge-runtime/introspect-secret"; hms="$(tree_sum "$HM")"
+set +e; MOCK_CP_FAIL=1 SECRET_FILES="$HM" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 1 ] && [ "$hms" = "$(tree_sum "$HM")" ] && [ -z "$(find "$HM" -name '.*.tmp.*')" ] && [ ! -e "$HM/.secret-files.lock" ] \
+  || fail "helper failed introspect install: expected exit 1, folder unchanged, no temporary file, lock released"
+SECRET_FILES="$HM" "$TEST_BASH" "$HP" >/dev/null 2>&1 && cmp -s "$HM/agent-relay-secrets/relaycontrol-introspect-secret" "$HM/agent-relay-ingest-edge-runtime/introspect-secret" \
+  || fail "helper retry: the introspect copy was not installed"
+pass "helper: the introspect copy is installed atomically; a failed write leaves no temporary or partial file"
 

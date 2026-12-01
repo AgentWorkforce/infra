@@ -29,17 +29,49 @@ done
 for n in $NAMES; do
   [ -d "$S/$n" ] || { echo "no $S/$n: run cloud-sql-setup.sh pre first" >&2; exit 1; }
 done
+# Every entry in the Secret folders must be a regular file (hidden entries are
+# ignored): a directory or link where a key belongs stops the run here.
+bad=""
+for n in $NAMES; do
+  for f in "$S/$n"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    if [ ! -f "$f" ] || [ -L "$f" ]; then bad="$bad $n/${f##*/}"; fi
+  done
+done
+if [ -n "$bad" ]; then
+  echo "not a regular file:$bad. Nothing changed. Restore the folder from your secret store, then run this again." >&2
+  exit 3
+fi
 umask 077
 # One run at a time per folder: two overlapping first installs must not both
 # generate keys. The lock lives in the folder's root, which is never uploaded.
-LOCK="$S/.create-secrets.lock"
+LOCK="$S/.secret-files.lock"
 mkdir "$LOCK" 2>/dev/null || {
-  echo "another create-secrets.sh run holds $LOCK; wait for it, or remove the directory if no run is active" >&2
+  echo "another run (create-secrets.sh or helm-secrets-prepare.sh) holds $LOCK; wait for it, or remove the directory if no run is active" >&2
   exit 5
 }
 WORK=""
 trap 'if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; rmdir "$LOCK" 2>/dev/null' EXIT
 WORK="$(mktemp -d)"
+install_file() { # install_file SRC DEST REPLACE(0|1): never leaves a partial key or a temp file
+  local src="$1" dest="$2" replace="$3" tmp
+  tmp="$(dirname "$dest")/.${dest##*/}.tmp.$$"
+  if [ -d "$dest" ] || [ -L "$dest" ]; then
+    echo "$dest is not a regular file; nothing written" >&2; return 4
+  fi
+  cp "$src" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
+  if [ "$replace" = 1 ] && [ -f "$dest" ]; then
+    mv -f "$tmp" "$dest" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
+  elif ln "$tmp" "$dest" 2>/dev/null; then  # fails if $dest exists: never overwrite a key
+    rm -f "$tmp"
+  else
+    rm -f "$tmp"; echo "$dest changed while this ran; run this again" >&2; return 4
+  fi
+  # The destination must now be a regular file holding exactly this content.
+  if [ ! -f "$dest" ] || [ -L "$dest" ] || ! cmp -s "$src" "$dest"; then
+    echo "$dest changed while this ran; run this again" >&2; return 4
+  fi
+}
 rand_hex() { # 64 hex characters, or stop: never save a short or empty key
   local v; v="$(openssl rand -hex 32)" || return 1
   [ "${#v}" = 64 ] || { echo "openssl rand returned no key" >&2; return 1; }
@@ -146,17 +178,10 @@ for n in $NAMES; do
     [ -f "$f" ] || continue
     dest="$S/$n/${f##*/}"
     cmp -s "$f" "$dest" 2>/dev/null && continue
-    # Copy to a hidden file in the same folder first, then install it in one
-    # step, so a failed write never leaves a partial key behind.
-    tmp="$(dirname "$dest")/.${dest##*/}.tmp.$$"
-    cp "$f" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written to the cluster" >&2; exit 1; }
-    if [ -e "$dest" ] && { [ ! -s "$dest" ] || [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; }; then
-      mv -f "$tmp" "$dest"
-    elif ln "$tmp" "$dest" 2>/dev/null; then  # fails if $dest exists: never overwrite a key
-      rm -f "$tmp"
-    else
-      rm -f "$tmp"; echo "$dest changed while this ran; nothing written to the cluster. Run this again." >&2; exit 4
-    fi
+    replace=0
+    if [ -f "$dest" ] && { [ ! -s "$dest" ] || [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; }; then replace=1; fi
+    rc=0; install_file "$f" "$dest" "$replace" || rc=$?
+    [ "$rc" = 0 ] || { echo "Nothing was written to the cluster." >&2; exit "$rc"; }
   done
 done
 

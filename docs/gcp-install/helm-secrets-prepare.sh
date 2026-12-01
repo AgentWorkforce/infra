@@ -28,6 +28,45 @@ done
 # restored from an older backup), and new keys would replace the cluster's on
 # the next helm upgrade, so it stops.
 S="$SRC"
+# Every entry in the Secret folders must be a regular file (hidden entries are
+# ignored): a directory or link where a key belongs stops the run here.
+bad=""
+for n in $NAMES; do
+  for f in "$S/$n"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    if [ ! -f "$f" ] || [ -L "$f" ]; then bad="$bad $n/${f##*/}"; fi
+  done
+done
+if [ -n "$bad" ]; then
+  echo "not a regular file:$bad. Nothing changed. Restore the folder from your secret store, then run this again." >&2
+  exit 3
+fi
+# One writer at a time in this folder (shared with create-secrets.sh).
+LOCK="$S/.secret-files.lock"
+mkdir "$LOCK" 2>/dev/null || {
+  echo "another run (create-secrets.sh or helm-secrets-prepare.sh) holds $LOCK; wait for it, or remove the directory if no run is active" >&2
+  exit 5
+}
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+install_file() { # install_file SRC DEST REPLACE(0|1): never leaves a partial key or a temp file
+  local src="$1" dest="$2" replace="$3" tmp
+  tmp="$(dirname "$dest")/.${dest##*/}.tmp.$$"
+  if [ -d "$dest" ] || [ -L "$dest" ]; then
+    echo "$dest is not a regular file; nothing written" >&2; return 4
+  fi
+  cp "$src" "$tmp" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
+  if [ "$replace" = 1 ] && [ -f "$dest" ]; then
+    mv -f "$tmp" "$dest" || { rm -f "$tmp"; echo "could not write $dest; nothing written" >&2; return 1; }
+  elif ln "$tmp" "$dest" 2>/dev/null; then  # fails if $dest exists: never overwrite a key
+    rm -f "$tmp"
+  else
+    rm -f "$tmp"; echo "$dest changed while this ran; run this again" >&2; return 4
+  fi
+  # The destination must now be a regular file holding exactly this content.
+  if [ ! -f "$dest" ] || [ -L "$dest" ] || ! cmp -s "$src" "$dest"; then
+    echo "$dest changed while this ran; run this again" >&2; return 4
+  fi
+}
 GENERATED="selfhost-bootstrap-token selfhost-setup-key relaycast-internal-secret relaycast-workspace-bootstrap-secret relaycontrol-introspect-secret session-read-api-secret selfhost-encryption-key SUMMARY_MASTER_KEYS"
 have=""; missing=""
 for k in $GENERATED; do
@@ -59,15 +98,17 @@ if [ -z "$have" ]; then
   # interrupted earlier write) holds no key and is replaced; a file with
   # content is never overwritten (ln fails if it exists).
   for k in $GENERATED; do
-    d="$S/agent-relay-secrets/$k"; tmp="$S/agent-relay-secrets/.$k.tmp.$$"
-    cp "$T/$k" "$tmp" || { rm -f "$tmp"; echo "could not write $d" >&2; exit 1; }
-    if [ -e "$d" ] && [ ! -s "$d" ]; then mv -f "$tmp" "$d"
-    elif ln "$tmp" "$d" 2>/dev/null; then rm -f "$tmp"
-    else rm -f "$tmp"; echo "$d appeared while this ran; run this again" >&2; exit 4
-    fi
+    d="$S/agent-relay-secrets/$k"; replace=0
+    if [ -f "$d" ] && [ ! -s "$d" ]; then replace=1; fi
+    rc=0; install_file "$T/$k" "$d" "$replace" || rc=$?
+    [ "$rc" = 0 ] || exit "$rc"
   done
 fi
-cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" )
+# The ingest edge's copy of the introspection secret is derived: replace it.
+if ! cmp -s "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" 2>/dev/null; then
+  rc=0; install_file "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" 1 || rc=$?
+  [ "$rc" = 0 ] || exit "$rc"
+fi )
 
 mkdir -p agent-relay-secrets-chart/templates
 cat > agent-relay-secrets-chart/Chart.yaml <<'EOF'
