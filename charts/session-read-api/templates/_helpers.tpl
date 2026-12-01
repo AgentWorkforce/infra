@@ -64,6 +64,12 @@ postgresCa names no CA source of its own (_rds-ca.tpl). */ -}}
 {{- end -}}
 
 {{- define "session-read-api.validate" -}}
+{{- /* A bare OpenSearch host (no scheme) becomes https://<host>; anything else
+is checked below unchanged. In place, so the Deployment renders the fixed URL. */ -}}
+{{- $os := dig "opensearch" nil (.Values.search | default dict) -}}
+{{- if and (kindIs "map" $os) (regexMatch "^[a-z0-9.-]+(:[0-9]{1,5})?/?$" (toString (get $os "url"))) -}}
+{{- $_ := set $os "url" (printf "https://%s" (trimSuffix "/" (toString (get $os "url")))) -}}
+{{- end -}}
 {{- include "session-read-api.analytics.validate" .Values.analytics -}}
 {{- $c := .Values -}}
 {{- if include "session-read-api.gateOnly" . -}}

@@ -1,3 +1,4 @@
+{{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $c := mergeOverwrite (deepCopy .Values.searchIndexer) (include "sessions-pipeline.rdsCa.block" (dict "root" . "block" "searchIndexer") | fromJson) -}}
 {{- if not (kindIs "bool" $c.enabled) }}{{ fail "searchIndexer.enabled must be a boolean" }}{{ end -}}
 {{- if not (kindIs "map" $c.boundedRepair) }}{{ fail "searchIndexer.boundedRepair must be a map" }}{{ end -}}

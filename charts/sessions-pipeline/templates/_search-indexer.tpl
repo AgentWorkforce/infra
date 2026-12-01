@@ -167,3 +167,28 @@ volumes:
     configMap: { name: {{ $bootstrapGuard | quote }} }
   {{- end }}
 {{- end -}}
+{{- /* sessions-pipeline.opensearchUrl: a bare host (a VPC endpoint copied
+without its scheme, optionally with a port or one trailing slash) becomes
+https://<host>. Anything else is returned unchanged, so the existing checks
+still refuse http://, a path, credentials or a query with their own message. */ -}}
+{{- define "sessions-pipeline.opensearchUrl" -}}
+{{- $v := toString . -}}
+{{- if regexMatch "^[a-z0-9.-]+(:[0-9]{1,5})?/?$" $v -}}
+{{- printf "https://%s" (trimSuffix "/" $v) -}}
+{{- else -}}
+{{- $v -}}
+{{- end -}}
+{{- end -}}
+{{- /* sessions-pipeline.normalizeOpensearchUrls: applies the rule above in
+place to searchIndexer and sessionReadApi, so every template sees the
+corrected URL (the read-API subchart applies the same rule to its own values).
+Idempotent. */ -}}
+{{- define "sessions-pipeline.normalizeOpensearchUrls" -}}
+{{- range $k := list "searchIndexer" "sessionReadApi" -}}
+{{- $block := index $.Values $k | default dict -}}
+{{- $os := dig "search" "opensearch" nil $block -}}
+{{- if and (kindIs "map" $os) (get $os "url") -}}
+{{- $_ := set $os "url" (include "sessions-pipeline.opensearchUrl" (get $os "url")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
