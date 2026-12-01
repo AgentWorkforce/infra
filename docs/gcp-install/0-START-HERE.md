@@ -468,12 +468,13 @@ Pick **one** of the four ways.
 bash create-secrets.sh
 ```
 
-On a first install it generates the encryption keys and tokens into
+It first prints the kubectl context and namespace it uses: check they are
+this install's. On a first install it generates the encryption keys and tokens into
 `~/.agent-relay-install/secret-files`, then creates the five Secrets. Nothing
 is printed but the Secret names.
 
 **Done when:** five lines that end in `created` (on a rerun, each line ends in
-`unchanged` or `existing keys unchanged`). Copy `~/.agent-relay-install` to
+`created`, `unchanged` or `existing keys unchanged`). Copy `~/.agent-relay-install` to
 your secret store again (step 8 shows how): it now holds the encryption keys.
 
 **Running it again** (another admin, another machine, or after a change)

@@ -45,6 +45,8 @@ rand_hex() { # 64 hex characters, or stop: never save a short or empty key
   printf '%s' "$v"
 }
 
+echo "kubectl context: $(kubectl config current-context 2>/dev/null || echo '(none)'), namespace: $NS"
+
 # Read the cluster once: for each Secret that exists, its resourceVersion and
 # its keys (values stay in $WORK, mode 0600, and are never printed).
 for n in $NAMES; do
