@@ -96,7 +96,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if and (eq $service "session-brief") $.Values.nativeBrief.enabled }}
-            {{- include "sessions-pipeline-worker.nativeBriefEnv" $ | nindent 12 }}
+            {{- include "sessions-pipeline-worker.nativeBriefEnv" (dict "root" $ "component" $component) | nindent 12 }}
             {{- if $.Values.nativeBrief.firstSummary.enabled }}
             - { name: SESSION_BRIEF_FIRST_SUMMARY_LANE, value: {{ ternary "fresh" "backfill" (eq $component "session-brief-fresh") | quote }} }
             - { name: SESSION_BRIEF_FIRST_SUMMARY_WINDOW_SECONDS, value: {{ $.Values.nativeBrief.firstSummary.windowSeconds | int | toString | quote }} }

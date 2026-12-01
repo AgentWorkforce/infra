@@ -385,8 +385,10 @@ if [ "$mode" = static ]; then
   guard_name=$(yq -r '.spec.template.spec.volumes[] | select(.name == "bootstrap-guard") | .configMap.name' <<<"$bootstrap_job")
   [ -n "$guard_name" ] || err "aws-rds-native: bootstrap guard ConfigMap volume missing"
   guard=$(yq -r "select(.kind == \"ConfigMap\" and .metadata.name == \"$guard_name\") | .data.\"bootstrap-guard.mjs\"" <<<"$out" | grep -v '^---$')
-  grep -qF 'SELECT pg_advisory_lock(961996, 1)' <<<"$guard" || err "aws-rds-native: bootstrap does not share the Sessions migrator lock"
+  grep -qF 'SELECT pg_try_advisory_lock(961996, 1) AS locked' <<<"$guard" || err "aws-rds-native: bootstrap does not try the Sessions migrator lock"
   grep -qF 'SELECT pg_advisory_unlock(961996, 1)' <<<"$guard" || err "aws-rds-native: bootstrap does not release the Sessions migrator lock"
+  grep -qF 'await config.migrationReady(client)' <<<"$guard" || err "aws-rds-native: bootstrap does not check the packaged migration generation before its child"
+  grep -qF 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' <<<"$guard" || err "aws-rds-native: bootstrap migration probe is not read-only"
   grep -qF "rolname='search_consumer_runtime'" <<<"$guard" || err "aws-rds-native: bootstrap does not wait for the post-migration runtime LOGIN"
   grep -qF 'isRetryableCatalogRace(result.output)' <<<"$guard" || err "aws-rds-native: bootstrap catalog retry is not explicit"
   bootstrap_env() { yq -r ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" <<<"$bootstrap_job"; }

@@ -23,8 +23,13 @@ The chart rejects a missing or mismatched services digest before rendering.
 Database credentials remain in existing Secrets created from the managed-RDS
 bootstrap output. No customer credential belongs in either values file.
 
-The search-indexer bootstrap is serialized with the Sessions migration Job by
-the migrator's existing PostgreSQL advisory lock. This is deliberately not a
+Before starting its child, the search-indexer bootstrap waits for the image's
+complete migration ledger checksums and PASS generation. It tries the Sessions
+migrator's existing PostgreSQL advisory lock for each read-only probe and releases
+it before sleeping, so a bootstrap that starts first cannot block the migrator.
+The prerequisite wait shares `searchIndexer.bootstrap.roleWaitSeconds` and
+`rolePollSeconds` with the runtime-role activation wait; the Job deadline remains
+the outer bound. After readiness, the bootstrap retains the lock across its child. This is deliberately not a
 Helm hook: hookless installers render and apply the same resources. The Job has
 `backoffLimit: 0`; its guard retries only PostgreSQL `XX000` catalog races
 (`tuple concurrently updated` / `concurrent catalog update`) in the same Pod,
@@ -34,6 +39,15 @@ On the RDS-native profile the guard first waits, within the Job's deadline, for
 `rds-setup.sh post` to activate `search_consumer_runtime`; it does not hold the
 migrator lock while waiting. Thus the documented `pre` → Helm/migrate → `post`
 sequence converges without deleting and recreating a pre-post failed Job.
+
+The guard has source-only orchestration tests in
+`ci/sessions-pipeline-profiles/search-indexer-bootstrap-guard.test.mjs`. Its
+optional `.postgres.test.mjs` companion checks both real advisory-lock acquisition
+orders and bounded failure against a disposable local Unix-socket PostgreSQL
+fixture owned by the test runner (TCP disabled, `bootstrap_guard_test` user).
+Set `SEARCH_BOOTSTRAP_PG_TEST_SOCKET` for that fixture and, when pg is not in the
+normal module search path, `SEARCH_BOOTSTRAP_PG_TEST_MODULE`. Never point it at an
+installation database; the tests replace only their fixture schema.
 
 That artifact must be qualified as one unit. It must include the schema through
 migration `046010`, the fresh-install read grants on `search_index`, and the
@@ -440,12 +454,29 @@ and the live creation-to-read/summary proof remain separate requirements.
 The nativeBrief image must match the migration image and active sibling worker
 images; the chart deliberately refuses an independent brief image override.
 
+## Bounded consumer repair
+
+`searchIndexer.boundedRepair.enabled=true` renders
+`CONSUMER_BOUNDED_REPAIR_ENABLED=true` only on the runtime search indexer.
+It requires `searchIndexer.enabled=true` and a qualified services image with the
+bounded repair contract. Default false renders no flag. Bootstrap environments,
+Job identities, credentials, IAM and the existing processing guards are unchanged.
+Changing the services image remains a separate bootstrap/rollout review.
+
+The source contract bounds each discovery/repair turn's work counts while
+retaining durable progress and ordinary retries. It does not enable committed
+discovery, reserve fresh execution capacity, repair the unmanaged mutable-manifest
+commit-authority gap or guarantee native read/summary latency. Qualify the selected
+image and backend separately; do not run a legacy consumer against the same
+backend while opting into bounded repair. Roll back by disabling the flag;
+retain existing retry/dead-letter state.
+
 ## Reserved first-summary capacity
 
 `worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
 (backfill lane) with a dedicated fresh Deployment. Both use the same qualified
-nativeBrief image, workspace list, database/CA/model credentials, model and quota
-settings. Existing migration and active-sibling image equality remains required.
+nativeBrief image, workspace list, database/CA/model credentials and model.
+Existing migration and active-sibling image equality remains required.
 `windowSeconds` defaults to 120 (1..3600) and `freshReplicas` to 1 (1..10); each fresh
 replica reserves one active model call. Use the existing `sweepSeconds` setting
 (e.g. 5), then validate capacity and creation-to-recorded-summary time under load.
@@ -464,3 +495,51 @@ egress policies. Defaults add no Deployment, lane env, secret or policy.
 Shared caps retain their documented concurrent-worker softness; adding fresh
 replicas increases that existing concurrency bound. Provision and validate the
 model budget for the selected replica count.
+
+`worker.nativeBrief.firstSummary.reservedDailyAttempts` defaults to `0`, preserving
+equal caps. A positive reserve requires the pair and must be a strict integer
+smaller than the configured positive `globalDailyCap`. The backfill lane receives
+`globalDailyCap - reservedDailyAttempts`; the fresh lane keeps the existing global
+cap (default 2000), and both retain the existing per-session cap (default 10).
+This partitions headroom inside the existing spend ceiling; it never adds model
+attempts. Both workers still count the same install-wide attempt total, so fresh
+attempts can make backfill stop sooner. Existing concurrent-admission softness
+remains; this is not an atomic budget reservation. The source treats zero cap as
+deny-all, not unlimited; the chart keeps its existing positive-cap validation and
+refuses a reserve that would leave backfill with zero attempts. Disable the pair
+only after resetting the reserve to zero. All other model/lease/privacy guards
+and selectors remain unchanged.
+
+## Bounded partial-search policy
+
+`sessionReadApi.search.partialSessions` keeps its existing unset, `refuse` and
+`skip` behavior. The explicit `skip-bounded` mode requires a separately qualified
+new service image; the hosted Lambda does not support it. That source mode
+recomputes a bounded partial-session exclusion set on every page and rechecks
+before returning. Overflow, an undecided check or newly partial IDs outside the
+excluded set refuse with 503 rather than return unexcluded rows. Incomplete
+metadata carries only `reason: session_partial`, not session IDs or counts.
+This is not an atomic cross-store or per-hit epoch/ABA guarantee. The chart
+only selects the enum; it does not change defaults, images or backend guards.
+
+### Azure SAS socket stage-worker key root
+
+For a qualified services image with Node Locker custom-stage handlers,
+`worker.locker.azure.auth: sas-socket` renders `PIPELINE_KEY_PREFIX` once on
+Bob Costas, Referee and the metadata indexer. `worker.locker.azure.keyPrefix`
+defaults to `96bulls` and must equal `ingestEdge.keyRoot`, the bare root without
+an org suffix. A different root is supported only by the stage-worker subset:
+set both values and leave the canonical session read API disabled. An enabled
+canonical reader (`sessionReadApi.extraEnv` with `LOCKER_BUCKET`) still requires
+the literal `PIPELINE_KEY_PREFIX=96bulls`; the writer and stage root must also
+be `96bulls`. The chart refuses custom-root stage compositions with that reader,
+including a reader left on the default root while the writer uses a custom one.
+The custom-root stage fixture does not qualify a complete canonical-reader install.
+Remove manual
+`PIPELINE_KEY_PREFIX` entries from `worker.extraEnv` or those components' `env`;
+the chart refuses duplicates and indirect values. In SAS socket mode,
+`worker.secretKeys.lockerAzureAccountKey` must be empty, and
+`worker.sessionAnalysis.enabled`, `worker.components.coordination-advisor.enabled`
+and `worker.components.session-brief.enabled` must be false. The three stage
+workers can be enabled. Image defaults are unchanged.
+This does not add Azure support to brief, analysis, advisor or erase paths.

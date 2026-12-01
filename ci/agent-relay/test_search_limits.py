@@ -66,6 +66,19 @@ class SearchLimits(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
+    def test_partial_modes_are_explicit_and_skip_bounded_needs_new_image(self):
+        for mode in ('refuse', 'skip', 'skip-bounded'):
+            with self.subTest(mode=mode):
+                result = render({'sessionReadApi': {'search': {'partialSessions': mode}}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(env(result.stdout, 'agent-relay-read-api')['READ_API_SEARCH_PARTIAL_SESSIONS'], mode)
+                self.assertEqual(result.stdout.count('name: READ_API_SEARCH_PARTIAL_SESSIONS'), 1)
+        for mode in (False, 1, 'skip_bounded', 'skip-bounded '):
+            with self.subTest(mode=mode):
+                result = render({'sessionReadApi': {'search': {'partialSessions': mode}}})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('search.partialSessions must be', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

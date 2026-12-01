@@ -338,9 +338,15 @@ compatibility:
       status: shipped
       charts: { telemetry-collector: 0.1.0 }
       notes: 'Default-off umbrella analytics file collector. Requires accepted immutable collector and TLS-proxy images, producer and TLS Secrets and an exclusive persistent volume. Source rendering does not prove image entrypoint, TLS, durable acknowledgement, power-loss recovery or whole-application analytics coverage. The currently reviewed collector CLI registers relaycontrol events only.'
-    - id: session-read-api-0.2.18
+    - id: session-read-api-0.2.19
       status: unreleased
       current: true
+      charts: { session-read-api: 0.2.19 }
+      images:
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      notes: 'Carries 0.2.18. Adds the explicit skip-bounded partial-search enum for a separately qualified service image: bounded exclusions on every page, typed incomplete reason only, and 503 on overflow or undecided exclusions. Unset, refuse and skip are unchanged; no default activation or image pin change.'
+    - id: session-read-api-0.2.18
+      status: planned
       charts: { session-read-api: 0.2.18 }
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
@@ -445,12 +451,12 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.72
+    - id: sessions-pipeline-0.8.77
       status: unreleased
       current: true
-      charts: { sessions-pipeline: 0.8.72, sessions-pipeline-worker: 0.7.20, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      charts: { sessions-pipeline: 0.8.77, sessions-pipeline-worker: 0.7.22, session-ingest-api: 0.4.6, session-read-api: 0.2.19 }
       depends:
-        sessions-pipeline: { worker: 0.7.20, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+        sessions-pipeline: { worker: 0.7.22, alleyoop: 0.4.6, sessionReadApi: 0.2.19, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
       images:
         sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
         session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
@@ -473,7 +479,91 @@ compatibility:
         - "ci/sessions-pipeline-profiles/matrix.sh"
         - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
         - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
-      notes: 'Carries 0.8.71. Optional rearmSweeper.imagePullSecrets for the sweeper CronJob only: null inherits ingestEdge.imagePullSecrets, a list replaces it, [] defers to the sweeper ServiceAccount. The default renders unchanged.'
+      notes: 'Carries 0.8.75. Optional rearmSweeper.imagePullSecrets for the sweeper CronJob only: null inherits ingestEdge.imagePullSecrets, a list replaces it, [] defers to the sweeper ServiceAccount. The default renders unchanged.'
+    - id: sessions-pipeline-0.8.75
+      status: planned
+      charts: { sessions-pipeline: 0.8.75, sessions-pipeline-worker: 0.7.22, session-ingest-api: 0.4.6, session-read-api: 0.2.19 }
+      depends:
+        sessions-pipeline: { worker: 0.7.22, alleyoop: 0.4.6, sessionReadApi: 0.2.19, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.74. Worker 0.7.22 optionally lowers only the paired backfill global model-attempt cap by reservedDailyAttempts; fresh/default global2000 and per-session10 remain unchanged. Adds runtime-only default-off bounded consumer repair, excluded from bootstrap identity. Read API 0.2.19 admits skip-bounded only for a qualified new services image. No image, IAM, Secret, network policy or default topology changes; source rendering is not latency or unmanaged commit-authority qualification.'
+    - id: sessions-pipeline-0.8.74
+      status: planned
+      charts: { sessions-pipeline: 0.8.74, sessions-pipeline-worker: 0.7.21, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      depends:
+        sessions-pipeline: { worker: 0.7.21, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.73 and worker 0.7.21 with its explicit Azure stage roots and strict enabled-reader layout checks. Before any search-bootstrap child, wait boundedly for the packaged migration ledger checksums, a refusal-free packaged rename verdict and PASS generation while yielding the shared migrator lock between polls. Images and Job deadlines are unchanged; only the existing exact XX000 catalog retry remains.'
+    - id: sessions-pipeline-0.8.73
+      status: planned
+      charts: { sessions-pipeline: 0.8.73, sessions-pipeline-worker: 0.7.21, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
+      depends:
+        sessions-pipeline: { worker: 0.7.21, alleyoop: 0.4.6, sessionReadApi: 0.2.18, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.71 and sessions-pipeline-worker 0.7.21. Azure SAS socket stage workers render the explicit writer root once and reject duplicate or indirect overrides. Custom roots qualify only the stage subset; an enabled canonical read API requires the shared 96bulls root. A qualified Node Locker stage-handler image remains required; runtime and full Azure application proof are separate.'
     - id: sessions-pipeline-0.8.71
       status: planned
       charts: { sessions-pipeline: 0.8.71, sessions-pipeline-worker: 0.7.20, session-ingest-api: 0.4.6, session-read-api: 0.2.18 }
@@ -2659,20 +2749,59 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.100
+    - id: agent-relay-0.7.106
       status: unreleased
       current: true
-      charts: { agent-relay: 0.7.100, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      charts: { agent-relay: 0.7.106, relay-control: 0.4.27, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
-        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.72, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.77, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
       images:
         relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
         relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
         sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
-      notes: 'Carries 0.7.98. Bundles sessions-pipeline 0.8.72 (optional rearmSweeper.imagePullSecrets). No other change.'
+      notes: 'Carries 0.7.103. Bundles sessions-pipeline 0.8.77 with optional rearmSweeper.imagePullSecrets. No other change.'
+    - id: agent-relay-0.7.103
+      status: planned
+      charts: { agent-relay: 0.7.103, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.75, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.102 with sessions-pipeline 0.8.75: default-off bounded consumer repair, optional existing model-attempt headroom for fresh summaries, and explicit skip-bounded search policy for a qualified service image. Existing image pins and default manifests are unchanged apart from chart versions. Runtime activation, source authority and native latency remain separate qualifications.'
+    - id: agent-relay-0.7.102
+      status: planned
+      charts: { agent-relay: 0.7.102, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.74, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.101 with sessions-pipeline 0.8.74: worker 0.7.21 preserves explicit Azure stage roots and strict reader layout checks; search bootstrap waits for completed packaged migrations without holding the lock needed by the concurrent migrator. Images and other workload settings remain unchanged.'
+    - id: agent-relay-0.7.101
+      status: planned
+      charts: { agent-relay: 0.7.101, relay-control: 0.4.27, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.73, relay-control: 0.4.27, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.13 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.98. Bundles sessions-pipeline 0.8.73 and worker 0.7.21 for explicit Azure SAS stage worker roots with strict enabled-reader layout checks. Default images and database pins are unchanged.'
     - id: agent-relay-0.7.98
       status: planned
       charts: { agent-relay: 0.7.98, relay-control: 0.4.27, relay-webapp: 0.2.8 }
@@ -6329,19 +6458,34 @@ entries:
       - "charts/sessions-pipeline-worker/templates/_native-brief.tpl:1"
       - "charts/sessions-pipeline-worker/templates/_component-deployment.tpl:35"
 
+  - id: opt.sessions-pipeline.bounded-consumer-repair
+    kind: option
+    title: Bounded runtime consumer repair
+    description: Default-off work-count-bounded durable repair through existing guarded consumption. Requires a separately qualified services image; this does not activate committed discovery, establish current unmanaged commit authority or guarantee native latency.
+    chart: sessions-pipeline
+    values: [searchIndexer.boundedRepair.enabled]
+    env: [CONSUMER_BOUNDED_REPAIR_ENABLED]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, aws-rds-native, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql]
+    status: shipped
+    provided_by: operator
+    default: false
+    choices: [{ value: false }, { value: true, note: Requires enabled searchIndexer and a qualified bounded-repair services image. }]
+    verify: Default renders no flag. Enabled changes only the runtime search-indexer environment; bootstrap Jobs and their identities remain unchanged. Existing guards, retries, IAM and credentials are retained.
+    sources: [charts/sessions-pipeline/templates/_search-indexer.tpl, charts/sessions-pipeline/templates/search-indexer.yaml, charts/sessions-pipeline/values.yaml, ci/agent-relay/test_search_bounded_repair.py]
+
   - id: opt.sessions-pipeline.native-first-summary-lanes
     kind: option
     title: Reserved native first-summary worker capacity
     description: Optional paired fresh/backfill workers using the same qualified image and canonical privacy, revision, workspace, lease and quota guards. Fresh creation time comes from source history, not upload time. Default remains one all-work worker; runtime qualification and live latency proof are separate.
     chart: sessions-pipeline
-    values: [worker.nativeBrief.firstSummary.enabled, worker.nativeBrief.firstSummary.windowSeconds, worker.nativeBrief.firstSummary.freshReplicas]
+    values: [worker.nativeBrief.firstSummary.enabled, worker.nativeBrief.firstSummary.windowSeconds, worker.nativeBrief.firstSummary.freshReplicas, worker.nativeBrief.firstSummary.reservedDailyAttempts]
     env: [SESSION_BRIEF_FIRST_SUMMARY_LANE, SESSION_BRIEF_FIRST_SUMMARY_WINDOW_SECONDS]
     profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, aws-rds-native, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql]
     status: shipped
     provided_by: operator
     default: false
     choices: [{ value: false }, { value: true, note: Requires qualified first-summary lane image and existing nativeBrief admission. }]
-    verify: Default adds no deployment or lane env. Enabled renders disjoint fresh/backfill selectors and explicit model/analytics policies, equal preflight images/credentials/CA, matching windows1..3600 and fresh replicas1..10. Existing migration/sibling same-image guard is unchanged. Validate real first-summary latency separately.
+    verify: Default adds no deployment or lane env. Enabled renders disjoint fresh/backfill selectors and explicit model/analytics policies, equal preflight images/credentials/CA, matching windows1..3600 and fresh replicas1..10. Existing migration/sibling same-image guard is unchanged. reservedDailyAttempts defaults0 and must be a strict nonnegative integer below the positive global cap when paired; it lowers only the backfill cap, never increases fresh/global/session caps. A positive reserve without the pair refuses. Concurrent admission softness is unchanged. Validate real first-summary latency separately.
     sources: [charts/sessions-pipeline-worker/templates/_native-brief.tpl, charts/sessions-pipeline-worker/templates/_component-deployment.tpl, charts/sessions-pipeline-worker/templates/deployments.yaml, charts/sessions-pipeline-worker/templates/native-brief-networkpolicy.yaml, charts/sessions-pipeline-worker/templates/brief-analytics-networkpolicy.yaml, charts/sessions-pipeline-worker/values.yaml, ci/sessions-pipeline-native-brief/test_native_brief.py]
 
   - id: opt.sessions-pipeline.reader-max-ruleset
@@ -10437,6 +10581,10 @@ entries:
       Empty by default (the image refuses a workspace search that would include a
       partially indexed session). skip answers 200 with incomplete and the
       X-Sessions-Read-Incomplete header, leaving those sessions' rows out.
+      skip-bounded requires a qualified service image: recompute bounded exclusions
+      before every page and recheck before returning; overflow or undecided/new
+      partial exclusions refuse with 503. Its incomplete metadata is reason-only.
+      This is not an atomic cross-store snapshot or a new completeness claim.
     chart: session-read-api
     values: [search.partialSessions]
     env: [READ_API_SEARCH_PARTIAL_SESSIONS]
@@ -10444,8 +10592,8 @@ entries:
     status: shipped
     provided_by: operator
     default: null
-    choices: [{ value: null }, { value: refuse }, { value: skip }]
-    verify: Render nothing by default; render refuse or skip when set; refuse any other value.
+    choices: [{ value: null }, { value: refuse }, { value: skip }, { value: skip-bounded, note: Requires a qualified service image; bounded exclusions on every page and 503 on overflow or undecided exclusions. }]
+    verify: Render nothing by default; render refuse, skip or skip-bounded when set; refuse any other type or value. skip-bounded requires a qualified service image and is not supported by the hosted Lambda. No default policy changes.
     sources: [charts/session-read-api/templates/deployment.yaml, charts/session-read-api/values.yaml]
 
   - id: opt.session-read-api.summary-search-backend

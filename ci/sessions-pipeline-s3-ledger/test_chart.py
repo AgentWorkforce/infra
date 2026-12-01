@@ -345,8 +345,11 @@ class S3Ledger(unittest.TestCase):
         # The ingest-edge Deployment is untouched by the override.
         dep = lambda docs: next(x for x in docs if x["kind"] == "Deployment" and x["metadata"]["name"].endswith("ingest-edge"))
         self.assertEqual(dep(self.render(base)), dep(self.render(merge(base, {"rearmSweeper": {"image": {"digest": d}}}))))
-        # A malformed digest is refused, including falsy values that would otherwise fall back silently.
-        for bad in ("latest", "", False, 0, None):
+        # Helm coalesces an explicit null away, so clearing an override restores inheritance.
+        self.assertEqual(image_and_env(merge(base, {"rearmSweeper": {"image": {"digest": None}}})),
+                         image_and_env(base))
+        # Malformed values retained by Helm are refused, including empty strings, false and zero.
+        for bad in ("latest", "", False, 0):
             self.render(merge(base, {"rearmSweeper": {"image": {"digest": bad}}}), fail="rearmSweeper.image.digest must be sha256")
 
     def test_sweeper_image_override_unified_contract(self):

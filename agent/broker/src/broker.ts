@@ -23,6 +23,7 @@ import { decisionFromText, RelayVerificationError, requestFromText, verifiedMess
 import { noOwnerDelegates, type OwnerDelegateSource } from "./owner-delegates.ts";
 import { approverCounts, capabilityGuards, checkDelegatedApproval, checkOwnerDelegateApproval, checkWorkspaceAuto, ownerDelegableProblem, ownerDelegatesProblems, SESSION_POLICY_MAX_CHARS, WORKSPACE_GUARD_PREFIX, workspaceAutoProblems, decide, NAMESPACE_TAG_KEY, newNamespace, sessionName, type Allowlist, type CredentialRequest, type Decision, type OwnerDelegateGrant, type Principal, type RunClaim, type SessionPolicy } from "./policy.ts";
 import type { StsClient } from "./sts.ts";
+import { fullOwnerConflict, fullOwnerDelegateProblems, fullOwnerIdMatches, grantExpiry, sha256, SHA256_RE, type FullOwnerDelegate } from "./temporary-grants.ts";
 
 export { withLock };
 
@@ -37,6 +38,8 @@ export interface BrokerDeps {
   newNamespaceSuffix?: () => string;
   /** Where owner-delegate grants are read from (owner-delegates.ts). Unset: there are none. Used only when the allowlist has an ownerDelegates block. */
   ownerDelegates?: OwnerDelegateSource;
+  /** First deployment of a temporary grant, recorded by the broker installer. */
+  grantActivation?: (grantId: string) => number | undefined;
 }
 
 /** What the broker sends back over Relay. Never a credential: a pointer, the expiry and ids for CloudTrail. */
@@ -111,7 +114,7 @@ export class Broker {
   readonly deps: Required<BrokerDeps>;
 
   constructor(deps: BrokerDeps) {
-    this.deps = { now: () => new Date(), newId: newRequestId, newNamespaceSuffix: () => randomBytes(4).toString("hex"), ownerDelegates: noOwnerDelegates, ...deps };
+    this.deps = { now: () => new Date(), newId: newRequestId, newNamespaceSuffix: () => randomBytes(4).toString("hex"), ownerDelegates: noOwnerDelegates, grantActivation: () => undefined, ...deps };
     for (const d of ["", "pending", "issued", "consumed"]) mkdirSync(join(deps.stateDir, d), { recursive: true, mode: 0o700 });
   }
 
@@ -128,7 +131,7 @@ export class Broker {
   }
 
   /** The run's claim, or for an unclaimed tag a fresh namespace (recorded only if credentials are issued). */
-  private runFor(runTag: string): { owner?: string; namespace: string } {
+  private runFor(runTag: string): { owner?: string; namespace: string; delivered?: boolean } {
     const claim = this.runTags()[runTag];
     return claim ?? { namespace: newNamespace(String(runTag), this.deps.newNamespaceSuffix) };
   }
@@ -229,7 +232,7 @@ export class Broker {
       }
       let decision: Decision;
       let name: string;
-      let run: { owner?: string; namespace: string } = { namespace: "" };
+      let run: ReturnType<Broker["runFor"]> = { namespace: "" };
       try {
         name = sessionName(requester);
         run = this.runFor(req.runTag);
@@ -243,6 +246,15 @@ export class Broker {
         return { requestId, outcome: "denied", reasons: decision.reasons, account: String(req.account) };
       }
       const digest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: decision.sessionPolicy, durationSeconds: decision.durationSeconds });
+      if (once && decision.outcome === "approval") {
+        const renewal = this.checkRunTagRenewal(req, requester, run, decision.roleArn);
+        if (renewal) {
+          const autoDigest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: renewal.policy, durationSeconds: decision.durationSeconds });
+          const why = `renewal under owner authorization ${renewal.grantId}`;
+          this.audit({ ...base, kind: "approved", approver: { name: "run-tag-renewal", address: renewal.grantId, kind: "policy" }, policyDigest: autoDigest, reasons: [why] });
+          return this.issue(requestId, req, requester, name, run.namespace, decision.roleArn, renewal.policy, decision.durationSeconds, autoDigest, base, [why]);
+        }
+      }
       // Workspace auto-issue (Khaliq, 2026-11-16): a requester the Relay server verified as an agent of
       // our workspace, asking for something entirely inside a workspaceAuto capability, needs no
       // approval. Relay mode only (once), so the identity never comes from the lead. The policy gets
@@ -272,7 +284,12 @@ export class Broker {
         this.audit({ ...base, kind: "pending-approval", roleArn: decision.roleArn, sessionName: name, durationSeconds: decision.durationSeconds, policyDigest: digest, reasons: decision.reasons });
         const reasons = [...decision.reasons, ...(autoMiss ? [autoMiss] : [])];
         let approver: string | undefined;
-        if (req.delegate) {
+        const full = this.configuredFullOwnerDelegate();
+        if (full && req.delegate === full.agent) {
+          const conflict = fullOwnerConflict(req, requester, full);
+          if (conflict) reasons.push(conflict);
+          else if (this.fullOwnerExpiry(full)) approver = full.agent;
+        } else if (req.delegate) {
           // Say up front whether the named delegate can approve this, so the request goes to the right approver.
           const check = req.delegate === requester.name ? { ok: false as const, reason: "a requester cannot approve its own request" } : checkDelegatedApproval(pending, { name: req.delegate, address: req.delegate, kind: "agent", agentId: this.deps.allowlist.delegatedApprovers?.find((d) => d.agent === req.delegate)?.agentId }, this.deps.allowlist, this.deps.now());
           if (check.ok) approver = req.delegate;
@@ -282,6 +299,69 @@ export class Broker {
       }
       return this.issue(requestId, req, requester, name, run.namespace, decision.roleArn, decision.sessionPolicy, decision.durationSeconds, digest, base, decision.reasons);
     });
+  }
+
+  private configuredFullOwnerDelegate(): FullOwnerDelegate | undefined {
+    const list = this.deps.allowlist;
+    return fullOwnerDelegateProblems(list).length ? undefined : list.fullOwnerDelegate;
+  }
+
+  private fullOwnerExpiry(grant: FullOwnerDelegate): Date | undefined {
+    return grantExpiry(grant, this.deps.allowlist, this.deps.grantActivation, this.deps.now());
+  }
+
+  private checkRunTagRenewal(req: CredentialRequest, requester: Principal, run: ReturnType<Broker["runFor"]>, roleArn: string): { policy: SessionPolicy; grantId: string } | undefined {
+    const list = this.deps.allowlist;
+    const rule = list.runTagRenewal;
+    if (!rule || req.runTag !== rule.runTag || requester.name !== rule.requester) return undefined;
+    if (list.accounts[req.account]?.label !== rule.accountLabel || roleArn !== `arn:aws:iam::${req.account}:role/${rule.roleName}`) return undefined;
+    if (requester.kind !== "agent" || !requester.agentId || run.owner !== requester.name || !run.delivered) return undefined;
+    if (req.durationMinutes !== 60 || req.scope !== "account" || req.delegate !== undefined || req.profile !== undefined || req.delivery.kind !== "encrypted") return undefined;
+    if (req.regions?.length !== 1 || req.regions[0] !== rule.region || !sameValues(req.actions, rule.actions)) return undefined;
+    const expires = grantExpiry(rule, list, this.deps.grantActivation, this.deps.now());
+    if (!expires || !SHA256_RE.test(rule.priorRequestIdSha256)) return undefined;
+
+    try {
+      const consumed = join(this.deps.stateDir, "consumed");
+      const receipt = readdirSync(consumed).find((file) => /^cb-[a-f0-9]{12}\.json$/.test(file) && sha256(file.slice(0, -5)) === rule.priorRequestIdSha256);
+      if (!receipt) return undefined;
+      const prior = readJson<Pending | undefined>(join(consumed, receipt), undefined);
+      if (!prior || prior.requestId !== receipt.slice(0, -5) || prior.requester.agentId !== requester.agentId ||
+          prior.request.account !== req.account || prior.request.runTag !== req.runTag || prior.roleArn !== roleArn ||
+          prior.durationSeconds !== 3600 || prior.request.scope !== req.scope || prior.request.delegate !== req.delegate ||
+          !sameValues(prior.request.actions, req.actions) || !sameValues(prior.request.resources, req.resources) ||
+          !sameValues(prior.request.regions, req.regions) || requestDigest(prior) !== prior.digest) return undefined;
+
+      // The consumed file also holds refused requests. Require the original
+      // owner's approval and a successful issue of exactly that policy.
+      let approved = false;
+      let issued = false;
+      for (const raw of readFileSync(this.auditPath, "utf8").split("\n").filter(Boolean)) {
+        const line = JSON.parse(raw) as AuditEvent;
+        if (line.requestId !== prior.requestId || line.policyDigest !== prior.digest) continue;
+        if (line.kind === "approved" && line.approver?.kind === "human" && line.approver.name === rule.grantedBy) approved = true;
+        if (approved && line.kind === "issued" && line.roleArn === roleArn) issued = true;
+      }
+      if (!issued) return undefined;
+
+      const current = decide(prior.request, requester, list, run);
+      if (current.outcome !== "approval" || current.roleArn !== roleArn || requestDigest({ ...current, request: prior.request, requester: prior.requester }) !== prior.digest) return undefined;
+      const policy: SessionPolicy = {
+        ...current.sessionPolicy,
+        Statement: [...current.sessionPolicy.Statement, {
+          Sid: "DenyAfterRenewalExpiry",
+          Effect: "Deny",
+          Action: ["*"],
+          Resource: "*",
+          Condition: { DateGreaterThanEquals: { "aws:CurrentTime": expires.toISOString().replace(/\.\d{3}Z$/, "Z") } },
+        }],
+      };
+      if (JSON.stringify(policy).length > SESSION_POLICY_MAX_CHARS) return undefined;
+      return { policy, grantId: rule.grantId };
+    } catch {
+      // An unavailable or malformed receipt cannot broaden auto-issuance.
+      return undefined;
+    }
   }
 
   /** Could an owner delegate approve this pending request right now? False unless the config is sound, a grant is live, the requester is Relay-verified and nothing in it is beyond an owner delegate. */
@@ -311,10 +391,18 @@ export class Broker {
       const p = readJson<Pending>(path, undefined as unknown as Pending);
       // A human on humanApprovers exactly as before; otherwise only a delegate, inside its capability, before its expiry.
       let delegation: AuditEvent["delegation"];
-      // Or, when the allowlist has an ownerDelegates block, an owner delegate: an agent whose Relay agent id has a live grant (owner-delegates.ts).
+      // Owner delegates may use a host grant or the temporary full owner grant.
       let owner: OwnerDelegateGrant | undefined;
+      const full = this.configuredFullOwnerDelegate();
       if (!approverCounts(approver, this.deps.allowlist)) {
-        if (!(this.deps.allowlist.delegatedApprovers ?? []).some((d) => d.agent === approver.name)) {
+        if (full && approver.agentId && fullOwnerIdMatches(full, approver.agentId)) {
+          if (!brokerName || !once || approver.kind !== "agent" || approver.name === brokerName) return reject("a full owner delegate must approve from its own verified Relay DM", p);
+          const conflict = fullOwnerConflict(p.request, p.requester, full);
+          if (conflict) return reject(conflict, p);
+          const expires = this.fullOwnerExpiry(full);
+          if (!expires) return reject("the full owner delegate grant is not active", p);
+          owner = { agentId: approver.agentId, expiresAt: expires.toISOString(), grantedBy: full.grantedBy, source: "allowlist" };
+        } else if (!(this.deps.allowlist.delegatedApprovers ?? []).some((d) => d.agent === approver.name)) {
           if (this.deps.allowlist.ownerDelegates === undefined) return reject(`${approver.name} (${approver.kind}) is not an approver: only a human on humanApprovers can approve`, p);
           const check = checkOwnerDelegateApproval(p, approver, this.deps.allowlist, this.deps.ownerDelegates.load(this.deps.now()), this.deps.now(), brokerName);
           if (!check.ok) return reject(check.reason, p);
@@ -350,7 +438,9 @@ export class Broker {
         if (!recheck.ok) return reject(recheck.reason, p);
       }
       // The same for an owner delegate, against the grants as they are now: one removed meanwhile no longer counts.
-      if (owner) {
+      if (owner?.source === "allowlist") {
+        if (!full || !this.fullOwnerExpiry(full)) return reject("the full owner delegate grant is not active", p);
+      } else if (owner) {
         const recheck = checkOwnerDelegateApproval({ request: p.request, requester: p.requester, sessionPolicy: again.sessionPolicy }, approver, this.deps.allowlist, this.deps.ownerDelegates.load(this.deps.now()), this.deps.now(), brokerName);
         if (!recheck.ok) return reject(recheck.reason, p);
         owner = recheck.grant;
@@ -368,7 +458,12 @@ export class Broker {
       // The broker verified who the delegate is, not that the owner said the words it relayed: the owner is told, every time.
       const account = this.deps.allowlist.accounts[p.request.account];
       const result = reply.outcome === "issued" ? `credentials expire ${reply.expiration}` : `no credentials were issued (${reply.reasons.join("; ")})`;
-      return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (Relay agent id ${owner.agentId}, grant until ${owner.expiresAt}); ${result}. Not yours? Remove that agent id from the broker host's owner-delegates file.` };
+      const revoke = owner.source === "allowlist"
+        ? "To revoke this grant, remove it through a reviewed allowlist change."
+        : "Not yours? Remove that agent id from the broker host's owner-delegates file.";
+      const noticeResult = owner.source === "allowlist" && reply.outcome !== "issued" ? "no credentials were issued" : result;
+      const noticeGrant = owner.source === "allowlist" ? "" : `Relay agent id ${owner.agentId}, `;
+      return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (${noticeGrant}grant until ${owner.expiresAt}); ${noticeResult}. ${revoke}` };
     });
   }
 
@@ -495,6 +590,11 @@ function safeId(id: string): string {
   return id;
 }
 
+function sameValues(a: string[] | undefined, b: string[] | undefined): boolean {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+    new Set(a).size === a.length && new Set(b).size === b.length && a.every((value) => b.includes(value));
+}
+
 function describeCondition(c: SessionPolicy["Statement"][number]["Condition"]): string {
   const eq = c?.StringEquals ?? {};
   const parts: string[] = [];
@@ -523,6 +623,8 @@ export function approvalPrompt(p: Pending, list: Allowlist, delegate?: string): 
     ...p.sessionPolicy.Statement.filter((s) => s.Effect === "Allow").map((s) => `  - ${(s.Action ?? []).join(", ")} on ${[s.Resource ?? "*"].flat().join(", ")}${describeCondition(s.Condition)}`),
     `Session policy digest: ${p.digest.slice(0, 16)}`,
     `To approve, reply exactly: approve ${p.requestId} ${p.digest.slice(0, 16)}`,
-    `To refuse: refuse ${p.requestId}. Expires in ${list.approvalWindowMinutes} min.`,
+    delegate && !d
+      ? `If you decline to approve, ask ${list.humanApprovers[0]} to decide. Expires in ${list.approvalWindowMinutes} min.`
+      : `To refuse: refuse ${p.requestId}. Expires in ${list.approvalWindowMinutes} min.`,
   ].join("\n");
 }
