@@ -57,7 +57,8 @@ printf '%s' "$token" >"$OUT/token"
 KUBECONFIG="$LIMITED" kubectl config set-credentials limited --token="$(cat "$OUT/token")" >/dev/null
 KUBECONFIG="$LIMITED" kubectl config set-context limited --cluster=kind --user=limited --namespace=agent-relay >/dev/null
 rm -f "$OUT/token"
-check "precondition: the limited identity cannot read search-indexer-owner (Forbidden)" '! KUBECONFIG="$LIMITED" kubectl --context limited -n agent-relay get secret search-indexer-owner 2>&1 | grep -q "^NAME" && KUBECONFIG="$LIMITED" kubectl --context limited -n agent-relay get secret search-indexer-owner 2>&1 | grep -q Forbidden'
+denied="$(KUBECONFIG="$LIMITED" kubectl --context limited -n agent-relay get secret search-indexer-owner 2>&1)"; drc=$?
+check "precondition: the limited identity cannot read search-indexer-owner (Forbidden)" '[[ $drc != 0 && "$denied" == *Forbidden* ]]'
 check "precondition: it can read the other four" 'KUBECONFIG="$LIMITED" kubectl --context limited -n agent-relay get secret agent-relay-secrets -o name >/dev/null'
 
 inventory() { # what configure-rds.sh could change in the cluster and the database
