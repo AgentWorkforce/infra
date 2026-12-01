@@ -85,7 +85,7 @@ export function failureCause(output, opensearchUrl = "") {
         + `create the EKS Pod Identity association (or IRSA role) for the search indexer's ServiceAccount. ${after}`;
     if (/403|forbidden|unauthori[sz]ed/iu.test(`${code} ${detail}`))
       return `search bootstrap failed: OpenSearch ${host} refused the request (${detail || code}): map the search indexer's IAM role `
-        + `in OpenSearch (install guide step 7) and check Pod Identity. ${after}`;
+        + `in OpenSearch (scripts/selfhost/opensearch-roles.sh in the infra repo) and check Pod Identity. ${after}`;
     return `search bootstrap failed: OpenSearch ${host}: ${code}${detail ? ` (${detail})` : ""}. ${after}`;
   }
   if (ACTIVATION_FAILURE.test(output)) return `search bootstrap failed before the search logins were activated. ${ACTIVATION_FIX}`;

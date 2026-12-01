@@ -59,7 +59,8 @@ namespace with AWS access, through EKS Pod Identity. Each needs an association:
 S3 is the sessions bucket (read/write: `s3:ListBucket` on the bucket and
 `s3:GetObject`/`PutObject`/`DeleteObject` on its objects; read: `s3:ListBucket`,
 `s3:GetObject`). OpenSearch is `es:ESHttp*` on the domain, plus the
-fine-grained-access role mapping for the indexer and reader roles. With a KMS
+fine-grained-access role mapping for the indexer and reader roles
+([OpenSearch roles](#opensearch-roles)). With a KMS
 key on the bucket, add `kms:Decrypt` (and `kms:GenerateDataKey` for read/write).
 
 [`terraform/examples/aws-existing-cluster`](../terraform/examples/aws-existing-cluster/main.tf)
@@ -85,6 +86,56 @@ against the ServiceAccounts the release actually renders, prints the exact
 `aws eks create-pod-identity-association` line for each missing one, and asks
 IAM whether each role allows its access
 ([EKS Pod Identity](support/diagnose-install.md#eks-pod-identity)).
+
+## OpenSearch roles
+
+With an OpenSearch domain that has fine-grained access control (FGAC), IAM
+only opens the door: OpenSearch must also map the indexer and reader roles.
+Without the mapping, the search preflight fails with `403 from fine-grained
+access control`, and an install that skipped it has a crash-looping search
+indexer. [`scripts/selfhost/opensearch-roles.sh`](../scripts/selfhost/opensearch-roles.sh)
+does it once per domain, as the domain's FGAC admin:
+
+```bash
+INDEXER_ROLE_ARN=<indexer role ARN> READER_ROLE_ARN=<reader role ARN> \
+OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> KUBE_CONTEXT=<cluster context> \
+  scripts/selfhost/opensearch-roles.sh            # apply, then verify
+scripts/selfhost/opensearch-roles.sh --check      # (same env) verify only; writes nothing
+```
+
+- **Roles.** It creates or updates `relayhistory_indexer` (write and index
+  bootstrap on `relayhistory-*`, with the cluster permissions
+  `cluster_monitor`, `indices:data/write/bulk` and `indices:data/read/mget`;
+  without `_mget` the indexer's version-conflict path fails with 403, #572) and
+  `relayhistory_reader` (read on `relayhistory-*`). These are the bodies the
+  search preflight prints. An existing role keeps every permission it already
+  has; only the missing ones are added. Set `INDEX_PREFIX` when the chart's
+  `indexPrefix` is not `relayhistory`.
+- **Mappings.** Each ARN is added with and without its IAM path (STS reports
+  the path-less form). Existing backend roles, users and hosts are kept. Only
+  an OpenSearch 404 means "no mapping yet": any other failed or malformed read
+  stops the script before it writes anything.
+- **Verify.** It reads back both roles and both mappings and exits 1 unless
+  every required permission and both ARN forms are there and nothing that was
+  mapped before was dropped. `--check` runs only this part.
+- **Sign-in.** `OS_AUTH=sigv4` (default) signs with this shell's AWS
+  credentials, which must be the FGAC master role; the keys go from
+  `aws configure export-credentials` into a private 0600 curl config and are
+  never exported. `OS_AUTH=basic` uses the FGAC internal master user
+  (`OS_ADMIN_USER`, default `admin`; the password from `OS_ADMIN_PASSWORD_FILE`,
+  `OS_ADMIN_PASSWORD_CMD` or a hidden prompt).
+- **Reaching a VPC domain.** By default a temporary non-root relay pod
+  (`RELAY_IMAGE`, default `alpine/socat:1.8.0.3`; use a mirrored copy if Docker
+  Hub is blocked) in `RELAY_NAMESPACE` (default `default`) forwards to the
+  domain through a port-forward, and is deleted on exit. TLS and the SigV4 host
+  stay the real endpoint. From a machine inside the VPC, `--direct` skips the
+  pod. Without `es:DescribeDomain`, set `OPENSEARCH_ENDPOINT` to the VPC
+  endpoint host.
+
+The search indexer picks the mapping up without a restart. Afterwards
+`helm test` repeats the search preflight against the real index
+([Check the install](#check-the-install-helm-test)). The manual requests are in
+the [search module README](../terraform/modules/aws/search/README.md#after-apply).
 
 ## Mapping from the GKE profile
 

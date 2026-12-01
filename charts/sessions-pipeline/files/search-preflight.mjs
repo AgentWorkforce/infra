@@ -108,10 +108,11 @@ export function fgacFix(c, who = {}) {
   const name = c.role === "reader" ? "relayhistory_reader" : "relayhistory_indexer";
   const body = c.role === "reader" ? readerRoleBody(c.prefix) : indexerRoleBody(c.prefix);
   const roles = JSON.stringify(forms.length ? forms : [`<the ${c.role} role ARN>`]);
-  return `As the OpenSearch admin (install guide step 7, opensearch-roles-via-cluster.sh), run: `
+  return `As the OpenSearch admin, run scripts/selfhost/opensearch-roles.sh (infra repo; docs/self-hosted-eks.md#opensearch-roles: `
+    + `it adds both roles and both ARN forms, keeps every existing mapping entry, then verifies), or run: `
     + `PUT _plugins/_security/api/roles/${name} ${JSON.stringify(body)}  and  `
     + `PUT _plugins/_security/api/rolesmapping/${name} {"backend_roles":${roles}}`
-    + `  (both forms: with and without the role's IAM path; PUT replaces the mapping, so include any backend roles it already has).`;
+    + `  (both forms: with and without the role's IAM path; a mapping PUT replaces the mapping, so include any backend roles, users and hosts it already has).`;
 }
 
 // ---- classification (pure; ci/sessions-pipeline-search-preflight tests these) --

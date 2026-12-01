@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Offline tests for scripts/selfhost/opensearch-roles.sh. curl, aws and kubectl
+# are stubs: curl answers as a small OpenSearch security API backed by a JSON
+# state file, with injected faults; nothing contacts a cluster or AWS.
+# The real-OpenSearch proof is ci/sessions-pipeline-search-preflight/opensearch-proof/roles-script.sh.
+set -euo pipefail
+TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$TEST_DIR/../../.." && pwd)"
+SCRIPT="$ROOT/scripts/selfhost/opensearch-roles.sh"
+TEST_BASH="${TEST_BASH:-bash}"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+pass=0
+ok() { printf 'ok - %s\n' "$*"; pass=$((pass + 1)); }
+fail() { printf 'not ok - %s\n' "$*" >&2; [[ -s "$T/out" ]] && sed 's/^/# /' "$T/out" >&2; exit 1; }
+
+mkdir -p "$T/bin"
+cat >"$T/bin/curl" <<'PY'
+#!/usr/bin/env python3
+# A stub of curl in front of a stub OpenSearch security API.
+import json, os, re, stat, sys
+args = sys.argv[1:]
+log = os.environ['STUB_LOG']
+state_file = os.environ['STUB_STATE']
+with open(log, 'a') as f:
+    f.write(json.dumps({'argv': args, 'secret_in_env': 'AWS_SECRET_ACCESS_KEY' in os.environ}) + '\n')
+out = None; method = 'GET'; url = None; data = None; cfg = None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == '-o': out = args[i + 1]; i += 1
+    elif a == '-X': method = args[i + 1]; i += 1
+    elif a == '--data-binary': data = args[i + 1]; i += 1
+    elif a == '-K': cfg = args[i + 1]; i += 1
+    elif a in ('-w', '-H', '--max-time', '--aws-sigv4', '--connect-to', '--cacert'): i += 1
+    elif a.startswith('https://'): url = a
+    i += 1
+if cfg:
+    mode = stat.S_IMODE(os.stat(cfg).st_mode)
+    with open(log, 'a') as f:
+        f.write(json.dumps({'cfg_mode': oct(mode), 'cfg': open(cfg).read()}) + '\n')
+path = re.sub(r'^https://[^/]+', '', url or '')
+state = json.load(open(state_file))
+def reply(code, body=''):
+    if out:
+        open(out, 'w').write(body if isinstance(body, str) else json.dumps(body))
+    else:
+        sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
+    if '-w' in args:
+        sys.stdout.write(str(code))
+    sys.exit(0)
+# STUB_FAULT: "METHOD kind/name=code[|body]" entries separated by ";"; code 000 is a timeout.
+for spec in filter(None, os.environ.get('STUB_FAULT', '').split(';')):
+    key, val = spec.split('=', 1)
+    m, target = key.split(' ', 1)
+    if m == method and path.endswith('/' + target):
+        code, _, body = val.partition('|')
+        if code == '000':
+            if '-w' in args: sys.stdout.write('000')
+            sys.stderr.write('curl: (28) Operation timed out\n'); sys.exit(28)
+        reply(int(code), body)
+if path.startswith('/_plugins/_security/authinfo'):
+    reply(200, {'user_name': 'admin', 'backend_roles': [], 'roles': ['all_access']})
+m = re.match(r'^/_plugins/_security/api/(roles|rolesmapping)/([^/?]+)$', path)
+if not m:
+    reply(200, '{}')
+kind, name = m.groups()
+if method == 'GET':
+    if name in state[kind]:
+        reply(200, {name: state[kind][name]})
+    reply(404, {'status': 'NOT_FOUND', 'message': "Resource '%s' not found." % name})
+if method == 'PUT':
+    state[kind][name] = json.loads(data)
+    json.dump(state, open(state_file, 'w'))
+    with open(log, 'a') as f:
+        f.write(json.dumps({'put': kind + '/' + name}) + '\n')
+    reply(200, {'status': 'OK'})
+reply(405, '{}')
+PY
+cat >"$T/bin/aws" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == "configure export-credentials --format process" ]] || { echo "unexpected aws $*" >&2; exit 1; }
+printf '{"Version":1,"AccessKeyId":"ASIASTUBSTUBSTUBSTUB","SecretAccessKey":"STUB-SECRET-ACCESS-KEY","SessionToken":"STUB-SESSION-TOKEN"}\n'
+SH
+cat >"$T/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+printf 'kubectl %s\n' "$*" >>"$STUB_KLOG"
+case " $* " in
+  *" port-forward "*) exec sleep 30 ;;
+esac
+exit 0
+SH
+chmod +x "$T/bin/"*
+
+IDX=arn:aws:iam::111122223333:role/workloads/relay-indexer
+IDX_SHORT=arn:aws:iam::111122223333:role/relay-indexer
+RD=arn:aws:iam::111122223333:role/relay-reader
+export STUB_LOG="$T/log" STUB_STATE="$T/state.json" STUB_KLOG="$T/klog"
+pw="$T/pw"; printf 'Stub-Admin-Pw"1\\' >"$pw"
+
+run() { # [env...] -- args...: runs the script in --direct basic mode against the stub
+  local envs=()
+  while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
+  : >"$STUB_LOG"; : >"$STUB_KLOG"
+  set +e
+  env PATH="$T/bin:$PATH" OPENSEARCH_URL=https://search.stub.test OS_AUTH=basic OS_ADMIN_PASSWORD_FILE="$pw" \
+    INDEXER_ROLE_ARN="$IDX" READER_ROLE_ARN="$RD" ${envs[@]+"${envs[@]}"} \
+    "$TEST_BASH" "$SCRIPT" "$@" >"$T/out" 2>&1
+  rc=$?
+  set -e
+}
+state() { printf '%s' "$1" >"$STUB_STATE"; }
+puts() { grep -c '"put"' "$STUB_LOG" || true; }
+q() { jq -e "$1" "$STUB_STATE" >/dev/null; }
+
+# 1 fresh domain: both roles and mappings created, both ARN forms mapped.
+state '{"roles":{},"rolesmapping":{}}'
+run -- --direct
+[[ $rc == 0 ]] || fail "fresh apply exits 0 (rc $rc)"
+q '.rolesmapping.relayhistory_indexer.backend_roles == ["'"$IDX"'","'"$IDX_SHORT"'"]' || fail "indexer mapped with and without the IAM path"
+q '.rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "a path-less ARN is mapped once"
+q '.roles.relayhistory_indexer.cluster_permissions | index("indices:data/read/mget")' || fail "indexer role has cluster indices:data/read/mget"
+q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*")' || fail "indexer role has index indices:data/read/mget*"
+q '.roles.relayhistory_indexer.index_permissions[0].index_patterns == ["relayhistory-*"]' || fail "release index pattern relayhistory-*"
+grep -q 'RESULT: PASS' "$T/out" || fail "fresh apply prints RESULT: PASS"
+ok "fresh domain: roles created, both ARN forms mapped, _mget granted"
+
+# The bodies equal the ones the search preflight prints.
+if command -v node >/dev/null; then
+  bodies="$(node --input-type=module -e "import * as p from '$ROOT/charts/sessions-pipeline/files/search-preflight.mjs'; console.log(JSON.stringify({i:p.indexerRoleBody('relayhistory'), r:p.readerRoleBody('relayhistory')}))")"
+  jq -e --argjson b "$bodies" '.roles.relayhistory_indexer == ($b.i) and (.roles.relayhistory_reader | .index_permissions) == $b.r.index_permissions' "$STUB_STATE" >/dev/null ||
+    fail "role bodies equal search-preflight.mjs indexerRoleBody/readerRoleBody"
+  ok "role bodies equal the search preflight's"
+fi
+
+# Credentials only in a 0600 config file, never in argv.
+! grep '"argv"' "$STUB_LOG" | grep -q 'Stub-Admin-Pw' || fail "password not in curl argv"
+grep -q '"cfg_mode": "0o600"' "$STUB_LOG" || fail "curl config is 0600"
+grep -qF '"cfg": "user = \"admin:Stub-Admin-Pw\\\"1\\\\\"\n"' "$STUB_LOG" || fail "password quoted for the curl config"
+ok "basic auth: password only in the 0600 curl config, escaped"
+
+# 2 existing mapping with other entries and an existing role with other grants: all kept.
+state '{"roles":{"relayhistory_indexer":{"reserved":false,"hidden":false,"static":false,"description":"ops",
+  "cluster_permissions":["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro"],
+  "index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index"],"dls":"","fls":[],"masked_fields":[]},
+                       {"index_patterns":["audit-*"],"allowed_actions":["read"]}],"tenant_permissions":[]}},
+  "rolesmapping":{"relayhistory_indexer":{"reserved":false,"hidden":false,"backend_roles":["arn:aws:iam::111122223333:role/other-team"],
+  "users":["ops-user"],"hosts":["10.0.0.0/8"],"and_backend_roles":[]},
+  "relayhistory_reader":{"backend_roles":["'"$RD"'"],"users":["dash"],"hosts":[]}}}'
+run -- --direct
+[[ $rc == 0 ]] || fail "update exits 0 (rc $rc)"
+q '.rolesmapping.relayhistory_indexer == {"backend_roles":["arn:aws:iam::111122223333:role/other-team","'"$IDX"'","'"$IDX_SHORT"'"],"users":["ops-user"],"hosts":["10.0.0.0/8"]}' ||
+  fail "existing backend roles, users and hosts kept: $(jq -c .rolesmapping.relayhistory_indexer "$STUB_STATE")"
+q '.rolesmapping.relayhistory_reader.users == ["dash"] and .rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "reader mapping kept, no duplicate ARN"
+q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget"]' || fail "role keeps its cluster grants and gains mget"
+q '.roles.relayhistory_indexer.index_permissions[1] == {"index_patterns":["audit-*"],"allowed_actions":["read"]}' || fail "role keeps other index patterns"
+q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions[0:2] == ["write","create_index"] and (.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*"))' || fail "role entry for the pattern gains the missing actions"
+q '.roles.relayhistory_indexer.description == "ops" and (.roles.relayhistory_indexer | has("reserved") | not)' || fail "description kept, read-only fields not sent"
+grep -q 'kept every entry it had before' "$T/out" || fail "readback asserts nothing was dropped"
+ok "existing mapping entries and role grants are preserved; mget added"
+
+# 3 a failed or unsafe read means no write at all.
+existing='{"roles":{},"rolesmapping":{"relayhistory_reader":{"backend_roles":["arn:aws:iam::111122223333:role/keep"],"users":["keep"],"hosts":[]}}}'
+for fault in 'GET rolesmapping/relayhistory_reader=500|{"error":"boom"}' \
+             'GET rolesmapping/relayhistory_reader=403|{"status":"FORBIDDEN"}' \
+             'GET rolesmapping/relayhistory_reader=401|' \
+             'GET rolesmapping/relayhistory_reader=000' \
+             'GET rolesmapping/relayhistory_reader=200|' \
+             'GET rolesmapping/relayhistory_reader=200|<html>sign in</html>' \
+             'GET rolesmapping/relayhistory_reader=200|{"other":{}}' \
+             'GET rolesmapping/relayhistory_reader=404|<html>not here</html>' \
+             'GET roles/relayhistory_indexer=502|' \
+             'GET roles/relayhistory_reader=200|{"relayhistory_reader":"x"}'; do
+  state "$existing"
+  run "STUB_FAULT=$fault" -- --direct
+  [[ $rc == 1 ]] || fail "[$fault] exits 1 (rc $rc)"
+  [[ "$(puts)" == 0 ]] || fail "[$fault] no PUT before the failed read"
+  grep -q 'nothing written' "$T/out" || fail "[$fault] says nothing was written"
+  [[ "$(cat "$STUB_STATE")" == "$existing" ]] || fail "[$fault] state unchanged"
+done
+ok "500/403/401/timeout/empty/non-JSON/wrong-shape/non-OpenSearch-404 reads abort before any PUT"
+
+# A reserved role is refused without writing.
+state '{"roles":{"relayhistory_reader":{"reserved":true,"index_permissions":[]}},"rolesmapping":{}}'
+run -- --direct
+[[ $rc == 1 && "$(puts)" == 0 ]] || fail "reserved role refused, nothing written (rc $rc)"
+ok "reserved role: refused, nothing written"
+
+# A failed PUT fails the run.
+state '{"roles":{},"rolesmapping":{}}'
+run "STUB_FAULT=PUT rolesmapping/relayhistory_indexer=403|{\"status\":\"FORBIDDEN\",\"message\":\"no permissions\"}" -- --direct
+[[ $rc == 1 ]] && grep -q 'PUT mapping relayhistory_indexer failed (HTTP 403)' "$T/out" || fail "a failed PUT exits 1 (rc $rc)"
+ok "failed PUT exits 1"
+
+# A login the domain refuses stops before anything else.
+run "STUB_FAULT=GET _plugins/_security/authinfo=401|" -- --direct
+[[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'refused this login' "$T/out" || fail "refused login exits 1 (rc $rc)"
+ok "refused login: exit 1, nothing written"
+
+# 4 --check is read-only and fails on what is missing.
+state '{"roles":{},"rolesmapping":{}}'
+run -- --direct --check
+[[ $rc == 1 && "$(puts)" == 0 ]] || fail "--check on an empty domain exits 1 without PUT (rc $rc)"
+grep -q 'FAIL  role relayhistory_indexer missing' "$T/out" || fail "--check names the missing role"
+ok "--check: no PUT, missing roles FAIL"
+
+# Readback catches a role without _mget (#572) and a mapping without the path-less form.
+state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor","indices:data/write/bulk"],
+  "index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}]},
+  "relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory*"],"allowed_actions":["read"]}]}},
+  "rolesmapping":{"relayhistory_indexer":{"backend_roles":["'"$IDX"'"]},"relayhistory_reader":{"backend_roles":["'"$RD"'"]}}}'
+run -- --direct --check
+[[ $rc == 1 && "$(puts)" == 0 ]] || fail "--check on drift exits 1 without PUT (rc $rc)"
+grep -q 'FAIL  role relayhistory_indexer lacks required permissions' "$T/out" || fail "missing cluster mget reported"
+grep -q "FAIL  mapping relayhistory_indexer lacks $IDX_SHORT" "$T/out" || fail "missing path-less form reported"
+grep -q 'FAIL  role relayhistory_reader lacks required permissions' "$T/out" || fail "pattern drift relayhistory* vs relayhistory-* reported"
+grep -q 'PASS  mapping relayhistory_reader' "$T/out" || fail "a right mapping passes"
+ok "readback: missing _mget, missing path-less ARN and index-pattern drift FAIL"
+
+# The fix: apply, then --check passes.
+run -- --direct
+[[ $rc == 0 ]] || fail "apply fixes the drift (rc $rc)"
+q '.roles.relayhistory_reader.index_permissions | length == 2' || fail "drifted pattern entry kept, release pattern added"
+run -- --direct --check
+[[ $rc == 0 && "$(puts)" == 0 ]] || fail "--check passes after apply (rc $rc)"
+ok "apply fixes the drift; --check then passes"
+
+# --indexer-only, INDEX_PREFIX.
+state '{"roles":{},"rolesmapping":{}}'
+run INDEX_PREFIX=sessions READER_ROLE_ARN= -- --direct --indexer-only
+[[ $rc == 0 ]] || fail "--indexer-only exits 0 (rc $rc)"
+q '(.roles | keys) == ["relayhistory_indexer"] and .roles.relayhistory_indexer.index_permissions[0].index_patterns == ["sessions-*"]' || fail "--indexer-only with INDEX_PREFIX"
+ok "--indexer-only and INDEX_PREFIX"
+
+# Usage errors exit 2.
+run INDEXER_ROLE_ARN=not-an-arn -- --direct
+[[ $rc == 2 ]] || fail "bad ARN exits 2 (rc $rc)"
+run OS_AUTH=token -- --direct
+[[ $rc == 2 ]] || fail "bad OS_AUTH exits 2 (rc $rc)"
+ok "usage errors exit 2"
+
+# 5 SigV4 through the relay pod: keys only in the config file, never exported or in argv.
+state '{"roles":{},"rolesmapping":{}}'
+run OS_AUTH=sigv4 OPENSEARCH_URL= OPENSEARCH_ENDPOINT=vpc-relay-abc123.us-west-2.es.amazonaws.com KUBE_CONTEXT=stub-ctx --
+[[ $rc == 0 ]] || fail "sigv4 relay run exits 0 (rc $rc)"
+grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--aws-sigv4", "aws:amz:us-west-2:es"' || fail "SigV4 scope from the endpoint's region"
+grep '"argv"' "$STUB_LOG" | grep -v '127.0.0.1:19443/"' | grep -q '"--connect-to", "vpc-relay-abc123.us-west-2.es.amazonaws.com:443:127.0.0.1:19443"' || fail "--connect-to the port-forward"
+! grep '"argv"' "$STUB_LOG" | grep -q 'STUB-SECRET-ACCESS-KEY\|STUB-SESSION-TOKEN' || fail "keys not in argv"
+! grep -q '"secret_in_env": true' "$STUB_LOG" || fail "keys not exported"
+grep -q 'x-amz-security-token: STUB-SESSION-TOKEN' "$STUB_LOG" || fail "session token in the config file"
+grep -q 'kubectl --context stub-ctx -n default run opensearch-roles-relay-' "$STUB_KLOG" || fail "relay pod created in default"
+grep -q '"runAsNonRoot":true' "$STUB_KLOG" || fail "relay pod runs as non-root"
+grep -q 'TCP:vpc-relay-abc123.us-west-2.es.amazonaws.com:443' "$STUB_KLOG" || fail "relay forwards to the endpoint"
+grep -q 'kubectl --context stub-ctx -n default delete pod opensearch-roles-relay-' "$STUB_KLOG" || fail "relay pod deleted on exit"
+ok "sigv4 via relay pod: signed for the domain region, keys only in the private config, pod deleted"
+
+echo "# $pass passed"
