@@ -352,19 +352,42 @@ def redact_line(line):
     return ''.join(out)
 
 
+def _shell_quote_end(text, i):
+    """Index just past the shell quoted segment that starts at i ('...', "..." or $'...'),
+    or -1 if it is not closed on this line. '...' takes no escapes; "..." and $'...'
+    take backslash escapes."""
+    ansi = text[i] == '$'
+    if ansi:
+        i += 1
+    quote = text[i]
+    escapes = ansi or quote == '"'
+    j = i+1
+    while j < len(text):
+        if escapes and text[j] == '\\':
+            j += 2
+            continue
+        if text[j] == quote:
+            return j+1
+        j += 1
+    return -1
+
+
 def _shell_token_end(text, start):
-    """End of a key=value value: up to whitespace, but a quote inside it runs to its
-    closing quote (credentials={"password":"a b"}); an unclosed one runs to the end."""
+    """End of a key=value value as the shell reads one word: up to unquoted, unescaped
+    whitespace. Quoted segments ('a b', "a b", $'a b') and unquoted pieces concatenate
+    in any order (''SECRET, 'a'b, "a"'b', it'\\''s, credentials={"password":"a b"}),
+    so the whole effective value is one word. An unclosed quote runs to the end."""
     i = start
     while i < len(text) and not text[i].isspace():
-        if text[i] == '\\':   # an escaped character (foo\ bar) is part of the value
+        c = text[i]
+        if c == '\\':   # an escaped character (foo\ bar) is part of the value
             i += 2
             continue
-        if text[i] in ('"', "'"):
-            close = _closing_quote(text[i+1:], text[i])
-            if close < 0:
+        if c in ('"', "'") or (c == '$' and text[i+1:i+2] == "'"):
+            end = _shell_quote_end(text, i)
+            if end < 0:
                 return len(text)
-            i += close+2
+            i = end
             continue
         i += 1
     return min(i, len(text))
@@ -383,25 +406,31 @@ def _redact_key_values(text):
         if not _sensitive_key(m.group(1)):
             continue
         start = m.end()
-        if text[start:start+1] in ('"', "'"):
+        if m.group(2) == '=':
+            # Shell, env and CLI: the whole word, however its pieces are quoted or
+            # concatenated (CLIENT_SECRET=''SECRET, PASSWORD='a b'c, TOKEN=$'a\'b').
+            quoted = text[start:start+1] in ('"', "'")
+            if quoted and _shell_quote_end(text, start) < 0:
+                continue   # an open quote: the multi-line state handles it
+            end = _shell_token_end(text, start)
+            if end == start:
+                continue
+            # One plain quoted segment keeps its quotes; anything else is one REDACTED.
+            single = quoted and _shell_quote_end(text, start) == end
+            masked = text[start]+'REDACTED'+text[start] if single else 'REDACTED'
+        elif text[start:start+1] in ('"', "'"):
             quote = text[start]
             close = _closing_quote(text[start+1:], quote)
             if close < 0:
                 continue   # an open quote: the multi-line state handles it
             end, masked = start+1+close+1, quote+'REDACTED'+quote
-        else:
-            if m.group(2) == ':':
-                if _BLOCK_INDICATOR.match(text, start):
-                    continue
-                value = _PLAIN_VALUE.match(text, start)
-                if not value:
-                    continue
-                end = value.end()
-            else:
-                end = _shell_token_end(text, start)
-                if end == start:
-                    continue
-            masked = 'REDACTED'
+        else:   # key: value, a YAML plain scalar
+            if _BLOCK_INDICATOR.match(text, start):
+                continue
+            value = _PLAIN_VALUE.match(text, start)
+            if not value:
+                continue
+            end, masked = value.end(), 'REDACTED'
         out.append(text[pos:start])
         out.append(masked)
         pos = scan = end

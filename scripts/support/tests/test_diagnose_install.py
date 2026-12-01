@@ -1665,6 +1665,29 @@ class RedactionTests(unittest.TestCase):
                 self.assertNotIn(secret, out.replace('credentials=', '').replace('secret=', ''), text)
         self.assertTrue(diag.redact_text('credentials={"password":"short secret"} after').endswith(' after'))
 
+    def test_quote_leading_assignment_masks_the_whole_shell_word(self):
+        # The shell joins quoted and unquoted pieces into one value: the whole of it is masked.
+        cases = ("CLIENT_SECRET=''SYNTH_CREDENTIAL_123",           # empty quoted prefix
+                 'CLIENT_SECRET=""SYNTH_CREDENTIAL_123',
+                 "PASSWORD='first piece'SYNTH_LAST_PIECE",         # quote-leading concatenation
+                 'TOKEN="a"SYNTH_B',
+                 "TOKEN='a'\"SYNTH_B\"",
+                 "TOKEN=\"a\"'SYNTH_B'tail",
+                 "PASSWORD='it'\\''s SYNTH_ESCAPED'",               # shell-escaped apostrophe
+                 "TOKEN=$'a\\'SYNTH_ANSI b'",                       # ANSI-C quoting, escaped quote
+                 "TOKEN=$'SYNTH_ANSI'SYNTH_TAIL",
+                 "export API_TOKEN=\"\"''SYNTH_TAIL")
+        for text in cases:
+            out = diag.redact_text(text+' after')
+            self.assertNotIn('SYNTH', out, text)
+            self.assertNotIn('first', out, text)
+            self.assertTrue(out.endswith(' after'), (text, out))
+        # One plain quoted segment keeps its quotes; the next word is untouched.
+        self.assertEqual(diag.redact_text("PASSWORD='SYNTH_PLAIN' next"), "PASSWORD='REDACTED' next")
+        self.assertEqual(diag.redact_text('PASSWORD="SYNTH A B" next'), 'PASSWORD="REDACTED" next')
+        # A quote left open on the line still masks to the end.
+        self.assertNotIn('SYNTH', diag.redact_text("TOKEN='a'\"SYNTH_OPEN tail"))
+
     def test_long_line_of_harmless_keys(self):
         line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
         out = diag.redact_text(line)

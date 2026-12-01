@@ -323,7 +323,9 @@ value of any credential-named key (`password`, `*_SECRET*`, `*token*`,
 keys, ...; not keys that only name or point at one, such as `secretName`,
 `tokenFile` or `*_SECRET_FILE`), whether the value is quoted (spaces included), continues over
 several quoted lines, or is a YAML block scalar (`key: |`, `>-2`, `|+` with a
-trailing comment). In a unified diff the removed and added sides are tracked
+trailing comment). A `key=value` assignment is masked as the shell reads the
+whole word, so quoted and unquoted pieces joined together (`''tail`, `'a b'c`,
+`"a"'b'`, `$'...'`, `'it'\''s'`) are masked in full. In a unified diff the removed and added sides are tracked
 separately. sha256 digests, git commits, hostnames and resource names
 stay. The same filter is available for other evidence, such as
 `helm test --logs` or a values diff: `... | python3
