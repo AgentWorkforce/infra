@@ -16,6 +16,8 @@
 #   b1  a real 403 on the mapping read (a non-admin login): exit 1, no write
 #   b2  a 500 on the mapping read (a fault proxy in front): exit 1, no write
 #   b3  wrong admin password (401): exit 1, no write
+#   d   a fresh domain (the security API's 404 NOT_FOUND): role and mapping created
+#   e   a DLS-restricted reader entry: refused before any write; --check fails
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(cd ../../.. && pwd)

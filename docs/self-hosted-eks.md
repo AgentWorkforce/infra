@@ -116,8 +116,10 @@ scripts/selfhost/opensearch-roles.sh --check    # verify only; writes nothing
   existing role or mapping changes only through additive JSON Patch, so a
   grant another admin adds meanwhile is not overwritten. Only the security
   API's own 404 `NOT_FOUND` means "not there yet": any other failed or
-  malformed read stops the script before it writes anything. A role whose only
-  entry for the pattern has a document- or field-level restriction is refused;
+  malformed read stops the script before it writes anything. A role with any
+  document- or field-level restricted entry overlapping the pattern (DLS does
+  not stop writes) is refused, and the run stops if a role or mapping changed
+  between its read and its write;
   grants beyond what the workload needs are kept and shown as a WARN.
 - **Verify.** It reads back both roles and both mappings and exits 1 unless
   every required permission and both ARN forms are there and nothing that was

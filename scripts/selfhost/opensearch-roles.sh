@@ -19,11 +19,15 @@
 #                         conflict; without it that stage fails with 403)
 #   relayhistory_reader   read on <prefix>-*
 # An existing role keeps every permission it already has; the missing ones are
-# added. A reserved, static or hidden role is refused, and so is a role whose
-# only entry for the pattern has a document- or field-level restriction.
+# added. A reserved, static or hidden role is refused, and so is a role with any
+# document- or field-level restricted entry whose patterns overlap the release's.
 # Existing roles and mappings change only through additive JSON Patch "add"
 # operations, so a concurrent change by someone else is never overwritten;
-# missing ones are created with PUT. Grants beyond what the workload needs
+# missing ones are created with PUT. Each object is re-read just before its
+# write and the run stops if it changed. OpenSearch's security API offers no
+# conditional write, so a change landing in the instant between that re-read
+# and the write (only on a create or an empty list, which are set whole) is not
+# detectable: run one copy per domain at a time. Grants beyond what the workload needs
 # are kept and shown as a WARN.
 #
 # Mappings: each ARN is added in both forms, with and without its IAM path
@@ -265,12 +269,17 @@ read_current() { # kind(roles|rolesmapping) name
 # appended entry with the same patterns and only the actions no unrestricted
 # entry for those patterns has yet (OpenSearch grants the union of a role's
 # entries). Nothing is addressed by position, so another admin reordering the
-# entries meanwhile cannot redirect an action. Patterns whose only entries have
-# a document- or field-level restriction are refused: an unrestricted entry
+# entries meanwhile cannot redirect an action. A role with any document- or
+# field-level restricted entry overlapping the pattern is refused: an unrestricted entry
 # would widen access for every other principal mapped to the role.
 # shellcheck disable=SC2016 # jq variables, not shell
 ROLE_PATCH='
   def restricted: ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []);
+  # A glob as a regex; two pattern lists overlap when either side matches the
+  # other (or the release index, <prefix>-transcript-events, which $idx names).
+  def rx: "^" + (gsub("\\."; "\\.") | gsub("\\*"; ".*") | gsub("\\?"; ".")) + "$";
+  def overlaps($w): any(.[]; . as $p | any($w[]; . as $q | ($p == $q) or ($q | test($p | rx)) or ($p | test($q | rx)))
+                        or ($idx | test($p | rx)));
   . as $cur
   | if ($cur.reserved == true or $cur.static == true or $cur.hidden == true)
     then error("is reserved, static or hidden, which OpenSearch does not let change") else . end
@@ -283,8 +292,9 @@ ROLE_PATCH='
      else [$want.index_permissions[] as $w
        | [$ip[] | select((.index_patterns // []) == $w.index_patterns)] as $hits
        | [$hits[] | select(restricted | not)] as $open
-       | if ($hits | length) > 0 and ($open | length) == 0 then
-           error("has only document- or field-level restricted entries for \($w.index_patterns | join(",")); an unrestricted entry would widen access for everyone else mapped to this role. Remove the restriction or map the workload to a dedicated role, then rerun")
+       | [$ip[] | select(restricted and ((.index_patterns // []) | overlaps($w.index_patterns)))] as $fenced
+       | if ($fenced | length) > 0 then
+           error("has a document- or field-level restricted entry covering \($w.index_patterns | join(",")) (\($fenced | map(.index_patterns | join(",")) | join("; "))); an unrestricted entry would widen access for everyone else mapped to this role (DLS does not stop writes). Remove the restriction or map the workload to a dedicated role, then rerun")
          else ($w.allowed_actions - [$open[] | (.allowed_actions // [])[]]) as $a
            | if ($a | length) == 0 then empty
              else {op: "add", path: "/index_permissions/-", value: {index_patterns: $w.index_patterns, allowed_actions: $a}} end end]
@@ -318,7 +328,7 @@ plan() {
     else printf 'PUT %s' "$(jq -cn --argjson w "$want" '{backend_roles: $w}')" >"$PRIV/req-$kind-$n"; fi
     return 0
   fi
-  ops="$(jq -c --argjson want "$want" "$prog" "$PRIV/cur-$kind-$n" 2>"$PRIV/jq.err")" || {
+  ops="$(jq -c --argjson want "$want" --arg idx "$INDEX_PREFIX-transcript-events" "$prog" "$PRIV/cur-$kind-$n" 2>"$PRIV/jq.err")" || {
     sed -E 's/^jq: error \(at [^)]*\): //' "$PRIV/jq.err" >&2; return 1; }
   [[ "$ops" =~ ^\[.*\]$ ]] || { echo "could not build the change" >&2; return 1; }
   if [[ "$ops" == '[]' ]]; then : >"$PRIV/req-$kind-$n"; else printf 'PATCH %s' "$ops" >"$PRIV/req-$kind-$n"; fi
@@ -339,6 +349,18 @@ if ((CHECK == 0)); then
       what="$([[ "$kind" == roles ]] && echo role || echo mapping) $n"
       req="$(cat "$PRIV/req-$kind-$n")"
       if [[ -z "$req" ]]; then ok "$what already has everything; not written"; continue; fi
+      # The security API has no conditional write (no JSON Patch "test", no
+      # if_seq_no, PUT is create-or-replace): re-read just before the write and
+      # stop if the object changed since the plan was made.
+      cp "$PRIV/cur-$kind-$n" "$PRIV/plan-$kind-$n" 2>/dev/null || rm -f "$PRIV/plan-$kind-$n"
+      read_current "$kind" "$n" 2>"$PRIV/reread.err" || die "could not re-read $what before writing: $(cat "$PRIV/reread.err")"
+      if [[ -e "$PRIV/plan-$kind-$n" ]]; then
+        if ! { [[ -e "$PRIV/cur-$kind-$n" ]] && jq -e --slurpfile a "$PRIV/plan-$kind-$n" '. == $a[0]' "$PRIV/cur-$kind-$n" >/dev/null; }; then
+          die "$what changed since it was read (another admin?); nothing more written, rerun"
+        fi
+      else
+        [[ -e "$PRIV/absent-$kind-$n" ]] || die "$what was created by someone else since it was read; nothing more written, rerun"
+      fi
       os "${req%% *}" "/_plugins/_security/api/$kind/$n" "${req#* }" >/dev/null ||
         die "${req%% *} $what failed (HTTP $(code)): $(head -c 300 "$PRIV/body")"
       if [[ "${req%% *}" == PUT ]]; then ok "$what created"

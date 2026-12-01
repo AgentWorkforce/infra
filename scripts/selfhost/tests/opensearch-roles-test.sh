@@ -71,6 +71,20 @@ if not m:
     reply(200, '{}')
 kind, name = m.groups()
 if method == 'GET':
+    for var, create in (('STUB_CHANGE_ON_GET', False), ('STUB_CREATE_ON_GET', True)):
+        spec = os.environ.get(var, '')
+        if spec:
+            target, nth = spec.split('=')
+            if target == kind + '/' + name:
+                cf = state_file + '.gets-' + kind + name
+                n = int(open(cf).read()) + 1 if os.path.exists(cf) else 1
+                open(cf, 'w').write(str(n))
+                if n == int(nth):
+                    if create:
+                        state[kind][name] = {'backend_roles': [], 'users': ['someone-else'], 'hosts': []}
+                    else:
+                        state[kind][name].setdefault('users', []).append('someone-else')
+                    json.dump(state, open(state_file, 'w'))
     if name in state[kind]:
         reply(200, {name: state[kind][name]})
     reply(404, {'status': 'NOT_FOUND', 'message': "Resource '%s' not found." % name})
@@ -134,13 +148,16 @@ run() { # [env...] -- args...: runs the script in --direct basic mode against th
   while [[ "$1" != -- ]]; do envs+=("$1"); shift; done; shift
   : >"$STUB_LOG"; : >"$STUB_KLOG"; rm -f "$STUB_PF"
   set +e
-  env PATH="$T/bin:$PATH" OPENSEARCH_URL=https://search.stub.test OS_AUTH=basic OS_ADMIN_PASSWORD_FILE="$pw" \
+  env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_REGION -u AWS_DEFAULT_REGION \
+    -u OPENSEARCH_ENDPOINT -u OPENSEARCH_DOMAIN -u OPENSEARCH_CA_FILE -u OPENSEARCH_INSECURE -u OS_ADMIN_USER -u OS_ADMIN_PASSWORD_CMD \
+    -u KUBE_CONTEXT -u RELAY_NAMESPACE -u OS_RELAY_PORT -u INDEX_PREFIX -u HTTPS_PROXY -u https_proxy \
+    PATH="$T/bin:$PATH" OPENSEARCH_URL=https://search.stub.test OS_AUTH=basic OS_ADMIN_PASSWORD_FILE="$pw" \
     INDEXER_ROLE_ARN="$IDX" READER_ROLE_ARN="$RD" ${envs[@]+"${envs[@]}"} \
     "$TEST_BASH" "$SCRIPT" "$@" >"$T/out" 2>&1
   rc=$?
   set -e
 }
-state() { printf '%s' "$1" >"$STUB_STATE"; }
+state() { printf '%s' "$1" >"$STUB_STATE"; rm -f "$STUB_STATE".gets-*; }
 puts() { grep -c '"put"' "$STUB_LOG" || true; }
 q() { jq -e "$1" "$STUB_STATE" >/dev/null; }
 
@@ -255,14 +272,37 @@ for restriction in '"dls":"{\"term\":{\"project\":\"demo\"}}"' '"fls":["~secret"
   run -- --direct --reader-only --check
   [[ $rc == 1 ]] && grep -q 'FAIL  role relayhistory_reader lacks required permissions' "$T/out" || fail "[$restriction] --check does not credit a restricted entry"
 done
-# An unrestricted entry next to a restricted one is the one that gets the actions.
+# A restricted entry next to an unrestricted one for the same pattern still refuses (conservative).
 state '{"roles":{"relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"],"dls":"{\"x\":1}"},{"index_patterns":["relayhistory-*"],"allowed_actions":[]}]}},"rolesmapping":{}}'
 run -- --direct --reader-only
-[[ $rc == 0 ]] && q '.roles.relayhistory_reader.index_permissions[1].allowed_actions == [] and .roles.relayhistory_reader.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["read"]} and .roles.relayhistory_reader.index_permissions[0].dls == "{\"x\":1}"' ||
-  fail "unrestricted sibling entry updated, restricted one untouched (rc $rc)"
-ok "DLS/FLS/masked entries: refused and never credited; an unrestricted sibling is used"
+[[ $rc == 1 && "$(puts)" == 0 ]] || fail "restricted entry with an unrestricted sibling still refused (rc $rc)"
+ok "DLS/FLS/masked entries: refused before any write and never credited"
+
+# A restricted entry that only overlaps the pattern (a multi-pattern or wider glob) is refused too.
+for pats in '["relayhistory-*","audit-*"]' '["relayhistory*"]' '["*"]'; do
+  state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":'"$pats"',"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
+  run -- --direct --indexer-only
+  [[ $rc == 1 && "$(puts)" == 0 ]] && grep -q 'restricted entry covering relayhistory-\*' "$T/out" || fail "[$pats] overlapping restricted entry refused (rc $rc)"
+done
+state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor"],"index_permissions":[{"index_patterns":["audit-*"],"allowed_actions":["read"],"dls":"{\"x\":1}"}]}},"rolesmapping":{}}'
+run -- --direct --indexer-only
+[[ $rc == 0 ]] || fail "a restricted entry on an unrelated pattern does not block (rc $rc)"
+ok "restricted entries that overlap the pattern (multi-pattern, wider glob, *) are refused; unrelated ones are not"
+
+# The object changes between the plan and the write: stop.
+state '{"roles":{},"rolesmapping":{"relayhistory_indexer":{"backend_roles":["arn:aws:iam::111122223333:role/first"],"users":[],"hosts":[]}}}'
+run "STUB_CHANGE_ON_GET=rolesmapping/relayhistory_indexer=2" -- --direct --indexer-only
+[[ $rc == 1 ]] && grep -q 'mapping relayhistory_indexer changed since it was read' "$T/out" || fail "a change between plan and write stops the run (rc $rc)"
+! grep '"put": "rolesmapping/relayhistory_indexer"' "$STUB_LOG" >/dev/null || fail "no write to the changed mapping"
+state '{"roles":{},"rolesmapping":{}}'
+run "STUB_CREATE_ON_GET=rolesmapping/relayhistory_indexer=2" -- --direct --indexer-only
+[[ $rc == 1 ]] && grep -q 'mapping relayhistory_indexer was created by someone else' "$T/out" || fail "a concurrent create stops the run (rc $rc)"
+q '.rolesmapping.relayhistory_indexer.users == ["someone-else"]' || fail "the other admin's mapping is not replaced"
+ok "pre-write re-read: a change or a concurrent create since the plan stops the run"
 
 # A second apply writes nothing.
+state '{"roles":{},"rolesmapping":{}}'
+run -- --direct --reader-only
 run -- --direct --reader-only
 [[ $rc == 0 && "$(puts)" == 0 ]] || fail "a second apply writes nothing (rc $rc)"
 ok "second apply: no writes"
