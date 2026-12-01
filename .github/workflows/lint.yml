@@ -88,8 +88,11 @@ jobs:
       - name: relaycast PostgreSQL backend render assertions
         run: ci/relaycast/render.sh
 
-      # Offline tests for scripts/selfhost (every external command mocked),
-      # including eks-actors-install.sh's actor credential mode and role ARN.
+      - name: Install self-hosted operator test dependencies
+        run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+
+      # Offline scripts/selfhost tests use fake cloud/cluster calls, real local
+      # Helm rendering/packaging, Ubuntu GNU date and the PyYAML setup above.
       - name: Self-hosted operator script tests
         run: scripts/selfhost/tests/run-tests.sh
 
@@ -99,7 +102,6 @@ jobs:
 
       - name: CI deploy script tests
         run: |
-          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --break-system-packages "pyyaml==6.0.2"
           python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_deploy.py' -v
 
       # scripts/selfhost/ci-terraform.sh (Terraform state from CI): the real saved-plan runner with fake aws and
