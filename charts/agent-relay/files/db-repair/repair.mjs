@@ -445,7 +445,7 @@ async function setupDatabase({ master, server, caT, dbs, groups, logins, plan, e
         // migrations (its owner URL is a target); otherwise refuse, before any change.
         if (!logins.has(owner)) refuse(`database ${dbs[group]} holds objects the master login owns, but this release does not run its migrations (no ${owner} URL among the targets: relay-control.migrations.enabled=false?), so it would hand them to a login it does not manage. Hand them to the login your migrations use, or turn the release's migrations on, then run helm again`);
         reown.set(group, d.n);
-        log(`  ${dbs[group]}: ${d.n} table(s) owned by the master login; handed to ${owner} once it exists (reownMasterObjects)`);
+        log(`  ${dbs[group]}: ${d.n} object(s) owned by the master login; handed to ${owner} once it exists (reownMasterObjects)`);
       }
     }
 

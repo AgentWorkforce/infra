@@ -24,12 +24,13 @@ import { refuse } from "./shape.mjs";
 
 /**
  * What to do about a Control/Relaycast database's objects not owned by its
- * dedicated owner. rows: [{owner, n}] (relations by owner).
+ * dedicated owner. rows: [{owner, n, kind?}]: relations (tables, views,
+ * sequences, foreign tables) by owner; kind labels a row of other objects.
  * Returns { action: "ok" } | { action: "reown", n } | { action: "refuse", message }.
  */
 export function ownershipDecision({ db, owner, master, rows, reown }) {
   if (!rows.length) return { action: "ok" };
-  const what = rows.map((r) => `${r.n} ${r.kind ?? "table(s)"} owned by "${r.owner}"`).join(", ");
+  const what = rows.map((r) => `${r.n} ${r.kind ?? "relation(s)"} owned by "${r.owner}"`).join(", ");
   const others = rows.filter((r) => r.owner !== master);
   const n = rows.reduce((a, r) => a + Number(r.n), 0);
   if (others.length) {

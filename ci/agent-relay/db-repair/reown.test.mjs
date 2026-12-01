@@ -18,7 +18,7 @@ test("nothing owned by another login: nothing to do", () => {
 test("master-owned tables, flag off: refused, and the message names the flag and keeps the reset path", () => {
   const d = ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 110 }], reown: false });
   assert.equal(d.action, "refuse");
-  assert.match(d.message, /110 table\(s\) owned by "postgres"/u);
+  assert.match(d.message, /110 relation\(s\) owned by "postgres"/u);
   assert.match(d.message, /--set databaseGuard\.repair\.reownMasterObjects=true/u);
   assert.match(d.message, /nothing dropped, every row kept/u);
   assert.match(d.message, /configure-rds\.sh --reset-databases/u);
@@ -27,7 +27,7 @@ test("master-owned tables, flag off: refused, and the message names the flag and
 test("master-owned schemas, types or routines alone are named as objects, not tables", () => {
   const d = ownershipDecision({ ...base, rows: [{ owner: "postgres", n: 3, kind: "schema/type/routine object(s)" }], reown: false });
   assert.match(d.message, /3 schema\/type\/routine object\(s\) owned by "postgres"/u);
-  assert.doesNotMatch(d.message, /table\(s\)/u);
+  assert.doesNotMatch(d.message, /relation\(s\)/u);
 });
 
 test("master-owned tables, flag on: re-owned", () => {
