@@ -424,6 +424,10 @@ GRANT TEMP ON DATABASE relaycast TO relaycast_owner;""")
             for slot, producer in (("ingestEdge", "ingest"), ("nativeConsumer", "consumer"), ("sessionReadApi", "reader")):
                 result["sessions-pipeline"][slot]["analytics"] = analytics(producer)
             worker = result["sessions-pipeline"]["worker"]
+            # The HoopDb owner login is local-pipeline-owner (this recipe runs the
+            # migrations); the kind-core profile's kind-pipeline Secret never
+            # exists here, and the chart's databaseGuard refuses a missing one.
+            worker.setdefault("migrations", {})["hoopdb"] = {"existingSecret": "local-pipeline-owner", "key": "url"}
             worker.update(image=image(PIPELINE), existingSecret="local-brief", hoopdb={"existingSecret": "local-brief", "key": "HOOPDB_URL"},
                 postgresCa={"enabled": True, "configMap": "local-ca", "key": "ca.crt", "sha256": self.ca_sha},
                 locker={"endpoint": "http://locker.agent-relay.svc.cluster.local:9000", "bucket": "locker", "region": "us-east-1"},
