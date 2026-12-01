@@ -218,6 +218,9 @@ scripts=(
   "${TEST_DIR}/rds-setup-postgres-test.sh"
   "${REPO_ROOT}/docs/gcp-install/first-admin.sh"
   "${TEST_DIR}/gcp-first-admin-test.sh"
+  "${REPO_ROOT}/docs/gcp-install/create-secrets.sh"
+  "${REPO_ROOT}/docs/gcp-install/helm-secrets-prepare.sh"
+  "${TEST_DIR}/gcp-create-secrets-test.sh"
   "${SELFHOST_DIR}/verify-agent-relay.sh"
   "${SELFHOST_DIR}/pre-upgrade-check.sh"
   "${SELFHOST_DIR}/record-restore-drill.sh"
@@ -240,6 +243,7 @@ fi
 "${TEST_BASH}" "${TEST_DIR}/agent-relay-upgrade-test.sh"
 "${TEST_BASH}" "${TEST_DIR}/rds-setup-test.sh"
 "${TEST_BASH}" "${TEST_DIR}/gcp-first-admin-test.sh"
+"${TEST_BASH}" "${TEST_DIR}/gcp-create-secrets-test.sh"
 
 reset_fixtures() {
   rm -rf "${fixtures}" "${gcs}"
