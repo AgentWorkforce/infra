@@ -338,10 +338,7 @@ def redact_line(line):
     line = _URL_USERINFO.sub(r'\1:REDACTED@', line)
     line = _AUTH_SCHEME.sub(lambda m: m.group(1)+' REDACTED', line)
     line = _AWS_KEY_ID.sub('AWSKEY-REDACTED', line)
-    keep = lambda m, value: m.group(1)+value if _sensitive_key(m.group(1)) else m.group(0)
-    line = _KV_QUOTED.sub(lambda m: keep(m, m.group(2)[0]+'REDACTED'+m.group(2)[0]), line)
-    line = _KV_COLON.sub(lambda m: keep(m, 'REDACTED'), line)
-    line = _KV_EQ.sub(lambda m: keep(m, 'REDACTED'), line)
+    line = _redact_key_values(line)
     out, pos = [], 0
     for m in _OPAQUE.finditer(line):
         if _keep_opaque(m.group(1), line, m.start(1)):
@@ -353,6 +350,20 @@ def redact_line(line):
     return ''.join(out)
 
 
+def _redact_key_values(text):
+    """Mask the values of credential-named keys. A harmless key (secretName) keeps its
+    value, but that value is scanned again: it can run into the next key
+    ({secretName: demo, password: x})."""
+    def keep(m, masked):
+        if _sensitive_key(m.group(1)):
+            return m.group(1)+masked
+        value = m.group(2)
+        return m.group(1)+(_redact_key_values(value) if len(value) < len(text) else value)
+    text = _KV_QUOTED.sub(lambda m: keep(m, m.group(2)[0]+'REDACTED'+m.group(2)[0]), text)
+    text = _KV_COLON.sub(lambda m: keep(m, 'REDACTED'), text)
+    return _KV_EQ.sub(lambda m: keep(m, 'REDACTED'), text)
+
+
 class _RedactState:
     """One text's multi-line state: a PEM block, a YAML block scalar, a quoted value
     that continues on later lines, and the line after a "Setup key (single use" label."""
@@ -361,6 +372,9 @@ class _RedactState:
         self.redact_next = False
         self.block_indent = None
         self.quote = None
+
+    def in_value(self):
+        return self.block_indent is not None or self.quote is not None or self.in_pem or self.redact_next
 
     def content(self, line):
         if self.block_indent is not None:
@@ -431,8 +445,11 @@ class Redactor:
             return marker+self.old.content(body)
         if marker == '+':
             return marker+self.new.content(body)
+        # A context line belongs to both texts. A side inside a multi-line value masks
+        # the whole line: that side wins, whatever the other side made of it.
+        new_in, old_in = self.new.in_value(), self.old.in_value()
         new, old = self.new.content(body), self.old.content(body)
-        return marker+(new if new.count('REDACTED') >= old.count('REDACTED') else old)
+        return marker+(old if old_in and not new_in else new)
 
 
 def redact_text(text):

@@ -1649,6 +1649,22 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn(b'SYNTH_CRLF_STDIN', result.stdout)
         self.assertIn(b'ok: 1\r\n', result.stdout)
 
+    def test_harmless_key_does_not_shield_the_next_key(self):
+        for text in ('{secretName: demo, password: short-secret}', 'secretName=demo password=short-secret',
+                     '{"secretName": "demo", "password": "short-secret"}', 'tokenFile: /x, client_secret: short-secret'):
+            out = diag.redact_text(text)
+            self.assertNotIn('short-secret', out, text)
+            self.assertIn('demo' if 'demo' in text else '/x', out, text)
+
+    def test_diff_context_line_inside_one_sides_value(self):
+        out = diag.redact_text('@@ -1,2 +1,2 @@\n-message: |\n+password: |\n   short-private-value token=abc password=def\n next: shown')
+        for secret in ('short-private-value', 'abc', 'def'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn(' next: shown', out.split('\n'))
+        # And the other way round: the old side's value is the secret one.
+        out = diag.redact_text('@@ -1,2 +1,2 @@\n-password: |\n+message: |\n   short-private-old\n')
+        self.assertNotIn('short-private-old', out)
+
     def test_report_rows_are_redacted(self):
         report = diag.Report()
         report.add('search.bootstrap', 'FAIL', 'search bootstrap failed: Authorization: Bearer SYNTHETICROWTOKEN1',
