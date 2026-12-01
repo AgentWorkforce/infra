@@ -11,6 +11,9 @@
 #       18  a migrate Job that failed on the master is run again
 #       19  that Job cannot be deleted in time: the run fails, keeps its plan
 #       16  helm upgrade --wait and --atomic with the flag (no circular wait)
+#   (e) 24  relay-control's migrations ran as the master (relaycontrol's tables
+#           are the master's): refused naming reownMasterObjects, then re-owned
+#           in place with it (relaycast's runtime grants restored), then a no-op
 #   (d) 14  a configure-rds.sh install, then the flag: nothing changes
 #   (c) 15  PostgreSQL 15 refused in one line (repair hook and db-guard check)
 # USE_HELM: a directory whose helm runs the main path (e.g. Helm 4);
@@ -46,6 +49,7 @@ step wait-atomic bash "$D/16-wait-atomic.sh"
 step interrupted-then-finished bash "$D/13-interrupted.sh"
 step failed-migration-rerun bash "$D/18-failed-migration.sh"
 step delete-timeout-kept-plan bash "$D/19-delete-timeout.sh"
+step reown-master-objects bash "$D/24-repair-reown.sh"
 # The hooks on an older Helm 3 too (HELM_COMPAT_DIR holds e.g. helm v3.10.3):
 # delete policies on the failure path, and the plan, behave the same.
 if [[ -n "${HELM_COMPAT_DIR:-}" ]]; then
@@ -65,7 +69,7 @@ step d-configured-noop bash "$D/14-configured.sh"
 step c-pg15-refused bash "$D/15-pg15.sh"
 echo; echo "######## summary (logs: $W/log-<step>.txt and $W/repair-*/)"
 rc=0
-for s in infra a0-customer-state-refused a-repair b-rerun-noop activation-ordering restart-pending-finished wait-atomic interrupted-then-finished failed-migration-rerun delete-timeout-kept-plan compat-helm-a compat-helm-interrupted compat-helm-restart-pending d0-configure-rds d-configured-noop c-pg15-refused; do
+for s in infra a0-customer-state-refused a-repair b-rerun-noop activation-ordering restart-pending-finished wait-atomic interrupted-then-finished failed-migration-rerun delete-timeout-kept-plan reown-master-objects compat-helm-a compat-helm-interrupted compat-helm-restart-pending d0-configure-rds d-configured-noop c-pg15-refused; do
   printf '%-28s %s\n' "$s" "${result[$s]:-SKIPPED}"
   [[ "${result[$s]:-}" == PASS || ( -z "${HELM_COMPAT_DIR:-}" && "$s" == compat-* ) ]] || rc=1
 done

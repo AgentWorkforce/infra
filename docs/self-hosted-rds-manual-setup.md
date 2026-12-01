@@ -497,9 +497,21 @@ end. It refuses, before changing anything:
 - PostgreSQL older than 16 (the line above);
 - a HoopDb database already migrated by the master (the legacy layout of
   Phase 3), or Control or Relaycast tables owned by another login (an earlier
-  run as the master). The repair never drops or re-owns anything: if those
-  databases hold no data you need, `configure-rds.sh --reset-databases` drops
-  them; otherwise use a new PostgreSQL 16+ instance;
+  run as the master). The repair never drops anything. When the master login
+  owns them (relay-control's or relaycast's migrations ran with the master in
+  the Secrets), the refusal names
+  `--set databaseGuard.repair.reownMasterObjects=true` (off by default): on,
+  the objects the master owns in those two databases (schemas, tables, views,
+  materialized views, sequences, types, routines; not extension members) become
+  `control_owner`'s / `relaycast_owner`'s in one transaction per database,
+  every row kept. The flag check happens before anything changes; the re-own
+  itself runs while the logins are set up, so anything else the master still
+  owns there (a text search configuration, an operator) rolls back only that
+  database's transaction, after the logins (and any database already
+  re-owned) were changed: the repair refuses, naming it, and a rerun finishes.
+  Another login's tables are always refused; HoopDb is never re-owned. Otherwise, if those databases hold no data you need,
+  `configure-rds.sh --reset-databases` drops them, or use a new PostgreSQL 16+
+  instance;
 - a Secret that does not exist (create it empty: `kubectl -n agent-relay create
   secret generic <name>`), or one `externalSecrets` manages;
 - `rdsLayout: master-owner`.

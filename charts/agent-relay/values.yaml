@@ -93,7 +93,8 @@ databaseGuard:
   # (<release>-db-activate-r<revision>) then waits for the HoopDb migration and
   # activates the read API, ingest and search logins. Refuses PostgreSQL older
   # than 16, a HoopDb already migrated by the master (legacy layout), and
-  # tables another login owns; it never drops or re-owns anything. When on,
+  # tables another login owns (reownMasterObjects below hands the master's to
+  # the dedicated owner instead); it never drops anything. When on,
   # the chart also sets the HoopDb layout values configure-rds.sh writes, if
   # unset: sessions-pipeline.worker.migrations.rdsLayout=separate-database,
   # worker.migrations.hoopdb (the HoopDb Secret, key HOOPDB_MIGRATION_URL) and
@@ -117,6 +118,19 @@ databaseGuard:
     # The database host masterSecret belongs to (the RDS endpoint), when the
     # Secret has no host key.
     host: ""
+    # Opt-in: relay-control's or relaycast's migrations ran as the master login
+    # (an install whose Secrets held the master), so the master owns that
+    # database's tables and the dedicated owner's migrations cannot change them;
+    # off, the repair refuses and names this flag. On, the objects the master
+    # owns in the release's relaycontrol and relaycast databases (schemas,
+    # tables, views, sequences, types, routines; not extension members) become
+    # control_owner's / relaycast_owner's, in one transaction per database:
+    # nothing is dropped and every row is kept. Another login's objects, or
+    # anything else the master owns there, still refuse (the transaction rolls
+    # back). HoopDb is never re-owned. PostgreSQL 16+.
+    #   helm upgrade ... --set databaseGuard.repair.enabled=true \
+    #     --set databaseGuard.repair.reownMasterObjects=true --timeout 20m
+    reownMasterObjects: false
     # The SQL files (supabase/bootstrap) come from this sessions-pipeline
     # services image. Default: sessions-pipeline.worker.image (resolved with
     # global.imageRegistry as the worker resolves it). The repair runs in

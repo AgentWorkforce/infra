@@ -580,7 +580,9 @@ app.kubernetes.io/component=db-activate`). Add `--wait --wait-for-jobs
   found; HoopDb needs 16+; create a PostgreSQL 16/17 instance and point the
   Secrets at it"), a HoopDb already migrated by the master, Control or
   Relaycast tables another login owns, a missing Secret, and Secrets managed by
-  `externalSecrets`. It never drops or re-owns anything.
+  `externalSecrets`. It never drops anything. Tables the master login owns in
+  Control or Relaycast are refused unless `reownMasterObjects=true`, which hands
+  them to the dedicated owner (one transaction per database; HoopDb never).
 - The repair hook's RBAC exists only while the hooks run (the activation
   Job's ServiceAccount and Role are ordinary release objects, kept while the
   flag is on), and every rule that writes names its objects: the exact

@@ -32,6 +32,7 @@ write, when they are unset.
 {{- $r := dig "repair" dict (.Values.databaseGuard | default dict) | default dict -}}
 {{- if hasKey $r "enabled" -}}
 {{- if not (kindIs "bool" $r.enabled) }}{{ fail "databaseGuard.repair.enabled must be true or false" }}{{ end -}}
+{{- if and (hasKey $r "reownMasterObjects") (not (kindIs "bool" $r.reownMasterObjects)) }}{{ fail "databaseGuard.repair.reownMasterObjects must be true or false" }}{{ end -}}
 {{- if $r.enabled -}}
 {{- if not (include "agent-relay.dbGuard.enabled" .) }}{{ fail "databaseGuard.repair.enabled=true needs databaseGuard.enabled=true: the guard checks every login the repair writes" }}{{ end -}}
 true
@@ -190,6 +191,7 @@ release names in one namespace never share these objects. */ -}}
   "revision" (toString .Release.Revision)
   "masterSecret" (dict "name" (toString ($ms.name | default "")) "usernameKey" (toString ($ms.usernameKey | default "username")) "passwordKey" (toString ($ms.passwordKey | default "password")) "hostKey" (toString ($ms.hostKey | default "host")))
   "host" (toString ($r.host | default ""))
+  "reownMasterObjects" (eq (toString (dig "reownMasterObjects" false $r)) "true")
   "sqlDir" "/sql"
   "repairDeployments" ($live.deployments | default list)
   "repairJobs" ($live.jobs | default list)
