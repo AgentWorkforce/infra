@@ -232,6 +232,28 @@ test("a principal-pinned full owner cannot self-approve across names or agent id
   assert.equal(calls.length, 0);
 });
 
+test("unresolved historical participants route principal-pinned approvals to the owner", async (t) => {
+  const principalId = "prn_801000000000000007";
+  const earlierRegistration = "301000000000000008";
+  const rotated = { ...skip, id: "301000000000000009", principalId };
+  const requester = { ...other, principalId: "prn_801000000000000010" };
+  const declared = ownerTierRequest({ involvedAgentIds: [earlierRegistration] });
+  for (const agentIdSha256 of [full.agentIdSha256, undefined]) {
+    const { request, approve, calls } = setup(t, { ...full, agentIdSha256, principalIdSha256: sha256(principalId) });
+    const pending = await request(requester, declared);
+    assert.equal(pending.approver, owner.name);
+    const denied = await approve(rotated, pending);
+    assert.equal(denied.outcome, "error");
+    assert.match(denied.reasons.join(" "), /cannot verify the declared builders and coordinators/);
+    assert.equal(calls.length, 0);
+    assert.equal((await approve(owner, pending)).outcome, "issued");
+  }
+  const legacy = setup(t);
+  const pending = await legacy.request(other, declared);
+  assert.equal(pending.approver, full.agent);
+  assert.equal((await legacy.approve(skip, pending)).outcome, "issued");
+});
+
 test("full owner pin validation accepts a principal-only pin and rejects missing or malformed pins", () => {
   const problems = (grant: FullOwnerDelegate) => fullOwnerDelegateProblems({ ...shipped, fullOwnerDelegate: grant });
   const principalIdSha256 = sha256("prn_801000000000000006");

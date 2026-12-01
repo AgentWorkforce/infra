@@ -134,6 +134,11 @@ export function fullOwnerConflict(request: CredentialRequest, requester: Princip
   if (request.involvedAgentIds.some((id) => id === approver?.agentId || fullOwnerAgentIdMatches(delegate, id))) {
     return "a delegate cannot approve a request it built or coordinated";
   }
+  // A registration id can outlive its record. Relay cannot resolve an earlier
+  // registration to a stable principal here, so defer these requests to the owner.
+  if (delegate.principalIdSha256 !== undefined && request.involvedAgentIds.length > 0) {
+    return "a principal-pinned delegate cannot verify the declared builders and coordinators";
+  }
   return undefined;
 }
 
