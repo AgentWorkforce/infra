@@ -707,15 +707,18 @@ run_login_job() {
 # $STATE_DIR/passwords (a Job; no master login involved). Prints the ones that
 # do not, space-separated (empty when all do). Fails when the Job could not run.
 # Another machine may have re-keyed them since this one saved its passwords.
+# bulls96_session_erase_search is left out: on the dedicated layout rds-setup.sh
+# pre creates it NOLOGIN with no password (no Secret uses its file).
 verify_saved_logins() {
-  local job=agent-relay-verify-logins sd="$WORK/verify-secret" r bad=""
+  local job=agent-relay-verify-logins sd="$WORK/verify-secret" r bad="" roles=()
+  for r in "${DEDICATED_LOGINS[@]}"; do [[ "$r" == bulls96_session_erase_search ]] || roles+=("$r"); done
   rm -rf "$sd"; mkdir -p "$sd"
-  printf '%s\n' "${DEDICATED_LOGINS[@]}" >"$sd/roles"
-  for r in "${DEDICATED_LOGINS[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
+  printf '%s\n' "${roles[@]}" >"$sd/roles"
+  for r in "${roles[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
   run_login_job "$job" "$sd" 1 >&2 || true
   # Every login needs an explicit result; a Job that stopped part way checked nothing.
-  for r in "${DEDICATED_LOGINS[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
-  for r in "${DEDICATED_LOGINS[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
+  for r in "${roles[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
+  for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
   printf '%s' "${bad# }"
 }
 # rekey_logins [role...]: new passwords for exactly these dedicated logins (or,

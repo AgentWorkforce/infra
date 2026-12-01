@@ -671,7 +671,8 @@ rm -rf "$tmp/state" "$log".rekey-*
 if guard_run MOCK_LAYOUT=dedicated MOCK_STALE="control_owner relaycast_runtime"; then fail "stale passwords: went on"; fi
 expect_out "the saved passwords of these logins no longer sign in: control_owner relaycast_runtime" "stale passwords"
 ! grep -qE 'patch secret|create secret generic agent-relay-secrets|^helm .*upgrade' "$log" || fail "stale passwords: a Secret or helm changed"
-[[ "$(wc -l <"$log.verify/roles" | tr -d ' ')" == 17 && ! -e "$log.verify/PGPASSWORD" ]] || fail "stale passwords: the sign-in Job did not check all 17 logins, or got the master login"
+[[ "$(wc -l <"$log.verify/roles" | tr -d ' ')" == 16 && ! -e "$log.verify/PGPASSWORD" ]] || fail "stale passwords: the sign-in Job did not check the 16 password logins, or got the master login"
+! grep -qx bulls96_session_erase_search "$log.verify/roles" || fail "stale passwords: checked the passwordless NOLOGIN eraser"
 SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_LAYOUT=dedicated MOCK_STALE="control_owner relaycast_runtime" MOCK_REKEY_OK=1 || true
 last="$(ls -d "$log".rekey-* | sort -t- -k2 -n | tail -n1)"
 [[ "$(cat "$last/roles")" == $'control_owner\nrelaycast_runtime' ]] || fail "stale passwords + flag: re-keyed other logins than the stale ones"

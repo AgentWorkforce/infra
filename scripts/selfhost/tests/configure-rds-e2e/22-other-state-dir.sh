@@ -73,7 +73,10 @@ WATCHER=$!
 start=$SECONDS
 cfg "$STATE" "$OUT/rekey.log" --rekey-missing-logins; rc=$?
 echo "configure-rds.sh --rekey-missing-logins: exit $rc after $((SECONDS - start))s"
-wait "$WATCHER"   # only the watcher: the 18787 listener runs until exit
+# The master stops being SUPERUSER now whatever happened (the watcher would wait
+# on a journal a failed run kept); then only the watcher is joined.
+docker exec "$PG_CONTAINER" psql -X -q -U rdsadmin -d postgres -c "ALTER ROLE postgres NOSUPERUSER" >/dev/null
+kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null
 grep -E "resuming|re-keyed|ALTER_EXIT|AUTH_FAIL|==> [0-9]/8|restarted the release|HEALTHY|UNHEALTHY|INCOMPLETE|Setup key|already signed in" "$OUT/rekey.log" | sed 's/^/    rekey| /'
 check "the master is no superuser again" '[[ "$(rdsq postgres "select rolsuper from pg_roles where rolname = current_user or rolname = \$\$postgres\$\$" | tail -n1)" == f ]]'
 check "re-key: the pending journal was resumed (same passwords)" 'grep -q "resuming the pending re-key" "$OUT/rekey.log" && [[ "$(cat "$STATE/passwords/control_owner")" == "$pw1" ]]'
