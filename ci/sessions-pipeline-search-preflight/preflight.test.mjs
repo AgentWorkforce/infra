@@ -121,6 +121,37 @@ test("(d) unmapped role, bulk item 403, missing index", () => {
   assert.equal(mgetOk.status, "PASS");
 });
 
+test("(d) a 2xx that is not the OpenSearch answer never passes", () => {
+  const ok200 = (body) => ({ kind: "http", status: 200, body });
+  for (const op of ["health", "mget", "bulk", "search"]) {
+    for (const body of ["<html>Sign in required</html>", "{}", "[]", "", '{"status":"ok"}', '{"docs":[]}', '{"items":[{}]}', '{"hits":null}']) {
+      const x = p.classifyOpenSearch(op === "search" ? reader : c, op, ok200(body));
+      assert.equal(x.status, "FAIL", `${op} ${body}`);
+    }
+  }
+  assert.match(p.classifyOpenSearch(c, "health", ok200("<html>Sign in required</html>")).cause, /not JSON, not an OpenSearch cluster health response/);
+  assert.match(p.classifyOpenSearch(c, "health", ok200("<html>x</html>")).fix, /domain endpoint itself, not a proxy/);
+  assert.equal(p.classifyOpenSearch(c, "health", ok200('{"cluster_name":"x","status":"red"}')).status, "FAIL");
+  assert.equal(p.classifyOpenSearch(c, "health", ok200('{"cluster_name":"x","status":"yellow"}')).status, "PASS");
+  assert.equal(p.classifyOpenSearch(reader, "search", ok200('{"took":1,"hits":{"total":{"value":0},"hits":[]}}')).status, "PASS");
+});
+
+test("(d) item-level results inside a 200 bulk/_mget", () => {
+  const bulk = (item) => p.classifyOpenSearch(c, "bulk", { kind: "http", status: 200, body: JSON.stringify({ took: 1, errors: true, items: [{ update: item }] }) });
+  assert.equal(bulk({ _index: c.index, _id: "x", status: 404, error: { type: "document_missing_exception", reason: "[x]: document missing" } }).status, "PASS");
+  assert.equal(bulk({ _index: c.index, _id: "x", status: 404, result: "not_found" }).status, "PASS");
+  const sec = bulk({ _index: c.index, _id: "x", status: 403, error: { type: "security_exception", reason: "no permissions for [indices:data/write/bulk[s]] and User [name=u]" } });
+  assert.equal(sec.status, "FAIL");
+  assert.match(sec.cause, /lacks indices:data\/write\/bulk\[s\]/);
+  const other = bulk({ _index: c.index, _id: "x", status: 429, error: { type: "es_rejected_execution_exception", reason: "queue full" } });
+  assert.equal(other.status, "FAIL");
+  assert.match(other.cause, /es_rejected_execution_exception/);
+  const mget = (doc) => p.classifyOpenSearch(c, "mget", { kind: "http", status: 200, body: JSON.stringify({ docs: [doc] }) });
+  assert.equal(mget({ _index: c.index, _id: "x", error: { type: "security_exception", reason: "no permissions for [indices:data/read/mget[shard]] and User [name=u]" } }).status, "FAIL");
+  assert.equal(mget({ _index: c.index, _id: "x", error: { type: "illegal_argument_exception", reason: "bad" } }).status, "FAIL");
+  assert.equal(mget({ _index: c.index, _id: "x" }).status, "FAIL");
+});
+
 test("(d) signature and domain-policy 403s", () => {
   const sig = p.classifyOpenSearch(c, "health", { kind: "http", status: 403, body: '{"message":"Credential should be scoped to a valid region."}' });
   assert.match(sig.fix, /region/);

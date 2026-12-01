@@ -220,24 +220,46 @@ export function classifyOpenSearch(c, op, res, who = {}) {
     return r("FAIL", op, `OpenSearch ${host} rejected the signature (401).`,
       "Check searchIndexer.search.opensearch.region (site.region) matches the domain's region.");
   if (status >= 200 && status < 300) {
-    let j = {};
+    // A 2xx proves nothing unless it is the OpenSearch answer to this request: a
+    // sign-in or proxy page on a wrong origin must never count as a permission.
+    let j = null;
     try { j = JSON.parse(body); } catch { /* not JSON */ }
-    if (op === "health") return r("PASS", op, `Signed cluster health as ${who.user || c.serviceAccount}: ${j.status || "ok"}.`);
-    if (op === "search") return r("PASS", op, `Signed read of ${c.pattern} accepted.`);
+    const notOpenSearch = (what) => r("FAIL", op, `OpenSearch ${host} answered HTTP ${status} to the signed ${label} request with ${what}, not an OpenSearch ${label} response${body ? ` (${body.replace(/\s+/g, " ").slice(0, 100)})` : ""}.`,
+      `Check the OpenSearch URL (${c.urlValue}) is the domain endpoint itself, not a proxy, load balancer or dashboards URL.`);
+    if (!j || typeof j !== "object" || Array.isArray(j)) return notOpenSearch(j === null ? "a body that is not JSON" : "unexpected JSON");
+    const itemError = (e) => (e && typeof e === "object" ? e : {});
+    if (op === "health") {
+      if (!["green", "yellow", "red"].includes(j.status)) return notOpenSearch("JSON without a cluster status");
+      if (j.status === "red") return r("FAIL", op, `OpenSearch ${host} cluster health is red.`, "Check the domain's health in the AWS console (red: a primary shard is unassigned).");
+      return r("PASS", op, `Signed cluster health as ${who.user || c.serviceAccount}: ${j.status}.`);
+    }
+    if (op === "search") {
+      if (!j.hits || typeof j.hits !== "object") return notOpenSearch("JSON without hits");
+      return r("PASS", op, `Signed read of ${c.pattern} accepted.`);
+    }
     if (op === "mget") {
-      const err = ((j.docs || [])[0] || {}).error || {};
-      if (/security_exception/.test(JSON.stringify(err)))
+      const doc = Array.isArray(j.docs) && j.docs.length === 1 ? j.docs[0] : null;
+      if (!doc || typeof doc !== "object" || typeof doc._id !== "string") return notOpenSearch("JSON without docs[]");
+      const err = itemError(doc.error);
+      if (/security_exception|no permissions for/.test(JSON.stringify(err)))
         return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(err) }, who);
       if (err.type === "index_not_found_exception") return indexMissing(c);
+      if (doc.error) return r("FAIL", op, `OpenSearch ${host} refused the _mget probe item (${err.type || "error"}: ${String(err.reason || "").slice(0, 120)}).`, "Check the index and the indexer role's index permissions.");
+      if (typeof doc.found !== "boolean") return notOpenSearch("a docs[] item without found");
       return r("PASS", op, `_mget on ${c.index} allowed (indices:data/read/mget).`);
     }
     if (op === "bulk") {
-      const item = Object.values(((j.items || [])[0]) || {})[0] || {};
-      const ie = item.error || {};
-      if (item.status === 403 || /security_exception/.test(JSON.stringify(ie)))
+      const entry = Array.isArray(j.items) && j.items.length === 1 && j.items[0] && typeof j.items[0] === "object" ? j.items[0] : null;
+      const item = entry ? (entry.update || entry.delete || entry.index || entry.create) : null;
+      if (!item || typeof item !== "object" || typeof item.status !== "number") return notOpenSearch("JSON without items[] results");
+      const ie = itemError(item.error);
+      if (item.status === 403 || /security_exception|no permissions for/.test(JSON.stringify(ie)))
         return classifyOpenSearch(c, op, { kind: "http", status: 403, body: JSON.stringify(ie) }, who);
       if (ie.type === "index_not_found_exception") return indexMissing(c);
-      return r("PASS", op, `_bulk write on ${c.index} allowed (probe touched no document).`);
+      // The probe's own outcome: the id does not exist, so nothing was written.
+      if (ie.type === "document_missing_exception" || item.result === "not_found" || (item.status >= 200 && item.status < 300))
+        return r("PASS", op, `_bulk write on ${c.index} allowed (probe touched no document).`);
+      return r("FAIL", op, `OpenSearch ${host} refused the _bulk probe item (${item.status} ${ie.type || ""}: ${String(ie.reason || "").slice(0, 120)}).`, "Check the index and the indexer role's write permission on it.");
     }
   }
   return r("FAIL", op, `OpenSearch ${host} answered HTTP ${status} to a signed ${label} request.`, "Check the domain's health in the AWS console.");
