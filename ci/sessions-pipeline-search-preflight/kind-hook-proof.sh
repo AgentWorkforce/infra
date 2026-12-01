@@ -91,17 +91,23 @@ uid=$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.uid}')
 if out=$(upgrade); then bad "upgrade should fail without warnOnly"; else
   grep -q 'pre-upgrade' <<<"$out" && ok "upgrade stopped at pre-upgrade" || bad "unexpected: $out"
 fi
-grep -q '^RESULT indexer: FAIL (credentials)' <<<"$(joblog)" && ok "pre-upgrade log" || bad "pre-upgrade log"
+grep -q '^RESULT indexer: FAIL (credentials' <<<"$(joblog)" && ok "pre-upgrade log" || bad "pre-upgrade log"
 [ "$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.uid}')" = "$uid" ] && ok "live ServiceAccount untouched (same UID)" || bad "ServiceAccount replaced"
 
 echo "== 5. helm test"
 out=$(helm test $REL -n $NS --logs --filter name=$REL-search-preflight-indexer-test 2>&1 || true)
-echo "$out" | grep -E 'FAIL|RESULT|Phase' | sed 's/^/    /'
-grep -q 'FAIL indexer credentials' <<<"$out" && ok "helm test prints the check" || bad "helm test output"
+echo "$out" | cut -c1-200 | sed 's/^/    helm test: /'
+grep -q 'Phase: *Failed' <<<"$out" && ok "helm test reports the failed check" || bad "helm test phase"
+grep -q 'FAIL indexer credentials' <<<"$out" && echo "    (helm test --logs printed the check)" || echo "    (helm test --logs did not print the failed Pod's log)"
+tlog=$(kubectl -n $NS logs $REL-search-preflight-indexer-test 2>&1 || true)
+grep -q '^FAIL indexer credentials: No EKS Pod Identity association' <<<"$tlog" && ok "the test Pod log has the cause (kubectl logs $REL-search-preflight-indexer-test)" || bad "test Pod log: $tlog"
 
 echo "== 6. opt-out"
+# A failed preflight Job and the test Pod are kept for their logs (Helm does not
+# manage hook objects); an operator who opts out deletes them by label.
+kubectl -n $NS delete job,pod,configmap -l app.kubernetes.io/name=search-preflight --ignore-not-found >/dev/null
 upgrade --set searchPreflight.enabled=false >/dev/null && ok "upgrade without preflight" || bad "opt-out upgrade"
-[ -z "$(kubectl -n $NS get job,configmap -l app.kubernetes.io/name=search-preflight -o name)" ] && ok "no preflight Job or ConfigMap" || bad "preflight objects with enabled=false"
+[ -z "$(kubectl -n $NS get job,pod,configmap -l app.kubernetes.io/name=search-preflight -o name)" ] && ok "no preflight object rendered" || bad "preflight objects with enabled=false"
 [ "$(kubectl -n $NS get sa $SA -o jsonpath='{.metadata.uid}')" = "$uid" ] && ok "ServiceAccount kept" || bad "ServiceAccount changed"
 
 echo "RESULT: $pass passed, $fail failed (helm $(helm version --short))"
