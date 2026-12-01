@@ -35,6 +35,7 @@ export KUBECONFIG; KUBECONFIG=$(mktemp); kind get kubeconfig --name "$CLUSTER" >
 kubectl create namespace $NS >/dev/null
 
 args=(-n $NS -f charts/sessions-pipeline/ci/search-indexer-values.yaml --set hoopdb.enabled=false
+      --set runtimeRole.bootstrapJob.enabled=false --set functionDefaultRevoke.bootstrapJob.enabled=false
       --set "searchIndexer.image.repository=${BUN_REF%@*}" --set "searchIndexer.image.digest=${BUN_REF#*@}"
       --set searchPreflight.eksClusterName=proof-eks --timeout 4m)
 
