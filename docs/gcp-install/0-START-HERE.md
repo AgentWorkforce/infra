@@ -472,21 +472,22 @@ On a first install it generates the encryption keys and tokens into
 `~/.agent-relay-install/secret-files`, then creates the five Secrets. Nothing
 is printed but the Secret names.
 
-**Done when:** five lines that end in `created`. Copy `~/.agent-relay-install`
-to your secret store again (step 8 shows how): it now holds the encryption keys.
+**Done when:** five lines that end in `created` (on a rerun, each line ends in
+`unchanged` or `existing keys unchanged`). Copy `~/.agent-relay-install` to
+your secret store again (step 8 shows how): it now holds the encryption keys.
 
 **Running it again** (another admin, another machine, or after a change)
 never changes or removes a key that is already in the cluster. It prints
 `unchanged` for each Secret, or adds a key that only the local folder has.
 Keys that exist only in the cluster, such as `oidc-client-secret`, stay. It
-generates nothing on an existing install. It stops, changing nothing, if the
-local folder lacks a generated key the cluster has (for example
+generates nothing once any of the five Secrets exists. It stops, changing
+nothing, if the local folder lacks a generated key (for example
 `selfhost-encryption-key`), or if a local value differs from the cluster's:
 restore `~/.agent-relay-install` from your secret store, then run it again. A
 new `selfhost-encryption-key` or `SUMMARY_MASTER_KEYS` would make the data
 encrypted with the old one unreadable, so this step never rotates them. If it
 says `patch refused` or `create refused`, the Secret changed while it ran:
-run it again.
+run it again. Any other kubectl error is printed as kubectl reports it.
 
 These Secrets include the database-owner URL. A legacy administrator-owned
 install also creates a provider-administrator URL in temporary

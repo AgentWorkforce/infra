@@ -12,8 +12,8 @@
 # folder must already match the cluster, or be missing there; a key missing
 # from the cluster is added on its own. Keys that exist only in the cluster
 # (for example oidc-client-secret) are left alone. It stops, changing nothing,
-# when the local folder lacks a key the cluster has that this step manages,
-# or when a local value differs from the cluster's. It never prints a value.
+# when the local folder lacks a generated key, or when a local value differs
+# from the cluster's. It never prints a value.
 # Rotating a key is not done here.
 #
 # Needs kubectl (on the cluster), python3 and openssl.
@@ -41,6 +41,8 @@ for n in $NAMES; do
   else echo "could not read Secret $n; nothing changed" >&2; exit 1
   fi
 done
+existing=""
+for n in $NAMES; do [ -f "$WORK/$n.json" ] && existing="$existing $n"; done
 cluster_has() { # cluster_has SECRET KEY
   [ -f "$WORK/$1.json" ] && python3 -c 'import json,sys; sys.exit(0 if sys.argv[2] in (json.load(open(sys.argv[1])).get("data") or {}) else 1)' "$WORK/$1.json" "$2"
 }
@@ -52,11 +54,14 @@ STAGE="$WORK/stage"
 mkdir -p "$STAGE"
 cp -R "$S/." "$STAGE/"
 
-# Generate a key only when neither the folder nor the cluster has it.
+# Generate keys only on a first install: when none of the five Secrets exists.
+# On an existing install a missing generated key stops the run, even when the
+# cluster lacks it too, because a new encryption key would make data
+# encrypted with the old one unreadable.
 missing=""
 for k in $GENERATED; do
   [ -s "$STAGE/agent-relay-secrets/$k" ] && continue
-  if cluster_has agent-relay-secrets "$k"; then missing="$missing $k"; continue; fi
+  if [ -n "$existing" ]; then missing="$missing $k"; continue; fi
   if [ "$k" = SUMMARY_MASTER_KEYS ]; then
     printf 'k1:%s' "$(openssl rand -hex 32)" >"$STAGE/agent-relay-secrets/$k"
   else
@@ -64,7 +69,7 @@ for k in $GENERATED; do
   fi
 done
 if [ -n "$missing" ]; then
-  echo "The cluster already has these keys of agent-relay-secrets, but the local folder doesn't:$missing" >&2
+  echo "This install already has Secrets in the cluster (${existing# }), but the local folder lacks these generated keys:$missing" >&2
   echo "Nothing changed. Restore $S from your secret store (step 8), then run this again." >&2
   exit 3
 fi
@@ -130,14 +135,25 @@ while read -r n action count; do
   case "$action" in
     create)
       # create fails if someone created the Secret since it was read: run again.
-      kubectl -n "$NS" create secret generic "$n" --from-file="$STAGE/$n" >/dev/null \
-        || { echo "secret/$n: create refused (it appeared while this ran); run this again" >&2; exit 4; }
+      if ! kubectl -n "$NS" create secret generic "$n" --from-file="$STAGE/$n" >/dev/null 2>"$WORK/kubectl.err"; then
+        if grep -q 'already exists' "$WORK/kubectl.err"; then
+          echo "secret/$n: create refused (it appeared while this ran); run this again" >&2; exit 4
+        fi
+        echo "secret/$n: kubectl create failed:" >&2; head -3 "$WORK/kubectl.err" >&2; exit 1
+      fi
       echo "secret/$n created" ;;
     add)
       # The resourceVersion test makes this fail, changing nothing, if the
       # Secret changed since it was read: run again.
-      kubectl -n "$NS" patch secret "$n" --type json --patch-file "$WORK/$n.patch" >/dev/null 2>"$WORK/patch.err" \
-        || { echo "secret/$n: patch refused (the Secret changed while this ran), nothing written to it; run this again" >&2; exit 4; }
+      if ! kubectl -n "$NS" patch secret "$n" --type json --patch-file "$WORK/$n.patch" >/dev/null 2>"$WORK/kubectl.err"; then
+        read_rv="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["metadata"]["resourceVersion"])' "$WORK/$n.json")"
+        now_rv="$(kubectl -n "$NS" get secret "$n" -o json 2>/dev/null \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin)["metadata"]["resourceVersion"])' 2>/dev/null || true)"
+        if [ -n "$now_rv" ] && [ "$now_rv" != "$read_rv" ]; then
+          echo "secret/$n: patch refused (the Secret changed while this ran), nothing written to it; run this again" >&2; exit 4
+        fi
+        echo "secret/$n: kubectl patch failed, nothing written to it:" >&2; head -3 "$WORK/kubectl.err" >&2; exit 1
+      fi
       echo "secret/$n added $count missing key(s); existing keys unchanged" ;;
     unchanged) echo "secret/$n unchanged" ;;
   esac

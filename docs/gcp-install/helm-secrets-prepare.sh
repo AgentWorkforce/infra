@@ -17,7 +17,9 @@
 # Needs python3 (standard library only) and openssl.
 set -euo pipefail
 SRC="${SECRET_FILES:-${STATE_DIR:-$HOME/.agent-relay-install}/secret-files}"
-[ -d "$SRC/agent-relay-secrets" ] || { echo "no $SRC/agent-relay-secrets: run cloud-sql-setup.sh pre first" >&2; exit 1; }
+for n in agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner; do
+  [ -d "$SRC/$n" ] || { echo "no $SRC/$n: run cloud-sql-setup.sh pre first" >&2; exit 1; }
+done
 
 # The generated keys from 0-START-HERE.md step 10. This script works offline,
 # so it can't see the cluster: it generates them only when none exists yet (a

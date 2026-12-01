@@ -48,6 +48,8 @@ if verb == "create":
     save(n, {"metadata": {"name": n}, "data": data}); sys.exit(0)
 if verb == "patch":
     n = a[2]; ops = json.load(open(a[a.index("--patch-file") + 1]))
+    if os.environ.get("MOCK_PATCH_FAIL"):
+        print("Error from server (Forbidden): secrets is forbidden", file=sys.stderr); sys.exit(1)
     if os.environ.get("MOCK_CONCURRENT"):
         o = load(n); o["data"]["concurrent-key"] = base64.b64encode(b"SYNTHETIC-concurrent").decode(); save(n, o)
     o = load(n)
@@ -120,6 +122,12 @@ folder_before="$(tree_sum "$B")"; before="$(snap)"; set +e; run_cs "$B"; rc=$?; 
 [ "$folder_before" = "$(tree_sum "$B")" ] || fail "refusal with keys to generate: the local folder changed"
 [ "$before" = "$(snap)" ] || fail "refusal with keys to generate: the cluster changed"
 pass "a refused run leaves the local folder and the cluster unchanged, even with a key to generate"
+D="$ROOT/deleted"; cp -R "$F" "$D"; rm -f "$D/agent-relay-secrets/selfhost-encryption-key" "$D/agent-relay-secrets/SUMMARY_MASTER_KEYS"
+rm -f "$MOCK_STORE/agent-relay-secrets.json"
+folder_before="$(tree_sum "$D")"; before="$(snap)"; set +e; run_cs "$D"; rc=$?; set -e
+[ "$rc" = 3 ] && grep -q 'already has Secrets' "$ROOT/out" && grep -q SUMMARY_MASTER_KEYS "$ROOT/out" || fail "deleted agent-relay-secrets: expected exit 3"
+[ "$folder_before" = "$(tree_sum "$D")" ] && [ "$before" = "$(snap)" ] || fail "deleted agent-relay-secrets: something changed"
+pass "with agent-relay-secrets gone but other Secrets present, nothing is generated"
 rm -rf "$MOCK_STORE"; mv "$ROOT/store-saved" "$MOCK_STORE"
 
 A="$ROOT/add"; cp -R "$F" "$A"; printf 'SYNTHETIC-new' >"$A/search-indexer-owner/new-key"
@@ -127,6 +135,14 @@ before="$(snap)"; run_cs "$A" || fail "add: exited non-zero"
 grep -q 'search-indexer-owner added 1' "$ROOT/out" || fail "add: expected one added key"
 [ -z "$(comm -23 <(echo "$before") <(snap))" ] && [ "$(comm -13 <(echo "$before") <(snap) | wc -l | tr -d ' ')" = 1 ] || fail "add: an existing key changed"
 pass "a key missing from the cluster is added on its own"
+
+printf 'SYNTHETIC-new3' >"$A/search-indexer-owner/new-key-3"
+before="$(snap)"; set +e; MOCK_PATCH_FAIL=1 run_cs "$A"; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'kubectl patch failed' "$ROOT/out" && grep -q Forbidden "$ROOT/out" && ! grep -q 'changed while this ran' "$ROOT/out" \
+  || { cat "$ROOT/out" >&2; echo "rc=$rc" >&2; fail "a failed patch that is not a conflict: expected exit 1 with kubectl error"; }
+[ "$before" = "$(snap)" ] || fail "a failed patch changed the cluster"
+rm -f "$A/search-indexer-owner/new-key-3"
+pass "a failed patch that is not a conflict shows kubectl's error, not a retry hint"
 
 printf 'SYNTHETIC-new2' >"$A/search-indexer-owner/new-key-2"
 set +e; MOCK_CONCURRENT=1 run_cs "$A"; rc=$?; set -e
@@ -149,3 +165,8 @@ set +e; SECRET_FILES="$H" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
 [ "$rc" = 3 ] && grep -q selfhost-encryption-key "$ROOT/out" && [ ! -e secrets.yaml ] && [ ! -e "$H/agent-relay-secrets/selfhost-encryption-key" ] \
   || fail "helper incomplete folder: expected exit 3, nothing written"
 pass "helper: generates on a first install only; an incomplete folder stops"
+
+G="$ROOT/helper-partial"; folder "$G"; rm -rf "$G/search-indexer-owner"; gsum="$(tree_sum "$G")"
+set +e; SECRET_FILES="$G" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'no .*search-indexer-owner' "$ROOT/out" && [ "$gsum" = "$(tree_sum "$G")" ] || fail "helper with a missing Secret folder: expected exit 1, nothing generated"
+pass "helper: a missing Secret folder stops before any key is generated"
