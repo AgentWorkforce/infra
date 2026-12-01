@@ -257,12 +257,348 @@ def psql(credential, sql, timeout, ca_file=None):
                env=env, sql='BEGIN READ ONLY;\n'+sql+'\nROLLBACK;\n')
 
 
+# --- Redaction ------------------------------------------------------------------
+# Every report row is built from fixed text plus a few cluster-supplied strings
+# (a Job's termination message, an OpenSearch error body, a probe's error). Those
+# pass through redact_text() before they reach the terminal or the JSON report.
+# `--redact` exposes the same filter for other evidence (helm test --logs, kubectl
+# describe output): stdin to stdout, line by line. Best effort, not a guarantee:
+# hostnames, resource names, sha256 digests and git commits are kept.
+_CRED_KEY = (r"(?:[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|"
+             r"master[_-]?keys?|encryption[_-]?key|private[_-]?key|credential|authorization|cookie|"
+             r"setup[_-]?key|client[_-]?secret|session[_-]?key)[A-Za-z0-9_.-]*)")
+_KEY = r'(?i)(["\']?' + _CRED_KEY + r'["\']?\s*'
+# A credential-named key and its separator. The value is read after it, by form:
+#   key: "a b c" / key='...'   the whole quoted value, spaces included
+#   key: value                 a YAML plain scalar: the rest of the line up to a ' #' comment;
+#                              commas, } and ] are part of it (in a one-line flow mapping the
+#                              rest of the mapping is masked too: fail closed)
+#   key=value                  env, shell, CLI: up to whitespace
+_KV_KEY = re.compile(_KEY + r'([:=])[ \t]*)')
+_BLOCK_INDICATOR = re.compile(r'[|>][-+0-9]*[ \t]*(?:#.*)?$')
+_PLAIN_VALUE = re.compile(r'[^\s"\'#](?:(?!\s#).)*')
+# key: |  /  key: >-2  # note   (a YAML block scalar: the indented lines below are the value)
+_KV_BLOCK = re.compile(_KEY + r':[ \t]*)[|>][-+0-9]*[ \t]*(#.*)?$')
+# key: "first line ...   (a quoted value that continues on the next lines)
+# A trailing backslash (a YAML escaped line break) keeps a double-quoted value open.
+_KV_OPEN_QUOTE = re.compile(_KEY + r'[:=]\s*)(?:(")(?:[^"\\]|\\.)*\\?|(\')(?:[^\']|\'\')*)$')
+# Greedy through the last @ of the URL: a password may hold an unescaped @.
+_URL_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://[^:/@\s]+):\S*@')
+# Credential-named keys that hold no credential: a Secret's name, a reference, a
+# file path, a count. Their values stay readable (secretName, tokenFile, ...).
+_HARMLESS_KEY = re.compile(r'(?i)(?:name|names|ref|file|path|dir|count|length|ttl|expiry|expires|seconds|minutes|hours|enabled)$')
+
+
+def _sensitive_key(prefix):
+    """prefix is the matched key with its quotes and separator; False for a harmless suffix."""
+    key = re.search(r'[A-Za-z0-9_.-]+', prefix)
+    return not (key and _HARMLESS_KEY.search(key.group(0)))
+# The whole credential, however short ("Bearer token" in prose is masked too: fail closed).
+_AUTH_SCHEME = re.compile(r'(?i)\b(Bearer|SSWS|Basic)\s+[^\s"\',;]+')
+_AWS_KEY_ID = re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b')
+_OPAQUE = re.compile(r'(?<![A-Za-z0-9_:/.-])([A-Za-z0-9_+/=-]{32,})(?![A-Za-z0-9_])')
+_SETUP_LABEL = re.compile(r'(?i)setup key \(single use')
+_PEM_BEGIN = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')
+_PEM_END = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
+
+
+def _keep_opaque(token, line, start):
+    """A long token that is not a credential: a git commit, a sha256 digest, a path, a word, a resource name."""
+    if re.fullmatch(r'[0-9a-f]{40}', token) and re.search(r'(?i)commit|\bsha\b|revision|\bgit\b|\bref\b|\brev\b', line):
+        return True
+    before = line[max(0, start - 8):start].lower()
+    if 'sha256:' in before.replace(' ', '') or before.rstrip().endswith('sha256'):
+        return True
+    if re.fullmatch(r'[0-9a-f]{64}', token) and re.search(r'(?i)sha256', line):
+        return True
+    if '/' in token and not re.search(r'[0-9]', token):
+        return True
+    if '-' in token and re.fullmatch(r'[A-Za-z-]+', token):   # hyphenated words, never a bare letter run
+        return True
+    return bool(re.fullmatch(r'[a-z0-9]+(?:[-._][a-z0-9]+){2,}', token))   # Kubernetes/DNS names
+
+
+def _closing_quote(line, quote):
+    """Index of the closing quote (\\" in double quotes and '' in single quotes skipped), or -1."""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote == '"' and c == '\\':
+            i += 2
+            continue
+        if c == quote:
+            if quote == "'" and line[i+1:i+2] == "'":
+                i += 2
+                continue
+            return i
+        i += 1
+    return -1
+
+
+def redact_line(line):
+    """One line, no multi-line state: URL userinfo, auth schemes, AWS key ids, credential-named values, opaque strings."""
+    line = _URL_USERINFO.sub(r'\1:REDACTED@', line)
+    line = _AUTH_SCHEME.sub(lambda m: m.group(1)+' REDACTED', line)
+    line = _AWS_KEY_ID.sub('AWSKEY-REDACTED', line)
+    line = _redact_key_values(line)
+    out, pos = [], 0
+    for m in _OPAQUE.finditer(line):
+        if _keep_opaque(m.group(1), line, m.start(1)):
+            continue
+        out.append(line[pos:m.start(1)])
+        out.append('REDACTED')
+        pos = m.end(1)
+    out.append(line[pos:])
+    return ''.join(out)
+
+
+def _shell_close(text, j, kind):
+    """Index just past the closing quote of an open shell quote of kind ', " or $'
+    (its body starts at j), or -1 if it does not close on this line. '...' takes no
+    escapes; "..." and $'...' take backslash escapes."""
+    quote, escapes = kind[-1], kind != "'"
+    while j < len(text):
+        if escapes and text[j] == '\\':
+            j += 2
+            continue
+        if text[j] == quote:
+            return j+1
+        j += 1
+    return -1
+
+
+def _shell_quote_end(text, i):
+    """Index just past the shell quoted segment that starts at i ('...', "..." or $'...'),
+    or -1 if it is not closed on this line."""
+    kind = "$'" if text[i] == '$' else text[i]
+    return _shell_close(text, i+len(kind), kind)
+
+
+def _shell_scan(text, i, open_kind=None):
+    """Scan one shell word from i, inside an open quote of open_kind first if given.
+    Quoted segments ('a b', "a b", $'a b') and unquoted pieces concatenate in any order
+    (''SECRET, 'a'b, "a"'b', it'\\''s, credentials={"password":"a b"}), so the whole
+    effective value is one word. Returns (end, kind): kind is the quote still open at
+    the end of the line (the word goes on on the next line), else None."""
+    if open_kind:
+        i = _shell_close(text, i, open_kind)
+        if i < 0:
+            return len(text), open_kind
+    while i < len(text) and not text[i].isspace():
+        c = text[i]
+        if c == '\\':   # an escaped character (foo\ bar) is part of the value
+            i += 2
+            continue
+        if c in ('"', "'") or (c == '$' and text[i+1:i+2] == "'"):
+            kind = "$'" if c == '$' else c
+            end = _shell_close(text, i+len(kind), kind)
+            if end < 0:
+                return len(text), kind
+            i = end
+            continue
+        i += 1
+    return min(i, len(text)), None
+
+
+def _shell_token_end(text, start):
+    """End of a key=value value as the shell reads one word: up to unquoted, unescaped
+    whitespace. An unclosed quote runs to the end of the line."""
+    return _shell_scan(text, start)[0]
+
+
+def _open_shell_assignment(line):
+    """(key start, value start, open quote kind) of the first credential-named key=value
+    whose shell word is still inside a quote at the end of the line, or None. Each word
+    is scanned once: the search goes on after it (an open quote is found by the scan of
+    the word it ends), so the pass is linear in the line length."""
+    pos = 0
+    while True:
+        m = _KV_KEY.search(line, pos)
+        if not m:
+            return None
+        pos = m.end()
+        if m.group(2) == '=' and _sensitive_key(m.group(1)):
+            end, kind = _shell_scan(line, m.end())
+            if kind:
+                return m.start(), m.end(), kind
+            pos = max(end, pos)
+
+
+def _redact_key_values(text):
+    """Mask the values of credential-named keys, in one left-to-right pass. A harmless
+    key (secretName) keeps its value, and the scan goes on inside that value: it can
+    run into the next key ({secretName: demo, password: x}). Linear in the line length."""
+    out, pos, scan = [], 0, 0
+    while True:
+        m = _KV_KEY.search(text, scan)
+        if not m:
+            break
+        scan = m.end()
+        if not _sensitive_key(m.group(1)):
+            continue
+        start = m.end()
+        if m.group(2) == '=':
+            # Shell, env and CLI: the whole word, however its pieces are quoted or
+            # concatenated (CLIENT_SECRET=''SECRET, PASSWORD='a b'c, TOKEN=$'a\'b').
+            quoted = text[start:start+1] in ('"', "'")
+            if quoted and _shell_quote_end(text, start) < 0:
+                continue   # an open quote: the multi-line state handles it
+            end = _shell_token_end(text, start)
+            if end == start:
+                continue
+            # One plain quoted segment keeps its quotes; anything else is one REDACTED.
+            single = quoted and _shell_quote_end(text, start) == end
+            masked = text[start]+'REDACTED'+text[start] if single else 'REDACTED'
+        elif text[start:start+1] in ('"', "'"):
+            quote = text[start]
+            close = _closing_quote(text[start+1:], quote)
+            if close < 0:
+                continue   # an open quote: the multi-line state handles it
+            end, masked = start+1+close+1, quote+'REDACTED'+quote
+        else:   # key: value, a YAML plain scalar
+            if _BLOCK_INDICATOR.match(text, start):
+                continue
+            value = _PLAIN_VALUE.match(text, start)
+            if not value:
+                continue
+            end, masked = value.end(), 'REDACTED'
+        out.append(text[pos:start])
+        out.append(masked)
+        pos = scan = end
+    out.append(text[pos:])
+    return ''.join(out)
+
+
+class _RedactState:
+    """One text's multi-line state: a PEM block, a YAML block scalar, a quoted value
+    that continues on later lines, and the line after a "Setup key (single use" label."""
+    def __init__(self):
+        self.in_pem = False
+        self.redact_next = False
+        self.block_indent = None
+        self.quote = None
+        self.shell_quote = None   # a key=value shell word open across lines: ', " or $'
+
+    def in_value(self):
+        return (self.block_indent is not None or self.quote is not None or self.shell_quote is not None
+                or self.in_pem or self.redact_next)
+
+    def content(self, line):
+        if self.block_indent is not None:
+            indent = len(line) - len(line.lstrip())
+            if not line.strip():
+                return line
+            if indent > self.block_indent:
+                return line[:indent]+'REDACTED'
+            self.block_indent = None
+        if self.quote is not None:
+            indent = line[:len(line) - len(line.lstrip())]
+            end = _closing_quote(line, self.quote)
+            if end < 0:
+                return indent+'REDACTED'
+            quote, self.quote = self.quote, None
+            # The rest of the line can open the next multi-line credential: keep the state.
+            return indent+'REDACTED'+quote+self.content(line[end+1:])
+        if self.shell_quote is not None:
+            # The rest of the shell word: through its closing quote and any pieces
+            # joined to it, or a quote it opens again.
+            end, self.shell_quote = _shell_scan(line, 0, self.shell_quote)
+            if self.shell_quote is not None:
+                return 'REDACTED'
+            return 'REDACTED'+self.content(line[end:])
+        if self.in_pem:
+            if _PEM_END.search(line):
+                self.in_pem = False
+                return 'REDACTED-PEM-END'
+            return 'REDACTED-PEM'
+        if _PEM_BEGIN.search(line):
+            self.in_pem = not _PEM_END.search(line)
+            return 'REDACTED-PEM-BEGIN'
+        open_word = _open_shell_assignment(line)
+        m = _KV_OPEN_QUOTE.search(line)
+        if m and not _sensitive_key(m.group(1)):
+            m = None
+        # Whichever open value starts first owns the next lines: an assignment inside
+        # an open YAML quote (password: "token='first) is part of that quoted value.
+        # (The key match may take that quote as its own opening quote: <= covers it.)
+        if open_word and not (m and m.start(2 if m.group(2) else 3) <= open_word[0]):
+            # key=value whose quote ('...', "..." or $'...', leading or mid-word) runs
+            # past the line: mask from the value on, and carry the quote to the next line.
+            _, start, self.shell_quote = open_word
+            return redact_line(line[:start])+'REDACTED'
+        if m:
+            group = 2 if m.group(2) else 3
+            self.quote = m.group(group)
+            return redact_line(line[:m.start(group)])+self.quote+'REDACTED'
+        m = _KV_BLOCK.search(line)
+        if m and _sensitive_key(m.group(1)):
+            self.block_indent = len(line) - len(line.lstrip())
+            return redact_line(line)   # the header's trailing comment can hold a credential too
+        if self.redact_next and line.strip():
+            self.redact_next = False
+            return line[:len(line) - len(line.lstrip())]+'REDACTED'
+        if _SETUP_LABEL.search(line):
+            self.redact_next = True
+        return redact_line(line)
+
+
+class Redactor:
+    """Line-by-line redaction that carries state across lines (see _RedactState).
+
+    A unified diff (a values diff) holds two texts: removed lines (-) belong to the
+    old one and added lines (+) to the new one, so each keeps its own state; context
+    lines belong to both. The marker is set aside so indentation is measured on the
+    content. After a hunk header (@@) a leading space is the context marker too.
+    "-----BEGIN ..." is a PEM marker, not a removed line."""
+    def __init__(self):
+        self.old, self.new = _RedactState(), _RedactState()
+        self.diff = False
+
+    def line(self, line):
+        if line.endswith('\r'):   # CRLF text: match on the content, keep the line ending
+            return self.line(line[:-1])+'\r'
+        if line.startswith('@@'):
+            self.diff = True
+            return redact_line(line)
+        if line[:1] in ('+', '-') and not line.startswith('-----'):
+            marker, body = line[0], line[1:]
+        elif self.diff and line[:1] == ' ':
+            marker, body = ' ', line[1:]
+        else:
+            marker, body = '', line
+        if marker == '-':
+            return marker+self.old.content(body)
+        if marker == '+':
+            return marker+self.new.content(body)
+        # A context line belongs to both texts. A side inside a multi-line value masks
+        # the whole line: that side wins, whatever the other side made of it.
+        new_in, old_in = self.new.in_value(), self.old.in_value()
+        new, old = self.new.content(body), self.old.content(body)
+        return marker+(old if old_in and not new_in else new)
+
+
+def redact_text(text):
+    """Redact a (possibly multi-line) string; non-strings pass through unchanged."""
+    if not isinstance(text, str) or not text:
+        return text
+    redactor = Redactor()
+    return '\n'.join(redactor.line(line) for line in text.split('\n'))
+
+
+def redact_stream(source, sink):
+    redactor = Redactor()
+    for raw in source:
+        newline = '\n' if raw.endswith('\n') else ''
+        sink.write(redactor.line(raw[:-1] if newline else raw)+newline)
+        sink.flush()
+
+
 class Report:
     def __init__(self):
         self.checks = []
 
     def add(self, name, status, detail, action=''):
-        self.checks.append(dict(check=name, status=status, detail=detail, action=action))
+        self.checks.append(dict(check=name, status=status, detail=redact_text(detail), action=redact_text(action)))
 
     def test(self, name, value, detail, action=''):
         self.add(name, 'PASS' if value else 'FAIL', detail, '' if value else action)
@@ -937,6 +1273,96 @@ def simulate_access(options, role_arn, entry, region, report, name):
         report.checks[-1]['resource'] = name.split('.', 1)[1]
 
 
+def pod_identity_agent_status(cluster, addon, daemonset, standard_nodes='not-read', target=None):
+    """(status, detail, action) for the EKS Pod Identity Agent, from what could be read.
+
+    cluster:        describe-cluster's 'cluster' object, or an error category string
+    addon:          describe-addon's 'addon' object for eks-pod-identity-agent, 'not-found', or an error category
+    daemonset:      the kube-system eks-pod-identity-agent DaemonSet, 'not-found', or an error category
+    standard_nodes: on Auto Mode, how many nodes are not Auto Mode nodes (int), or an error category
+    target:         (cluster, region, ' --profile <p>' or '') for the printed commands
+
+    EKS Auto Mode (cluster.computeConfig.enabled) runs the agent on its own nodes, with
+    no add-on and no DaemonSet: a PASS when every node is an Auto Mode node. Pods on
+    other node groups of the same cluster still need the add-on. FAIL only when every
+    needed source was read and none provides the agent; otherwise UNKNOWN, never a guess."""
+    name, region, profile = target or ('<cluster>', '<region>', '')
+    eks = 'aws eks'+profile
+    where = ' --cluster-name '+name+' --region '+region
+    auto = isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True
+    if auto and standard_nodes == 0:
+        return ('PASS', 'EKS Auto Mode: the Pod Identity Agent is built into its nodes (no add-on needed).', '')
+    if isinstance(addon, dict) and addon.get('status') == 'ACTIVE':
+        return ('PASS', 'The eks-pod-identity-agent add-on is ACTIVE.', '')
+    if isinstance(daemonset, dict):
+        status = daemonset.get('status') or {}
+        ready, desired = status.get('numberReady') or 0, status.get('desiredNumberScheduled') or 0
+        if ready > 0 and ready == desired:
+            return ('PASS', 'The eks-pod-identity-agent DaemonSet is ready on '+str(ready)+' node(s) (self-managed).', '')
+    if isinstance(addon, dict):
+        # The add-on exists but is not ACTIVE: creating it again is refused; repair it.
+        fix = (eks+' describe-addon'+where+' --addon-name eks-pod-identity-agent --query addon.health, fix the issues it lists, then '
+               +eks+' update-addon'+where+' --addon-name eks-pod-identity-agent --resolve-conflicts OVERWRITE; '
+               'then restart the pods that need AWS access.')
+    else:
+        fix = ('Install the agent: '+eks+' create-addon'+where+' --addon-name eks-pod-identity-agent'
+               +('' if auto else ' (or use EKS Auto Mode)')+'; then restart the pods that need AWS access.')
+    mode = ('EKS Auto Mode, but '+str(standard_nodes)+' node(s) are not Auto Mode nodes and need the add-on'
+            if auto and isinstance(standard_nodes, int) else 'not Auto Mode')
+    needed = [cluster, addon, daemonset] + ([standard_nodes] if auto else [])
+    readable = all(isinstance(v, (dict, int)) or v == 'not-found' for v in needed)
+    if readable:
+        parts = []
+        if isinstance(addon, dict):
+            parts.append('add-on status '+str(addon.get('status') or 'unknown'))
+        if isinstance(daemonset, dict):
+            status = daemonset.get('status') or {}
+            parts.append('DaemonSet '+str(status.get('numberReady') or 0)+'/'+str(status.get('desiredNumberScheduled') or 0)+' ready')
+        return ('FAIL', 'No EKS Pod Identity Agent: '+mode+', '+(', '.join(parts) if parts else 'no add-on and no DaemonSet')
+                +'. Pods there get no Pod Identity credentials.', fix)
+    errors = [str(v) for v in needed if isinstance(v, str) and v not in ('not-found', 'not-read')]
+    return ('UNKNOWN', 'Pod Identity Agent not confirmed: '+('EKS Auto Mode; ' if auto else '')
+            +'the cluster, its nodes, add-on and DaemonSet not all readable ('+', '.join(errors or ['incomplete'])+').',
+            'Check by hand: '+eks+' describe-cluster --name '+name+' --region '+region
+            +' --query cluster.computeConfig.enabled (true = Auto Mode), '
+            "kubectl get nodes -l 'eks.amazonaws.com/compute-type!=auto' (none = every node is an Auto Mode node), "
+            +eks+' describe-addon'+where+' --addon-name eks-pod-identity-agent, '
+            'kubectl -n kube-system get ds eks-pod-identity-agent.')
+
+
+def pod_identity_agent_check(options, report, cluster_name, base, profile=''):
+    """Read the cluster, its nodes, the add-on and the DaemonSet (only as far as needed) and add podidentity-agent."""
+    def read(fn):
+        try:
+            return fn()
+        except DiagnosticError as exc:
+            return 'not-found' if str(exc) in ('aws-resource-not-found', 'not-found') else str(exc)
+    def kubectl_json(*args):
+        return run(['kubectl', '--context', options.context, '--request-timeout='+str(options.timeout)+'s', *args, '-o', 'json'],
+                   options.timeout+2, env=kube_auth_env(options))
+    def field(obj, key):
+        # A response without its object is unreadable, never an empty (healthy-looking) one.
+        if not isinstance(obj, dict) or not isinstance(obj.get(key), dict):
+            raise DiagnosticError('invalid-response')
+        return obj[key]
+    cluster = read(lambda: field(aws_json(options, ['eks', 'describe-cluster', '--name', cluster_name, *base[2:]]), 'cluster'))
+    addon = daemonset = standard = 'not-read'
+    if isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True:
+        # Auto Mode nodes carry eks.amazonaws.com/compute-type=auto; any other node needs the add-on.
+        def count_nodes():
+            items = kubectl_json('get', 'nodes', '-l', 'eks.amazonaws.com/compute-type!=auto').get('items')
+            if not isinstance(items, list):
+                raise DiagnosticError('invalid-response')
+            return len(items)
+        standard = read(count_nodes)
+    if standard != 0:
+        addon = read(lambda: field(aws_json(options, ['eks', 'describe-addon', *base, '--addon-name', 'eks-pod-identity-agent']), 'addon'))
+        if not (isinstance(addon, dict) and addon.get('status') == 'ACTIVE'):
+            daemonset = read(lambda: kubectl_json('--namespace', 'kube-system', 'get', 'daemonset', 'eks-pod-identity-agent'))
+    report.add('podidentity-agent', *pod_identity_agent_status(cluster, addon, daemonset, standard,
+                                                                (cluster_name, base[3], profile)))
+
+
 def pod_identity_checks(options, report):
     """Every ServiceAccount the release's workloads use for S3 or OpenSearch has an
     EKS Pod Identity association; optionally, its role's IAM policy allows that access."""
@@ -964,6 +1390,8 @@ def pod_identity_checks(options, report):
     import shlex
     base = ['--cluster-name', cluster, '--region', region]
     profile = (' --profile '+shlex.quote(options.aws_profile)) if getattr(options, 'aws_profile', None) else ''
+    # An association gives no credentials without the agent that serves them.
+    pod_identity_agent_check(options, report, cluster, base, profile)
     def create_line(sa, role):
         return ('aws eks create-pod-identity-association'+profile+' --cluster-name '+cluster+' --region '+region+' --namespace '
                 +options.namespace+' --service-account '+sa+' --role-arn '+role)
@@ -1833,6 +2261,9 @@ def parse_args(argv=None):
     parser.add_argument('--write-token-kubeconfig',metavar='PATH',
                         help='Write a kubeconfig holding one bearer token from the context\'s exec plugin to PATH (mode 0600), '
                              'print TOKEN_KUBECONFIG <refresh-by epoch>, and exit (4 when the context has no exec plugin).')
+    parser.add_argument('--redact',action='store_true',
+                        help='Filter stdin to stdout with this tool\'s credential redaction (for helm test --logs, kubectl '
+                             'describe, values diffs) and exit. Best effort: hostnames and resource names stay.')
     parser.add_argument('--no-token-cache',action='store_true',help='Let kubectl run the exec credential plugin on every call.')
     parser.add_argument('--no-search',action='store_true',help='Skip the search readiness checks (bootstrap Job and the OpenSearch probe).')
     parser.add_argument('--timeout',type=int,default=20)
@@ -1899,6 +2330,9 @@ def only_section(options):
 
 def main(argv=None):
     options = parse_args(argv)
+    if options.redact:
+        redact_stream(sys.stdin, sys.stdout)
+        return 0
     if options.write_token_kubeconfig:
         if not options.context:
             try:
