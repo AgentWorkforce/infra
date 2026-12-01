@@ -616,6 +616,8 @@ eksIngress:
 | --- | --- | --- |
 | `eksIngress.name` | `EKS_ALB_INGRESS_NAME` | `agent-relay` |
 | `eksIngress.className` | `EKS_INGRESS_CLASS` | `alb` |
+| `eksIngress.scheme` | `EKS_ALB_SCHEME` | `internet-facing` (or `internal`; every edge) |
+| `eksIngress.inboundCidrs` | `EKS_ALB_INBOUND_CIDRS` | empty: the controller's default; comma-separated CIDRs, every edge |
 | `eksIngress.domain` | `EKS_ALB_DOMAIN` | required, unless `hosts` is set |
 | `eksIngress.hosts` | none (chart only) | `{}` |
 | `eksIngress.certificateArn` | `EKS_ALB_CERT_ARN` | required |

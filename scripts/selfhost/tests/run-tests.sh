@@ -16,6 +16,8 @@ python3 -m unittest discover -s "${TEST_DIR}" -p 'test_configure_rds_verdict.py'
 # The Node helper uses injected API responses; it never contacts a cluster.
 node --test "${TEST_DIR}/operator-device-login.test.mjs"
 bash "${TEST_DIR}/eks-alb-ingress-test.sh"
+# --check-backends/--apply/--verify with stub kubectl and aws (TEST_BASH applies).
+TEST_BASH="${TEST_BASH}" python3 -m unittest discover -s "${TEST_DIR}" -p 'test_eks_alb_ingress_modes.py' -v
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "${tmp_root}"' EXIT
