@@ -160,10 +160,13 @@ pass "a directory where a key belongs stops the run before the cluster is touche
 SL="$ROOT/symlinks"; folder "$SL"; mkdir -p "$ROOT/elsewhere"
 planted="$SL/agent-relay-secrets/.planted.tmp.AAAAAA"; ln -s "$ROOT/elsewhere" "$planted"
 set +e; MOCK_MKTEMP_RETURN="$planted" run_cs "$SL"; rc=$?; set -e
-[ "$rc" = 1 ] && grep -q 'could not create a temporary file' "$ROOT/out" && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ -L "$planted" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
-  || fail "mktemp handing back a planted link: expected exit 1, nothing written through it, nothing in the cluster"
+[ "$rc" = 1 ] && grep -q 'could not create a temporary file' "$ROOT/out" && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ -d "$ROOT/elsewhere" ] && [ ! -e "$planted" ] && [ ! -L "$planted" ] \
+  && [ -z "$(find "$SL" -name '.*.tmp.*')" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
+  || fail "mktemp handing back a planted link: expected exit 1, nothing written through it, the link removed (target kept), nothing in the cluster"
+ln -s "$ROOT/elsewhere" "$planted"
 set +e; (cd "$ROOT" && MOCK_MKTEMP_RETURN="$planted" SECRET_FILES="$SL" "$TEST_BASH" "$HP") >"$ROOT/out" 2>&1; rc=$?; set -e
-[ "$rc" = 1 ] && [ -z "$(ls -A "$ROOT/elsewhere")" ] || fail "helper with mktemp handing back a planted link: expected exit 1, nothing written through it"
+[ "$rc" = 1 ] && [ -z "$(ls -A "$ROOT/elsewhere")" ] && [ ! -L "$planted" ] && [ -z "$(find "$SL" -name '.*.tmp.*')" ] \
+  || fail "helper with mktemp handing back a planted link: expected exit 1, nothing written through it, no temporary entry left"
 rm -f "$planted"; rm -rf "$MOCK_STORE"; mkdir -p "$MOCK_STORE"
 SD="$ROOT/linkdir"; folder "$SD"; mv "$SD/search-indexer-owner" "$ROOT/real-owner"; ln -s "$ROOT/real-owner" "$SD/search-indexer-owner"; rs="$(tree_sum "$ROOT/real-owner")"
 set +e; run_cs "$SD"; rc=$?; set -e
