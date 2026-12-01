@@ -270,15 +270,27 @@ _CRED_KEY = (r"(?:[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|a
 _KEY = r'(?i)(["\']?' + _CRED_KEY + r'["\']?\s*'
 # key: "a b c" / key='...': the whole quoted value, spaces included.
 _KV_QUOTED = re.compile(_KEY + r'[:=]\s*)("(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'(?!\'))')
-# key: value (YAML/JSON-ish): the rest of the value, spaces included, up to , } ] or the end.
-_KV_COLON = re.compile(_KEY + r':[ \t]*)(?![|>][-+0-9]*[ \t]*(?:#.*)?$)([^\s"\'#,}\]][^,}\]]*)')
-# key=value (env, shell, CLI): up to whitespace.
-_KV_EQ = re.compile(_KEY + r'=\s*)([^\s"\'][^\s,}]*)')
+# key: value (YAML plain scalar): the rest of the line up to a ' #' comment; commas, } and ] are part
+# of a plain value (in a one-line flow mapping the rest of the mapping is masked too: fail closed).
+_KV_COLON = re.compile(_KEY + r':[ \t]*)(?![|>][-+0-9]*[ \t]*(?:#.*)?$)([^\s"\'#](?:(?!\s#).)*)')
+# key=value (env, shell, CLI): up to whitespace (commas and braces are part of the value).
+_KV_EQ = re.compile(_KEY + r'=\s*)([^\s"\'][^\s]*)')
 # key: |  /  key: >-2  # note   (a YAML block scalar: the indented lines below are the value)
 _KV_BLOCK = re.compile(_KEY + r':[ \t]*)[|>][-+0-9]*[ \t]*(#.*)?$')
 # key: "first line ...   (a quoted value that continues on the next lines)
-_KV_OPEN_QUOTE = re.compile(_KEY + r'[:=]\s*)(?:(")(?:[^"\\]|\\.)*|(\')(?:[^\']|\'\')*)$')
-_URL_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://[^:/@\s]+):[^@\s]+@')
+# A trailing backslash (a YAML escaped line break) keeps a double-quoted value open.
+_KV_OPEN_QUOTE = re.compile(_KEY + r'[:=]\s*)(?:(")(?:[^"\\]|\\.)*\\?|(\')(?:[^\']|\'\')*)$')
+# Greedy through the last @ of the URL: a password may hold an unescaped @.
+_URL_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://[^:/@\s]+):\S*@')
+# Credential-named keys that hold no credential: a Secret's name, a reference, a
+# file path, a count. Their values stay readable (secretName, tokenFile, ...).
+_HARMLESS_KEY = re.compile(r'(?i)(?:name|names|ref|file|path|dir|count|length|ttl|expiry|expires|seconds|minutes|hours|enabled)$')
+
+
+def _sensitive_key(prefix):
+    """prefix is the matched key with its quotes and separator; False for a harmless suffix."""
+    key = re.search(r'[A-Za-z0-9_.-]+', prefix)
+    return not (key and _HARMLESS_KEY.search(key.group(0)))
 _AUTH_SCHEME = re.compile(r'(?i)\b(Bearer|SSWS|Basic)\s+[A-Za-z0-9._~+/=-]{8,}')
 _AWS_KEY_ID = re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b')
 _OPAQUE = re.compile(r'(?<![A-Za-z0-9_:/.-])([A-Za-z0-9_+/=-]{32,})(?![A-Za-z0-9_])')
@@ -289,7 +301,7 @@ _PEM_END = re.compile(r'-----END [A-Z ]*PRIVATE KEY-----')
 
 def _keep_opaque(token, line, start):
     """A long token that is not a credential: a git commit, a sha256 digest, a path, a word, a resource name."""
-    if re.fullmatch(r'[0-9a-f]{40}', token):
+    if re.fullmatch(r'[0-9a-f]{40}', token) and re.search(r'(?i)commit|\bsha\b|revision|\bgit\b|\bref\b|\brev\b', line):
         return True
     before = line[max(0, start - 8):start].lower()
     if 'sha256:' in before.replace(' ', '') or before.rstrip().endswith('sha256'):
@@ -298,7 +310,7 @@ def _keep_opaque(token, line, start):
         return True
     if '/' in token and not re.search(r'[0-9]', token):
         return True
-    if re.fullmatch(r'[A-Za-z-]+', token):
+    if '-' in token and re.fullmatch(r'[A-Za-z-]+', token):   # hyphenated words, never a bare letter run
         return True
     return bool(re.fullmatch(r'[a-z0-9]+(?:[-._][a-z0-9]+){2,}', token))   # Kubernetes/DNS names
 
@@ -325,9 +337,10 @@ def redact_line(line):
     line = _URL_USERINFO.sub(r'\1:REDACTED@', line)
     line = _AUTH_SCHEME.sub(lambda m: m.group(1)+' REDACTED', line)
     line = _AWS_KEY_ID.sub('AWSKEY-REDACTED', line)
-    line = _KV_QUOTED.sub(lambda m: m.group(1)+m.group(2)[0]+'REDACTED'+m.group(2)[0], line)
-    line = _KV_COLON.sub(lambda m: m.group(1)+'REDACTED', line)
-    line = _KV_EQ.sub(lambda m: m.group(1)+'REDACTED', line)
+    keep = lambda m, value: m.group(1)+value if _sensitive_key(m.group(1)) else m.group(0)
+    line = _KV_QUOTED.sub(lambda m: keep(m, m.group(2)[0]+'REDACTED'+m.group(2)[0]), line)
+    line = _KV_COLON.sub(lambda m: keep(m, 'REDACTED'), line)
+    line = _KV_EQ.sub(lambda m: keep(m, 'REDACTED'), line)
     out, pos = [], 0
     for m in _OPAQUE.finditer(line):
         if _keep_opaque(m.group(1), line, m.start(1)):
@@ -339,26 +352,16 @@ def redact_line(line):
     return ''.join(out)
 
 
-class Redactor:
-    """Line-by-line redaction that carries state across lines: PEM blocks, YAML block
-    scalars and quoted values that continue on later lines, and the line after a
-    "Setup key (single use" label."""
+class _RedactState:
+    """One text's multi-line state: a PEM block, a YAML block scalar, a quoted value
+    that continues on later lines, and the line after a "Setup key (single use" label."""
     def __init__(self):
         self.in_pem = False
         self.redact_next = False
         self.block_indent = None
         self.quote = None
 
-    def line(self, line):
-        # A unified diff (a values diff) prefixes added and removed lines with + or -:
-        # set the marker aside so block-scalar indentation is measured on the content.
-        # "-----BEGIN ..." is a PEM marker, not a removed line.
-        marker = ''
-        if line[:1] in ('+', '-') and not line.startswith('-----'):
-            marker, line = line[0], line[1:]
-        return marker+self._content(line)
-
-    def _content(self, line):
+    def content(self, line):
         if self.block_indent is not None:
             indent = len(line) - len(line.lstrip())
             if not line.strip():
@@ -371,8 +374,9 @@ class Redactor:
             end = _closing_quote(line, self.quote)
             if end < 0:
                 return indent+'REDACTED'
-            self.quote = None
-            return indent+redact_line('REDACTED'+line[end:])
+            quote, self.quote = self.quote, None
+            # The rest of the line can open the next multi-line credential: keep the state.
+            return indent+'REDACTED'+quote+self.content(line[end+1:])
         if self.in_pem:
             if _PEM_END.search(line):
                 self.in_pem = False
@@ -382,19 +386,50 @@ class Redactor:
             self.in_pem = not _PEM_END.search(line)
             return 'REDACTED-PEM-BEGIN'
         m = _KV_OPEN_QUOTE.search(line)
-        if m:
+        if m and _sensitive_key(m.group(1)):
             group = 2 if m.group(2) else 3
             self.quote = m.group(group)
             return redact_line(line[:m.start(group)])+self.quote+'REDACTED'
-        if _KV_BLOCK.search(line):
+        m = _KV_BLOCK.search(line)
+        if m and _sensitive_key(m.group(1)):
             self.block_indent = len(line) - len(line.lstrip())
-            return line
+            return redact_line(line)   # the header's trailing comment can hold a credential too
         if self.redact_next and line.strip():
             self.redact_next = False
             return line[:len(line) - len(line.lstrip())]+'REDACTED'
         if _SETUP_LABEL.search(line):
             self.redact_next = True
         return redact_line(line)
+
+
+class Redactor:
+    """Line-by-line redaction that carries state across lines (see _RedactState).
+
+    A unified diff (a values diff) holds two texts: removed lines (-) belong to the
+    old one and added lines (+) to the new one, so each keeps its own state; context
+    lines belong to both. The marker is set aside so indentation is measured on the
+    content. After a hunk header (@@) a leading space is the context marker too.
+    "-----BEGIN ..." is a PEM marker, not a removed line."""
+    def __init__(self):
+        self.old, self.new = _RedactState(), _RedactState()
+        self.diff = False
+
+    def line(self, line):
+        if line.startswith('@@'):
+            self.diff = True
+            return redact_line(line)
+        if line[:1] in ('+', '-') and not line.startswith('-----'):
+            marker, body = line[0], line[1:]
+        elif self.diff and line[:1] == ' ':
+            marker, body = ' ', line[1:]
+        else:
+            marker, body = '', line
+        if marker == '-':
+            return marker+self.old.content(body)
+        if marker == '+':
+            return marker+self.new.content(body)
+        new, old = self.new.content(body), self.old.content(body)
+        return marker+(new if new.count('REDACTED') >= old.count('REDACTED') else old)
 
 
 def redact_text(text):
@@ -1093,17 +1128,24 @@ def simulate_access(options, role_arn, entry, region, report, name):
         report.checks[-1]['resource'] = name.split('.', 1)[1]
 
 
-def pod_identity_agent_status(cluster, addon, daemonset):
+def pod_identity_agent_status(cluster, addon, daemonset, standard_nodes='not-read', target=None):
     """(status, detail, action) for the EKS Pod Identity Agent, from what could be read.
 
-    cluster:   describe-cluster's 'cluster' object, or an error category string
-    addon:     describe-addon's 'addon' object for eks-pod-identity-agent, 'not-found', or an error category
-    daemonset: the kube-system eks-pod-identity-agent DaemonSet, 'not-found', or an error category
+    cluster:        describe-cluster's 'cluster' object, or an error category string
+    addon:          describe-addon's 'addon' object for eks-pod-identity-agent, 'not-found', or an error category
+    daemonset:      the kube-system eks-pod-identity-agent DaemonSet, 'not-found', or an error category
+    standard_nodes: on Auto Mode, how many nodes are not Auto Mode nodes (int), or an error category
+    target:         (cluster, region, ' --profile <p>' or '') for the printed commands
 
     EKS Auto Mode (cluster.computeConfig.enabled) runs the agent on its own nodes, with
-    no add-on and no DaemonSet: that is a PASS. FAIL only when every source was read
-    and none provides the agent; anything unreadable is UNKNOWN, never a guess."""
-    if isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True:
+    no add-on and no DaemonSet: a PASS when every node is an Auto Mode node. Pods on
+    other node groups of the same cluster still need the add-on. FAIL only when every
+    needed source was read and none provides the agent; otherwise UNKNOWN, never a guess."""
+    name, region, profile = target or ('<cluster>', '<region>', '')
+    eks = 'aws eks'+profile
+    where = ' --cluster-name '+name+' --region '+region
+    auto = isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True
+    if auto and standard_nodes == 0:
         return ('PASS', 'EKS Auto Mode: the Pod Identity Agent is built into its nodes (no add-on needed).', '')
     if isinstance(addon, dict) and addon.get('status') == 'ACTIVE':
         return ('PASS', 'The eks-pod-identity-agent add-on is ACTIVE.', '')
@@ -1112,10 +1154,18 @@ def pod_identity_agent_status(cluster, addon, daemonset):
         ready, desired = status.get('numberReady') or 0, status.get('desiredNumberScheduled') or 0
         if ready > 0 and ready == desired:
             return ('PASS', 'The eks-pod-identity-agent DaemonSet is ready on '+str(ready)+' node(s) (self-managed).', '')
-    install = ('Install the eks-pod-identity-agent add-on (aws eks create-addon --cluster-name <cluster> '
-               '--addon-name eks-pod-identity-agent), or use EKS Auto Mode; then restart the pods that need AWS access.')
-    readable = (isinstance(cluster, dict) and (isinstance(addon, dict) or addon == 'not-found')
-                and (isinstance(daemonset, dict) or daemonset == 'not-found'))
+    if isinstance(addon, dict):
+        # The add-on exists but is not ACTIVE: creating it again is refused; repair it.
+        fix = (eks+' describe-addon'+where+' --addon-name eks-pod-identity-agent --query addon.health, fix the issues it lists, then '
+               +eks+' update-addon'+where+' --addon-name eks-pod-identity-agent --resolve-conflicts OVERWRITE; '
+               'then restart the pods that need AWS access.')
+    else:
+        fix = ('Install the agent: '+eks+' create-addon'+where+' --addon-name eks-pod-identity-agent'
+               +('' if auto else ' (or use EKS Auto Mode)')+'; then restart the pods that need AWS access.')
+    mode = ('EKS Auto Mode, but '+str(standard_nodes)+' node(s) are not Auto Mode nodes and need the add-on'
+            if auto and isinstance(standard_nodes, int) else 'not Auto Mode')
+    needed = [cluster, addon, daemonset] + ([standard_nodes] if auto else [])
+    readable = all(isinstance(v, (dict, int)) or v == 'not-found' for v in needed)
     if readable:
         parts = []
         if isinstance(addon, dict):
@@ -1123,33 +1173,39 @@ def pod_identity_agent_status(cluster, addon, daemonset):
         if isinstance(daemonset, dict):
             status = daemonset.get('status') or {}
             parts.append('DaemonSet '+str(status.get('numberReady') or 0)+'/'+str(status.get('desiredNumberScheduled') or 0)+' ready')
-        return ('FAIL', 'No EKS Pod Identity Agent: not Auto Mode, '+(', '.join(parts) if parts else 'no add-on and no DaemonSet')
-                +'. No pod gets Pod Identity credentials.', install)
-    errors = [str(v) for v in (cluster, addon, daemonset) if isinstance(v, str) and v != 'not-found']
-    return ('UNKNOWN', 'Pod Identity Agent not confirmed: Auto Mode, add-on and DaemonSet not all readable ('
-            +', '.join(errors or ['incomplete'])+').',
-            'Check by hand: aws eks describe-cluster --name <cluster> --query cluster.computeConfig.enabled (true = Auto Mode), '
-            'aws eks describe-addon --cluster-name <cluster> --addon-name eks-pod-identity-agent, '
+        return ('FAIL', 'No EKS Pod Identity Agent: '+mode+', '+(', '.join(parts) if parts else 'no add-on and no DaemonSet')
+                +'. Pods there get no Pod Identity credentials.', fix)
+    errors = [str(v) for v in needed if isinstance(v, str) and v not in ('not-found', 'not-read')]
+    return ('UNKNOWN', 'Pod Identity Agent not confirmed: '+('EKS Auto Mode; ' if auto else '')
+            +'the cluster, its nodes, add-on and DaemonSet not all readable ('+', '.join(errors or ['incomplete'])+').',
+            'Check by hand: '+eks+' describe-cluster --name '+name+' --region '+region
+            +' --query cluster.computeConfig.enabled (true = Auto Mode), '
+            "kubectl get nodes -l 'eks.amazonaws.com/compute-type!=auto' (none = every node is an Auto Mode node), "
+            +eks+' describe-addon'+where+' --addon-name eks-pod-identity-agent, '
             'kubectl -n kube-system get ds eks-pod-identity-agent.')
 
 
-def pod_identity_agent_check(options, report, cluster_name, base):
-    """Read the cluster, the add-on and the DaemonSet (only as far as needed) and add podidentity-agent."""
+def pod_identity_agent_check(options, report, cluster_name, base, profile=''):
+    """Read the cluster, its nodes, the add-on and the DaemonSet (only as far as needed) and add podidentity-agent."""
     def read(fn):
         try:
             return fn()
         except DiagnosticError as exc:
             return 'not-found' if str(exc) in ('aws-resource-not-found', 'not-found') else str(exc)
+    def kubectl_json(*args):
+        return run(['kubectl', '--context', options.context, '--request-timeout='+str(options.timeout)+'s', *args, '-o', 'json'],
+                   options.timeout+2, env=kube_auth_env(options))
     cluster = read(lambda: aws_json(options, ['eks', 'describe-cluster', '--name', cluster_name, *base[2:]]).get('cluster') or {})
-    addon = daemonset = 'not-read'
-    if not (isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True):
+    addon = daemonset = standard = 'not-read'
+    if isinstance(cluster, dict) and (cluster.get('computeConfig') or {}).get('enabled') is True:
+        # Auto Mode nodes carry eks.amazonaws.com/compute-type=auto; any other node needs the add-on.
+        standard = read(lambda: len(kubectl_json('get', 'nodes', '-l', 'eks.amazonaws.com/compute-type!=auto').get('items') or []))
+    if standard != 0:
         addon = read(lambda: aws_json(options, ['eks', 'describe-addon', *base, '--addon-name', 'eks-pod-identity-agent']).get('addon') or {})
         if not (isinstance(addon, dict) and addon.get('status') == 'ACTIVE'):
-            daemonset = read(lambda: run(['kubectl', '--context', options.context, '--namespace', 'kube-system',
-                                          '--request-timeout='+str(options.timeout)+'s', 'get', 'daemonset',
-                                          'eks-pod-identity-agent', '-o', 'json'],
-                                         options.timeout+2, env=kube_auth_env(options)))
-    report.add('podidentity-agent', *pod_identity_agent_status(cluster, addon, daemonset))
+            daemonset = read(lambda: kubectl_json('--namespace', 'kube-system', 'get', 'daemonset', 'eks-pod-identity-agent'))
+    report.add('podidentity-agent', *pod_identity_agent_status(cluster, addon, daemonset, standard,
+                                                                (cluster_name, base[3], profile)))
 
 
 def pod_identity_checks(options, report):
@@ -1178,9 +1234,9 @@ def pod_identity_checks(options, report):
         return  # No workload reads S3 or signs OpenSearch requests (GCS, static keys).
     import shlex
     base = ['--cluster-name', cluster, '--region', region]
+    profile = (' --profile '+shlex.quote(options.aws_profile)) if getattr(options, 'aws_profile', None) else ''
     # An association gives no credentials without the agent that serves them.
-    pod_identity_agent_check(options, report, cluster, base)
-    profile =(' --profile '+shlex.quote(options.aws_profile)) if getattr(options, 'aws_profile', None) else ''
+    pod_identity_agent_check(options, report, cluster, base, profile)
     def create_line(sa, role):
         return ('aws eks create-pod-identity-association'+profile+' --cluster-name '+cluster+' --region '+region+' --namespace '
                 +options.namespace+' --service-account '+sa+' --role-arn '+role)

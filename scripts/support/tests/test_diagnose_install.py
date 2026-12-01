@@ -535,12 +535,12 @@ ROLE = 'arn:aws:iam::123456789012:role/'
 class FakeAws:
     """subprocess.run stand-in for aws and kubectl config view; records every argv."""
     def __init__(self, associations, simulate='allowed', list_error=None, context_cluster='arn:aws:eks:us-west-2:123456789012:cluster/demo',
-                 describe_error=None, users=(), cluster={'computeConfig': {'enabled': True}}, addon=None, daemonset=None):
+                 describe_error=None, users=(), cluster={'computeConfig': {'enabled': True}}, addon=None, daemonset=None, standard_nodes=0):
         self.associations, self.simulate, self.list_error, self.context_cluster = associations, simulate, list_error, context_cluster
         self.describe_error, self.users = describe_error, list(users)
         # describe-cluster / describe-addon / the kube-system DaemonSet: a dict answers,
         # a string is the CLI's stderr (an error), None is NotFound.
-        self.cluster, self.addon, self.daemonset = cluster, addon, daemonset
+        self.cluster, self.addon, self.daemonset, self.standard_nodes = cluster, addon, daemonset, standard_nodes
         self.create_error, self.created = None, []
         self.calls, self.envs = [], []
 
@@ -560,6 +560,10 @@ class FakeAws:
             if isinstance(self.addon, str):
                 return SimpleNamespace(returncode=254, stdout='', stderr=self.addon)
             return ok({'addon': self.addon})
+        if argv[0] == 'kubectl' and 'nodes' in argv:
+            if isinstance(self.standard_nodes, str):
+                return SimpleNamespace(returncode=1, stdout='', stderr=self.standard_nodes)
+            return ok({'items': [{'metadata': {'name': 'n'+str(i)}} for i in range(self.standard_nodes)]})
         if argv[0] == 'kubectl' and 'daemonset' in argv:
             if self.daemonset is None:
                 return SimpleNamespace(returncode=1, stdout='', stderr='Error from server (NotFound): daemonsets.apps "eks-pod-identity-agent" not found')
@@ -1404,16 +1408,30 @@ class PodIdentityAgentTests(unittest.TestCase):
 
     def test_status_predicate(self):
         status = lambda *a: diag.pod_identity_agent_status(*a)[0]
-        # Auto Mode: no add-on, no DaemonSet, still a PASS.
-        self.assertEqual(status({'computeConfig': {'enabled': True}}, 'not-found', 'not-found'), 'PASS')
-        self.assertEqual(status({'computeConfig': {'enabled': True}}, 'not-read', 'not-read'), 'PASS')
-        self.assertIn('Auto Mode', diag.pod_identity_agent_status({'computeConfig': {'enabled': True}}, 'not-read', 'not-read')[1])
+        auto = {'computeConfig': {'enabled': True}}
+        # Auto Mode with only Auto Mode nodes: no add-on, no DaemonSet, still a PASS.
+        self.assertEqual(status(auto, 'not-read', 'not-read', 0), 'PASS')
+        self.assertIn('Auto Mode', diag.pod_identity_agent_status(auto, 'not-read', 'not-read', 0)[1])
+        # Auto Mode plus standard node groups: those nodes need the add-on.
+        mixed = diag.pod_identity_agent_status(auto, 'not-found', 'not-found', 2)
+        self.assertEqual(mixed[0], 'FAIL')
+        self.assertIn('2 node(s) are not Auto Mode nodes', mixed[1])
+        self.assertEqual(status(auto, {'status': 'ACTIVE'}, 'not-read', 2), 'PASS')
+        # Auto Mode, nodes unreadable: not confirmed.
+        self.assertEqual(status(auto, 'not-found', 'not-found', 'permissions'), 'UNKNOWN')
+        self.assertEqual(status(auto, 'not-read', 'not-read', 'not-read'), 'UNKNOWN')
         self.assertEqual(status(self.STANDARD, {'status': 'ACTIVE'}, 'not-read'), 'PASS')
         self.assertEqual(status(self.STANDARD, 'not-found', self.READY_DS), 'PASS')
         # Neither Auto Mode nor an agent: FAIL with the install line.
-        result = diag.pod_identity_agent_status(self.STANDARD, 'not-found', 'not-found')
+        result = diag.pod_identity_agent_status(self.STANDARD, 'not-found', 'not-found', 'not-read', ('demo', 'eu-west-1', ' --profile ops'))
         self.assertEqual(result[0], 'FAIL')
-        self.assertIn('create-addon', result[2])
+        self.assertIn('aws eks --profile ops create-addon --cluster-name demo --region eu-west-1 --addon-name eks-pod-identity-agent', result[2])
+        # An add-on that exists but is not ACTIVE is repaired, never created again.
+        degraded = diag.pod_identity_agent_status(self.STANDARD, {'status': 'DEGRADED'}, 'not-found', 'not-read', ('demo', 'eu-west-1', ''))
+        self.assertNotIn('create-addon', degraded[2])
+        self.assertIn('update-addon --cluster-name demo --region eu-west-1', degraded[2])
+        unknown = diag.pod_identity_agent_status('aws-access-denied', 'not-found', 'not-found', 'not-read', ('demo', 'eu-west-1', ''))
+        self.assertIn('describe-cluster --name demo --region eu-west-1', unknown[2])
         self.assertEqual(status({}, 'not-found', 'not-found'), 'FAIL')   # no computeConfig: an older standard cluster
         self.assertEqual(status(self.STANDARD, {'status': 'DEGRADED'}, 'not-found'), 'FAIL')
         self.assertEqual(status(self.STANDARD, 'not-found', {'status': {'numberReady': 1, 'desiredNumberScheduled': 3}}), 'FAIL')
@@ -1441,6 +1459,17 @@ class PodIdentityAgentTests(unittest.TestCase):
         self.assertIn('Auto Mode', agent['detail'])
         self.assertIn(['aws', 'eks', 'describe-cluster', '--name', 'demo', '--region', 'us-west-2', '--output', 'json'], fake.calls)
         self.assertFalse([c for c in fake.calls if c[:3] == ['aws', 'eks', 'describe-addon']])
+        self.assertFalse([c for c in fake.calls if 'daemonset' in c])
+
+    def test_mixed_auto_mode_cluster_checks_the_addon(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster={'computeConfig': {'enabled': True}}, standard_nodes=1)
+        agent = self.run_checks(fake)['podidentity-agent']
+        self.assertEqual(agent['status'], 'FAIL')
+        self.assertIn('not Auto Mode nodes', agent['detail'])
+        nodes = [c for c in fake.calls if 'nodes' in c][0]
+        self.assertIn('eks.amazonaws.com/compute-type!=auto', nodes)
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster={'computeConfig': {'enabled': True}}, standard_nodes=1, addon={'status': 'ACTIVE'})
+        self.assertEqual(self.run_checks(fake)['podidentity-agent']['status'], 'PASS')
 
     def test_standard_cluster_with_the_addon_passes(self):
         fake = FakeAws(PodIdentityTests.REHEARSAL, cluster=self.STANDARD, addon={'status': 'ACTIVE'})
@@ -1560,6 +1589,51 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn(secret, out, secret)
         for kept in ('--- a/values.yaml', '+++ b/values.yaml', '+api_token: |', '-password: |-', ' next: visible', '+other: kept'):
             self.assertIn(kept, out.split('\n'), kept)
+
+    def test_review_edge_cases(self):
+        out = diag.redact_text('\n'.join([
+            'PASSWORD=abc,def}ghi', 'url: postgresql://u:p@ss@SYNTHAT@db.example.org/x',
+            'token: abcdefghijklmnopqrstuvwxyzABCDEFGH', 'value 0123456789abcdef0123456789abcdef01234567 here',
+            'secretName: agent-relay-secrets', 'tokenFile: /var/run/token', 'SELFHOST_OIDC_CLIENT_SECRET_FILE=/etc/oidc/secret',
+            'see commit 0123456789abcdef0123456789abcdef01234567']))
+        lines = out.split('\n')
+        self.assertEqual(lines[0], 'PASSWORD=REDACTED')
+        self.assertNotIn('SYNTHAT', lines[1])
+        self.assertIn('@db.example.org/x', lines[1])
+        self.assertNotIn('abcdefghijklmnopqrstuvwxyz', lines[2])
+        self.assertNotIn('0123456789abcdef', lines[3])          # 40 hex with no commit context
+        self.assertEqual(lines[4:7], ['secretName: agent-relay-secrets', 'tokenFile: /var/run/token',
+                                      'SELFHOST_OIDC_CLIENT_SECRET_FILE=/etc/oidc/secret'])
+        self.assertIn('0123456789abcdef0123456789abcdef01234567', lines[7])
+        # A long run of letters alone is not a word to keep.
+        self.assertNotIn('QWERTYUIOPASDFGHJKLZXCVBNMqwertyuiop', diag.redact_text('x QWERTYUIOPASDFGHJKLZXCVBNMqwertyuiop y'))
+
+    def test_escaped_newline_and_block_header_comment(self):
+        out = diag.redact_text('password: "short\\\n  SYNTH_ESCAPED_TAIL"\napi_token: | # was postgres://u:SYNTHCOMMENTPW@db/x\n  v\nnext: shown')
+        self.assertNotIn('short', out)
+        self.assertNotIn('SYNTH_ESCAPED_TAIL', out)
+        self.assertNotIn('SYNTHCOMMENTPW', out)
+        self.assertIn('next: shown', out)
+
+    def test_diff_sides_keep_their_own_state(self):
+        # The opening quote is on a context line; the old and new tails each close it.
+        out = diag.redact_text('@@ -1,3 +1,3 @@\n password: "first\n-  oldtail"\n+  newtail"\n next: shown')
+        for secret in ('first', 'oldtail', 'newtail'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn(' next: shown', out.split('\n'))
+
+    def test_adjacent_multiline_values(self):
+        out = diag.redact_text('{"password": "first\nsecond", "token": "third\nfourth"}, "user": "kept"')
+        for secret in ('first', 'second', 'third', 'fourth'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('"user": "kept"', out)
+
+    def test_plain_yaml_values_with_commas_and_brackets(self):
+        out = diag.redact_text('password: abc,def}ghi]jkl # comment\nclient_secret: x]y\nother: a,b')
+        for secret in ('def', 'ghi', 'jkl', 'x]y'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('# comment', out)
+        self.assertIn('other: a,b', out)
 
     def test_report_rows_are_redacted(self):
         report = diag.Report()
