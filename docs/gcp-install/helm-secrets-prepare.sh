@@ -44,10 +44,16 @@ if [ -s "$S/agent-relay-ingest-edge-runtime/introspect-secret" ] && [ -n "$have"
 fi
 ( umask 077
 if [ -z "$have" ]; then
+  # Generate every key first, and save them only if all succeeded.
+  T="$(mktemp -d)"
   for k in $GENERATED; do
-    if [ "$k" = SUMMARY_MASTER_KEYS ]; then printf 'k1:%s' "$(openssl rand -hex 32)" > "$S/agent-relay-secrets/$k"
-    else openssl rand -hex 32 | tr -d '\n' > "$S/agent-relay-secrets/$k"; fi
+    v="$(openssl rand -hex 32)"
+    [ "${#v}" = 64 ] || { echo "openssl rand returned no key for $k; nothing written" >&2; rm -rf "$T"; exit 1; }
+    if [ "$k" = SUMMARY_MASTER_KEYS ]; then v="k1:$v"; fi
+    printf '%s' "$v" > "$T/$k"
   done
+  for k in $GENERATED; do ( set -C; cat "$T/$k" > "$S/agent-relay-secrets/$k" ); done
+  rm -rf "$T"
 fi
 cp "$S/agent-relay-secrets/relaycontrol-introspect-secret" "$S/agent-relay-ingest-edge-runtime/introspect-secret" )
 

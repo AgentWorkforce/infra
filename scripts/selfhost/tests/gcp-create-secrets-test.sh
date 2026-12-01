@@ -41,10 +41,13 @@ if verb == "get":
         print('Error from server (NotFound): secrets "%s" not found' % n, file=sys.stderr); sys.exit(1)
     print(json.dumps(load(n))); sys.exit(0)
 if verb == "create":
-    n = a[3]; d = [x.split("=", 1)[1] for x in a if x.startswith("--from-file=")][0]
+    n = a[3]; srcs = [x.split("=", 1)[1] for x in a if x.startswith("--from-file=")]
     if os.path.exists(path(n)):
-        print("AlreadyExists", file=sys.stderr); sys.exit(1)
-    data = {k: base64.b64encode(open(os.path.join(d, k), "rb").read()).decode() for k in sorted(os.listdir(d))}
+        print('error: failed to create secret secrets "%s" already exists' % n, file=sys.stderr); sys.exit(1)
+    files = []
+    for p in srcs:  # like kubectl: a directory contributes every regular file, hidden ones included
+        files += [os.path.join(p, k) for k in sorted(os.listdir(p))] if os.path.isdir(p) else [p]
+    data = {os.path.basename(f): base64.b64encode(open(f, "rb").read()).decode() for f in files if os.path.isfile(f)}
     save(n, {"metadata": {"name": n}, "data": data}); sys.exit(0)
 if verb == "patch":
     n = a[2]; ops = json.load(open(a[a.index("--patch-file") + 1]))
@@ -67,7 +70,8 @@ MOCK
 cat >"$BIN/openssl" <<'MOCK'
 #!/usr/bin/env bash
 [ "$1" = rand ] || exit 1
-printf 'synthetic%08d%08d\n' "$RANDOM" "$$"
+[ -n "${MOCK_OPENSSL_FAIL:-}" ] && exit 1
+printf '%064d\n' "$RANDOM$$$RANDOM"
 MOCK
 chmod +x "$BIN/kubectl" "$BIN/openssl"
 export PATH="$BIN:$PATH"
@@ -79,10 +83,19 @@ folder() { # folder DIR: the files cloud-sql-setup.sh pre leaves (synthetic)
 }
 snap() { for f in "$MOCK_STORE"/*.json; do [ -f "$f" ] && python3 -c 'import json,sys
 o = json.load(open(sys.argv[1])); [print(o["metadata"]["name"], k, v) for k, v in sorted(o["data"].items())]' "$f"; done | sort; }
-run_cs() { SECRET_FILES="$1" "$TEST_BASH" "$CS" >"$ROOT/out" 2>&1; }
+run_cs() { local rc=0; SECRET_FILES="$1" "$TEST_BASH" "$CS" >"$ROOT/out" 2>&1 || rc=$?; cat "$ROOT/out" >>"$ROOT/all-out"; return $rc; }
+: >"$ROOT/all-out"
 
-F="$ROOT/first"; folder "$F"
+O="$ROOT/no-rand"; folder "$O"; osum="$(cd "$O" && find . -type f | LC_ALL=C sort | xargs cat | cksum)"
+set +e; MOCK_OPENSSL_FAIL=1 run_cs "$O"; rc=$?; set -e
+[ "$rc" = 1 ] && [ "$osum" = "$(cd "$O" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" ] && [ ! -e "$MOCK_STORE/agent-relay-secrets.json" ] \
+  || fail "openssl failure: expected exit 1, folder and cluster unchanged"
+pass "a failed openssl rand stops the first install before anything is saved"
+
+F="$ROOT/first"; folder "$F"; printf 'SYNTHETIC-hidden' >"$F/agent-relay-read-api/.hidden"
 run_cs "$F" || fail "first install exited non-zero"
+snap | grep -q '\.hidden' && fail "first install uploaded a hidden file"
+rm -f "$F/agent-relay-read-api/.hidden"
 [ "$(grep -c ' created$' "$ROOT/out")" = 5 ] || fail "first install: expected five created"
 for k in $GEN; do snap | grep -q "^agent-relay-secrets $k " || fail "first install: $k missing"; done
 pass "first install creates the five Secrets with every generated key"
@@ -136,6 +149,22 @@ grep -q 'search-indexer-owner added 1' "$ROOT/out" || fail "add: expected one ad
 [ -z "$(comm -23 <(echo "$before") <(snap))" ] && [ "$(comm -13 <(echo "$before") <(snap) | wc -l | tr -d ' ')" = 1 ] || fail "add: an existing key changed"
 pass "a key missing from the cluster is added on its own"
 
+python3 - "$MOCK_STORE/agent-relay-secrets.json" <<'PY'
+import json, sys
+o = json.load(open(sys.argv[1])); del o["data"]["SUMMARY_MASTER_KEYS"]
+o["metadata"]["resourceVersion"] = str(int(o["metadata"]["resourceVersion"]) + 1); json.dump(o, open(sys.argv[1], "w"))
+PY
+before="$(snap)"; run_cs "$A" || fail "generated key missing from the cluster only: exited non-zero"
+grep -q 'agent-relay-secrets added 1' "$ROOT/out" && [ -z "$(comm -23 <(echo "$before") <(snap))" ] && snap | grep -q '^agent-relay-secrets SUMMARY_MASTER_KEYS ' \
+  || fail "generated key missing from the cluster only: expected it added from the folder, nothing else changed"
+pass "a generated key the folder has but the cluster lacks is added from the folder, not regenerated"
+
+mkdir "$A/.create-secrets.lock"; printf 'SYNTHETIC-new5' >"$A/search-indexer-owner/new-key-5"
+before="$(snap)"; set +e; run_cs "$A"; rc=$?; set -e
+[ "$rc" = 5 ] && grep -q 'another create-secrets.sh run' "$ROOT/out" && [ "$before" = "$(snap)" ] || fail "lock held: expected exit 5, nothing changed"
+rmdir "$A/.create-secrets.lock"; rm -f "$A/search-indexer-owner/new-key-5"
+pass "a second run on the same folder waits for the first (lock), changing nothing"
+
 printf 'SYNTHETIC-new3' >"$A/search-indexer-owner/new-key-3"
 before="$(snap)"; set +e; MOCK_PATCH_FAIL=1 run_cs "$A"; rc=$?; set -e
 [ "$rc" = 1 ] && grep -q 'kubectl patch failed' "$ROOT/out" && grep -q Forbidden "$ROOT/out" && ! grep -q 'changed while this ran' "$ROOT/out" \
@@ -170,3 +199,17 @@ G="$ROOT/helper-partial"; folder "$G"; rm -rf "$G/search-indexer-owner"; gsum="$
 set +e; SECRET_FILES="$G" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
 [ "$rc" = 1 ] && grep -q 'no .*search-indexer-owner' "$ROOT/out" && [ "$gsum" = "$(tree_sum "$G")" ] || fail "helper with a missing Secret folder: expected exit 1, nothing generated"
 pass "helper: a missing Secret folder stops before any key is generated"
+
+HO="$ROOT/helper-no-rand"; folder "$HO"; hs="$(cd "$HO" && find . -type f | LC_ALL=C sort | xargs cat | cksum)"
+set +e; MOCK_OPENSSL_FAIL=1 SECRET_FILES="$HO" "$TEST_BASH" "$HP" >"$ROOT/out" 2>&1; rc=$?; set -e
+[ "$rc" != 0 ] && [ "$hs" = "$(cd "$HO" && find . -type f | LC_ALL=C sort | xargs cat | cksum)" ] && [ ! -e "$HO/agent-relay-secrets/SUMMARY_MASTER_KEYS" ] \
+  || fail "helper openssl failure: expected a failure with nothing written"
+pass "helper: a failed openssl rand writes no key"
+
+# No create-secrets.sh output contains a value from any folder used above.
+find "$ROOT" -path "$ROOT/store*" -prune -o -type f \( -path '*/agent-relay-*/*' -o -path '*/search-indexer-*/*' \) -print >"$ROOT/value-files"
+while read -r f; do
+  v="$(cat "$f")"; [ -n "$v" ] || continue
+  if grep -qF -- "$v" "$ROOT/all-out"; then fail "create-secrets.sh printed the value of ${f#"$ROOT"/}"; fi
+done <"$ROOT/value-files"
+pass "create-secrets.sh output never contains a secret value"

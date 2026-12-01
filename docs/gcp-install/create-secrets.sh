@@ -30,8 +30,20 @@ for n in $NAMES; do
   [ -d "$S/$n" ] || { echo "no $S/$n: run cloud-sql-setup.sh pre first" >&2; exit 1; }
 done
 umask 077
+# One run at a time per folder: two overlapping first installs must not both
+# generate keys. The lock lives in the folder's root, which is never uploaded.
+LOCK="$S/.create-secrets.lock"
+mkdir "$LOCK" 2>/dev/null || {
+  echo "another create-secrets.sh run holds $LOCK; wait for it, or remove the directory if no run is active" >&2
+  exit 5
+}
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT
+rand_hex() { # 64 hex characters, or stop: never save a short or empty key
+  local v; v="$(openssl rand -hex 32)" || return 1
+  [ "${#v}" = 64 ] || { echo "openssl rand returned no key" >&2; return 1; }
+  printf '%s' "$v"
+}
 
 # Read the cluster once: for each Secret that exists, its resourceVersion and
 # its keys (values stay in $WORK, mode 0600, and are never printed).
@@ -62,11 +74,9 @@ missing=""
 for k in $GENERATED; do
   [ -s "$STAGE/agent-relay-secrets/$k" ] && continue
   if [ -n "$existing" ]; then missing="$missing $k"; continue; fi
-  if [ "$k" = SUMMARY_MASTER_KEYS ]; then
-    printf 'k1:%s' "$(openssl rand -hex 32)" >"$STAGE/agent-relay-secrets/$k"
-  else
-    openssl rand -hex 32 | tr -d '\n' >"$STAGE/agent-relay-secrets/$k"
-  fi
+  v="$(rand_hex)" || { echo "could not generate $k; nothing changed" >&2; exit 1; }
+  if [ "$k" = SUMMARY_MASTER_KEYS ]; then v="k1:$v"; fi
+  printf '%s' "$v" >"$STAGE/agent-relay-secrets/$k"
 done
 if [ -n "$missing" ]; then
   echo "This install already has Secrets in the cluster (${existing# }), but the local folder lacks these generated keys:$missing" >&2
@@ -124,10 +134,19 @@ done
 # Every check passed: save what this run made in the copy (generated keys, the
 # introspect copy) to $S before the cluster gets it, so the folder never lacks
 # a key the cluster has.
+# A generated key is written only if the file still doesn't exist (noclobber);
+# only the derived introspect copy may replace an existing file.
 for n in $NAMES; do
   for f in "$STAGE/$n"/*; do
     [ -f "$f" ] || continue
-    cmp -s "$f" "$S/$n/${f##*/}" 2>/dev/null || cp "$f" "$S/$n/${f##*/}"
+    dest="$S/$n/${f##*/}"
+    cmp -s "$f" "$dest" 2>/dev/null && continue
+    if [ -e "$dest" ] && [ "$dest" = "$S/agent-relay-ingest-edge-runtime/introspect-secret" ]; then
+      cp "$f" "$dest"
+    else
+      ( set -C; cat "$f" >"$dest" ) 2>/dev/null \
+        || { echo "$dest changed while this ran; nothing written to the cluster. Run this again." >&2; exit 4; }
+    fi
   done
 done
 
@@ -135,7 +154,9 @@ while read -r n action count; do
   case "$action" in
     create)
       # create fails if someone created the Secret since it was read: run again.
-      if ! kubectl -n "$NS" create secret generic "$n" --from-file="$STAGE/$n" >/dev/null 2>"$WORK/kubectl.err"; then
+      files=()
+      for f in "$STAGE/$n"/*; do [ -f "$f" ] && files+=(--from-file="$f"); done
+      if ! kubectl -n "$NS" create secret generic "$n" ${files[@]+"${files[@]}"} >/dev/null 2>"$WORK/kubectl.err"; then
         if grep -q 'already exists' "$WORK/kubectl.err"; then
           echo "secret/$n: create refused (it appeared while this ran); run this again" >&2; exit 4
         fi

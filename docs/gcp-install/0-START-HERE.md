@@ -80,7 +80,7 @@ not rendered. Step 7's image values then need the chart's own release, not
 this guide's pins (see the note there).
 
 Tools: `gcloud` (with `gke-gcloud-auth-plugin`), `terraform` ≥ 1.11 (or
-OpenTofu), `helm` 3, `kubectl`, `jq`, `yq`, `openssl`, and
+OpenTofu), `helm` 3, `kubectl`, `jq`, `yq`, `openssl`, `python3` (step 10), and
 [`crane`](https://github.com/google/go-containerregistry/releases) for step 5.
 Cloud Shell has everything except `crane` and Terraform ≥ 1.11.
 
