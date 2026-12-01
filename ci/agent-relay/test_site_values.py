@@ -272,11 +272,11 @@ class Failures(unittest.TestCase):
             self.assertIn(where, err)
 
     def test_one_bad_site_value_is_one_problem(self):
-        values = short_with({'domain': 'relay.aa.internal', 'opensearchUrl': 'http://vpc-x.us-east-1.es.amazonaws.com'})
+        values = short_with({'domain': 'relay.corp.internal', 'opensearchUrl': 'http://vpc-x.us-east-1.es.amazonaws.com'})
         values['site']['orgID'] = 'typo'
         err = fails(files=EKS, values=values)
         self.assertIn('agent-relay: 3 values problems', err)
-        self.assertIn('site.domain = "relay.aa.internal"', err)
+        self.assertIn('site.domain = "relay.corp.internal"', err)
         self.assertIn('is a private or reserved name', err)
         self.assertIn('site.opensearchUrl = "http://vpc-x.us-east-1.es.amazonaws.com"', err)
         self.assertIn('must be a base HTTPS origin', err)
