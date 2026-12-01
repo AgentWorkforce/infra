@@ -1,0 +1,149 @@
+# Static-site disposable proof storage — source preparation
+
+This successor predeclares exactly three empty 32 GiB StandardSSD_LRS/E4 disks
+in the fresh AKS managed resource group: `RUN-pg1`, `RUN-pg2`, and
+`RUN-relaycast`. They replace, rather than supplement, the three dynamically
+provisioned proof data disks. It changes no customer chart, production installer,
+resource cap, IAM grant, guard timer, budget, or existing proof/data oracle.
+It is not deployment, funding or credential authority. No actual resources or
+Root approvals were created while preparing this source.
+
+The initial guard installer copies the additional fixed `static_storage.py`
+and `static_site.py` source from its exact reviewed Git SHA. `intent` persists
+`static-policy` before any static disk PUT is possible. The existing first-6h,
+last-8h calendar, 2h service timeout and 6600s local cleanup deadline remain.
+They are engineering controls, not an absence or billing hard cap.
+
+## Ownership and trust
+
+The protected creator is the sole authorized writer for these three fresh disk
+slots. A disk name or tag alone is never adoption evidence. Ownership combines
+the prearmed exact policy, original fresh parent/AKS/managed-group births,
+independently reviewed creator baseline, fresh typed absence, a durable exact
+request/body/nonce before PUT, and two matching provider GET birth observations.
+The source relies on that sole-writer boundary; it is not protection against a
+malicious principal with the same Owner authority forging the complete operation.
+
+After AKS creation, Root supplies an actual public creator inventory and its
+independent provenance. This must not be a cleanup-discovered list relabeled as
+creator evidence. The baseline approval has exactly:
+
+```
+schema: root-reviewed-static-site-baseline/v1
+rootApproved: true                 # only the actual Root may promote this
+run: actual fresh run
+policySha256: actual installed static-policy canonical hash
+view: actual Adapter.read shape {parent, cluster, nodes}
+creatorEvidence: exactly four {path, sha256} references
+```
+
+Root copies the protected public inputs into `/var/lib/azure-app-proof/RUN/`.
+The approval filename is `root-static-baseline.json`. The four references are
+`parent201`, one of `cluster201`/`cluster-get-identity`, `node-birth`, and
+`root-creator-inventory.json`. The latter has exactly
+`{schema:"root-observed-static-site-creator-inventory/v1",run,view}` and must
+match the approved view. All actual creator provenance is Root's reviewed
+attestation; this helper does not invent provider observations or signatures.
+The file and reference bytes are hash checked under existing root custody;
+foreign parents, aliases, missing/extra evidence and mismatches refuse before
+constructing the credential-capable ARM adapter.
+
+`baseline` performs two fresh complete ownership reads. It binds the existing
+immutable creator records, non-relational managed-group birth, exact parent and
+node resource inventories, and actual AKS identity. No static disk may already
+exist in this baseline. `static-baseline` is a new append-only record; old
+inventories or sealed journals are not overwritten.
+
+## Guard-owned creation and registration
+
+After actual source/baseline review, Root may invoke the fixed protected source:
+
+```
+python3 -I -B static_site.py baseline RUN --baseline /var/lib/azure-app-proof/RUN/root-static-baseline.json --sha256 ACTUAL_SHA
+python3 -I -B static_site.py create RUN
+python3 -I -B static_site.py inspect RUN
+```
+
+These commands require existing Root authorization and the reviewed protected
+operator adapter. They are not instructions to acquire a new identity or execute
+unreviewed source. The author did not run them against Azure.
+
+All operations hold the original cleanup flock. Each slot first receives a
+fresh typed 404 and a fsynced immutable intent with its exact ID, body hash,
+request UUID, and timestamp. Only an absent intent permits PUT. A timeout or
+process crash never permits re-PUT; subsequent calls use the same slot's GET
+only. A not-yet-existing/creating/ambiguous result refuses and preserves the
+intent. Later GET-only reconciliation may complete the record once the exact
+preauthorized object is observable. It never treats GET as a recovered PUT ACK.
+
+Two GETs must agree on disk uniqueId and creation time; SKU, size, location,
+zone, exact policy/request tags, empty creation, no import/snapshot/extra shares,
+network export disabled and ordinary platform-key encryption must match.
+The generic ARM inventory creation time must equal disk `timeCreated` at up to
+seven fractional digits, preserving the original strings. Unsupported real
+provider shapes refuse; do not loosen them to fit a live attempt.
+
+Each `static-birth-SLOT` and finally `static-ready` is committed by the original
+immutable fsync/link/directory-fsync store. Missing baselines, existing cleanup
+intents, changed anchors, extra/fourth disks and changed birth/profile refuse.
+`static-ready` alone is not a current health observation: a fresh successful
+`inspect` plus Root's exact source/baseline review is required by the upcoming
+proof compiler admission.
+
+Cleanup performs GET-only pending-slot reconciliation before combining the
+closed original inventory with these exact recorded disk births. All original
+foreign/unknown resources and managedBy-only orphan refusals remain. Original
+resource disappearance before a recorded parent DELETE also refuses. After a
+recorded parent deletion, normal disappearing-child subsets are allowed.
+The original sealed/unsealed orchestration, DELETE once/ACK ambiguity handling
+and typed absence rules remain. There is no new individual disk DELETE.
+The original parent-created-but-no-baseline partial path remains original
+behavior only when no static intent or disk exists; it is not represented as
+complete closed-inventory static qualification.
+
+## Kubernetes boundary — separate proof compiler successor required
+
+`static_manifests.build` is pure and returns **rootApproved=false candidates**.
+It creates a no-provisioner, no-expansion class and three exact CSI PVs with
+32Gi RWO/ext4, Retain reclaim policy, zone `eastus2-1`, and claims
+`agent-relay/hoopdb-1`, `hoopdb-2`, `relaycast-data`. Both PG PVs share a
+run/PG selector; each claimRef fixes its individual claim name. The Relaycast
+PVC explicitly names its PV. The CNPG template specifies the same static class,
+selector and size; it must not contain one shared volumeName for both instances.
+
+C13's old dynamic StorageClass/PV-kind contract intentionally rejects this
+configuration. A separate compiler adapter must require fresh namespace birth,
+actual guard registration/inspection and physical PV/PVC/owner checks before
+phase promotion. Requested post-bind checks are not observations or receipts.
+No existing envelope or false candidate can bypass the admission. The original
+full fault controller retains exactly two PVC names during primary-Pod deletion;
+its nine-roll, CNPG failover, physical rebind and application/data checks are not
+changed. These remain actual-proof obligations, not passing synthetic tests.
+
+This qualifies only explicitly labeled static-site provisioning. CNPG's pinned
+1.30.1 documentation supports preprovisioned PVs with a coherent pvcTemplate,
+but warns about high-availability/self-healing limitations. It does not establish
+dynamic PVC provisioning or automatic replacement-volume recovery. Azure's
+static-disk guidance places disks in the managed resource group to avoid an
+additional AKS Contributor grant to another group.
+
+Sources:
+- https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.1/docs/src/storage.md
+- https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk
+
+## Local validation and remaining integration
+
+`python3 -m unittest discover -s docs/azure-install/app-proof -p 'test_*.py'`
+runs the retained tests plus strict baseline/custody, crash/fsync/unknown-ACK,
+no-replay, changed birth/shape/nonce, foreign/fourth resource, missing anchor,
+original-inventory-removal and static claim-mapping controls. On macOS, prepend
+existing GNU coreutils to PATH for the original Linux `date -d` calendar test.
+The first native BSD-date test refusal and initial synthetic-clock fixture
+mismatch are retained in author evidence; neither was a provider operation.
+
+Before a fresh paid proof: independently review this source and the sole-writer
+ambiguity boundary; implement/review the separate compiler storage adapter and
+actual post-bind gates; repin bootstrap installed-file hashes/public receipt
+projection and exact source admission; qualify fresh provider response shapes
+without permissive defaults; obtain actual new Root baseline/registration and
+new budget/funding review. Chart85ce and all old frozen sources stay unchanged.
