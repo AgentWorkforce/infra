@@ -61,12 +61,25 @@ test("a Job still there when the wait ends is a failure, never reported deleted"
 
 test("a Job that keeps changing stops after bounded retries", async () => {
   let rv = 1;
+  let deletes = 0;
   const api = async (method, path) => {
     if (method === "GET" && path.includes("labelSelector")) return { items: [job(1)] };
-    if (method === "DELETE") throw httpErr(409);
+    if (method === "DELETE") { deletes++; if (deletes > 10) throw new Error("unbounded retries"); throw httpErr(409); }
     return job(++rv);
   };
   await assert.rejects(deleteFailedJobs(["agent-relay-secrets"], opts(api)), /kept changing/u);
+  assert.equal(deletes, 10);
+});
+
+test("a Job replaced under the same name after a 409 is never adopted or deleted", async () => {
+  const deletes = [];
+  const api = async (method, path, body) => {
+    if (method === "GET" && path.includes("labelSelector")) return { items: [job(1)] };
+    if (method === "DELETE") { deletes.push(body.preconditions.uid); throw httpErr(409); }
+    return { ...job(5, { active: 1 }), metadata: { name: "relaycast-migrate-abc", uid: "u2", resourceVersion: "5" } };
+  };
+  assert.deepEqual(await deleteFailedJobs(["agent-relay-secrets"], opts(api)), ["relaycast-migrate-abc"]);
+  assert.deepEqual(deletes, ["u1"]);
 });
 
 test("a succeeded Job, or one reading no changed Secret, is never deleted", async () => {

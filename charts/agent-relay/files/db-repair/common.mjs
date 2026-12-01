@@ -116,14 +116,14 @@ export async function restartReaders(secrets, { onlyUnready = false, reason, all
   return { restarted, manual };
 }
 
+const isComplete = (j) => (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
+
 /**
  * Deletes the release's failed or unfinished Jobs that read any of `secrets` (a migrate Job
  * that failed on the master login keeps its name, so Helm would never rerun
  * it): Helm creates each again in this upgrade, with the repaired Secret.
  * Only names in `allow` (rendered into the Role); returns the deleted names.
  */
-const isComplete = (j) => (j.status?.conditions ?? []).some((c) => c.type === "Complete" && c.status === "True") || (j.status?.succeeded ?? 0) > 0;
-
 export async function deleteFailedJobs(secrets, { allow = [], api = kube, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), waitSeconds = config.jobDeleteWaitSeconds ?? 120 } = {}) {
   const wanted = new Set(secrets);
   const allowed = new Set(allow);
@@ -161,6 +161,9 @@ export async function deleteFailedJobs(secrets, { allow = [], api = kube, sleep 
         if (err.status === 404) { gone = true; break; }
         throw err;
       }
+      // Replaced by a new Job of the same name: the listed one is gone, and the
+      // new one was created after the Secrets were repaired. Never adopt it.
+      if (j.metadata?.uid !== listed.metadata.uid) { gone = true; break; }
       if (isComplete(j)) { j = null; break; } // finished meanwhile: Helm keeps it
       if (attempt >= 10) throw new Error(`Job ${name} kept changing; could not delete it (tried ${attempt} times)`);
     }
@@ -171,7 +174,8 @@ export async function deleteFailedJobs(secrets, { allow = [], api = kube, sleep 
     const deadline = Date.now() + waitSeconds * 1000;
     while (!gone) {
       try {
-        await api("GET", path);
+        const cur = await api("GET", path);
+        if (cur?.metadata?.uid !== listed.metadata.uid) { gone = true; break; } // already replaced
       } catch (err) {
         if (err.status === 404) { gone = true; break; }
         throw err;
