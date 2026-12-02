@@ -39,7 +39,9 @@ if ! docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
         -c ssl_key_file=/var/lib/postgresql/ssl/server.key -c hba_file=/var/lib/postgresql/ssl/hba.conf \
         -c password_encryption=scram-sha-256 -c max_connections=300' >/dev/null
 fi
-for i in $(seq 1 60); do docker exec "$PG_CONTAINER" pg_isready -U rdsadmin -d postgres >/dev/null 2>&1 && break; sleep 2; done
+# Over TCP: the image's first-boot init server listens on the Unix socket only and
+# then shuts down; only the final server answers on 127.0.0.1.
+for i in $(seq 1 60); do docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U rdsadmin -d postgres >/dev/null 2>&1 && break; sleep 2; done
 # RDS lets rds_superuser create vector; vanilla pgvector needs a superuser unless trusted.
 docker exec -u root "$PG_CONTAINER" sh -c 'f=$(ls /usr/share/postgresql/*/extension/vector.control); grep -q "^trusted" "$f" || echo "trusted = true" >> "$f"' 
 sleep 3
