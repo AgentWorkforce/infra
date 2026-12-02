@@ -807,9 +807,9 @@ verify_saved_logins() {
 # with none given, the pending journal's), as the master, from a Job. See
 # --rekey-missing-logins above. Dies unless every login proved its new password
 # and the passwords were saved to $STATE_DIR/passwords and read back.
-# rekey_lock_acquire: one re-key per STATE_DIR at a time. Held from before the
-# journal is read or written, through the Job, until the passwords are saved
-# (released then, or by the EXIT trap). Two overlapping runs could otherwise
+# rekey_lock_acquire: one run per STATE_DIR at a time. Taken before the saved
+# logins are checked and held until EXIT, so the check, any re-key (journal, Job,
+# saved passwords) and the Secret writes see no other run. Two overlapping runs could otherwise
 # each write the shared journal, and one would save passwords its Job never
 # checked.
 #   - The lock is a directory (mkdir is atomic) whose owner file holds this
@@ -840,7 +840,7 @@ rekey_lock_acquire() {
     fi
     owner="$(cat "$lock/owner" 2>/dev/null || true)"
     rekey_lock_owner_dead "$owner" \
-      || die "another --rekey-missing-logins run holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+      || die "another configure-rds.sh run on this STATE_DIR holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
     # Only one contender replaces a dead owner's lock, and only that same lock.
     mkdir "$lock.takeover" 2>/dev/null \
       || die "another run is recovering the re-key lock $lock; rerun once it is done (if no run is, remove $lock.takeover). Nothing was changed"
@@ -906,9 +906,15 @@ rekey_logins() {
   if [[ ! -s "$pend/journal" ]]; then
     rekey_target >"$pend/target"
     printf '%s\n' "${roles[@]}" >"$pend/roles"
+    # No journal yet, so no SQL ran: a password file an interrupted attempt left
+    # incomplete is replaced. Each one is written to a temp file, checked, then
+    # renamed into place; once the journal exists they are never regenerated.
     for r in "${roles[@]}"; do
-      [[ -s "$pend/pw-$r" ]] || { openssl rand -hex 24 | tr -d '\n' >"$pend/pw-$r"; chmod 600 "$pend/pw-$r"; }
-      [[ "$(wc -c <"$pend/pw-$r" | tr -d ' ')" == 48 ]] || die "could not generate a password for $r; nothing was changed in the database"
+      [[ "$(cat "$pend/pw-$r" 2>/dev/null)" =~ ^[0-9a-f]{48}$ ]] && continue
+      if ! { ( umask 077; openssl rand -hex 24 | tr -d '\n' >"$pend/.pw-$r.tmp" ) \
+             && [[ "$(cat "$pend/.pw-$r.tmp")" =~ ^[0-9a-f]{48}$ ]] && mv -f "$pend/.pw-$r.tmp" "$pend/pw-$r"; }; then
+        die "could not generate a password for $r; nothing was changed in the database"
+      fi
     done
     printf 'state=pending\nstarted=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$pend/journal"
     chmod 600 "$pend"/*
@@ -936,7 +942,6 @@ rekey_logins() {
       || die "the saved password of $r does not read back as written: the journal $pend is kept; rerun with --rekey-missing-logins"
   done
   rekey_retire_journal "$pend"
-  rekey_lock_release
   info "${#roles[@]} login(s) re-keyed: each signed in with its new password; saved in $STATE_DIR/passwords (read back), journal removed"
 }
 
@@ -961,12 +966,14 @@ mint_setup_key() {
     sleep 0.5
   done
   if [[ -n "$lp" ]] && kill -0 "$pf" 2>/dev/null; then
+    local ready=0
     for _ in $(seq 1 20); do
-      curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$lp/" 2>/dev/null && break
+      curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$lp/" 2>/dev/null && { ready=1; break; }
       kill -0 "$pf" 2>/dev/null || break
       sleep 1
     done
-    if kill -0 "$pf" 2>/dev/null; then
+    # No readiness answer: no POST; the outer retry starts a new forward.
+    if [[ "$ready" == 1 ]] && kill -0 "$pf" 2>/dev/null; then
       code="$(curl -sS --max-time 15 -o "$out" -w '%{http_code}' -X POST -H "@$hdr" "http://127.0.0.1:$lp/api/v1/installation/setup-key" 2>/dev/null || true)"
     fi
   fi
@@ -1492,6 +1499,10 @@ run_pre() {
   set -e
   return "$rc"
 }
+# One run per STATE_DIR from here to the end: the saved-login check, any re-key,
+# and the Secret writes happen under the same lock (released on EXIT), so another
+# run cannot re-key a login after this one wrote its password into a Secret.
+rekey_lock_acquire
 # Every run clears retired journal copies an interrupted re-key left behind.
 rekey_sweep_done
 if ! run_pre; then

@@ -43,6 +43,9 @@ case "$args" in
     case "${MOCK_PF:-ok}" in
       ok) exec python3 "$MOCK_STATE/relay.py" ;;
       fail) echo 'error: unable to forward port because pod is not running' >&2; exit 1 ;;
+      # A forward that kubectl reports but nothing answers on.
+      noready) p="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+        echo "Forwarding from 127.0.0.1:$p -> 8787"; exec sleep 60 ;;
     esac ;;
   *" create secret generic "*|*" create configmap "*|*" delete "*|*" apply "*) cat >/dev/null 2>&1 || true; touch "$MOCK_STATE/mutated" ;;
 esac
@@ -259,7 +262,7 @@ lock="$tmp/state/rekey.lock"; host="$(uname -n)"
 sleep 60 & LIVE=$!
 reset_mock; rm -rf "$tmp/state/rekey-pending" "$lock" "$lock.takeover"; mkdir -p "$lock"; printf '%s %s n1\n' "$LIVE" "$host" >"$lock/owner"
 out="$(lib 'rekey_logins control_owner' 2>&1)" && fail "rekey lock: a second run went ahead"
-[[ "$out" == *"another --rekey-missing-logins run holds the re-key lock"* && ! -e "$tmp/state/rekey-pending" && ! -e "$MOCK_STATE/mutated" ]] \
+[[ "$out" == *"another configure-rds.sh run on this STATE_DIR holds the re-key lock"* && ! -e "$tmp/state/rekey-pending" && ! -e "$MOCK_STATE/mutated" ]] \
   || fail "rekey lock: not refused before the journal and Job: $out"
 [[ "$(cat "$lock/owner")" == "$LIVE $host n1" ]] || fail "rekey lock: a live owner's lock was changed"
 # Another host's lock is never broken, even when its pid is not running here.
@@ -320,7 +323,14 @@ lib 'rekey_sweep_done' || fail "journal sweep failed"
 mkdir -p "$tmp/state/rekey-pending/.done-3-4"; printf x >"$tmp/state/rekey-pending/.done-3-4/pw-control_owner"
 lib 'rekey_lock_acquire; rekey_sweep_done; rekey_lock_release' || fail "journal sweep under the lock failed"
 [[ ! -e "$tmp/state/rekey-pending/.done-3-4" ]] || fail "journal sweep under the lock: left the copy"
-grep -q '^  rekey_sweep_done$' "$SCRIPT" && grep -q '^rekey_sweep_done$' "$SCRIPT" || fail "journal sweep: not called by every run and by the re-key"
+grep -q '^  rekey_sweep_done$' "$SCRIPT" && grep -q '^rekey_sweep_done$' "$SCRIPT" && grep -B4 '^rekey_sweep_done$' "$SCRIPT" | grep -q '^rekey_lock_acquire$' || fail "journal sweep: not called by every run and by the re-key"
+pend="$(lib 'rekey_dir')"; rm -rf "$tmp/state/rekey-pending"; mkdir -p "$pend"; printf 'abc' >"$pend/pw-control_owner"
+reset_mock
+lib 'rekey_logins control_owner' >/dev/null 2>&1 || true
+[[ "$(cat "$pend/pw-control_owner" 2>/dev/null)" =~ ^[0-9a-f]{48}$ ]] || fail "rekey: an incomplete password file left before the journal was not replaced ($(cat "$pend/pw-control_owner" 2>/dev/null))"
+[[ -z "$(ls -A "$pend" | grep '^\.pw-')" ]] || fail "rekey: a temp password file was left: $(ls -A "$pend")"
+rm -rf "$tmp/state/rekey-pending" "$tmp/state/rekey.lock"
+pass "re-key journal: an incomplete password file left before the journal is replaced (temp file, checked, renamed)"
 pass "re-key journal: retired by one rename (a failed rename keeps it whole for the replay); copies an interrupted run left behind are swept by the next run"
 
 pass "re-key lock: one run per STATE_DIR (a second is refused before the journal or a Job); another host's or an unwritten lock is never broken; a displaced owner's release keeps the replacement's lock; of three concurrent runs, fresh or recovering a dead run's lock, exactly one writes the journal"
@@ -405,4 +415,8 @@ code="$(MOCK_PF=fail lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/s
 [[ -z "$code" && ! -e "$MOCK_STATE/relay-got"  ]] || fail "setup key: a failed port-forward still sent the token (code '$code')"
 ! grep -q '^curl .*setup-key' "$MOCK_LOG" || fail "setup key: curl ran without a forward"
 ! grep -qx fixed-port "$MOCK_LOG" || fail "requested a fixed port"
-pass "setup key: the token goes only to the port our own kubectl bound, from a header file, never argv; no forward, no request"
+: >"$MOCK_LOG"
+code="$(MOCK_PF=noready lib 'mint_setup_key agent-relay-relay-control 8787 "$WORK/setup-key.json"')"
+[[ -z "$code" && ! -e "$MOCK_STATE/relay-got" ]] || fail "setup key: a forward that never answered still got the POST (code '$code')"
+! grep -q '^curl .*-X POST' "$MOCK_LOG" || fail "setup key: POST sent without a readiness answer"
+pass "setup key: the token goes only to the port our own kubectl bound, from a header file, never argv; no forward or no readiness answer, no request"

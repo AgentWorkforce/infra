@@ -466,8 +466,11 @@ reset_run() { RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases pi_run
   MOCK_DEPLOYMENTS="$RESET_DEPLOYMENTS" MOCK_OS_RESULT="$(b64 '{"kind":"http","status":200,"body":"{}"}')" "$@"; }
 no_reset_job() { # $1: case name. The drop Job was neither submitted nor polled.
   ! grep -q 'get job agent-relay-db-reset' "$log" || fail "$1: drop Job ran"
-  [[ ! -s "$log.apply" ]] || ! jq -se 'map(select(.metadata.name == "agent-relay-db-reset")) | length > 0' "$log.apply" >/dev/null \
-    || fail "$1: the drop Job was submitted"
+  if [[ -s "$log.apply" ]]; then
+    # Only a log that parses can show the Job is absent.
+    jq -se . "$log.apply" >/dev/null || fail "$1: the applied manifests do not parse"
+    ! jq -se 'map(select(.metadata.name == "agent-relay-db-reset")) | length > 0' "$log.apply" >/dev/null || fail "$1: the drop Job was submitted"
+  fi
 }
 no_change() { # $1: case name. Nothing scaled, no reset Job, no helm upgrade.
   ! grep -q ' scale ' "$log" || { grep ' scale ' "$log" >&2; fail "$1: a deployment was scaled"; }
@@ -651,6 +654,18 @@ expect_out "could not create agent-relay-ingest-edge-runtime (it appeared after 
 ! grep -q 'patch secret agent-relay-ingest-edge-runtime' "$log" || fail "create conflict: the Secret was patched instead"
 ! grep -q '^helm .*upgrade' "$log" || fail "create conflict: reached helm"
 pass "any install Secret that changed after the backup, or during its conditional patch, is not overwritten; one created after the backup stops the run"
+# Another run on the same STATE_DIR holds the lock: this run stops before the
+# saved-login check, any re-key or Secret write.
+sleep 60 & lock_pid=$!
+mkdir -p "$tmp/state/rekey.lock"; printf '%s %s other-run\n' "$lock_pid" "$(uname -n)" >"$tmp/state/rekey.lock/owner"
+if guard_run; then fail "run lock: went on"; fi
+expect_out "another configure-rds.sh run on this STATE_DIR holds the re-key lock" "run lock"
+! grep -qE 'patch secret|create secret generic agent-relay-secrets|verify-logins|rekey-logins|^helm .*upgrade' "$log" || fail "run lock: checked, re-keyed or wrote while another run held the lock"
+[[ "$(cat "$tmp/state/rekey.lock/owner")" == "$lock_pid $(uname -n) other-run" ]] || fail "run lock: the other run's lock was changed"
+kill "$lock_pid" 2>/dev/null; wait "$lock_pid" 2>/dev/null || true; rm -rf "$tmp/state/rekey.lock"
+guard_run >/dev/null 2>&1 || true
+[[ ! -e "$tmp/state/rekey.lock" ]] || fail "run lock: a finished run left its lock"
+pass "one run per STATE_DIR: a run stops before the saved-login check, a re-key or any Secret write while another holds the lock, and releases its own on exit"
 
 # 31. Master-owned tables in relaycontrol stop the run before step 2, naming the flags.
 OWNED=$'SERVER 170007\nDB relaycontrol owner=postgres master_owned=110 tables=104 views=0 sequences=6 types=0 routines=0 schemas=0 other=0 rows=users:1,organizations:1,workspaces:0\nDB relaycast owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDB hoopdb owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDONE'

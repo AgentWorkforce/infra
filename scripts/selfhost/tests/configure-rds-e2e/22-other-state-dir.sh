@@ -59,7 +59,8 @@ check "re-key refused: the transaction rolled back (no password changed)" 'diff 
 check "re-key refused: the journal is kept, nothing saved" '[[ -n "$(ls -d "$STATE"/rekey-pending/*/journal 2>/dev/null)" && ! -e "$STATE/passwords/control_owner" ]]'
 snapshot "$OUT/s2"; python3 "$D/compare.py" "$OUT/s0" "$OUT/s2" identical >/dev/null
 check "re-key refused: no Secret changed" '[[ $? == 0 ]]'
-check "re-key refused: its Job Secret is gone" '[[ -z "$(k get secret agent-relay-rekey-logins --ignore-not-found -o name)" ]]'
+left="$(k get secret agent-relay-rekey-logins --ignore-not-found -o name)"; left_rc=$?
+check "re-key refused: its Job Secret is gone" '[[ "$left_rc" == 0 && -z "$left" ]]'
 pw1="$(cat "$STATE"/rekey-pending/*/pw-control_owner)"
 cfg "$STATE" "$OUT/blocked.log"; rc=$?
 check "a plain rerun is refused while the re-key is pending" '[[ $rc != 0 ]] && grep -q "an unfinished login re-key is pending" "$OUT/blocked.log"'

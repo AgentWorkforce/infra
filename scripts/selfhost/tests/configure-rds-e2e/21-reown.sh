@@ -16,6 +16,9 @@ OUT="${OUT:-$W/onsite-21}"; rm -rf "$OUT"; mkdir -p "$OUT"
 STATE="$W/state-21"; rm -rf "$STATE"
 owned0="$(master_owned_rel relaycontrol)"; users0="$(rdsq relaycontrol 'select count(*) from public.users')"
 orgs0="$(rdsq relaycontrol 'select count(*) from public.organizations')"; mig0="$(rdsq relaycontrol "select count(*) from drizzle.__drizzle_migrations" 2>/dev/null || echo none)"
+# The seed rows themselves (by id), not only how many there are.
+seed_ids() { rdsq relaycontrol "select 'u:'||id from public.users union all select 'o:'||id from public.organizations order by 1"; }
+seed0="$(seed_ids)"
 echo "before: relaycontrol relations owned by the master=$owned0 users=$users0 organizations=$orgs0 migrations=$mig0"
 check "precondition: relaycontrol's tables are the master's" '[[ "$owned0" -ge 50 ]]'
 
@@ -55,7 +58,8 @@ check "--reown-master-objects: the re-own Job moved relaycontrol's objects" 'gre
 check "--reown-master-objects: proven by a second check" 'grep -q "re-owned: the master login owns no object in relaycontrol or relaycast any more" "$OUT/reown.log"'
 check "--reown-master-objects: the run went on through helm" 'grep -q "==> 6/8" "$OUT/reown.log" && grep -q "post done" "$OUT/reown.log"'
 check "relaycontrol: no relation owned by the master" '[[ "$(master_owned_rel relaycontrol)" == 0 ]]'
-check "relaycontrol: the seed admin and organization are kept" '[[ "$(rdsq relaycontrol "select count(*) from public.users")" -ge "$users0" && "$(rdsq relaycontrol "select count(*) from public.organizations")" -ge "$orgs0" ]]'
+seed1="$(seed_ids)"; seed1_rc=$?
+check "relaycontrol: the seed admin and organization are kept (the same ids)" '[[ "$seed1_rc" == 0 && -n "$seed0" && -z "$(comm -23 <(printf "%s\n" "$seed0" | sort) <(printf "%s\n" "$seed1" | sort))" ]]'
 not_control_owned="$(rdsq relaycontrol "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and pg_get_userbyid(c.relowner) <> 'control_owner'")"
 check "relaycontrol: every public table is control_owner's" '[[ "$not_control_owned" == 0 ]]'
 # Backups this --reown-master-objects run made (not the plain run's): one before, one after.
