@@ -148,18 +148,29 @@ planning. Include current DB lock waits, available connections, and CPU
 headroom in the pre-plan evidence. Production apply stays on hold until
 Infra Ops and the owner review that evidence. Return the run ID, main SHA,
 digest and exact one-field diff to Infra Ops. A protected apply uses
-`mode=apply` with
-`operation=raise-indexer-cap`, the exact saved plan and an existing
-apply role with permissions for that mapping. Infra Ops reads back the
-mapping as `Enabled` at 25 and confirms the queue delay. Compare backlog,
-indexing latency, throttles, downstream lock waits and DLQ depth with the
-pre-change baseline.
-The separate protected reverse path is tracked in #662.
+`mode=apply` with `operation=raise-indexer-cap`, the exact saved plan and the
+protected apply role provisioned in the `indexer-mapping` scope from
+[#663](https://github.com/AgentWorkforce/infra/pull/663). Attach the approved
+bootstrap run and a receipt showing the protected environment's apply role
+has the exact mapping grant. Both directions use that scope. The broader
+`full` role is outside the approved cap scope.
+
+Infra Ops reads back the mapping as `Enabled` at 25, confirms the queue
+delay, and compares backlog, indexing latency, throttles, downstream lock
+waits and DLQ depth with the pre-change baseline. Before the first raise,
+record the rollback operator's assignment.
+When the watcher calls rollback after any 55P03 or 57014 error or two
+consecutive pointer-publish p95 samples above five seconds, dispatch
+`operation=rollback-indexer-cap` with `mode=plan` on reviewed main.
+It requires an in-place 25-to-20 update to the same mapping. Infra Ops
+reviews the run and digest and uses the same operation with `mode=apply`
+after owner approval, then reads back 20. Forward, rollback and queue-delay
+plans are bound to their own operation and can't be interchanged.
 
 After the verified change, use a reviewed follow-up to align the private
 `max_concurrency` input and the workflow's pinned adoption expectation
-with the new baseline of 25. Subsequent adopt plans require that alignment.
-The protected reverse operation changes the live cap back to 20 when needed.
+with the confirmed live baseline of 25 after the raise or 20 after
+rollback. Subsequent adopt plans require that alignment.
 
 ## Function environment (off by default)
 

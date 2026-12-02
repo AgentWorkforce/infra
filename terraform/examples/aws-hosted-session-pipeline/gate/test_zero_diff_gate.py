@@ -32,6 +32,15 @@ class Gate(unittest.TestCase):
     def test_approved_concurrency_change_passes(self):
         self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25))), ALLOW), [])
 
+    def test_rollback_requires_the_exact_reverse_change(self):
+        reverse = [parse_allow(f"{ESM}:scaling_config.0.maximum_concurrency=25->20")]
+        rollback = rc(ESM, ["update"], esm(25), esm(20))
+        self.assertEqual(check(plan(rollback), reverse), [])
+        self.assertTrue(check(plan(rollback), ALLOW))
+        self.assertTrue(check(plan(rc(ESM, ["update"], esm(25), esm(19))), reverse))
+        queue = rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10})
+        self.assertIn(f"{QUEUE}: update is not approved", check(plan(rollback, queue), reverse))
+
     def test_exact_queue_delay_change_passes(self):
         queue = rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10})
         self.assertEqual(check(plan(queue), DELAY_ALLOW), [])

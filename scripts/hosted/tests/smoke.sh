@@ -76,11 +76,13 @@ mk_imports() {
 export STUB_PLAN_JSON=$T/plan.json
 
 mk 20 25
-if QUEUE_DELAY_TARGET=10 INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" plan "$T/mixed" 107-1 >"$T/mixed.log" 2>&1; then
-  echo "FAIL: combined cap and queue delay operations were accepted"; exit 1
-fi
-grep -q "select one hosted operation per run" "$T/mixed.log" \
-  || { echo "FAIL: runner did not check combined operations"; exit 1; }
+for cap in 25 20; do
+  if QUEUE_DELAY_TARGET=10 INDEXER_MAX_CONCURRENCY="$cap" "$SCRIPT" plan "$T/mixed" 107-1 >"$T/mixed.log" 2>&1; then
+    echo "FAIL: combined cap and queue delay operations were accepted"; exit 1
+  fi
+  grep -q "select one hosted operation per run" "$T/mixed.log" \
+    || { echo "FAIL: runner did not check combined operations"; exit 1; }
+done
 INDEXER_MAX_CONCURRENCY=25 GATE_ALLOW='module.pipeline.aws_sqs_queue.events:delay_seconds=30->10' \
   "$SCRIPT" plan "$T/w1" 100-1 >/dev/null
 grep -q "Gate | PASS" "$T/w1/summary.md" || { echo "FAIL: approved plan should pass"; exit 1; }
@@ -114,6 +116,14 @@ GATE_ALLOW="" ; export GATE_ALLOW
 if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL: changed GATE_ALLOW accepted"; exit 1; fi
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
 ! grep -q "plans/hosted" "$T/w1/summary.md" || { echo "FAIL: private plan-store prefix in summary"; exit 1; }
+
+if INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" apply "$T/rollbackfwd" 221-1 102-1 "$sha3" >"$T/rollbackfwd.log" 2>&1; then
+  echo "FAIL: rollback apply accepted a forward cap plan"; exit 1
+fi
+grep -Fq "GATE_ALLOW changed since the plan" "$T/rollbackfwd.log" \
+  || { echo "FAIL: rollback apply did not check the forward cap plan binding"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_102-1_apply-attempt.json" ] \
+  || { echo "FAIL: rollback apply claimed the forward cap plan"; exit 1; }
 
 # The queue workflow pins one change per direction and binds each apply to its own plan.
 mk_queue_delay() {
@@ -154,6 +164,11 @@ if QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse_wrong" 216-1 103-1 "$queue
 fi
 grep -q 'GATE_ALLOW changed since the plan' "$T/qreverse_wrong.log" \
   || { echo "FAIL: rollback apply did not check the forward queue plan gate"; exit 1; }
+if INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" apply "$T/cap_queue_wrong" 222-1 103-1 "$queue_sha" >"$T/cap_queue_wrong.log" 2>&1; then
+  echo "FAIL: cap rollback apply accepted a queue delay plan"; exit 1
+fi
+grep -Fq "GATE_ALLOW changed since the plan" "$T/cap_queue_wrong.log" \
+  || { echo "FAIL: cap rollback apply did not check the queue delay plan binding"; exit 1; }
 [ ! -e "$T/s3/plans_hosted_session-pipeline_103-1_apply-attempt.json" ] \
   || { echo "FAIL: a mismatched apply claimed the forward queue delay plan"; exit 1; }
 QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/qforward" 217-1 103-1 "$queue_sha" >/dev/null
@@ -170,6 +185,29 @@ grep -q 'GATE_ALLOW changed since the plan' "$T/qforward_wrong.log" \
 QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse" 219-1 104-1 "$restore_sha" >/dev/null
 [ "$(grep -c '^applied$' "$T/s3/applied")" = 3 ] \
   || { echo "FAIL: both matching queue delay applies must succeed"; exit 1; }
+
+okrun 108
+mk 25 20
+INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" plan "$T/wrollback" 108-1 >/dev/null
+grep -Fq "Gate | PASS" "$T/wrollback/summary.md" || { echo "FAIL: exact cap rollback plan rejected"; exit 1; }
+awk '/^-var-file=/{vars=NR} /^-var=max_concurrency=20$/{cap=NR} END{exit !(vars && cap > vars)}' "$T/s3/plan.args" \
+  || { echo "FAIL: rollback cap did not override the private tfvars"; exit 1; }
+rollback_sha=$(sha256sum "$T/wrollback/tfplan" | cut -d' ' -f1)
+if INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" apply "$T/fwdrollback" 223-1 108-1 "$rollback_sha" >"$T/fwdrollback.log" 2>&1; then
+  echo "FAIL: forward apply accepted a cap rollback plan"; exit 1
+fi
+grep -Fq "GATE_ALLOW changed since the plan" "$T/fwdrollback.log" \
+  || { echo "FAIL: forward apply did not check the cap rollback plan binding"; exit 1; }
+if QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/queue_cap_rollback_wrong" 224-1 108-1 "$rollback_sha" >"$T/queue_cap_rollback_wrong.log" 2>&1; then
+  echo "FAIL: queue rollback apply accepted the cap rollback plan"; exit 1
+fi
+grep -Fq "GATE_ALLOW changed since the plan" "$T/queue_cap_rollback_wrong.log" \
+  || { echo "FAIL: queue rollback apply did not check the cap rollback plan binding"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_108-1_apply-attempt.json" ] \
+  || { echo "FAIL: mismatched apply claimed the cap rollback plan"; exit 1; }
+INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" apply "$T/arollback" 225-1 108-1 "$rollback_sha" >/dev/null
+[ "$(grep -c '^applied$' "$T/s3/applied")" = 4 ] \
+  || { echo "FAIL: exact cap rollback apply did not run"; exit 1; }
 
 # Apply binding: same commit, a successful run of this workflow.
 mk 20 25; export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
