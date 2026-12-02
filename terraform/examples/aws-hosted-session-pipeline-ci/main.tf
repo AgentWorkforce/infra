@@ -224,6 +224,16 @@ locals {
   # Adoption is import-only (#owner-decisions 252475473259192320, 252484218791096320): an import writes only state.
   adoption_writes = [local.write_state, local.no_deletes]
 
+  # Use the exact existing mapping for both cap directions. The saved-plan
+  # gate, not IAM, constrains the fields an UpdateEventSourceMapping changes.
+  indexer_mapping_writes = concat(local.adoption_writes, var.indexer_mapping_uuid == null ? [] : [{
+    Sid       = "UpdateIndexerMapping"
+    Effect    = "Allow"
+    Action    = "lambda:UpdateEventSourceMapping"
+    Resource  = "arn:${local.p}:lambda:${local.region}:${local.acct}:event-source-mapping:${var.indexer_mapping_uuid}"
+    Condition = { ArnEqualsIfExists = { "lambda:FunctionArn" = local.function_arn } }
+  }])
+
   full_writes = [
     local.write_state,
     local.write_mapping,
@@ -241,6 +251,12 @@ locals {
     { Sid = "WriteTranscriptsKey", Effect = "Allow", Action = ["kms:PutKeyPolicy"], Resource = var.pipeline.kms_key_arn },
     local.no_deletes,
   ]
+
+  apply_writes = {
+    adoption          = jsonencode(local.adoption_writes)
+    "indexer-mapping" = jsonencode(local.indexer_mapping_writes)
+    full              = jsonencode(local.full_writes)
+  }
 }
 
 resource "aws_iam_role" "ci" {
@@ -257,7 +273,7 @@ resource "aws_iam_role_policy" "ci" {
   role     = each.value.name
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.common_reads, jsondecode(each.key == "plan" ? jsonencode(local.plan_only) : (var.apply_scope == "full" ? jsonencode(local.full_writes) : jsonencode(local.adoption_writes))))
+    Statement = concat(local.common_reads, jsondecode(each.key == "plan" ? jsonencode(local.plan_only) : local.apply_writes[var.apply_scope]))
   })
 }
 
