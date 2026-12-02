@@ -8,7 +8,7 @@
 #   hosted-session-pipeline      : APPLY_ROLE_ARN plus the shared variables; deployment branch main, required reviewers.
 # Shared variables: AWS_REGION, STATE_BUCKET, STATE_KEY, STATE_KMS_KEY_ARN, TFVARS_PARAMETER.
 # Adoption is import-only at visibility timeout 1800 and mapping cap 20.
-# The post-adoption operation pins one reviewed in-place change to the event source mapping.
+# Each post-adoption operation pins one reviewed in-place change to the event source mapping.
 name: hosted-session-pipeline
 
 on:
@@ -17,7 +17,7 @@ on:
       operation:
         description: "Use the same operation for the plan and apply"
         type: choice
-        options: [adopt, raise-indexer-cap]
+        options: [adopt, raise-indexer-cap, rollback-indexer-cap]
         default: adopt
       mode:
         type: choice
@@ -41,14 +41,16 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: 1.16.7
-  IMPORT_ONLY: ${{ inputs.operation == 'raise-indexer-cap' && 'false' || 'true' }}
+  IMPORT_ONLY: ${{ (inputs.operation == 'raise-indexer-cap' || inputs.operation == 'rollback-indexer-cap') && 'false' || 'true' }}
   GATE_EXPECT: >-
-    ${{ inputs.operation != 'raise-indexer-cap' &&
+    ${{ inputs.operation == 'adopt' &&
       'module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800 module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20' || '' }}
   GATE_ALLOW: >-
-    ${{ inputs.operation == 'raise-indexer-cap' &&
-      'module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25' || '' }}
-  INDEXER_MAX_CONCURRENCY: ${{ inputs.operation == 'raise-indexer-cap' && '25' || '' }}
+    ${{ (inputs.operation == 'raise-indexer-cap' &&
+      'module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25') ||
+      (inputs.operation == 'rollback-indexer-cap' &&
+      'module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=25->20') || '' }}
+  INDEXER_MAX_CONCURRENCY: ${{ (inputs.operation == 'raise-indexer-cap' && '25') || (inputs.operation == 'rollback-indexer-cap' && '20') || '' }}
 
 jobs:
   plan:
