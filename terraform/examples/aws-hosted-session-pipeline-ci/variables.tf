@@ -103,6 +103,10 @@ variable "apply_scope" {
     condition     = var.apply_scope != "indexer-mapping" || var.indexer_mapping_uuid != null
     error_message = "indexer-mapping requires the exact verified indexer_mapping_uuid."
   }
+  validation {
+    condition     = var.apply_scope == "indexer-mapping" || var.indexer_mapping_uuid == null
+    error_message = "indexer_mapping_uuid may be set only with indexer-mapping scope."
+  }
 }
 
 variable "indexer_mapping_uuid" {

@@ -26,13 +26,20 @@ transcripts bucket's policy and notification and key policy.
 For a separately approved cap change or rollback, set `apply_scope = "indexer-mapping"` and supply
 `indexer_mapping_uuid` from the privately verified session-events mapping. In adoption mode the apply role
 can write its Terraform state. Indexer mapping mode adds only `lambda:UpdateEventSourceMapping` for the
-one mapping. Terraform's exact saved-plan gate limits the update to the cap field. [AWS Lambda IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html)
+one mapping. Verify that its UUID matches the adopted mapping and that the
+mapping already targets the intended function. The function condition applies
+when AWS supplies that context key. The AWS provider omits `FunctionName` from
+cap-only updates. Terraform's exact saved-plan gate limits the update to the
+cap field. [AWS Lambda IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html) and
+[AWS provider update implementation](https://github.com/hashicorp/terraform-provider-aws/blob/v6.73.0/internal/service/lambda/event_source_mapping.go).
 
 After the transition is approved, the protected bootstrap gate can add the single
 `UpdateIndexerMapping` statement to the apply role using its privately calculated digest. Keep the existing
 shared state-write, lock, deny, and read statements. Verify that the saved policy plan contains only that
-addition. The reverse policy transition removes the same statement once the change and rollback window
-are complete. State adoption, writer transfer, and production workflow approval are separate prerequisites.
+addition. The reverse policy transition returns to adoption scope and clears
+the private mapping pin once the change and rollback window are complete. The
+saved plan for that transition removes the same statement. State adoption,
+writer transfer, and production workflow approval are separate prerequisites.
 
 ## Run once (#owner-decisions 252479780496695296 and 252481389935652864: one hand run, by infra-expert)
 

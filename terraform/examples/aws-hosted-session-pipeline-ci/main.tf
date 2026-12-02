@@ -224,8 +224,9 @@ locals {
   # Adoption is import-only (#owner-decisions 252475473259192320, 252484218791096320): an import writes only state.
   adoption_writes = [local.write_state, local.no_deletes]
 
-  # Use the exact existing mapping for both cap directions. The saved-plan
-  # gate, not IAM, constrains the fields an UpdateEventSourceMapping changes.
+  # Bind both cap directions to the exact mapping ARN. The AWS provider
+  # omits FunctionName for cap-only updates, so constrain it when present.
+  # The saved-plan gate pins the allowed field and values.
   indexer_mapping_writes = concat(local.adoption_writes, var.indexer_mapping_uuid == null ? [] : [{
     Sid       = "UpdateIndexerMapping"
     Effect    = "Allow"

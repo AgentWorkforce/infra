@@ -111,6 +111,13 @@ run "indexer_mapping_scope_rejects_a_wildcard_pin" {
   expect_failures = [var.indexer_mapping_uuid]
 }
 
+run "adoption_scope_rejects_an_indexer_mapping_pin" {
+  command = plan
+
+  variables { indexer_mapping_uuid = "00000000-0000-0000-0000-000000000024" }
+  expect_failures = [var.apply_scope]
+}
+
 run "full_scope" {
   command = apply
   variables { apply_scope = "full" }
