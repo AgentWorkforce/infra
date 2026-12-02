@@ -113,6 +113,7 @@ case "$*" in
     [[ "$*" == *--dry-run* ]] && exit 0
     echo "Error from server (AlreadyExists): secrets \"$MOCK_CREATE_CONFLICT\" already exists" >&2; exit 1 ;;
   *"patch secret ${MOCK_RACE_SECRET:-agent-relay-secrets} "*)
+    cat "$STATE_DIR/rekey.lock/owner" >>"$MOCK_LOG.lock-owner" 2>/dev/null || echo none >>"$MOCK_LOG.lock-owner"
     if [[ "${MOCK_KEY_RACE:-}" == at-patch ]]; then
       jq -e '.metadata.resourceVersion == "1"' "${!#}" >/dev/null && exit 1
     fi
@@ -662,10 +663,23 @@ if guard_run; then fail "run lock: went on"; fi
 expect_out "another configure-rds.sh run on this STATE_DIR holds the re-key lock" "run lock"
 ! grep -qE 'patch secret|create secret generic agent-relay-secrets|verify-logins|rekey-logins|^helm .*upgrade' "$log" || fail "run lock: checked, re-keyed or wrote while another run held the lock"
 [[ "$(cat "$tmp/state/rekey.lock/owner")" == "$lock_pid $(uname -n) other-run" ]] || fail "run lock: the other run's lock was changed"
+# --reset-databases too: nothing is scaled or dropped while another run holds the lock.
+if RUN_INPUT="$tmp/reset-answer" SCRIPT_ARGS=--reset-databases guard_run MOCK_DEPLOYMENTS="$RESET_DEPLOYMENTS"; then fail "run lock: the reset went on"; fi
+expect_out "another configure-rds.sh run on this STATE_DIR holds the re-key lock" "run lock reset"
+! grep -qE ' scale |agent-relay-db-reset|Type RESET' "$log" "$tmp/out" || fail "run lock: the reset scaled, prompted or dropped while another run held the lock"
 kill "$lock_pid" 2>/dev/null; wait "$lock_pid" 2>/dev/null || true; rm -rf "$tmp/state/rekey.lock"
-guard_run >/dev/null 2>&1 || true
-[[ ! -e "$tmp/state/rekey.lock" ]] || fail "run lock: a finished run left its lock"
-pass "one run per STATE_DIR: a run stops before the saved-login check, a re-key or any Secret write while another holds the lock, and releases its own on exit"
+# Each run holds the lock with its own token while it writes, and releases it:
+# two runs in a row both get it (two different tokens), and none is left.
+rm -f "$log.lock-owner"
+guard_run >/dev/null 2>&1 || true; cp "$log.lock-owner" "$tmp/lock-owner-1" 2>/dev/null || :
+[[ ! -e "$tmp/state/rekey.lock" ]] || fail "run lock: the first run left its lock"
+rm -f "$log.lock-owner"
+guard_run >/dev/null 2>&1 || true; cp "$log.lock-owner" "$tmp/lock-owner-2" 2>/dev/null || :
+[[ ! -e "$tmp/state/rekey.lock" ]] || fail "run lock: the second run left its lock"
+t1="$(head -n1 "$tmp/lock-owner-1" 2>/dev/null)"; t2="$(head -n1 "$tmp/lock-owner-2" 2>/dev/null)"
+[[ "$t1" =~ ^[0-9]+\ [^\ ]+\ [0-9a-f]{32}$ && "$t2" =~ ^[0-9]+\ [^\ ]+\ [0-9a-f]{32}$ && "$t1" != "$t2" ]] \
+  || fail "run lock: the runs did not each hold the lock with their own token while writing ('$t1' / '$t2')"
+pass "one run per STATE_DIR: a run (a --reset-databases one too) stops before any check, drop, re-key or Secret write while another holds the lock; each run holds it with its own token while writing and releases it, so the next run gets it"
 
 # 31. Master-owned tables in relaycontrol stop the run before step 2, naming the flags.
 OWNED=$'SERVER 170007\nDB relaycontrol owner=postgres master_owned=110 tables=104 views=0 sequences=6 types=0 routines=0 schemas=0 other=0 rows=users:1,organizations:1,workspaces:0\nDB relaycast owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDB hoopdb owner=postgres master_owned=0 tables=0 views=0 sequences=0 types=0 routines=0 schemas=0 other=0 rows=none\nDONE'

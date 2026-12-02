@@ -323,7 +323,8 @@ lib 'rekey_sweep_done' || fail "journal sweep failed"
 mkdir -p "$tmp/state/rekey-pending/.done-3-4"; printf x >"$tmp/state/rekey-pending/.done-3-4/pw-control_owner"
 lib 'rekey_lock_acquire; rekey_sweep_done; rekey_lock_release' || fail "journal sweep under the lock failed"
 [[ ! -e "$tmp/state/rekey-pending/.done-3-4" ]] || fail "journal sweep under the lock: left the copy"
-grep -q '^  rekey_sweep_done$' "$SCRIPT" && grep -q '^rekey_sweep_done$' "$SCRIPT" && grep -B4 '^rekey_sweep_done$' "$SCRIPT" | grep -q '^rekey_lock_acquire$' || fail "journal sweep: not called by every run and by the re-key"
+grep -q '^  rekey_sweep_done$' "$SCRIPT" && grep -q '^rekey_sweep_done$' "$SCRIPT" \
+  && (( $(grep -n '^rekey_lock_acquire$' "$SCRIPT" | head -n1 | cut -d: -f1) < $(grep -n '^rekey_sweep_done$' "$SCRIPT" | head -n1 | cut -d: -f1) )) || fail "journal sweep: not called by every run and by the re-key"
 pend="$(lib 'rekey_dir')"; rm -rf "$tmp/state/rekey-pending"; mkdir -p "$pend"; printf 'abc' >"$pend/pw-control_owner"
 reset_mock
 lib 'rekey_logins control_owner' >/dev/null 2>&1 || true

@@ -1171,6 +1171,10 @@ esac
 WORK="$(mktemp -d)"
 # Retry cleanup of any short-lived Secret this run still owns.
 trap 'master_secret_delete; login_secret_delete || true; rekey_lock_release; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+# One run per STATE_DIR, from before the first change to the end (released on
+# EXIT): the backup, a --reset-databases drop, the saved-login check, any re-key
+# and the Secret writes never interleave with another run's.
+rekey_lock_acquire
 
 # The install diagnostic (scripts/support/diagnose-install.py): the copy next to
 # this script (a release checkout), else the release's own, else the old pin.
@@ -1499,10 +1503,6 @@ run_pre() {
   set -e
   return "$rc"
 }
-# One run per STATE_DIR from here to the end: the saved-login check, any re-key,
-# and the Secret writes happen under the same lock (released on EXIT), so another
-# run cannot re-key a login after this one wrote its password into a Secret.
-rekey_lock_acquire
 # Every run clears retired journal copies an interrupted re-key left behind.
 rekey_sweep_done
 if ! run_pre; then
