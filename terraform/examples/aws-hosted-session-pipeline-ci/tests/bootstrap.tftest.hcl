@@ -69,6 +69,11 @@ run "indexer_mapping_scope" {
   }
 
   assert {
+    condition     = !issensitive(aws_iam_role_policy.ci["plan"].policy) && issensitive(aws_iam_role_policy.ci["apply"].policy)
+    error_message = "The private mapping pin must not mark the unchanged plan policy sensitive and create an extra plan action."
+  }
+
+  assert {
     condition = toset([
       for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid
       if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)
