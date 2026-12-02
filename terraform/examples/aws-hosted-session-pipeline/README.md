@@ -87,8 +87,9 @@ state (no destroy) and the deploy guard is verified; only then is the freeze lif
 
 The `raise-indexer-cap` workflow operation covers one in-place update from
 20 to 25 on the session-events Lambda event source mapping. Use it after
-zero-diff adoption and the writer handoff, with the existing mapping write
-permission in the protected apply role. The operation supplies the target
+zero-diff adoption and the writer handoff, with the protected apply role
+provisioned in [indexer mapping scope](../aws-hosted-session-pipeline-ci/README.md#indexer-mapping-scope).
+The operation supplies the target
 after the private tfvars on the Terraform command line. The default `adopt`
 operation still uses the private baseline and accepts only its expected
 no-op imports.
@@ -105,8 +106,12 @@ the pre-change baseline.
 Before the first raise, attach the successful import-only plan and apply
 receipts, the old-writer freeze and transfer receipt, verification of the
 mapping-only apply permission, and the protected rollback operator
-assignment. Confirm `DelaySeconds` is 30 and stays at 30 in the reviewed plan.
-A code landing alone does not authorize an apply.
+assignment. The permission receipt must identify the approved bootstrap run
+and show that the protected environment's apply role has the exact mapping
+grant from [#663](https://github.com/AgentWorkforce/infra/pull/663). Use
+`indexer-mapping` for both directions. The broader `full` role is outside
+the approved cap scope. Confirm `DelaySeconds` is 30 and stays at 30 in the
+reviewed plan. A code landing alone does not authorize an apply.
 
 When the watcher calls rollback after any 55P03 or 57014 error or two
 consecutive pointer-publish p95 samples above five seconds, dispatch the

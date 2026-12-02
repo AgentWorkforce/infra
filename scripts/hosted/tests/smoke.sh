@@ -97,9 +97,14 @@ if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL:
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
 ! grep -q "plans/hosted" "$T/w1/summary.md" || { echo "FAIL: private plan-store prefix in summary"; exit 1; }
 
-# The protected rollback pins the reverse change and cannot consume a forward plan.
+# Forward and rollback apply must refuse each other's plans before claiming an attempt.
 forward="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
 rollback="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=25->20"
+if GATE_ALLOW="$rollback" INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" apply "$T/rollbackfwd" 214-1 102-1 "$sha3" >"$T/rollbackfwd.log" 2>&1; then
+  echo "FAIL: rollback apply accepted a forward plan"; exit 1
+fi
+grep -q "GATE_ALLOW changed since the plan" "$T/rollbackfwd.log" \
+  || { echo "FAIL: rollback apply did not check the forward plan's gate binding"; exit 1; }
 okrun 103
 mk 25 20
 GATE_ALLOW="$rollback" INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" plan "$T/wrollback" 103-1 >/dev/null
@@ -107,9 +112,11 @@ grep -q "Gate | PASS" "$T/wrollback/summary.md" || { echo "FAIL: exact rollback 
 awk '/^-var-file=/{vars=NR} /^-var=max_concurrency=20$/{cap=NR} END{exit !(vars && cap > vars)}' "$T/s3/plan.args" \
   || { echo "FAIL: rollback cap did not override the private tfvars"; exit 1; }
 rollback_sha=$(sha256sum "$T/wrollback/tfplan" | cut -d' ' -f1)
-if GATE_ALLOW="$forward" "$SCRIPT" apply "$T/fwdrollback" 215-1 103-1 "$rollback_sha" >/dev/null 2>&1; then
+if GATE_ALLOW="$forward" INDEXER_MAX_CONCURRENCY=25 "$SCRIPT" apply "$T/fwdrollback" 215-1 103-1 "$rollback_sha" >"$T/fwdrollback.log" 2>&1; then
   echo "FAIL: forward apply accepted a rollback plan"; exit 1
 fi
+grep -q "GATE_ALLOW changed since the plan" "$T/fwdrollback.log" \
+  || { echo "FAIL: forward apply did not check the rollback plan's gate binding"; exit 1; }
 GATE_ALLOW="$rollback" INDEXER_MAX_CONCURRENCY=20 "$SCRIPT" apply "$T/arollback" 216-1 103-1 "$rollback_sha" >/dev/null
 [ "$(grep -c '^applied$' "$T/s3/applied")" = 2 ] || { echo "FAIL: exact rollback apply did not run"; exit 1; }
 
