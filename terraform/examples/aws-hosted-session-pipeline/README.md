@@ -100,7 +100,21 @@ concurrency headroom, including other mappings on the function. Dispatch
 protected `apply` with that same operation and the approved run ID and digest.
 Verify that the mapping is enabled at 25 and compare queue depth, oldest age,
 indexing latency, Lambda throttles, downstream lock waits and DLQ depth with
-the pre-change baseline. A rollback uses a separate reviewed 25-to-20 rule.
+the pre-change baseline.
+
+Before the first raise, attach the successful import-only plan and apply
+receipts, the old-writer freeze and transfer receipt, verification of the
+mapping-only apply permission, and the protected rollback operator
+assignment. Confirm `DelaySeconds` is 30 and stays at 30 in the reviewed plan.
+A code landing alone does not authorize an apply.
+
+When the watcher calls rollback after any 55P03 or 57014 error or two
+consecutive pointer-publish p95 samples above five seconds, dispatch the
+main-only plan with `operation=rollback-indexer-cap`. It requires a 25-to-20
+update to the same mapping and rejects every unrelated change. Infra Ops
+reviews the exact plan run and digest. Use the protected apply job with
+that operation after the required owner approval, then read back 20.
+Forward and rollback plans cannot be interchanged.
 
 ## Function environment (off by default)
 
