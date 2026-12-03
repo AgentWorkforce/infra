@@ -1,0 +1,52 @@
+{{- if and .Values.oktaTest.enabled .Values.components.control }}
+{{- $control := index .Values "relay-control" -}}
+{{- $oidc := $control.auth.oidc -}}
+{{- $single := include "relay-control.singleHost" (dict "Values" $control) -}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-okta
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 60
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  {{- with $control.imagePullSecrets }}
+  imagePullSecrets: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: probe
+      image: {{ include "relay-control.image" (dict "Values" $control) | quote }}
+      imagePullPolicy: {{ $control.image.pullPolicy }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      command: ["node", "--input-type=module", "-e"]
+      args:
+        - |
+{{ .Files.Get "files/okta-test.mjs" | indent 10 }}
+      env:
+        - {name: SELFHOST_OIDC_ISSUER, value: {{ required "oktaTest requires relay-control.auth.oidc.issuer" $oidc.issuer | quote }}}
+        - {name: SELFHOST_OIDC_CLIENT_ID, value: {{ $oidc.clientId | quote }}}
+        - {name: SELFHOST_OIDC_REDIRECT_URL, value: {{ $oidc.redirectUrl | quote }}}
+        - {name: SELFHOST_DASHBOARD_URL, value: {{ ternary (printf "https://%s" $single) $control.dashboardUrl (ne $single "") | quote }}}
+        - {name: SELFHOST_OIDC_CLIENT_SECRET_FILE, value: /var/run/oidc/client-secret}
+      volumeMounts:
+        - {name: client, mountPath: /var/run/oidc, readOnly: true}
+  volumes:
+    - name: client
+      secret:
+        secretName: {{ $control.existingSecret | quote }}
+        defaultMode: 0440
+        items:
+          - {key: {{ $control.secretKeys.oidcClientSecret | quote }}, path: client-secret}
+{{- end }}
