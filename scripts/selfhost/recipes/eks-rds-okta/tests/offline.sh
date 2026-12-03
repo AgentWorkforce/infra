@@ -17,7 +17,7 @@ t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 # 1 syntax ---------------------------------------------------------------------
-for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh; do
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh "$KIT"/fix.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue

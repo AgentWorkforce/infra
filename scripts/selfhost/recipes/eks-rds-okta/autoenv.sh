@@ -53,7 +53,7 @@ OSD="$(aws opensearch list-domain-names --region "$REGION" --query 'DomainNames[
 [[ -n "$OSD" && "$OSD" != *[[:space:]]* ]] || OSD='<OpenSearch domain name>'
 role() { local n; for n in "$@"; do aws iam get-role --role-name "$n" >/dev/null 2>&1 && { echo "arn:aws:iam::$ACCT:role/$n"; return; }; done; echo "arn:aws:iam::$ACCT:role/$1"; }
 IDX="$(role agent-relay-search-indexer agent-relay-session-indexer)"
-RDR="$(role agent-relay-session-read agent-relay-session-reader)"
+RDR="$(role agent-relay-session-read agent-relay-search-reader agent-relay-session-reader)"
 
 read -r -p "First admin email: " ADMIN
 ALLOWED="${ADMIN##*@}"
