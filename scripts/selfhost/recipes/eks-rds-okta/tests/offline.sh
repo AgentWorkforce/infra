@@ -1,0 +1,690 @@
+#!/usr/bin/env bash
+# Offline tests for this recipe: no cluster, no AWS, no Okta. Stubs stand in
+# for kubectl/aws/helm/configure-rds.sh. Run: bash tests/offline.sh
+# Set CHART_TGZ_DIR to an untarred chart 0.7.91 (agent-relay/) to include the
+# Okta on/off render tests (otherwise they pull it from ghcr.io).
+set -uo pipefail
+KIT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(cd "$KIT/../../../.." && pwd)"
+# The release scripts are fetched on first real use; offline, seed any missing
+# one from this checkout (the tests stub or re-hash them anyway).
+seed_vendor() { ( cd "$1/vendor" && while read -r _ path; do
+    [[ -f "$path" ]] || { mkdir -p "$(dirname "$path")"; cp "$REPO/$path" "$path"; }; done < SHA256SUMS ); }
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+t_ok()  { echo "PASS  $*"; PASS=$((PASS+1)); }
+t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
+expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
+
+# 1 syntax ---------------------------------------------------------------------
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
+  bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
+done
+for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh; do
+    "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
+python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
+
+# 2 redactor (H1) ----------------------------------------------------------------
+IN="$T/in.txt"; cat > "$IN" <<'X'
+SUMMARY_MASTER_KEYS: SYNTHETIC-ENCRYPTION-KEY
+SELFHOST_ENCRYPTION_KEY: SYNTHETIC-ENCRYPTION-KEY2
+Authorization: Bearer SYNTHETICBEARERTOKEN123
+AWS_SECRET_ACCESS_KEY=SYNTHETIC-AWS-SECRET
+"selfhost-setup-key": "c2V0dXAta2V5LXN5bnRoZXRpYw=="
+url: postgresql://control_api_runtime:SYNTHPW@db.example.org:5432/relaycontrol
+header = "Authorization: SSWS 00SYNTHETICOKTATOKENVALUE"
+    Setup key (single use, expires 2026-12-04T00:00:00Z):
+      a3f9c2e1d4b5a6978877665544332211aabbccddeeff00112233445566778899
+client_secret: SYNTHSECRETVALUE
+AKIAABCDEFGHIJKLMNOP
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAsynthetic
+-----END RSA PRIVATE KEY-----
+digest: sha256:0e50e62e64880c0798411f792003568be17407959403d9a07f055bf96790b260
+      sha256: 733b52e4b589586377e3e00f7c4625b61e14cbf0b5e08cace28b4f8aecc27c66
+commit 372186c3d6a0b2c4e5f60718293a4b5c6d7e8f90 tag
+url: https://vpc-search.us-west-2.es.amazonaws.com
+FAIL search.bootstrap [agent-relay-search-indexer-bootstrap-4f34658d-x9k2l]
+X
+OUT="$(python3 "$KIT/redact.py" < "$IN")"
+for s in SYNTHETIC-ENCRYPTION-KEY SYNTHETIC-ENCRYPTION-KEY2 SYNTHETICBEARERTOKEN123 SYNTHETIC-AWS-SECRET c2V0dXAta2V5 SYNTHPW \
+         00SYNTHETICOKTATOKENVALUE a3f9c2e1d4b5a69788776655 SYNTHSECRETVALUE AKIAABCDEFGHIJKLMNOP MIIEowIBAAKCAQEAsynthetic; do
+  grep -qF "$s" <<<"$OUT" && t_bad "redact removes $s" || t_ok "redact removes $s"
+done
+for s in sha256:0e50e62e64880c0798411f792003568be17407959403d9a07f055bf96790b260 733b52e4b589586377e3e00f7c4625b61e14cbf0b5e08cace28b4f8aecc27c66 \
+         372186c3d6a0b2c4e5f60718293a4b5c6d7e8f90 https://vpc-search.us-west-2.es.amazonaws.com control_api_runtime agent-relay-search-indexer-bootstrap-4f34658d-x9k2l; do
+  grep -qF "$s" <<<"$OUT" && t_ok "redact keeps $s" || t_bad "redact keeps $s"
+done
+
+# A stub kit: the real scripts, a stub configure-rds.sh, stub binaries on PATH.
+SK="$T/kit"; mkdir -p "$SK"; cp -R "$KIT"/*.sh "$KIT"/redact.py "$KIT"/vendor "$SK"/; seed_vendor "$SK"
+mkdir -p "$T/bin" "$T/state"
+cat > "$SK/env.sh" <<X
+export KUBE_CONTEXT=stub EKS_CLUSTER=stub AWS_REGION=us-west-2 NAMESPACE=agent-relay RELEASE=agent-relay
+export RELEASE_VERSION=2026.11.24 HELM_CHART=oci://example/agent-relay CHART_VERSION=0.7.91
+export HELM_EXTRA_VALUES="values-eks.yaml values-eks-native.yaml" VALUES=$T/values.yaml ADMIN_EMAIL=admin@example.org
+export RDS_HOST=db.example.org RDS_ADMIN_USER=postgres OPENSEARCH_DOMAIN=d INDEXER_ROLE_ARN=arn:aws:iam::1:role/a READER_ROLE_ARN=arn:aws:iam::1:role/b
+export POD_IDENTITY_ROLES= DOMAIN=ar.example.org CERT_ARN='<x>' ALB_SCHEME=internal OKTA_ORG='<x>' OKTA_ISSUER= OKTA_GROUP=g ALLOWED_DOMAIN=example.org
+export STATE_DIR=$T/state
+X
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"
+cat > "$SK/vendor/scripts/selfhost/configure-rds.sh" <<'X'
+[[ -n "${STUB_MARK:-}" ]] && touch "$STUB_MARK"
+echo "STUB configure-rds RDS_ADMIN_SECRET_ARN=${RDS_ADMIN_SECRET_ARN:-unset} HELM_CHART_VERSION=${HELM_CHART_VERSION:-unset}"
+echo "   Setup key (single use, expires soon):"
+echo "     deadbeefdeadbeefdeadbeefdeadbeef00112233"
+exit 0
+X
+( cd "$SK/vendor" && : > SHA256SUMS && for f in scripts/selfhost/configure-rds.sh scripts/selfhost/eks-alb-ingress.sh scripts/support/diagnose-install.py; do
+    printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f" >> SHA256SUMS; done )
+# kubectl stub: behaviour chosen by STUB_* variables.
+cat > "$T/bin/kubectl" <<'X'
+#!/usr/bin/env bash
+a="$*"
+case "$a" in
+  *"get secret agent-relay-secrets -o jsonpath"*) echo -n "eA==" ;;
+  *"get secret agent-relay-secrets -o json"*) [[ -n "${STUB_SECRET_DENY:-}" ]] && { echo 'Error from server (Forbidden): secrets "agent-relay-secrets" is forbidden' >&2; exit 1; }
+     echo '{"type":"Opaque","metadata":{"name":"agent-relay-secrets","namespace":"agent-relay"},"data":{"selfhost-encryption-key":"eA==","SUMMARY_MASTER_KEYS":"eA=="}}' ;;
+  *"get secret "*" -o json"*) n="${a#*get secret }"; echo "Error from server (NotFound): secrets \"${n%% *}\" not found" >&2; exit 1 ;;
+  *"apply --dry-run=client"*) exit 0 ;;
+  *"get deploy -o name"*) echo deployment.apps/agent-relay-search-indexer ;;
+  *"get deployment.apps/agent-relay-search-indexer -o jsonpath"*) echo agent-relay-search-indexer ;;
+  *"get deployment.apps/agent-relay-search-indexer"*) echo "NAME READY"; echo "agent-relay-search-indexer 0/1" ;;
+  *"get pods -o name"*) echo pod/agent-relay-search-indexer-abc ;;
+  *"get pods -o wide"*) echo "agent-relay-search-indexer-abc 0/1 CrashLoopBackOff" ;;
+  *"get jobs -o name"*) echo job.batch/agent-relay-search-indexer-bootstrap ;;
+  *"describe"*) echo "Events:"; echo "  Back-off restarting failed container" ;;
+  *"logs"*"--previous"*) echo "previous terminated container not found" >&2; exit 1 ;;
+  *"logs"*) echo "${STUB_LOG:-starting indexer}"; ;;
+  *) exit 0 ;;
+esac
+X
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/aws"; printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/helm"
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH"
+
+# 3 H2: RDS_ADMIN_SECRET_ARN rerun starts the installer and passes the ARN ------
+o="$(cd "$SK" && RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:1:secret:x bash 03-install.sh 2>&1)"; rc=$?
+expect "03 with RDS_ADMIN_SECRET_ARN exits 0 (H2)" '[[ $rc == 0 ]]'
+expect "03 passes RDS_ADMIN_SECRET_ARN to the installer (H2)" 'grep -q "RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager" <<<"$o"'
+expect "03 pins HELM_CHART_VERSION" 'grep -q "HELM_CHART_VERSION=0.7.91" <<<"$o"'
+o2="$(cd "$SK" && env -u RDS_ADMIN_SECRET_ARN bash 03-install.sh 2>&1)"; rc=$?
+expect "03 without the ARN exits 0" '[[ $rc == 0 ]] && grep -q "RDS_ADMIN_SECRET_ARN=unset" <<<"$o2"'
+LOG="$(ls -t "$SK"/evidence/*-03-install-*/install.log 2>/dev/null | head -1)"
+expect "03 evidence log exists, is non-empty, holds the installer output and no setup key (H1)" '[[ -n "$LOG" && -s "$LOG" ]] && grep -q "STUB configure-rds" "$LOG" && ! grep -q deadbeefdeadbeef "$LOG"'
+expect "03 terminal still shows the setup key" 'grep -q deadbeefdeadbeef <<<"$o"'
+expect "03 makes a private backup with the encryption key (H4)" 'ls "$T"/state/backups/*-before-03-*/secrets.json >/dev/null 2>&1 && grep -q "backup has the deployed selfhost-encryption-key" <<<"$o"'
+expect "backup is mode 600 (H4)" '[[ "$(stat -f %Lp "$(ls "$T"/state/backups/*-before-03-*/secrets.json | head -1)" 2>/dev/null || stat -c %a "$(ls "$T"/state/backups/*-before-03-*/secrets.json | head -1)")" == 600 ]]'
+expect "no raw values temp in evidence (H1)" '! ls "$SK"/evidence/*-03-install/*.tmp >/dev/null 2>&1'
+
+# 4 M2: triage survives no previous container and no matching line ------------
+o="$(cd "$SK" && STUB_LOG='all quiet' bash 04-indexer-triage.sh 2>&1)"
+expect "04 reaches 'Matching known causes' with no previous container (M2)" 'grep -q "Matching known causes" <<<"$o"'
+expect "04 reaches the Pod Identity section (M2)" 'grep -q "Pod Identity for" <<<"$o"'
+expect "04 says no signature matched" 'grep -q "No known signature matched" <<<"$o"'
+o="$(cd "$SK" && STUB_LOG='Error: security_exception no permissions for [indices:data/read/mget]' bash 04-indexer-triage.sh 2>&1)"
+expect "04 maps security_exception to 02" 'grep -q "02-opensearch-roles.sh" <<<"$o"'
+o="$(cd "$SK" && STUB_LOG='error: pipeline consumer secret is not JSON' bash 04-indexer-triage.sh 2>&1)"
+expect "04 maps 'consumer secret is not JSON' (live 11.18 signature) to 03" 'grep -q "bare URL" <<<"$o"'
+
+# 5 M7: private temp files are removed on an error exit and on Ctrl-C --------
+cat > "$SK/t-trap.sh" <<'X'
+source "$(dirname "$0")/lib.sh"
+f="$(private_tmp)"; echo "$f" > "$TMPLIST"; echo secret > "$f"
+[[ "${MODE:-}" == int ]] && kill -INT $$
+false
+X
+for mode in err int; do
+  ( cd "$SK" && TMPLIST="$T/tmplist" MODE=$mode bash t-trap.sh >/dev/null 2>&1 )
+  expect "temp file removed on $mode exit (M7)" '[[ ! -e "$(cat "$T/tmplist")" ]]'
+done
+cat > "$SK/t-sub.sh" <<'X'
+source "$(dirname "$0")/lib.sh"
+f="$(private_tmp)"; echo "$f" > "$TMPLIST"; echo secret > "$f"
+false
+X
+( cd "$SK" && TMPLIST="$T/tmplist2" bash t-sub.sh >/dev/null 2>&1 )
+expect "temp file made inside \$(private_tmp) is removed too (live leak)" '[[ ! -e "$(cat "$T/tmplist2")" ]]'
+expect "06 uses private_tmp for the token and the patch (M7)" '[[ $(grep -c "private_tmp" "$KIT/06-okta.sh") -ge 2 ]] && ! grep -q "mktemp" "$KIT/06-okta.sh"'
+
+# 6 M10: every later upgrade uses the overlay when 03 left one, whatever VALUES says
+printf '# rdsLayout belongs in the generated overlay\n' >> "$T/values.yaml"
+printf 'sessions-pipeline: {}\n' > "$T/state/hoopdb-layout-values.yaml"
+o="$(cd "$SK" && bash -c 'source ./lib.sh; CHART_DIR=/c; helm_args; printf "%s\n" "${HELM_ARGS[@]}"' 2>&1)"
+expect "helm args include the overlay despite an rdsLayout comment (M10)" 'grep -q "hoopdb-layout-values.yaml" <<<"$o"'
+expect "helm args end with the admin email" '[[ "$(tail -1 <<<"$o")" == relay-control.bootstrap.adminEmail=admin@example.org ]]'
+vi="$(grep -nx -- "$T/values.yaml" <<<"$o" | cut -d: -f1)"; oi="$(grep -n "hoopdb-layout-values.yaml" <<<"$o" | cut -d: -f1)"; ei="$(grep -n "values-eks-native.yaml" <<<"$o" | cut -d: -f1)"
+expect "helm args order: extra files, VALUES, overlay" '[[ -n "$vi" && -n "$oi" && -n "$ei" ]] && (( ei < vi && vi < oi ))'
+
+# 7 M1 + Okta values on 0.7.91: on renders, --off renders, half-off is refused --
+CH="${CHART_TGZ_DIR:-}"
+if [[ -z "$CH" ]]; then CH="$T/chart"; mkdir -p "$CH"; PATH="${PATH#$T/bin:}" helm pull oci://ghcr.io/agentworkforce/charts/agent-relay --version 0.7.91 --untar --untardir "$CH" >/dev/null 2>&1 || CH=""; fi
+REALHELM="$(PATH="${PATH#$T/bin:}" command -v helm || true)"
+if [[ -n "$CH" && -n "$REALHELM" ]]; then
+  BASE=(-f "$CH/agent-relay/values-eks.yaml" -f "$CH/agent-relay/values-eks-native.yaml")
+  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/06-okta.sh")"
+  cp "$CH/agent-relay/values-eks.yaml" "$T/v.yaml"
+  r() { "$REALHELM" template t "$CH/agent-relay" "${BASE[@]}" -f "$T/v.yaml" 2>&1; }
+  sv() { ( VALUES="$T/v.yaml"; eval "$SV"; set_values "$1" ); }
+  sv '[[["relay-control","secretKeys","oidcClientSecret"],"oidc-client-secret",false],[["relay-control","auth","oidc","issuer"],"https://org.okta.com",false],[["relay-control","auth","oidc","clientId"],"0oaX",false],[["relay-control","auth","oidc","displayName"],"Okta",false],[["relay-control","auth","oidc","allowedDomains"],"[example.org]",true],[["relay-control","auth","autoJoinDomains"],"[example.org]",true]]'
+  out="$(r)"; expect "Okta on renders on 0.7.91 with SELFHOST_OIDC_ISSUER" 'grep -q SELFHOST_OIDC_ISSUER <<<"$out"'
+  cp "$T/v.yaml" "$T/v-on.yaml"
+  sv '[[["relay-control","auth","oidc","issuer"],"",false],[["relay-control","auth","oidc","clientId"],"",false]]'
+  out="$(r)"; expect "old --off (issuer+clientId only) is refused by the chart (M1 reproduced)" 'grep -q "need auth.oidc.issuer\|oidcClientSecret is set" <<<"$out"'
+  cp "$T/v-on.yaml" "$T/v.yaml"
+  sv '[[["relay-control","auth","oidc","issuer"],"",false],[["relay-control","auth","oidc","clientId"],"",false],[["relay-control","auth","oidc","displayName"],"",false],[["relay-control","auth","oidc","allowedDomains"],"[]",true],[["relay-control","secretKeys","oidcClientSecret"],"",false]]'
+  out="$(r)"; expect "new --off renders on 0.7.91 without OIDC env (M1)" '! grep -q "Error" <<<"$out" && ! grep -q SELFHOST_OIDC_ISSUER <<<"$out"'
+  expect "06 --off uses the same five settings" 'grep -q "\"oidcClientSecret\"\],\"\",false" "$KIT/06-okta.sh" && grep -q "\"displayName\"\],\"\",false" "$KIT/06-okta.sh"'
+else
+  echo "SKIP  Okta render tests (no chart: set CHART_TGZ_DIR)"
+fi
+
+# 8 static checks for the review items that need a cluster ---------------------
+expect "07 exits through finish (H3)" 'grep -q "^finish" "$KIT/07-verify.sh"'
+expect "07 counts the diagnostic FAILs (H3)" 'grep -q "summary.FAIL" "$KIT/07-verify.sh"'
+expect "07 --final requires Okta (H3)" 'grep -q "Okta not configured (06-okta.sh)" "$KIT/07-verify.sh"'
+expect "07 does not count the history ALB 404 as backend health (M6)" 'grep -q "edge only" "$KIT/07-verify.sh" && grep -q "services/\$s:\$port/proxy" "$KIT/07-verify.sh"'
+expect "01 exits through finish (M4)" 'grep -q "finish" "$KIT/01-preflight.sh"'
+expect "01 accepts Auto Mode for Pod Identity" 'grep -q computeConfig.enabled "$KIT/01-preflight.sh"'
+expect "02 fails on a failed PUT and checks both mappings (M5)" 'grep -q "PUT mapping relayhistory_reader failed" "$KIT/02-opensearch-roles.sh" && grep -q "check_map relayhistory_reader" "$KIT/02-opensearch-roles.sh"'
+expect "02 has basic-auth mode" 'grep -q "OS_AUTH=basic" "$KIT/02-opensearch-roles.sh"'
+expect "05 parses inline backends (M9)" 'grep -q "edge-deny" "$KIT/05-ingress.sh" && grep -q "describe-target-health" "$KIT/05-ingress.sh"'
+expect "06 restarts relay-control on a changed secret (M8)" 'grep -q "rollout restart" "$KIT/06-okta.sh"'
+expect "06 handles an existing app (orphan)" 'grep -q "OKTA_EXISTING" "$KIT/06-okta.sh"'
+
+# 9 05 render (offline) --------------------------------------------------------
+o="$(cd "$SK" && sed -i.bak "s#CERT_ARN='<x>'#CERT_ARN=arn:aws:acm:us-west-2:1:certificate/x#" env.sh && bash 05-ingress.sh --render 2>&1)"
+expect "05 --render: scheme internal and 4 hosts" 'grep -q "scheme: internal" <<<"$o" && [[ $(grep -c "host: " <<<"$o") -ge 4 ]]'
+
+o="$(cd "$SK" && ALB_SCHEME=internet-facing ALB_INBOUND_CIDRS=10.0.0.0/8 bash 05-ingress.sh --render 2>&1)"
+expect "05 --render with ALB_INBOUND_CIDRS adds the annotation" 'grep -q "inbound-cidrs: 10.0.0.0/8" <<<"$o"'
+expect "03b refuses without RDS_ADMIN_SECRET_ARN" '! (cd "$SK" && env -u RDS_ADMIN_SECRET_ARN bash 03b-rekey-logins.sh x </dev/null >/dev/null 2>&1)'
+o="$(cd "$SK" && RDS_ADMIN_SECRET_ARN=a bash 03b-rekey-logins.sh "x;drop" </dev/null 2>&1)"; expect "03b refuses a bad login name" 'grep -q "not a login name" <<<"$o"'
+
+
+# 10 failure modes from the 12-01 re-check (each reproduces Codex's case) ----
+B2="$T/bin2"; mkdir -p "$B2"
+# kubectl: scenario-driven (STUB_*), records mutations in $T/k.log
+cat > "$B2/kubectl" <<'X'
+#!/usr/bin/env bash
+a="$*"; echo "$a" >> "$T_LOG/k.log"; env | grep -E "^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)=" >> "$T_LOG/k.env" || true
+case "$a" in
+  *"get secret agent-relay-secrets -o jsonpath={.metadata.resourceVersion}"*)
+     if [[ -e "$T_LOG/rv.first" ]]; then echo -n "${STUB_RV2:-100}"; else : > "$T_LOG/rv.first"; echo -n 100; fi ;;
+  *"get deployment.apps/relay-control -o json"*) echo '{"spec":{"selector":{"matchLabels":{"app":"relay-control"}}}}' ;;
+  *"get pods -l app=relay-control -o json"*)
+     if [[ -n "${STUB_RC_PODS:-}" ]]; then echo "$STUB_RC_PODS"; else echo '{"items":[{"metadata":{"name":"rc-1"},"status":{"startTime":"2099-01-01T00:00:00Z","conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"rc-2"},"status":{"startTime":"2099-01-01T00:00:01Z","conditions":[{"type":"Ready","status":"True"}]}}]}'; fi ;;
+  *"rollout restart"*) [[ -n "${STUB_RESTART_FAIL:-}" ]] && { echo "error: forbidden" >&2; exit 1; }; exit 0 ;;
+  *"get secret agent-relay-secrets -o jsonpath={.data.oidc-client-secret}"*)
+     [[ -n "${STUB_DEPLOYED_FORBIDDEN:-}" ]] && { echo 'Error from server (Forbidden): secrets "agent-relay-secrets" is forbidden' >&2; exit 1; }
+     [[ -n "${STUB_DEPLOYED_SECRET:-}" ]] && { printf '%s' "$STUB_DEPLOYED_SECRET" | base64; exit 0; }; exit 0 ;;
+  *"get secret agent-relay-secrets -o jsonpath"*)
+     [[ -n "${STUB_JSONPATH_FAIL:-}" ]] && { echo 'Error from server (InternalError): etcdserver: request timed out' >&2; exit 1; }
+     [[ -n "${STUB_SECRET_PRESENT:-}" ]] && { printf '%s' "U1lOVEhfRU5DX0tFWV9WQUxVRQ=="; exit 0; }
+     echo 'Error from server (NotFound): secrets "agent-relay-secrets" not found' >&2; exit 1 ;;
+  *"get secret agent-relay-secrets -o json"*)
+     if [[ -n "${STUB_SECRET_PRESENT:-}" ]]; then
+       echo '{"type":"Opaque","metadata":{"name":"agent-relay-secrets","namespace":"agent-relay"},"data":{"selfhost-encryption-key":"U1lOVEhfRU5DX0tFWV9WQUxVRQ==","SUMMARY_MASTER_KEYS":"U1lOVEhfRU5DX0tFWV9WQUxVRQ==","database-url":"U1lOVEhfREJfUEFTU1dPUkQ="}}'; exit 0; fi
+     echo 'Error from server (NotFound): secrets "agent-relay-secrets" not found' >&2; exit 1 ;;
+  *"get secret "*" -o json"*)
+     n="${a#*get secret }"; n="${n%% *}"
+     if [[ -n "${STUB_SECRET_DENY:-}" ]]; then echo "Error from server (Forbidden): secrets \"$n\" is forbidden" >&2; exit 1; fi
+     echo "Error from server (NotFound): secrets \"$n\" not found" >&2; exit 1 ;;
+  *"get deploy -o json"*) echo '{"items":[' ; first=1
+     for d in relay-control relaycast relay-webapp agent-relay-search-indexer agent-relay-read-api agent-relay-ingest-edge; do
+       [[ $first == 1 ]] || echo ,; first=0; echo "{\"metadata\":{\"name\":\"$d\"},\"spec\":{\"replicas\":1},\"status\":{\"readyReplicas\":1}}"; done; echo ']}' ;;
+  *"get deploy -o name"*) printf 'deployment.apps/relay-control\n' ;;
+  *"get svc -o name"*) printf 'service/relay-control\nservice/relaycast\nservice/agent-relay-read-api\n' ;;
+  *"get svc relay-control -o jsonpath"*|*"get svc relaycast -o jsonpath"*|*"get svc agent-relay-read-api -o jsonpath"*) echo 80 ;;
+  *"get svc "*" -o json"*) echo '{"spec":{"ports":[{"port":80,"name":"http"},{"port":8080},{"port":8787}]}}' ;;
+  *"get --raw"*"login-config"*) if [[ -n "${STUB_LOGIN_CONFIG_FIRST_OFF:-}" && ! -e "$T_LOG/lc.first" ]]; then : > "$T_LOG/lc.first"; echo '{"methods":["password"],"oidc":null}'; exit 0; fi
+     if [[ -n "${STUB_LOGIN_CONFIG+set}" ]]; then printf '%s' "$STUB_LOGIN_CONFIG"; else echo '{"methods":["password"],"oidc":{"displayName":"Okta"}}'; fi ;;
+  *"get --raw"*) echo ok ;;
+  *"exec"*SELFHOST_OIDC*)   # the in-pod Okta probe
+     n=$(cat "$T_LOG/probe.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$T_LOG/probe.n"
+     if [[ -n "${STUB_PROBE_FIRST:-}" && $n == 1 ]]; then echo "$STUB_PROBE_FIRST"; exit 0; fi
+     if [[ -n "${STUB_PROBE_RC2:-}" && "$a" == *"pod/rc-2"* ]]; then echo "$STUB_PROBE_RC2"; exit 0; fi
+     if [[ -n "${STUB_PROBE:-}" ]]; then echo "$STUB_PROBE"; exit 0; fi
+     h=$(printf '%s' "${STUB_DEPLOYED_SECRET:-x}" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64); echo "OK invalid_grant sha=$h" ;;
+  *"exec"*) echo "OK" ;;
+  *"get ingress"*"jsonpath"*) echo "internal-alb.example" ;;
+  *"get job kit-rekey-logins -o jsonpath"*) echo "${STUB_JOB:-/1}" ;;
+  *"get job kit-db-ownership -o jsonpath"*) echo "1/" ;;
+  *"logs job/kit-db-ownership"*) printf '%b' "${STUB_DBCHECK_LOG:-}" ;;
+  *"logs job/kit-rekey-logins"*) printf '%b' "${STUB_REKEY_LOG:-}" ;;
+  *"create secret generic kit-rekey-logins"*) [[ -n "${STUB_SECRET_CREATE_FAIL:-}" ]] && { echo "error: connection refused" >&2; exit 1; }; exit 0 ;;
+  *"get cm rds-ca"*) exit 0 ;;
+  *"apply -f -"*) cat >/dev/null 2>&1 || true ;;
+  *"get pods -o wide"*) echo ok ;;
+  *"rollout status"*) [[ -n "${STUB_ROLLOUT_FAIL:-}" ]] && { echo 'error: timed out waiting for the condition' >&2; exit 1; }; exit 0 ;;
+  *) exit 0 ;;
+esac
+X
+cat > "$B2/helm" <<'X'
+#!/usr/bin/env bash
+echo "helm $*" >> "$T_LOG/argv.log"
+case "$*" in *" status "*) echo "${STUB_HELM_STATUS:-Error: release: not found}" >&2; exit 1 ;;
+  *" upgrade "*) [[ -n "${STUB_HELM_UPGRADE_FAIL:-}" ]] && { echo "Error: UPGRADE FAILED: timed out" >&2; exit 1; }; exit 0 ;; *" test "*) echo "HEALTHY: 30 check(s) ok" ;; *) exit 0 ;; esac
+X
+cat > "$B2/aws" <<'X'
+#!/usr/bin/env bash
+case "$*" in
+  *"get-secret-value"*) echo '{"username":"postgres","password":"x"}' ;;
+  *"describe-domain"*) echo "vpc-os.example" ;;
+  *"export-credentials"*) echo '{"Version":1,"AccessKeyId":"AKIASTUBSTUBSTUBSTUB","SecretAccessKey":"SYNTH_SIGNING_SECRET","SessionToken":"SYNTH_SESSION"}' ;;
+  *"describe-load-balancers"*) echo "arn:lb" ;;
+  *"describe-target-groups"*) printf '%s' "${STUB_TGS:-}" ;;
+  *"describe-target-health"*) printf '%s' "${STUB_TG_STATE:-healthy}" ;;
+  *) exit 0 ;;
+esac
+X
+# curl: OpenSearch API (records PUTs) and the public edge
+cat > "$B2/curl" <<'X'
+#!/usr/bin/env bash
+out=""; url=""; m=GET; prev=""; data=""; hdr=""
+for x in "$@"; do case "$prev" in -o) out="$x";; -X) m="$x";; --data-binary) data="$x";; -D) hdr="$x";; esac; [[ "$x" == https://* ]] && url="$x"; prev="$x"; done
+[[ -n "$hdr" ]] && : > "$hdr"
+[[ "$data" == "@-" ]] && cat > /dev/null
+SECF="$T_LOG/okta-secrets.json"; [[ -f "$SECF" ]] || echo "${STUB_OKTA_SECRETS:-[]}" > "$SECF"
+echo "$m $url $data" >> "$T_LOG/curl.log"
+W=0; [[ " $* " == *" -w "* ]] && W=1
+w(){ if (( W )); then [[ -n "$out" && "$out" != /dev/null ]] && printf '%s' "$2" > "$out"; printf '%s' "$1"; else printf '%s' "$2"; fi; }
+case "$url" in
+  *127.0.0.1*) exit 0 ;;
+  *authinfo*) w 200 '{"user_name":"admin","backend_roles":[]}' ;;
+  *rolesmapping/*) if [[ $m == GET ]]; then w "${STUB_MAP_GET:-200}" "${STUB_MAP_BODY:-}"; else w 200 '{}'; fi ;;
+  *roles/*) if [[ $m == GET ]]; then w 404 '{}'; else w 200 '{}'; fi ;;
+  *okta.example/.well-known*) w 200 '{"issuer":"https://org.okta.example"}' ;;
+  *okta.example/api/v1/users/me*) w 200 '{"id":"admin"}' ;;
+  *okta.example/api/v1/groups*) w 200 '[{"id":"g1","profile":{"name":"g"}}]' ;;
+  *okta.example/api/v1/apps/app1/credentials/secrets/*/lifecycle*) w 200 '{}' ;;
+  *okta.example/api/v1/apps/app1/credentials/secrets/*) if [[ $m == DELETE ]]; then id="${url##*/}"; jq --arg i "$id" '[.[] | select(.id != $i)]' "$SECF" > "$SECF.n" && mv "$SECF.n" "$SECF"; w 204 ''; fi ;;
+  *okta.example/api/v1/apps/app1/credentials/secrets*) if [[ $m == POST && -n "${STUB_OKTA_SECRET_POST_FAIL:-}" ]]; then w 429 '{"errorSummary":"rate limit"}'; exit 22; fi; if [[ $m == POST ]]; then jq '. + [{"id":"snew","created":"9","client_secret":"SYNTH_NEW_CLIENT_SECRET"}]' "$SECF" > "$SECF.n" && mv "$SECF.n" "$SECF"; w 200 '{"id":"snew","client_secret":"SYNTH_NEW_CLIENT_SECRET"}'; else w 200 "$(cat "$SECF")"; fi ;;
+  *okta.example/api/v1/apps/app1/groups*) G="${STUB_OKTA_APP_GROUPS:-}"; [[ -n "$G" ]] || G='[{"id":"g1"}]'; if [[ $m == PUT ]]; then w 200 '{}'; else w 200 "$G"; fi ;;
+  *okta.example/api/v1/apps/app1/users*after=p2*) w 200 "${STUB_OKTA_APP_USERS_P2:-[]}" ;;
+  *okta.example/api/v1/apps/app1/users*) [[ -n "${STUB_OKTA_APP_USERS_P2:-}" && -n "$hdr" ]] && printf 'HTTP/1.1 200 OK\r\nlink: <https://org.okta.example/api/v1/apps/app1/users?limit=200>; rel="self"\r\nlink: <https://org.okta.example/api/v1/apps/app1/users?after=p2&limit=200>; rel="next"\r\n\r\n' > "$hdr"
+     w 200 "${STUB_OKTA_APP_USERS:-[]}" ;;
+  *okta.example/api/v1/apps/app1/lifecycle*) w 200 '{}' ;;
+  *okta.example/api/v1/apps*) if [[ $m == POST && -n "${STUB_OKTA_CREATE_FAIL:-}" ]]; then w 500 '{"errorSummary":"boom"}'; exit 22; fi
+     if [[ $m == POST ]]; then w 200 '{"id":"app1","credentials":{"oauthClient":{"client_id":"cid1","client_secret":"SYNTH_CREATED_SECRET"}}}'; else w 200 "${STUB_OKTA_APPS:-[]}"; fi ;;
+  *history.*) [[ -n "${STUB_HISTORY_DNS:-}" ]] && { printf '000'; exit 6; }; w 404 "" ;;
+  *) w 200 '{"methods":["password"],"oidc":{"displayName":"Okta"}}' ;;
+esac
+X
+REALJQ="$(command -v jq)"
+printf '#!/usr/bin/env bash\necho "jq $*" >> "$T_LOG/argv.log"\n[[ -n "${STUB_JQ_FAIL_MERGE:-}" && "$*" == *"-s .[0] + .[1]"* ]] && exit 7\nexec %s "$@"\n' "$REALJQ" > "$B2/jq"
+chmod +x "$B2"/*
+export T_LOG="$T"
+FK="$T/fk"; mkdir -p "$FK"; cp -R "$KIT"/*.sh "$KIT"/redact.py "$KIT"/vendor "$FK"/; seed_vendor "$FK"; cp "$SK/env.sh" "$FK/env.sh"
+cp "$SK/vendor/scripts/selfhost/configure-rds.sh" "$FK/vendor/scripts/selfhost/configure-rds.sh"
+# a diagnostic stub (exit + report by scenario), checksums refreshed
+cat > "$FK/vendor/scripts/support/diagnose-install.py" <<'X'
+import sys, json, os
+a = sys.argv
+if "--write-token-kubeconfig" in a: sys.exit(4)
+out = a[a.index("--output")+1] if "--output" in a else None
+mode = os.environ.get("STUB_DIAG", "pass")
+if mode == "exists": print("Could not create report file", file=sys.stderr); sys.exit(2)
+if out:
+    allowed = [{"check":"database","status":"UNKNOWN","detail":"not-requested-cluster-only"},
+               {"check":"podidentity.x.s3","status":"UNKNOWN","detail":"S3 read: not simulated (aws-access-denied)."}]
+    other = [{"check":"search.opensearch","status":"UNKNOWN","detail":"could not reach the cluster"}]
+    checks = {"partial": allowed + [other[0]], "partial_allowed": allowed}.get(mode, [])
+    s = {"PASS":50,"FAIL":0,"UNKNOWN":len(checks)}
+    json.dump({"summary": s, "checks": checks}, open(out, "x"))
+sys.exit({"pass":0,"partial":2,"partial_allowed":2}.get(mode, 0))
+X
+( cd "$FK/vendor" && : > SHA256SUMS && for f in scripts/selfhost/configure-rds.sh scripts/selfhost/eks-alb-ingress.sh scripts/support/diagnose-install.py; do
+    printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f" >> SHA256SUMS; done )
+sed -i.bak "s#CERT_ARN='<x>'#CERT_ARN=arn:aws:acm:us-west-2:1:certificate/x#; s#^export STATE_DIR=.*#export STATE_DIR=$T/fstate#; s#OKTA_ORG='<x>'#OKTA_ORG=https://org.okta.example#" "$FK/env.sh"
+fk() { ( cd "$FK" && PATH="$B2:$PATH" "$@" 2>&1 ); }
+
+# H1: 06's render/upgrade error captures and quoted/block YAML values are redacted
+o="$(printf '%s\n' 'password: "SYNTH_FIRST SYNTH_SECOND"' 'api_token: |' '  SYNTH_BLOCK_VALUE' 'Error: password=SYNTH_RENDER_CREDENTIAL' 'client_secret=SYNTH_UPGRADE_CREDENTIAL' | python3 "$KIT/redact.py")"
+o2="$(printf '%s\n' 'api_token: | # operator note' '  SYNTH_COMMENTED_BLOCK' 'password: >-2' '    SYNTH_CHOMP_BLOCK' 'password: "SYNTH_ML_ONE' '  SYNTH_ML_TWO" # tail' "secret: 'a''b" "  SYNTH_SQ_TWO'" 'after: KEPT_PLAIN' | python3 "$KIT/redact.py")"
+for x in SYNTH_COMMENTED_BLOCK SYNTH_CHOMP_BLOCK SYNTH_ML_ONE SYNTH_ML_TWO SYNTH_SQ_TWO; do
+  grep -q "$x" <<<"$o2" && t_bad "H1 redact removes $x (block with comment/indicators, multi-line quoted)" || t_ok "H1 redact removes $x (block with comment/indicators, multi-line quoted)"; done
+expect "H1 redact resumes after a multi-line quoted value" 'grep -q "after: KEPT_PLAIN" <<<"$o2"'
+for x in SYNTH_SECOND SYNTH_FIRST SYNTH_BLOCK_VALUE SYNTH_RENDER_CREDENTIAL SYNTH_UPGRADE_CREDENTIAL; do
+  grep -q "$x" <<<"$o" && t_bad "H1 redact removes $x (quoted/block/error forms)" || t_ok "H1 redact removes $x (quoted/block/error forms)"; done
+cat > "$FK/t-h1.sh" <<'X'
+source "$(dirname "$0")/lib.sh"; mkdir -p "$EVID"; echo "$EVID" > "$T_LOG/evid"
+eval "$(sed -n '/^render_or_restore() {/,/^}/p' 06-okta.sh)"
+helm_render_release() { echo "Error: render failed password=SYNTH_RENDER_CREDENTIAL" >&2; return 1; }
+cp "$VALUES" "$VALUES.okta.bak"; render_or_restore
+X
+fk bash t-h1.sh >/dev/null
+expect "H1 06 render error is redacted in evidence" '! grep -rq SYNTH_RENDER_CREDENTIAL "$(cat "$T/evid")" && grep -q REDACTED "$(cat "$T/evid")/render.err"'
+cat > "$FK/t-h1b.sh" <<'X'
+source "$(dirname "$0")/lib.sh"; mkdir -p "$EVID"; echo "$EVID" > "$T_LOG/evid"
+eval "$(sed -n '/^upgrade_and_check() {/,/^}/p' 06-okta.sh)"
+helm_upgrade_release() { echo "Error: UPGRADE FAILED client_secret=SYNTH_UPGRADE_CREDENTIAL"; return 1; }
+upgrade_and_check 0
+X
+fk bash t-h1b.sh >/dev/null
+expect "H1 06 helm upgrade output is redacted in evidence" '! grep -rq SYNTH_UPGRADE_CREDENTIAL "$(cat "$T/evid")" && [[ -s "$(cat "$T/evid")/helm-upgrade.txt" ]]'
+
+# H3: 07 --no-edge healthy control passes; history DNS failure and diagnostic exit 2 (report exists) fail
+o="$(fk bash 07-verify.sh)"; rc=$?
+expect "H3 control: healthy 07 exits 0" '[[ $rc == 0 ]]'
+o="$(STUB_HISTORY_DNS=1 fk bash 07-verify.sh)"; rc=$?
+expect "H3 history curl exit 6 (000) fails 07, no 000000" '[[ $rc == 1 ]] && grep -q "history.*ERR6" <<<"$o" && ! grep -q 000000 <<<"$o"'
+o="$(STUB_DIAG=exists fk bash 07-verify.sh)"; rc=$?
+expect "H3 diagnostic exit 2 without a fresh report fails 07" '[[ $rc == 1 ]] && grep -q "did not complete cleanly" <<<"$o"'
+o="$(STUB_DIAG=partial fk bash 07-verify.sh)"; rc=$?
+expect "H3 diagnostic PARTIAL with a fresh report: 07 passes (UNKNOWN warned)" '[[ $rc == 0 ]] && grep -q "3 UNKNOWN" <<<"$o"'
+o="$(STUB_DIAG=partial_allowed fk bash 07-verify.sh --final)"; rc=$?
+expect "review: 07 --final passes when the only UNKNOWNs are skipped database rows + IAM simulation" '[[ $rc == 0 ]] && grep -q "2 expected" <<<"$o"'
+o="$(STUB_DIAG=partial fk bash 07-verify.sh --final --no-edge)"; rc=$?
+expect "H3 PARTIAL fails 07 --final" '[[ $rc == 1 ]]'
+a1="$(cd "$FK" && bash -c 'source ./lib.sh; echo $EVID')"; a2="$(cd "$FK" && bash -c 'source ./lib.sh; echo $EVID')"
+expect "H3 evidence directories are unique within the same second" '[[ "$a1" != "$a2" ]]'
+
+# H4: Secret reads denied -> 03 stops before the installer; fresh namespace proceeds
+rm -f "$T/ran"
+o="$(STUB_SECRET_DENY=1 STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "H4 denied Secret reads: 03 exits non-zero and the installer never runs" '[[ $rc != 0 && ! -e "$T/ran" ]] && grep -q "no verified backup" <<<"$o"'
+rm -f "$T/ran"
+o="$(STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "H4 proven fresh namespace (NotFound + no release): 03 proceeds" '[[ -e "$T/ran" ]] && grep -q "fresh install" <<<"$o"'
+
+# H4: only helm's own "release: not found" means fresh; an unreachable cluster/context stops 03
+rm -f "$T/ran"
+o="$(STUB_HELM_STATUS='Error: Kubernetes cluster unreachable: context "stub" not found' STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "H4 helm 'context not found' with no Secrets: 03 stops before the installer" '[[ $rc != 0 && ! -e "$T/ran" ]] && grep -q "can.t tell whether" <<<"$o"'
+# H4: a failed encryption-key re-read is a hard stop
+rm -f "$T/ran"
+o="$(STUB_SECRET_PRESENT=1 STUB_JSONPATH_FAIL=1 STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "H4 encryption-key re-read fails: 03 stops before the installer" '[[ $rc != 0 && ! -e "$T/ran" ]] && grep -q "can.t re-read" <<<"$o"'
+# H4: Secret values never appear in any process argv (kubectl, jq, helm recorders)
+rm -f "$T/ran" "$T/argv.log" "$T/k.log"
+o="$(STUB_SECRET_PRESENT=1 STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "H4 control: existing install with a good backup runs the installer" '[[ -e "$T/ran" ]] && grep -q "backup has the deployed selfhost-encryption-key" <<<"$o"'
+expect "H4 no Secret value (base64 or decoded) in any recorded argv" '[[ -s "$T/argv.log" ]] && ! cat "$T/argv.log" "$T/k.log" | grep -qE "U1lOVEhf|SYNTH_ENC_KEY_VALUE|SYNTH_DB_PASSWORD"'
+
+# R2: master user and unrelated roles are refused before any file or Job
+rm -rf "$T/fstate" "$T/k.log"
+o="$(REKEY_CONFIRM=yes RDS_ADMIN_SECRET_ARN=a fk bash 03b-rekey-logins.sh postgres)"; rc=$?
+expect "R2 03b refuses the master login 'postgres'" '[[ $rc != 0 ]] && ! grep -q "create secret generic kit-rekey" "$T/k.log" 2>/dev/null && [[ ! -d "$T/fstate/rekey-pending" ]]'
+o="$(REKEY_CONFIRM=yes RDS_ADMIN_SECRET_ARN=a fk bash 03b-rekey-logins.sh app_reporting)"; rc=$?
+expect "R2 03b refuses a role outside the release's dedicated set" '[[ $rc != 0 ]] && grep -q "not one of the release" <<<"$o"'
+
+# R1: convergent re-key. Wrapper outcomes (job log stubbed):
+W03b() { STUB_JOB="$1" STUB_REKEY_LOG="$2" REKEY_POLL=0 REKEY_CONFIRM=yes RDS_ADMIN_SECRET_ARN=a fk bash 03b-rekey-logins.sh ${3:-control_owner hoopdb_owner}; }
+JR() { ls "$T"/fstate/rekey-pending/*/journal 2>/dev/null | head -1; }
+rm -rf "$T/fstate"
+o="$(W03b /1 'ALTER_EXIT 3\nAUTH_FAIL control_owner: password authentication failed\nAUTH_FAIL hoopdb_owner: password authentication failed\n')"; rc=$?
+P1="$(cat "$T"/fstate/rekey-pending/*/pw-hoopdb_owner 2>/dev/null)"
+expect "R1 ALTER failed: journal + pending passwords kept, nothing published, no Next" '[[ $rc != 0 && -n "$(JR)" && -n "$P1" && ! -e "$T/fstate/passwords/hoopdb_owner" ]] && ! grep -q "Next:" <<<"$o"'
+rm -f "$T/ran"; o="$(STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?
+expect "R1 03 refuses while the journal exists" '[[ $rc != 0 && ! -e "$T/ran" ]] && grep -q "unfinished 03b" <<<"$o"'
+o="$(W03b /1 'ALTER_EXIT 2\nAUTH_OK control_owner\nAUTH_FAIL hoopdb_owner: could not translate host name\n' ' ')"; rc=$?
+expect "R1 partial (one login proven): journal kept, same passwords (never regenerated), nothing published" '[[ $rc != 0 && "$(cat "$T"/fstate/rekey-pending/*/pw-hoopdb_owner)" == "$P1" && ! -e "$T/fstate/passwords/control_owner" ]]'
+o="$(W03b '' '')"; rc=$?
+expect "R1 job outcome unknown (no status, no log): journal kept" '[[ $rc != 0 && -n "$(JR)" && ! -e "$T/fstate/passwords/hoopdb_owner" ]]'
+o="$(STUB_SECRET_CREATE_FAIL=1 W03b '' '' ' ')"; rc=$?
+expect "R1 interrupted before the Job (Secret create fails): journal and passwords kept" '[[ $rc != 0 && "$(cat "$T"/fstate/rekey-pending/*/pw-hoopdb_owner)" == "$P1" ]]'
+rm -rf "$T/fstate/passwords"; echo "not a folder" > "$T/fstate/passwords"   # publish cannot write
+o="$(W03b 1/ 'ALTER_EXIT 0\nAUTH_OK control_owner\nAUTH_OK hoopdb_owner\n' ' ')"; rc=$?
+rm -f "$T/fstate/passwords"
+expect "R1 publish interrupted (passwords folder unusable): journal kept even though every sign-in passed" '[[ $rc != 0 && -n "$(JR)" && ! -d "$T/fstate/passwords" ]]'
+o="$(W03b 1/ 'ALTER_EXIT 0\nAUTH_OK control_owner\nAUTH_OK hoopdb_owner\n' ' ')"; rc=$?
+expect "R1 rerun converges: published (read back) with the original pending passwords, then the journal is gone" '[[ $rc == 0 && "$(cat "$T/fstate/passwords/hoopdb_owner")" == "$P1" && -z "$(JR)" ]] && grep -q "DONE" <<<"$o"'
+
+# R1: the embedded Job script against a stateful psql "server"
+RJ="$(ls -t "$FK"/evidence/*03b-rekey-logins*/rekey.sh | head -1)"; JD="$T/job"; rm -rf "$JD"; mkdir -p "$JD/s" "$JD/w" "$JD/bin" "$JD/db"
+printf 'control_owner\nhoopdb_owner\n' > "$JD/s/roles"; echo pw1 > "$JD/s/pw-control_owner"; echo pw2 > "$JD/s/pw-hoopdb_owner"
+echo postgres > "$JD/s/PGUSER"; echo x > "$JD/s/PGPASSWORD"
+cat > "$JD/bin/psql" <<'X'
+#!/usr/bin/env bash
+a="$*"; echo "psql $a" >> "$JD_DB/calls"
+user=""; prev=""; for x in "$@"; do [[ "$prev" == -U ]] && user="$x"; prev="$x"; done
+if [[ "$a" == *" -f "* ]]; then
+  cp "${a##* -f }" "$JD_DB/last.sql"
+  case "${PSQL_TX:-ok}" in
+    ok) for r in control_owner hoopdb_owner; do cat "$JD_S/pw-$r" > "$JD_DB/pw-$r"; done; exit 0 ;;
+    partial) cat "$JD_S/pw-control_owner" > "$JD_DB/pw-control_owner"; echo "server closed the connection" >&2; exit 2 ;;
+    drop) for r in control_owner hoopdb_owner; do cat "$JD_S/pw-$r" > "$JD_DB/pw-$r"; done; echo "server closed the connection" >&2; exit 2 ;;
+    fail) echo "ERROR: permission denied" >&2; exit 3 ;;
+  esac
+fi
+if [[ "$a" == *"select 1"* ]]; then
+  case "${PSQL_LOGIN:-real}" in
+    dns) echo 'psql: error: could not translate host name "db" to address' >&2; exit 2 ;;
+    connect_denied) echo 'psql: error: connection to server failed: FATAL:  permission denied for database "postgres"' >&2; exit 2 ;;
+  esac
+  [[ "$PGPASSWORD" == "$(cat "$JD_DB/pw-$user" 2>/dev/null)" ]] && { echo 1; exit 0; }
+  echo "psql: error: FATAL:  password authentication failed for user \"$user\"" >&2; exit 2
+fi
+exit 0
+X
+chmod +x "$JD/bin/psql"
+job() { ( cd "$JD" && [[ -n "${KEEPDB:-}" ]] || rm -f "$JD/db/"*; JD_DB="$JD/db" JD_S="$JD/s" SECRET_DIR="$JD/s" WORK_DIR="$JD/w" PATH="$JD/bin:$PATH" "$@" bash "$RJ" 2>&1 ); }
+o="$(job env)"; rc=$?
+expect "R1 job: one session with BEGIN, both ALTERs, COMMIT; both sign in; no marker/COMMENT/schema" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]] && grep -q "^BEGIN;" "$JD/db/last.sql" && [[ $(grep -c "^ALTER ROLE" "$JD/db/last.sql") == 2 ]] && ! grep -qiE "COMMENT|marker|SCHEMA" "$JD/db/last.sql" "$RJ"'
+o="$(job env PSQL_TX=partial)"; rc=$?
+expect "R1 job: partial ALTER then a dropped connection: one AUTH_OK, one AUTH_FAIL, exit != 0" '[[ $rc != 0 ]] && grep -q "^AUTH_OK control_owner" <<<"$o" && grep -q "^AUTH_FAIL hoopdb_owner" <<<"$o"'
+o="$(KEEPDB=1 job env)"; rc=$?
+expect "R1 job: rerun after the partial ALTER converges (both AUTH_OK)" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]]'
+o="$(job env PSQL_TX=drop)"; rc=$?
+expect "R1 job: committed then the connection dropped: proven by sign-in (exit 0)" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]]'
+o="$(job env PSQL_TX=fail)"; rc=$?
+expect "R1 job: ALTER refused: both AUTH_FAIL, exit != 0" '[[ $rc != 0 && $(grep -c "^AUTH_FAIL" <<<"$o") == 2 ]]'
+o="$(job env PSQL_LOGIN=dns)"; rc=$?
+expect "R1 job: sign-in fails closed on DNS errors" '[[ $rc != 0 && $(grep -c "^AUTH_FAIL" <<<"$o") == 2 ]] && ! grep -q "^AUTH_OK" <<<"$o"'
+o="$(job env PSQL_LOGIN=connect_denied)"; rc=$?
+expect "R1 job: the exact post-auth CONNECT denial counts as authenticated" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]]'
+rm -rf "$T/fstate"
+
+# M1: custom scopes/redirectUrl/allowHttpIssuer must not survive --off (real chart 0.7.91)
+if [[ -n "${CH:-}" && -n "${REALHELM:-}" ]]; then
+  cp "$T/v-on.yaml" "$T/v.yaml"
+  sv '[[["relay-control","auth","oidc","scopes"],"[openid, email]",true],[["relay-control","auth","oidc","redirectUrl"],"https://ar.example.org/login/oidc/callback",false],[["relay-control","auth","oidc","allowHttpIssuer"],"true",true]]'
+  out="$(r)"; expect "M1 setup: Okta on with custom scopes/redirectUrl/allowHttpIssuer renders" '! grep -q "^Error" <<<"$out"'
+  OFFS="$(sed -n "/^OFF_SETTINGS='/,/]]'$/p" "$KIT/06-okta.sh" | sed "1s/^OFF_SETTINGS='//; \$s/'\$//")"
+  sv "$OFFS"; out="$(r)"
+  expect "M1 --off with custom OIDC settings renders on 0.7.91" '! grep -q "Error" <<<"$out" && ! grep -q SELFHOST_OIDC <<<"$out"'
+fi
+
+# M5: a failed (non-404) mapping GET aborts with no PUT to that mapping
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=500 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh)"; rc=$?
+expect "M5 mapping GET 500: 02 aborts, no PUT to any mapping or role" '[[ $rc != 0 ]] && ! grep -q "^PUT" "$T/curl.log"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=200 STUB_MAP_BODY='{"relayhistory_indexer":{"backend_roles":["arn:aws:iam::1:role/other"],"users":["u1"],"hosts":[]},"relayhistory_reader":{"backend_roles":[],"users":[],"hosts":[]}}' OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh)"
+expect "M5 a good read keeps existing grants (other role + user) in the PUT" 'grep "^PUT .*rolesmapping/relayhistory_indexer" "$T/curl.log" | grep -q "role/other" && grep "^PUT .*rolesmapping/relayhistory_indexer" "$T/curl.log" | grep -q "\"u1\""'
+
+# review threads: 02 sigv4 keeps the AWS chain intact for later kubectl calls
+rm -f "$T/k.env" "$T/curl.log"
+o="$(unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; STUB_MAP_GET=404 OS_AUTH=sigv4 fk bash 02-opensearch-roles.sh)"; rc=$?
+expect "review: 02 sigv4 never exports signing keys into later kubectl calls" '[[ -s "$T/k.log" ]] && ! grep -q AWS_ "$T/k.env" 2>/dev/null && grep -q "^PUT" "$T/curl.log"'
+# 06: a reused app with extra assignments stops before anything changes in the cluster
+APPS='[{"id":"app1","label":"Agent Relay","status":"ACTIVE","created":"x","credentials":{"oauthClient":{"client_id":"cid1"}},"settings":{"oauthClient":{"redirect_uris":["https://ar.example.org/login/oidc/callback"]}}}]'
+OK6() { OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' OKTA_EXISTING=r STUB_OKTA_APPS="$APPS" "$@"; }
+rm -f "$T/k.log"; o="$(OK6 env STUB_OKTA_APP_USERS='[{"id":"u9","scope":"USER"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review: 06 reuse with a direct user assignment stops; Secret never patched" '[[ $rc != 0 ]] && grep -q "directly to users \[u9\]" <<<"$o" && ! grep -q "patch secret" "$T/k.log"'
+rm -f "$T/k.log"; o="$(OK6 env STUB_OKTA_APP_GROUPS='[{"id":"g1"},{"id":"g7"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review: 06 reuse with another group assigned stops; Secret never patched" '[[ $rc != 0 ]] && grep -q "other groups \[g7\]" <<<"$o" && ! grep -q "patch secret" "$T/k.log"'
+o="$(OK6 env STUB_OKTA_APPS="[${APPS:1:${#APPS}-2},${APPS:1:${#APPS}-2}]" bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review: 06 refuses when several apps share the label (never deletes or reuses one of many)" '[[ $rc != 0 ]] && grep -q "2 Okta apps are labelled" <<<"$o"'
+rm -f "$T/k.log"; o="$(OK6 env STUB_SECRET_PRESENT=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review: 06 control: render checked before the Secret patch, then an unconditional restart" '[[ $rc == 0 ]] && [[ $(grep -n "patch secret" "$T/k.log" | head -1 | cut -d: -f1) -lt $(grep -n "rollout restart" "$T/k.log" | head -1 | cut -d: -f1) ]] && grep -q "Values (render-checked" <<<"$o"'
+o="$(STUB_LOGIN_CONFIG='' fk bash 06-okta.sh --off)"; rc=$?
+expect "review: 06 --off without a valid login-config does not claim Okta is off" '[[ $rc != 0 ]] && ! grep -q "Okta off; password" <<<"$o"'
+# 06 pagination: 200 group-scoped users on page 1, a direct user on page 2 -> stop
+P1U="$(jq -cn '[range(200) | {id: ("ug\(.)"), scope: "GROUP"}]')"
+rm -f "$T/k.log" "$T/okta-secrets.json"; o="$(OK6 env STUB_OKTA_APP_USERS="$P1U" STUB_OKTA_APP_USERS_P2='[{"id":"u_page2","scope":"USER"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review2: 06 follows Link rel=next: a direct user on page 2 stops it" '[[ $rc != 0 ]] && grep -q "u_page2" <<<"$o" && ! grep -q "patch secret" "$T/k.log"'
+# 06 never touches Okta secrets before the read-only checks pass
+rm -f "$T/okta-secrets.json" "$T/curl.log"
+o="$(OK6 env STUB_SECRET_PRESENT=1 STUB_DEPLOYED_SECRET=LIVE_SECRET STUB_OKTA_SECRETS='[{"id":"s1","created":"1","client_secret":"LIVE_SECRET"},{"id":"s2","created":"2","client_secret":"OTHER"}]' STUB_OKTA_APP_USERS='[{"id":"u9","scope":"USER"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "review2: assignment refusal happens before any Okta secret change (deployed secret intact)" '[[ $rc != 0 ]] && ! grep -qE "^(DELETE|POST) .*credentials/secrets" "$T/curl.log" && jq -e "any(.[]; .id==\"s1\")" "$T/okta-secrets.json" >/dev/null'
+# #94 review: a failed backup copy never becomes a restorable RUNBAK
+mkdir -p "$T/badcp"; printf '#!/usr/bin/env bash\necho partial > "${@: -1}"; exit 1\n' > "$T/badcp/cp"; chmod +x "$T/badcp/cp"
+cat > "$FK/t-bak.sh" <<'X'
+source "$(dirname "$0")/lib.sh"
+eval "$(sed -n '/^RUNBAK=/p; /^make_runbak() {/,/^}/p' 06-okta.sh)"
+on_exit '[[ ! -f "$RUNBAK" ]] || cp "$RUNBAK" "$VALUES"'
+echo "$RUNBAK" > "$T_LOG/runbak.path"
+PATH="$BADCP:$PATH" make_runbak
+X
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"; VB="$(cat "$T/values.yaml")"
+o="$(BADCP="$T/badcp" fk bash t-bak.sh)"; rc=$?
+expect "#94: a failing (partial) backup copy leaves no RUNBAK and VALUES untouched" '[[ $rc != 0 && "$(cat "$T/values.yaml")" == "$VB" ]] && [[ ! -e "$(cat "$T/runbak.path")" ]]'
+
+# Okta secrets: a normal run NEVER retires; retiring is a separate, explicit step
+rst() { rm -f "$T/okta-secrets.json" "$T/curl.log" "$T/probe.n" "$T/rv.first"; }
+TWO='[{"id":"s1","created":"1","client_secret":"LIVE_OLD"},{"id":"s2","created":"2","client_secret":"LIVE_NEW"}]'
+NEWSHA="$(printf '%s' LIVE_NEW | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)"
+OLDSHA="$(printf '%s' LIVE_OLD | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)"
+R6() { OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' STUB_OKTA_APPS="$APPS" STUB_SECRET_PRESENT=1 "$@"; }
+r6() { bash -c 'cd "$1" && shift && PATH="$B2PATH" bash 06-okta.sh "$@"' _ "$FK" "$@" 2>&1; }
+export B2PATH="$B2:$PATH"
+rst
+o="$(R6 env OKTA_EXISTING=r STUB_DEPLOYED_SECRET=LIVE_OLD STUB_OKTA_SECRETS='[{"id":"s1","created":"1","client_secret":"LIVE_OLD"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "no-auto-retire: rotation with one secret creates a new one and never deletes or deactivates any" '[[ $rc == 0 ]] && grep -q "^POST .*credentials/secrets " "$T/curl.log" && ! grep -qE "credentials/secrets/[^ ]*(/lifecycle/deactivate)? *$|^DELETE .*credentials/secrets" "$T/curl.log" && ! grep -q "lifecycle/deactivate" "$T/curl.log"'
+rst
+o="$(R6 env OKTA_EXISTING=r STUB_DEPLOYED_SECRET=LIVE_NEW STUB_OKTA_SECRETS="$TWO" bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "no-auto-retire: two secrets -> refuse with both ids and the console instructions; no Okta secret call at all" '[[ $rc != 0 ]] && grep -q "s1" <<<"$o" && grep -q "s2" <<<"$o" && grep -q "Okta admin console" <<<"$o" && ! grep -qE "^(POST|DELETE) .*credentials/secrets" "$T/curl.log" && [[ $(jq length "$T/okta-secrets.json") == 2 ]]'
+# 06 stores the console-pasted secret normalized: one trailing newline stripped; empty refused
+rst; rm -f "$T/k.log"
+o="$(printf 'cid1\nPASTED_SECRET\n\n' | OKTA_MODE=console OKTA_GROUP=g STUB_SECRET_PRESENT=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+SF="$T/fstate/secret-files/agent-relay-secrets/oidc-client-secret"
+expect "06 console: stored secret has no trailing newline" '[[ -f "$SF" ]] && [[ "$(od -An -c "$SF" | tr -d " \n")" == "PASTED_SECRET" ]]'
+o="$(printf 'cid1\n\n' | OKTA_MODE=console OKTA_GROUP=g STUB_SECRET_PRESENT=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "06 console: an empty secret is refused" '[[ $rc != 0 ]] && grep -q "client ID / secret empty" <<<"$o"'
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"
+
+# the probe hashes the exact buffer it authenticated with (the file changes after the first read)
+if command -v node >/dev/null; then
+  PJ="$T/probe.js"; sed -n "/^  k exec \"\$ctrl\" -- node -e '/,/^' 2>&1/p" "$KIT/lib.sh" | sed '1d;$d' > "$PJ"
+  cat > "$T/hook.js" <<'X'
+const fs = require("fs"); const real = fs.readFileSync; let n = 0;
+fs.readFileSync = function (p, ...a) { if (p === process.env.SELFHOST_OIDC_CLIENT_SECRET_FILE) { n++; const v = real.call(fs, p, ...a); fs.writeFileSync(p, "S2_AFTER_FIRST_READ"); process.on("exit", () => console.error("READS=" + n)); return v; } return real.call(fs, p, ...a); };
+global.fetch = async (u, o) => ({ json: async () => (String(u).includes(".well-known") ? { token_endpoint: "https://x/token" } : { error: "invalid_grant" }), status: 400 });
+X
+  printf 'S1_USED_FOR_AUTH' > "$T/sec"
+  o="$(SELFHOST_OIDC_ISSUER=https://x SELFHOST_OIDC_CLIENT_ID=c SELFHOST_OIDC_CLIENT_SECRET_FILE="$T/sec" node -r "$T/hook.js" "$PJ" 2>&1)"
+  S1H="$(printf '%s' S1_USED_FOR_AUTH | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)"
+  expect "probe hashes the exact buffer it authenticated with (one read; later file change ignored)" 'grep -q "sha=$S1H" <<<"$o" && grep -q "READS=1" <<<"$o"'
+  printf 'S1_USED_FOR_AUTH\n' > "$T/sec"
+  o="$(SELFHOST_OIDC_ISSUER=https://x SELFHOST_OIDC_CLIENT_ID=c SELFHOST_OIDC_CLIENT_SECRET_FILE="$T/sec" node -r "$T/hook.js" "$PJ" 2>&1)"
+  expect "probe normalizes one trailing newline before both auth and hash (same sha as without it)" 'grep -q "sha=$S1H" <<<"$o"'
+  printf '\n' > "$T/sec"
+  o="$(SELFHOST_OIDC_ISSUER=https://x SELFHOST_OIDC_CLIENT_ID=c SELFHOST_OIDC_CLIENT_SECRET_FILE="$T/sec" node -r "$T/hook.js" "$PJ" 2>&1)"
+  expect "probe refuses an empty (newline-only) secret" 'grep -q "ERROR empty client secret" <<<"$o"'
+else echo "SKIP  probe buffer test (no node)"; fi
+
+# R8: a failing page merge must not turn a direct user into an empty list
+rm -f "$T/k.log" "$T/okta-secrets.json"
+o="$(OK6 env STUB_JQ_FAIL_MERGE=1 STUB_OKTA_APP_USERS='[{"id":"u_outsider","scope":"USER"}]' bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "R8: okta_all merge failure stops 06 (assignments never silently empty)" '[[ $rc != 0 ]] && ! grep -q "patch secret" "$T/k.log" && ! grep -q "no other groups, no direct users" <<<"$o"'
+
+# greptile: a failed Okta step after the pre-check leaves VALUES exactly as it was
+VS1="$( (sha256sum "$T/values.yaml" 2>/dev/null || shasum -a 256 "$T/values.yaml") | cut -c1-64)"
+o="$(OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' STUB_OKTA_APPS='[]' STUB_OKTA_CREATE_FAIL=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+VS2="$( (sha256sum "$T/values.yaml" 2>/dev/null || shasum -a 256 "$T/values.yaml") | cut -c1-64)"
+expect "greptile: Okta app creation fails after the pre-check: VALUES unchanged (no placeholder client ID)" '[[ $rc != 0 && "$VS1" == "$VS2" ]] && ! grep -q pending-client-id "$T/values.yaml" && grep -q "pre-check" <<<"$o"'
+hb() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -c1-64; }
+B1="$(hb "$T/values.yaml.okta.bak")"
+o="$(OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' STUB_OKTA_APPS='[]' STUB_OKTA_CREATE_FAIL=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "R9: a retried failing 06 keeps VALUES byte-identical and the original backup unchanged" '[[ $rc != 0 && "$(hb "$T/values.yaml")" == "$VS1" && "$(hb "$T/values.yaml.okta.bak")" == "$B1" ]] && ! grep -q pending-client-id "$T/values.yaml.okta.bak"'
+
+# greptile: helm upgrade succeeded but the rollout timed out: VALUES keeps the NEW settings
+cp "$T/values.yaml" "$T/values.before-rollout"
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"   # no Okta yet
+o="$(OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' STUB_OKTA_APPS='[]' STUB_SECRET_PRESENT=1 STUB_ROLLOUT_FAIL=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+expect "greptile: upgrade OK + rollout timeout: exit != 0, says applied, VALUES keeps the new Okta settings" '[[ $rc != 0 ]] && grep -q "settings applied" <<<"$o" && grep -q "displayName: Okta" "$T/values.yaml" && grep -q "clientId: cid" "$T/values.yaml"'
+cp "$T/values.before-rollout" "$T/values.yaml"
+
+# R10: helm upgrade succeeds, then the evidence capture fails (exit 7): VALUES keeps the new settings
+cat > "$FK/t-r10.sh" <<'X'
+source "$(dirname "$0")/lib.sh"; mkdir -p "$EVID"
+eval "$(sed -n '/^upgrade_and_check() {/,/^}/p; /^verify_failed() {/p' 06-okta.sh)"
+RUNBAK="$VALUES.r10.bak"; cp "$VALUES" "$RUNBAK"
+on_exit '[[ "${OKTA_VALUES_APPLIED:-0}" == 1 || ! -f "$RUNBAK" ]] || cp "$RUNBAK" "$VALUES"'
+printf 'relay-control:\n  auth:\n    oidc:\n      clientId: NEW_CLIENT\n' > "$VALUES"
+helm_upgrade_release() { echo upgraded; return 0; }
+redact() { return 7; }
+upgrade_and_check 1
+X
+printf 'relay-control:\n  auth:\n    oidc:\n      clientId: OLD_CLIENT\n' > "$T/values.yaml"
+o="$(fk bash t-r10.sh)"; rc=$?
+expect "R10: upgrade OK + evidence capture exits 7: exit != 0, VALUES keeps the new settings" '[[ $rc != 0 ]] && grep -q NEW_CLIENT "$T/values.yaml" && grep -q "settings applied" <<<"$o"'
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"
+
+# R11: rollback for BOTH flows. VALUES with Okta on:
+OKTA_ON_VALUES='relay-control:
+  dashboardUrl: https://ar.example.org/
+  secretKeys:
+    oidcClientSecret: oidc-client-secret
+  auth:
+    oidc:
+      issuer: https://org.okta.example
+      clientId: LIVE_CLIENT
+      displayName: Okta
+      allowedDomains: [example.org]'
+printf '%s\n' "$OKTA_ON_VALUES" > "$T/values.yaml"
+o="$(STUB_HELM_UPGRADE_FAIL=1 fk bash 06-okta.sh --off)"; rc=$?
+expect "R11: --off + helm fails before applying: VALUES restored (Okta still on, like the release)" '[[ $rc != 0 ]] && grep -q "clientId: LIVE_CLIENT" "$T/values.yaml"'
+printf '%s\n' "$OKTA_ON_VALUES" > "$T/values.yaml"
+o="$(STUB_ROLLOUT_FAIL=1 fk bash 06-okta.sh --off)"; rc=$?
+expect "R11: --off + upgrade OK but verification fails: VALUES stays off (applied)" '[[ $rc != 0 ]] && ! grep -q "LIVE_CLIENT" "$T/values.yaml" && grep -q "settings applied" <<<"$o"'
+printf 'relay-control:\n  dashboardUrl: https://ar.example.org/\n' > "$T/values.yaml"
+VS0="$( (sha256sum "$T/values.yaml" 2>/dev/null || shasum -a 256 "$T/values.yaml") | cut -c1-64)"
+o="$(OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' STUB_OKTA_APPS='[]' STUB_SECRET_PRESENT=1 STUB_HELM_UPGRADE_FAIL=1 bash -c 'cd "$1" && PATH="$2:$PATH" bash 06-okta.sh' _ "$FK" "$B2" 2>&1)"; rc=$?
+VS1="$( (sha256sum "$T/values.yaml" 2>/dev/null || shasum -a 256 "$T/values.yaml") | cut -c1-64)"
+expect "R11: on path + helm fails before applying: VALUES restored byte-for-byte" '[[ $rc != 0 && "$VS0" == "$VS1" ]]'
+
+# 03 refuses when something already listens on 127.0.0.1:18787 (bootstrap token)
+python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",18787)); s.listen(1); time.sleep(20)' & LP=$!; sleep 1
+rm -f "$T/ran"; o="$(STUB_MARK="$T/ran" RDS_ADMIN_SECRET_ARN=a fk bash 03-install.sh)"; rc=$?; kill $LP 2>/dev/null; wait $LP 2>/dev/null
+expect "review: 03 stops when 127.0.0.1:18787 is taken (no bootstrap token to a stranger)" '[[ $rc != 0 && ! -e "$T/ran" ]] && grep -q "18787" <<<"$o"'
+
+# The primary decision: master-owned tables + data (01's database check)
+dec() { printf '%b' "$1" | ( cd "$FK" && bash -c 'source ./lib.sh; db_ownership_decision' ); }
+expect "db-decision: no master-owned tables -> in-place OK" '[[ "$(dec "DB relaycontrol master_owned=0 rows=users:5\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=sessions:9\n")" == "in-place OK"* ]]'
+expect "db-decision: master-owned tables, key tables empty -> reset needed" '[[ "$(dec "DB relaycontrol master_owned=112 rows=users:0,workspaces:0\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\n")" == "reset needed"* ]]'
+expect "db-decision: the install seed only (1 bootstrap user, 1 org, 0 workspaces; seen live) -> reset needed" '[[ "$(dec "DB relaycontrol master_owned=110 rows=users:1,workspaces:0,organizations:1\\nDB relaycast master_owned=0 rows=none\\nDB hoopdb master_owned=0 rows=none\\n")" == "reset needed"* ]]'
+expect "db-decision: a second user (someone signed up) -> data present: STOP" '[[ "$(dec "DB relaycontrol master_owned=110 rows=users:2,workspaces:0,organizations:1\\nDB relaycast master_owned=0 rows=none\\nDB hoopdb master_owned=0 rows=none\\n")" == "data present: STOP"* ]]'
+expect "db-decision: a workspace exists -> data present: STOP" '[[ "$(dec "DB relaycontrol master_owned=110 rows=users:1,workspaces:1,organizations:1\\nDB relaycast master_owned=0 rows=none\\nDB hoopdb master_owned=0 rows=none\\n")" == "data present: STOP"* ]]'
+expect "db-decision: master-owned tables with rows -> data present: STOP" '[[ "$(dec "DB relaycontrol master_owned=112 rows=users:3\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\n")" == "data present: STOP"* ]]'
+expect "db-decision: master-owned tables, row counts unreadable -> STOP" '[[ "$(dec "DB relaycontrol master_owned=4 rows=users:unknown\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\n")" == "data present: STOP"* ]]'
+expect "db-decision: a database could not be checked -> UNKNOWN (never in-place OK)" '[[ "$(dec "DB relaycontrol master_owned=0 rows=none\nDB hoopdb ERROR password authentication failed\n")" == "UNKNOWN"* ]]'
+dbj() { (cd "$FK" && STUB_DBCHECK_LOG="$1" PATH="$B2:$PATH" bash -c 'source ./lib.sh; db_ownership_check | db_ownership_decision') 2>&1; }
+OKH='HOST db.example.org\nDONE\n'
+o="$(dbj "DB relaycontrol master_owned=112 rows=users:0\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\n$OKH")"
+expect "db-check Job (mocked cluster) feeds the decision: reset needed" '[[ "$o" == "reset needed"* ]] && grep -q "kit-db-ownership" "$T/k.log"'
+o="$(dbj "DB relaycontrol master_owned=0 rows=users:0\n$OKH")"
+expect "db-check: only one database reported -> UNKNOWN, never in-place/reset" '[[ "$o" == UNKNOWN* ]]'
+o="$(dbj "DB relaycontrol master_owned=112 rows=users:0\n")"
+expect "db-check: Job output without DONE (timed out/partial) -> UNKNOWN" '[[ "$o" == UNKNOWN* ]]'
+o="$(dbj "DB relaycontrol master_owned=112 rows=users:0\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=session_index:42\n$OKH")"
+expect "db-check: stored sessions (hoopdb sessions.session_index rows) -> data present: STOP" '[[ "$o" == "data present: STOP"* ]]'
+o="$(dbj "DB relaycontrol master_owned=112 rows=users:0\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\nHOST old-instance.example\nDONE\n")"
+expect "db-check: RDS_HOST is another instance (Plan B) -> UNKNOWN with Plan B guidance, never in-place OK" '[[ "$o" == "UNKNOWN (Plan B)"* ]]'
+o="$(dbj "DB relaycontrol master_owned=112 rows=users:3\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\nHOST db.example.org\nHOST old-instance.example\nDONE\n")"
+expect "db-check: Secrets on mixed hosts (one = RDS_HOST, with data) -> UNKNOWN, never in-place OK" '[[ "$o" == UNKNOWN:* ]]'
+# the in-cluster check script itself: a failed schema lookup is unknown, never "no such table"
+JS="$T/dbcheck.sh"; sed -n "/^  cat > \"\$script\" <<'SH'$/,/^SH$/p" "$KIT/lib.sh" | sed '1d;$d' > "$JS"
+mkdir -p "$T/pbin"; cat > "$T/pbin/psql" <<'X'
+#!/usr/bin/env bash
+case "$*" in *"tableowner ="*) echo 3 ;; *"SELECT schemaname"*) echo "connection lost" >&2; exit 2 ;; *) echo 0 ;; esac
+X
+chmod +x "$T/pbin/psql"
+o="$(MASTER=postgres CONTROL_URL=postgresql://u@h/relaycontrol CAST_URL=postgresql://u@h/relaycast HOOP_URL=postgresql://u@h/hoopdb PATH="$T/pbin:$PATH" bash "$JS" 2>&1)"
+expect "db-check script: failed schema lookups report unknown (-> STOP), never rows=none" 'grep -q "users:unknown" <<<"$o" && ! grep -q "rows=none" <<<"$o" && [[ "$(printf "%s\n" "$o" | (cd "$FK" && bash -c "source ./lib.sh; db_ownership_decision"))" == "data present: STOP"* ]]'
+expect "db-check script checks hoopdb sessions.session_index" 'grep -q "session_index" "$JS"'
+
+# M9: empty target groups or a non-healthy state never pass
+o="$(TARGET_WAIT=0 STUB_TGS='' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "M9 no target groups yet: 05 fails" '[[ $rc == 1 ]] && ! grep -q "every target group has healthy targets" <<<"$o"'
+o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy unavailable' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "M9 a non-healthy target state fails 05" '[[ $rc == 1 ]]'
+o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy healthy' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "M9 control: all groups present and healthy passes" '[[ $rc == 0 ]] && grep -q "every target group has healthy targets" <<<"$o"'
+
+[[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }
+echo; echo "offline tests: $PASS passed, $FAIL failed"
+(( FAIL == 0 ))
