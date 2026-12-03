@@ -89,6 +89,22 @@ IAM whether each role allows its access
 
 ## OpenSearch roles
 
+To reconcile FGAC during Helm installs and upgrades, set
+`opensearchFgac.enabled=true`, `existingAdminSecret`, `indexerRoleArn`,
+`readerRoleArn` and `image` under `opensearchFgac`. Use a digest-pinned
+operator image with Bash, curl, jq, sed, coreutils and trusted CA certificates.
+The existing Secret in the release namespace must contain `username`,
+`password` and `endpoint`. Store the HTTPS Amazon OpenSearch domain origin
+in the Secret alongside its credentials so a values override cannot redirect
+them. The endpoint must match the workload domain. If you changed the search
+index prefix, set `opensearchFgac.indexPrefix` to match.
+
+The Job runs before search preflight, with no Kubernetes API token or RBAC.
+It reads back the grants and retries partial failures. Serialize admin changes
+per domain because the security API cannot conditionally create a missing
+object. Hook logs suppress raw API responses. The default is disabled.
+
+
 With an OpenSearch domain that has fine-grained access control (FGAC), IAM
 only opens the door: OpenSearch must also map the indexer and reader roles.
 Without the mapping, the search preflight fails with `403 from fine-grained

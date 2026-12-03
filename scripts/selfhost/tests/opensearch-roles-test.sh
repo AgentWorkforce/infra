@@ -406,4 +406,32 @@ run OPENSEARCH_URL=https://search.stub.test --
 [[ $rc == 0 ]] && ! grep -q ' run ' "$STUB_KLOG" || fail "OPENSEARCH_URL runs direct (rc $rc)"
 ok "OPENSEARCH_URL implies --direct"
 
+# The Helm Job uses this same entry point and only mounts the Secret files.
+mkdir "$T/admin"
+cp "$pw" "$T/admin/password"
+printf 'test-admin' >"$T/admin/username"
+admin_run() { run FGAC_SECRET_DIR="$T/admin" "$@" -- --admin-secret; }
+for url in http://vpc-test.us-west-2.es.amazonaws.com https://wrong.test \
+  https://user:private@vpc-test.us-west-2.es.amazonaws.com https://vpc-test.us-west-2.es.amazonaws.com/path; do
+  printf '%s' "$url" >"$T/admin/endpoint"
+  admin_run
+  [[ $rc != 0 && ! -s "$STUB_LOG" ]] || fail "unsafe admin endpoint reached curl"
+  ! grep -Fq "$url" "$T/out" || fail "unsafe endpoint logged"
+done
+ok "hook rejects unsafe endpoints before any request"
+printf 'https://vpc-test.us-west-2.es.amazonaws.com' >"$T/admin/endpoint"
+state '{"roles":{},"rolesmapping":{}}'
+printf 'invalid\ncredential' >"$T/admin/password"
+admin_run
+[[ $rc != 0 && ! -s "$STUB_LOG" ]] || fail "multiline password reached curl"
+! grep -q 'credential' "$T/out" || fail "invalid password logged"
+cp "$pw" "$T/admin/password"
+admin_run "STUB_FAULT=PUT rolesmapping/relayhistory_reader=503|private-response"
+[[ $rc != 0 ]] && ! grep -Eq 'private-response|test-admin|Stub-Admin' "$T/out" || fail "failed hook disclosed credentials or response"
+admin_run
+[[ $rc == 0 && "$(puts)" == 1 ]] || fail "hook retry must finish only the missing mapping"
+admin_run
+[[ $rc == 0 && "$(puts)" == 0 ]] && ! grep -q '"patch"' "$STUB_LOG" || fail "completed hook retry wrote again"
+ok "hook recovers a partial failure and a subsequent run performs no writes"
+
 echo "# $pass passed"

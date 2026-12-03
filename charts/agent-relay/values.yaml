@@ -696,3 +696,12 @@ durableActorsNetworkPolicy:
 # application; this chart does not enable them or redirect hosted PostHog.
 telemetry-collector:
   fullnameOverride: telemetry-collector
+
+# Reconcile the two relayhistory roles before the search preflight on EKS.
+opensearchFgac:
+  enabled: false
+  existingAdminSecret: "" # endpoint, username and password keys
+  image: "" # digest-pinned operator image with bash, curl, jq and coreutils
+  indexerRoleArn: ""
+  readerRoleArn: ""
+  indexPrefix: relayhistory
