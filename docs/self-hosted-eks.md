@@ -491,3 +491,24 @@ ingest pointers, S3 objects), use `scripts/support/diagnose-install.py`.
    but Auto Mode's network policy controller was not enabled), backup/restore
    and upgrade drills, and HA (relaycast and relayauth are single-replica
    SQLite on EBS).
+
+### Install Secret backups before an upgrade
+
+The EKS RDS native overlay enables `installSecretBackup.enabled`. Enabling
+database repair also requires this hook on upgrade. Run the upgrade with Helm
+hooks enabled. A fresh install skips the backup. The chart derives the Secret
+names from the configured database targets. Supply any additional existing
+install Secret names (including previous names when renaming credentials) in
+`installSecretBackup.additionalSecrets`. Every named source must be readable
+and nonempty. An absent Secret, API refusal, oversized backup, changed data or
+incomplete readback stops Helm before repair or migration.
+
+Helm creates an empty dated Secret for each upgrade attempt. The Job can get
+only the named sources and get/patch only its own destination. It stores a
+restorable Kubernetes List in `data["secrets.json"]`, makes the data immutable,
+then reads back every key and compares it with a second read of every source.
+Use only backups annotated `agentworkforce.dev/backup-state: verified`.
+A retry leaves earlier attempts intact. The release namespace retains the
+backups, including pending attempts, until an authorized operator removes them.
+Restrict access and apply the site's Secret retention policy. The backup
+contains credentials and encryption keys.

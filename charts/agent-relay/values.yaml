@@ -696,3 +696,9 @@ durableActorsNetworkPolicy:
 # application; this chart does not enable them or redirect hosted PostHog.
 telemetry-collector:
   fullnameOverride: telemetry-collector
+
+# Snapshot every database Secret by name before upgrade. Repair always enables
+# the gate. Include any additional install Secrets (for example, legacy names).
+installSecretBackup:
+  enabled: false
+  additionalSecrets: []
