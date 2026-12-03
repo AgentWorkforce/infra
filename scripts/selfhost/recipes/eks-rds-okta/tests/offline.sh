@@ -115,7 +115,9 @@ LOG="$(ls -t "$SK"/evidence/*-03-install-*/install.log 2>/dev/null | head -1)"
 expect "03 evidence log exists, is non-empty, holds the installer output and no setup key (H1)" '[[ -n "$LOG" && -s "$LOG" ]] && grep -q "STUB configure-rds" "$LOG" && ! grep -q deadbeefdeadbeef "$LOG"'
 expect "03 terminal still shows the setup key" 'grep -q deadbeefdeadbeef <<<"$o"'
 expect "03 makes a private backup with the encryption key (H4)" 'ls "$T"/state/backups/*-before-03-*/secrets.json >/dev/null 2>&1 && grep -q "backup has the deployed selfhost-encryption-key" <<<"$o"'
-expect "backup is mode 600 (H4)" '[[ "$(stat -f %Lp "$(ls "$T"/state/backups/*-before-03-*/secrets.json | head -1)" 2>/dev/null || stat -c %a "$(ls "$T"/state/backups/*-before-03-*/secrets.json | head -1)")" == 600 ]]'
+BK="$(ls "$T"/state/backups/*-before-03-*/secrets.json 2>/dev/null | head -1)"
+# GNU stat first (-f there means file system), then BSD/macOS.
+expect "backup is mode 600 (H4)" '[[ -n "$BK" && "$(stat -c %a "$BK" 2>/dev/null || stat -f %Lp "$BK")" == 600 ]]'
 expect "no raw values temp in evidence (H1)" '! ls "$SK"/evidence/*-03-install/*.tmp >/dev/null 2>&1'
 
 # 4 M2: triage survives no previous container and no matching line ------------
