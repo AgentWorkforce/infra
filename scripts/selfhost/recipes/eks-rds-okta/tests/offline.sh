@@ -686,5 +686,34 @@ o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy healthy
 expect "M9 control: all groups present and healthy passes" '[[ $rc == 0 ]] && grep -q "every target group has healthy targets" <<<"$o"'
 
 [[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }
+# pod-identity-check.sh: read-only, AWS CLI only (stub aws)
+PB="$T/pibin"; mkdir -p "$PB"
+cat > "$PB/aws" <<'X'
+#!/usr/bin/env bash
+case "$*" in
+  *describe-addon*) [[ -n "${PI_NOADDON:-}" ]] && exit 254; echo ACTIVE;;
+  *describe-cluster*) echo "${PI_AUTOMODE:-False}";;
+  *list-pod-identity-associations*) [[ -n "${PI_LISTFAIL:-}" ]] && { echo AccessDenied; exit 254; }; echo "${PI_LIST}";;
+  *describe-pod-identity-association*a-ok*) echo arn:aws:iam::1:role/path/ok-role;;
+  *describe-pod-identity-association*a-gone*) echo arn:aws:iam::1:role/gone-role;;
+  *get-role*gone-role*) exit 254;;
+  *get-role*) echo ok;;
+esac
+X
+chmod +x "$PB/aws"
+pic() { PATH="$PB:$PATH" bash "$KIT/pod-identity-check.sh" demo us-west-2 2>&1; }
+ALL='{"associations":[{"serviceAccount":"agent-relay-worker","associationId":"a-ok"},{"serviceAccount":"agent-relay-session-ingest-api","associationId":"a-ok"},{"serviceAccount":"agent-relay-search-indexer","associationId":"a-ok"},{"serviceAccount":"agent-relay-session-read","associationId":"a-ok"}]}'
+o="$(PI_LIST="$ALL" pic)"; rc=$?
+expect "pod-identity-check: all four linked -> exit 0, 4 OK rows" '[[ $rc == 0 && $(grep -c "^OK  *agent-relay-" <<<"$o") == 4 ]]'
+o="$(PI_LIST='{"associations":[{"serviceAccount":"agent-relay-worker","associationId":"a-gone"}]}' pic)"; rc=$?
+expect "pod-identity-check: missing SAs -> exit 1, MISSING rows + create command" '[[ $rc == 1 ]] && grep -q "^MISSING  *agent-relay-session-read" <<<"$o" && grep -q "create-pod-identity-association" <<<"$o"'
+expect "pod-identity-check: linked role that no longer exists -> CHECK" 'grep -q "^CHECK  *agent-relay-worker" <<<"$o"'
+o="$(PI_NOADDON=1 PI_AUTOMODE=True PI_LIST="$ALL" pic)"
+expect "pod-identity-check: Auto Mode counts as the agent" 'grep -q "EKS Auto Mode" <<<"$o"'
+o="$(PI_NOADDON=1 PI_LIST="$ALL" pic)"
+expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING" 'grep -q "MISSING  Pod Identity agent" <<<"$o"'
+o="$(PI_LISTFAIL=1 pic)"; rc=$?
+expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
+
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

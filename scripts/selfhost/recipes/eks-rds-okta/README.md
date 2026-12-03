@@ -18,6 +18,22 @@ whatever branch you have checked out. Every script writes what it saw to
 `evidence/` with credentials redacted on a best-effort basis (`redact.py`);
 treat `evidence/` as confidential (it holds hostnames).
 
+## Check Pod Identity first (read-only, AWS CLI only)
+
+Before install day, the AWS admin can run this without the rest of the recipe:
+
+```sh
+bash pod-identity-check.sh <eks-cluster-name> [region] [namespace] [release]
+```
+
+It shows whether the Pod Identity agent is available and, for each of the four
+ServiceAccounts that need AWS access (`<release>-worker`,
+`<release>-session-ingest-api`, `<release>-search-indexer`,
+`<release>-session-read`), the IAM role linked to it or MISSING, with the
+command to create each missing link. Exit 0 = all linked, 1 = something
+missing, 2 = could not list associations. It does not check the roles' S3 and
+OpenSearch permissions; `03-install.sh` proves those from inside the cluster.
+
 ## People and access
 
 | Who | Why |
