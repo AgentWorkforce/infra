@@ -24,14 +24,18 @@ echo "Cluster $CLUSTER ($REGION), namespace $NS"
 echo
 
 # The Pod Identity agent: an add-on, or built in on EKS Auto Mode.
-if aws eks describe-addon --cluster-name "$CLUSTER" --region "$REGION" \
-     --addon-name eks-pod-identity-agent --query 'addon.status' --output text >/dev/null 2>&1; then
-  echo "OK       Pod Identity agent add-on installed"
+agent_bad=0
+st="$(aws eks describe-addon --cluster-name "$CLUSTER" --region "$REGION" \
+     --addon-name eks-pod-identity-agent --query 'addon.status' --output text 2>/dev/null || true)"
+if [[ "$st" == ACTIVE ]]; then
+  echo "OK       Pod Identity agent add-on ACTIVE"
+elif [[ -n "$st" ]]; then
+  echo "MISSING  Pod Identity agent add-on is $st (needs ACTIVE)"; agent_bad=1
 elif [[ "$(aws eks describe-cluster --name "$CLUSTER" --region "$REGION" \
            --query 'cluster.computeConfig.enabled' --output text 2>/dev/null)" == "True" ]]; then
   echo "OK       EKS Auto Mode (Pod Identity agent built in)"
 else
-  echo "MISSING  Pod Identity agent: install the eks-pod-identity-agent add-on"
+  echo "MISSING  Pod Identity agent: install the eks-pod-identity-agent add-on"; agent_bad=1
 fi
 echo
 
@@ -42,7 +46,7 @@ if ! LIST="$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER" --
   exit 2
 fi
 
-missing=0
+missing=0; check=0
 printf '%-8s %-38s %-28s %s\n' STATUS SERVICEACCOUNT NEEDS ROLE
 while IFS='|' read -r suffix needs; do
   sa="$REL-$suffix"
@@ -54,7 +58,7 @@ while IFS='|' read -r suffix needs; do
             --association-id "$id" --query 'association.roleArn' --output text 2>/dev/null || echo '?')"
   name="${role##*/}"
   if [[ "$role" == "?" ]] || ! aws iam get-role --role-name "$name" >/dev/null 2>&1; then
-    printf '%-8s %-38s %-28s %s\n' CHECK "$sa" "$needs" "$role (role not readable or gone)"
+    printf '%-8s %-38s %-28s %s\n' CHECK "$sa" "$needs" "$role (role not readable or gone)"; check=$((check+1))
   else
     printf '%-8s %-38s %-28s %s\n' OK "$sa" "$needs" "$role"
   fi
@@ -66,6 +70,11 @@ if (( missing )); then
   echo "the installer creates them, or your AWS admin can run, per ServiceAccount:"
   echo "  aws eks create-pod-identity-association --cluster-name $CLUSTER --region $REGION \\"
   echo "    --namespace $NS --service-account <ServiceAccount> --role-arn <role ARN>"
+  exit 1
+fi
+if (( check || agent_bad )); then
+  (( check )) && echo "$check linked role(s) could not be read or no longer exist: check the ROLE column with your AWS admin."
+  (( agent_bad )) && echo "The Pod Identity agent is not ready: no pod can get AWS credentials until it is."
   exit 1
 fi
 echo "Every ServiceAccount has a role. Their S3 and OpenSearch permissions are checked during the install."

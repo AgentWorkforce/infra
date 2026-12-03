@@ -11,17 +11,21 @@ KIT="$(cd "$(dirname "$0")" && pwd)"; cd "$KIT"
 say()  { printf '\n\033[1m=== %s\033[0m\n' "$*"; }
 stop() { printf '\n\033[1mSTOPPED:\033[0m %s\n' "$*"; exit 1; }
 ask()  { local a; read -r -p "$1 " a; printf '%s' "$a"; }
-run()  { # name script args... ; tee output to a file, return the script's exit code
+umask 077
+run()  { # name script args... ; show the output, keep a REDACTED copy, return the script's exit code
   local name="$1"; shift; say "$name"
-  bash "$@" 2>&1 | tee "$KIT/.go-$name.log"; return "${PIPESTATUS[0]}"
+  bash "$@" 2>&1 | tee >(python3 "$KIT/redact.py" > "$KIT/.go-$name.log"); return "${PIPESTATUS[0]}"
 }
 
 # 1. Look first (changes nothing)
 run collect 00-collect.sh || stop "00-collect failed; see above."
+mark="$KIT/.go-mark"; : > "$mark"; sleep 1
 run preflight 01-preflight.sh; pf=$?
 run triage 04-indexer-triage.sh || true
-dec="$(ls -t "$KIT"/evidence/*-01-preflight-*/db-decision.txt 2>/dev/null | head -n1)"
-dec="$( [[ -n "$dec" ]] && cat "$dec" || echo UNKNOWN)"
+# Only a verdict written by THIS run of 01 counts.
+dec="$(find "$KIT/evidence" -path '*-01-preflight-*/db-decision.txt' -newer "$mark" 2>/dev/null | head -n1)"
+[[ -n "$dec" ]] || stop "01-preflight ended (exit $pf) before its database check; read its output above and fix that first."
+dec="$(cat "$dec")"
 fails="$(grep -c '^    FAIL ' "$KIT/.go-preflight.log" || true)"
 fgac=0; grep -q 'fine-grained access control ON' "$KIT/.go-preflight.log" && fgac=1
 fgac_unknown=0; grep -q "FGAC state unknown" "$KIT/.go-preflight.log" && fgac_unknown=1
@@ -47,7 +51,7 @@ case "$dec" in
     [[ "$a" == "nothing stored" ]] || stop "no reset. Without it 03 cannot repair these databases; see README decision point 0."
     RESET=(--reset-databases) ;;
   "data present"*) stop "real rows in master-owned tables. Do not reset. New PostgreSQL 16+ instance, or contact Agent Relay support." ;;
-  *) stop "the database check was inconclusive ($dec). Read the 'Database' section of 01's output above." ;;
+  *) stop "the database check was inconclusive ($dec). Read the 'Database' section of 01's output above. (A brand-new namespace with no Secrets yet also lands here: run bash 03-install.sh directly.)" ;;
 esac
 if (( fgac_unknown )); then
   a="$(ask 'Is OpenSearch fine-grained access control on? (ask their OpenSearch admin) [y/n]:')"

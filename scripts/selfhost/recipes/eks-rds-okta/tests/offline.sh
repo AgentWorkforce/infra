@@ -710,10 +710,13 @@ expect "pod-identity-check: all four linked -> exit 0, 4 OK rows" '[[ $rc == 0 &
 o="$(PI_LIST='{"associations":[{"serviceAccount":"agent-relay-worker","associationId":"a-gone"}]}' pic)"; rc=$?
 expect "pod-identity-check: missing SAs -> exit 1, MISSING rows + create command" '[[ $rc == 1 ]] && grep -q "^MISSING  *agent-relay-session-read" <<<"$o" && grep -q "create-pod-identity-association" <<<"$o"'
 expect "pod-identity-check: linked role that no longer exists -> CHECK" 'grep -q "^CHECK  *agent-relay-worker" <<<"$o"'
+GONE='{"associations":[{"serviceAccount":"agent-relay-worker","associationId":"a-gone"},{"serviceAccount":"agent-relay-session-ingest-api","associationId":"a-ok"},{"serviceAccount":"agent-relay-search-indexer","associationId":"a-ok"},{"serviceAccount":"agent-relay-session-read","associationId":"a-ok"}]}'
+o="$(PI_LIST="$GONE" pic)"; rc=$?
+expect "pod-identity-check: all linked but one role gone -> exit 1, no all-clear" '[[ $rc == 1 ]] && ! grep -q "Every ServiceAccount has a role" <<<"$o"'
 o="$(PI_NOADDON=1 PI_AUTOMODE=True PI_LIST="$ALL" pic)"
 expect "pod-identity-check: Auto Mode counts as the agent" 'grep -q "EKS Auto Mode" <<<"$o"'
-o="$(PI_NOADDON=1 PI_LIST="$ALL" pic)"
-expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING" 'grep -q "MISSING  Pod Identity agent" <<<"$o"'
+o="$(PI_NOADDON=1 PI_LIST="$ALL" pic)"; rc=$?
+expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[[ $rc == 1 ]] && grep -q "MISSING  Pod Identity agent" <<<"$o"'
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
 
