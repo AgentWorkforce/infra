@@ -17,7 +17,7 @@ t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 # 1 syntax ---------------------------------------------------------------------
-for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
@@ -719,6 +719,30 @@ o="$(PI_NOADDON=1 PI_LIST="$ALL" pic)"; rc=$?
 expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[[ $rc == 1 ]] && grep -q "MISSING  Pod Identity agent" <<<"$o"'
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
+
+# autoenv.sh ---------------------------------------------------------------------
+AE="$T/ae"; mkdir -p "$AE/kit" "$AE/bin" "$AE/home"; cp "$KIT/autoenv.sh" "$KIT/env.example.sh" "$AE/kit/"
+cat > "$AE/bin/kubectl" <<'X'
+#!/bin/bash
+case "$*" in *current-context*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; *cluster.server*) echo https://ABC.gr7.us-west-2.eks.amazonaws.com;; *context.cluster*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; esac
+X
+cat > "$AE/bin/aws" <<'X'
+#!/bin/bash
+case "$*" in *get-caller-identity*) echo 111122223333;;
+  *describe-db-instances*) printf '15.8\told.example.rds.amazonaws.com\tpostgres\n17.9\tnew.example.rds.amazonaws.com\tpgadmin\n';;
+  *list-certificates*) echo arn:aws:acm:us-west-2:111122223333:certificate/abc;; *list-domain-names*) echo demo-os;;
+  *get-role*agent-relay-session-indexer*) exit 0;; *get-role*) exit 1;; esac
+X
+printf '#!/bin/bash\necho "relay-control: {}"\n' > "$AE/bin/helm"; chmod +x "$AE/bin/"*
+o="$(cd "$AE/kit" && echo admin@example.com | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"; rc=$?
+E="$AE/kit/env.sh"
+expect "autoenv: writes env.sh, exit 0" '[[ $rc == 0 && -f $E ]]'
+expect "autoenv: picks the only PostgreSQL 16+ instance and its master user" 'grep -q "RDS_HOST='"'"'new.example.rds.amazonaws.com'"'"'" "$E" && grep -q "RDS_ADMIN_USER='"'"'pgadmin'"'"'" "$E"'
+expect "autoenv: cluster, region, cert, OpenSearch, existing indexer role, allowed domain" 'grep -q "EKS_CLUSTER='"'"'demo-eks'"'"'" "$E" && grep -q "AWS_REGION='"'"'us-west-2'"'"'" "$E" && grep -q "certificate/abc" "$E" && grep -q "OPENSEARCH_DOMAIN='"'"'demo-os'"'"'" "$E" && grep -q "role/agent-relay-session-indexer" "$E" && grep -q "ALLOWED_DOMAIN='"'"'example.com'"'"'" "$E"'
+expect "autoenv: env.sh and the values file are mode 600" '[[ "$(stat -c %a "$E" 2>/dev/null || stat -f %Lp "$E")" == 600 && "$(stat -c %a "$AE/home/agent-relay/values-current.yaml" 2>/dev/null || stat -f %Lp "$AE/home/agent-relay/values-current.yaml")" == 600 ]]'
+expect "autoenv: env.sh sources cleanly and only Okta placeholders remain" '( set +u; source "$E" ) && ! grep -E "^export [A-Z_]+=.*<" "$E" | grep -qv OKTA_'
+o="$(cd "$AE/kit" && echo admin@example.com | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"
+expect "autoenv: rerun keeps the previous env.sh as a backup" 'ls "$AE/kit"/env.sh.bak.* >/dev/null 2>&1'
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

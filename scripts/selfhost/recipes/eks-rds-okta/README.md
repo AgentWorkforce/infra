@@ -55,8 +55,10 @@ password at a hidden prompt, stores it in Secrets Manager
 
 ## Steps
 
-1. **Settings.** `cp env.example.sh env.sh` and fill it in. `VALUES` is your
-   filled-in values file. No passwords go in `env.sh`.
+1. **Settings.** `bash autoenv.sh <app domain>` writes `env.sh` from the
+   cluster and AWS (asks only the first admin's email); review what it prints.
+   Or `cp env.example.sh env.sh` and fill it in. `VALUES` is your filled-in
+   values file. No passwords go in `env.sh`.
 2. **Look first (read-only).**
    `bash 00-collect.sh`, `bash 01-preflight.sh`, and if the search indexer is
    failing, `bash 04-indexer-triage.sh`.
