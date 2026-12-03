@@ -1,0 +1,348 @@
+# Shared helpers for this recipe. Sourced by every numbered script.
+# Run the scripts with bash (bash 0X-....sh), not zsh.
+# Kept bash 3.2 safe (stock macOS /bin/bash); tests/offline.sh runs under 3.2 and 5.
+if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 3 ] || { [ "${BASH_VERSINFO[0]}" -eq 3 ] && [ "${BASH_VERSINFO[1]}" -lt 2 ]; }; then
+  echo "ERROR: run these scripts with bash 3.2 or newer: bash <script>.sh (not sh or zsh)" >&2; exit 1
+fi
+set -euo pipefail
+umask 077
+KIT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${KIT_NO_ENV:-}" ]]; then
+  [[ -f "$KIT/env.sh" ]] || { echo "ERROR: copy env.example.sh to env.sh and fill it in" >&2; exit 1; }
+  # shellcheck disable=SC1091
+  source "$KIT/env.sh"
+fi
+: "${NAMESPACE:=agent-relay}" "${RELEASE:=agent-relay}" "${STATE_DIR:=$HOME/.agent-relay-install}"
+: "${OKTA_APP_LABEL:=Agent Relay}"
+
+RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
+# Unique per run (two runs in the same second must never share a directory:
+# the diagnostic refuses to overwrite a report and exits 2).
+EVID="$KIT/evidence/$RUN_TS-$(basename "$0" .sh)-$$-$RANDOM"
+FAILS=0; PENDING=0
+
+log()  { printf '\n==> %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+ok()   { printf '    PASS  %s\n' "$*"; }
+bad()  { printf '    FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+pend() { printf '    TODO  %s\n' "$*"; PENDING=$((PENDING + 1)); }
+warn() { printf '    WARN  %s\n' "$*"; }
+die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+placeholder() { [[ -z "${1:-}" || "$1" == *"<"* ]]; }
+need() { for t in "$@"; do command -v "$t" >/dev/null || die "$t is not installed"; done; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+# One bearer token for every kubectl/helm call, the way configure-rds.sh does
+# it. With an exec credential plugin (aws eks get-token behind SSO or a slow
+# credential_process) every kubectl call runs the plugin (~14 s a call in the
+# rehearsal). The release diagnostic runs the plugin once and writes a 0600
+# kubeconfig holding the token in a private temp dir (removed at exit, never
+# printed); it is refreshed before it expires. No exec plugin, or
+# NO_TOKEN_CACHE=1: kubectl keeps its own auth. State lives in files so a
+# fallback decided inside $(...) sticks.
+_KT="$(mktemp -d "${TMPDIR:-/tmp}/kit-kube.XXXXXX")"; chmod 700 "$_KT"
+_refresh_token() {
+  [[ -e "$_KT/off" || "${NO_TOKEN_CACHE:-0}" == 1 || -z "${KUBE_CONTEXT:-}" ]] && return 0
+  local due out
+  due="$(cat "$_KT/due" 2>/dev/null || echo 0)"
+  (( $(date +%s) < due )) && return 0
+  if out="$(python3 "$KIT/vendor/scripts/support/diagnose-install.py" --context "$KUBE_CONTEXT" \
+        --write-token-kubeconfig "$_KT/kubeconfig" 2>/dev/null)" && [[ "$out" =~ ^TOKEN_KUBECONFIG\ ([0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}" > "$_KT/due"; : > "$_KT/on"
+  else : > "$_KT/off"; fi
+}
+_with_kube_auth() {
+  _refresh_token
+  if [[ -e "$_KT/on" && ! -e "$_KT/off" ]]; then KUBECONFIG="$_KT/kubeconfig" "$@"; else "$@"; fi
+}
+kubectl() { _with_kube_auth command kubectl "$@"; }
+helm() { _with_kube_auth command helm "$@"; }
+
+k()  { kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" "$@"; }
+kc() { kubectl --context "$KUBE_CONTEXT" "$@"; }
+
+# Credential stripping for anything that reaches evidence/ (best effort; see
+# redact.py). Evidence still holds hostnames: it stays with us.
+redact() { python3 -u "$KIT/redact.py"; }
+
+# One cleanup for every script: private temp files are removed and background
+# processes (port-forwards) stopped on any exit, including errors and Ctrl-C.
+_TMPS=(); _PIDS=(); _CLEANUPS=()
+# Every private temp file lives in one 0700 directory that the exit trap
+# removes, so files created inside $(...) (a subshell, whose array updates are
+# lost) are cleaned up too. Seen live: the per-file list leaked token files.
+_PRIV="$(mktemp -d "${TMPDIR:-/tmp}/kit-priv.XXXXXX")"; chmod 700 "$_PRIV"
+private_tmp() { local f; f="$(mktemp "$_PRIV/t.XXXXXX")"; chmod 600 "$f"; printf '%s' "$f"; }
+track_pid() { _PIDS+=("$1"); }
+on_exit() { _CLEANUPS+=("$1"); }
+_cleanup() {
+  local rc=$? f p c
+  for c in ${_CLEANUPS[@]+"${_CLEANUPS[@]}"}; do eval "$c" >/dev/null 2>&1 || true; done
+  for p in ${_PIDS[@]+"${_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  for f in ${_TMPS[@]+"${_TMPS[@]}"}; do rm -f "$f" 2>/dev/null || true; done
+  [[ -n "${_KT:-}" ]] && rm -rf "$_KT" 2>/dev/null
+  [[ -n "${_PRIV:-}" ]] && rm -rf "$_PRIV" 2>/dev/null
+  return $rc
+}
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The release's own scripts (configure-rds.sh, eks-alb-ingress.sh,
+# diagnose-install.py), pinned by vendor/SHA256SUMS. A missing one is fetched
+# from the release tag on first use; every one is checksum-verified before any
+# of them runs, so this recipe runs the same files whatever is checked out.
+RELEASE_SCRIPTS_REF="${RELEASE_SCRIPTS_REF:-agent-relay-2026.11.24}"
+RELEASE_SCRIPTS_URL="${RELEASE_SCRIPTS_URL:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
+verify_vendor() {
+  ( cd "$KIT/vendor" && while read -r want path; do
+      if [[ ! -f "$path" ]]; then
+        mkdir -p "$(dirname "$path")"
+        curl -fsSL "$RELEASE_SCRIPTS_URL/$RELEASE_SCRIPTS_REF/$path" -o "$path.part" \
+          || { rm -f "$path.part"; die "could not fetch $path from $RELEASE_SCRIPTS_REF"; }
+        mv "$path.part" "$path"
+      fi
+      [[ "$(sha256 "$path")" == "$want" ]] || die "vendor/$path checksum mismatch; not running it"
+    done < SHA256SUMS )
+}
+
+# The deployment / job names for the search indexer (names differ by chart version).
+indexer_deploy() { { k get deploy -o name 2>/dev/null || true; } | grep -E 'search-indexer' | grep -v bootstrap | head -n1 || true; }
+bootstrap_jobs() { { k get jobs -o name 2>/dev/null || true; } | grep -E 'search-indexer-bootstrap' || true; }
+
+# Pull the release chart once into a temp dir (for plain helm upgrades after configure-rds.sh).
+CHART_DIR=""
+pull_chart() {
+  [[ -n "$CHART_DIR" ]] && return 0
+  local d; d="$(mktemp -d)"; on_exit "rm -rf '$d'"
+  helm pull "$HELM_CHART" --version "$CHART_VERSION" --untar --untardir "$d" >/dev/null \
+    || die "helm pull $HELM_CHART --version $CHART_VERSION failed"
+  CHART_DIR="$d/agent-relay"
+}
+
+# The ordered -f/--set list every later helm upgrade must use, the same one
+# configure-rds.sh (03) used: extra files, VALUES, then the layout overlay
+# rds-setup.sh writes on every 03 run plus the admin email. The overlay is
+# always added when it exists (it is regenerated by every 03 run and repeats
+# whatever 03 wrote into VALUES), so no guessing from VALUES' text.
+HELM_ARGS=()
+helm_args() {
+  pull_chart
+  HELM_ARGS=()
+  local f
+  for f in $HELM_EXTRA_VALUES; do
+    if [[ -f "$f" ]]; then HELM_ARGS+=(-f "$f"); else HELM_ARGS+=(-f "$CHART_DIR/${f#charts/agent-relay/}"); fi
+  done
+  HELM_ARGS+=(-f "$VALUES")
+  if [[ -s "$STATE_DIR/hoopdb-layout-values.yaml" ]]; then
+    HELM_ARGS+=(-f "$STATE_DIR/hoopdb-layout-values.yaml")
+  fi
+  placeholder "${ADMIN_EMAIL:-}" || HELM_ARGS+=(--set-string "relay-control.bootstrap.adminEmail=$ADMIN_EMAIL")
+}
+# Render only (no cluster change): catches every chart validation error first.
+helm_render_release() {
+  helm_args
+  helm --kube-context "$KUBE_CONTEXT" template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@" >/dev/null
+}
+helm_upgrade_release() {
+  helm_args
+  helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@"
+}
+
+# Private backup of the deployed install Secrets (the only copy of the
+# encryption keys once configure-rds.sh has run). Never under evidence/.
+# Writes $STATE_DIR/backups/<ts>/secrets.json (0600) and verifies it.
+# The install Secrets, read by name (no list permission needed).
+INSTALL_SECRETS=(agent-relay-secrets agent-relay-read-api agent-relay-ingest-edge-runtime search-indexer-runtime search-indexer-owner)
+# Returns 0 = verified backup written, 1 = none of them exist (proven NotFound),
+# 2 = any read failed (denied, timeout...): never treated as "empty".
+backup_secrets() { # label
+  local dir="$STATE_DIR/backups/$RUN_TS-$1-$$" out acc j err name found=0
+  mkdir -p "$dir"; chmod 700 "$STATE_DIR/backups" "$dir"
+  out="$dir/secrets.json"
+  # Secret data only ever moves through private 0600 files and stdin, never argv.
+  acc="$(private_tmp)"; j="$(private_tmp)"; err="$(private_tmp)"
+  : > "$acc"
+  for name in "${INSTALL_SECRETS[@]}"; do
+    if k get secret "$name" -o json > "$j" 2>"$err"; then
+      jq -c '{apiVersion:"v1",kind:"Secret",type:.type,metadata:{name:.metadata.name,namespace:.metadata.namespace},data:(.data // {})}' \
+        < "$j" >> "$acc" || { bad "Secret $name: unreadable JSON"; return 2; }
+      found=$((found + 1))
+    elif grep -q 'NotFound' "$err"; then :
+    else bad "can't read Secret $name for the backup: $(head -c 200 "$err")"; return 2; fi
+  done
+  : > "$j"
+  (( found > 0 )) || { rmdir "$dir" 2>/dev/null; return 1; }
+  jq -s '{apiVersion:"v1",kind:"List",items:.}' < "$acc" > "$out"; chmod 600 "$out"; : > "$acc"
+  kc apply --dry-run=client -f "$out" >/dev/null 2>&1 || { bad "backup $out does not parse as a restorable Secret list"; return 2; }
+  # Every encryption key the cluster holds must be in the backup, byte for byte.
+  # A failed re-read is a stop, not a skip.
+  local key live saved
+  live="$(private_tmp)"; saved="$(private_tmp)"
+  for key in selfhost-encryption-key SUMMARY_MASTER_KEYS; do
+    if ! k get secret agent-relay-secrets -o "jsonpath={.data.$key}" > "$live" 2>"$err"; then
+      if grep -q 'NotFound' "$err" && ! jq -e '.items[] | select(.metadata.name=="agent-relay-secrets")' "$out" >/dev/null; then continue; fi
+      bad "can't re-read $key from agent-relay-secrets to verify the backup: $(head -c 200 "$err")"; return 2
+    fi
+    jq -j --arg k "$key" '.items[] | select(.metadata.name=="agent-relay-secrets") | .data[$k] // empty' "$out" > "$saved"
+    if [[ -s "$live" ]] && ! cmp -s "$live" "$saved"; then bad "backup lacks the deployed $key"; return 2; fi
+    [[ -s "$live" ]] && info "backup has the deployed $key"
+  done
+  : > "$live"; : > "$saved"
+  info "backup: $out ($(jq '.items | length' "$out") Secrets, 0600, restorable)"
+  info "restore: kubectl --context $KUBE_CONTEXT apply -f $out   (move a copy to their secret store; it holds every key)"
+  return 0
+}
+
+# Exit status from FAIL/TODO counts. $1=strict treats TODO as failure.
+finish() {
+  if (( FAILS > 0 )); then info "RESULT: FAIL ($FAILS FAIL, $PENDING TODO). Evidence: $EVID"; exit 1; fi
+  if (( PENDING > 0 )); then
+    if [[ "${1:-}" == strict ]]; then info "RESULT: INCOMPLETE ($PENDING TODO). Evidence: $EVID"; exit 2; fi
+    info "RESULT: READY WITH $PENDING TODO (each names the step that fixes it). Evidence: $EVID"; exit 0
+  fi
+  info "RESULT: PASS. Evidence: $EVID"; exit 0
+}
+
+# Prove the OIDC client secret relay-control holds is the one Okta expects,
+# from inside the relay-control pod (its egress, its mounted secret; the secret
+# never leaves the pod): POST the token endpoint with client_secret_basic and a
+# made-up code. Okta answers invalid_grant when the client authenticated
+# (right ID + secret) and invalid_client when it did not.
+# Prints: OK invalid_grant sha=<hex> | BADSECRET invalid_client sha=<hex> | ERROR <detail>
+# (sha = sha256 of the secret file the pod mounted: lets 06 tie the running pod
+# to the exact secret it compared in Okta, without the secret leaving the pod)
+okta_secret_probe() { # [pod/<name>]  default: the relay-control deployment (any one pod)
+  local ctrl="${1:-}"
+  [[ -n "$ctrl" ]] || ctrl="$({ k get deploy -o name 2>/dev/null || true; } | grep -E 'relay-control$' | head -n1 || true)"
+  [[ -n "$ctrl" ]] || { echo "ERROR no relay-control"; return 1; }
+  k exec "$ctrl" -- node -e '
+const fs = require("fs");
+const iss = process.env.SELFHOST_OIDC_ISSUER, id = process.env.SELFHOST_OIDC_CLIENT_ID, f = process.env.SELFHOST_OIDC_CLIENT_SECRET_FILE;
+if (!iss || !id || !f) { console.log("ERROR oidc not configured in this pod"); process.exit(0); }
+// Read ONCE; the same normalization as 06 (strip one trailing newline, nothing
+// else); the hash below is of exactly the bytes used to authenticate.
+const sec = fs.readFileSync(f, "utf8").replace(/\n$/, "");
+if (!sec) { console.log("ERROR empty client secret in the pod"); process.exit(0); }
+const buf = Buffer.from(sec, "utf8");
+(async () => {
+  const d = await (await fetch(iss.replace(/\/$/, "") + "/.well-known/openid-configuration")).json();
+  const r = await fetch(d.token_endpoint, { method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", authorization: "Basic " + Buffer.from(encodeURIComponent(id) + ":" + encodeURIComponent(sec)).toString("base64") },
+    body: new URLSearchParams({ grant_type: "authorization_code", code: "kit-probe-not-a-real-code", redirect_uri: process.env.SELFHOST_OIDC_REDIRECT_URL || "https://invalid.example/login/oidc/callback" }) });
+  const j = await r.json().catch(() => ({}));
+  const e = j.error || ("http_" + r.status);
+  const h = require("crypto").createHash("sha256").update(buf).digest("hex");
+  console.log((e === "invalid_grant" ? "OK invalid_grant" : e === "invalid_client" ? "BADSECRET invalid_client" : "ERROR " + e) + " sha=" + h);
+})().catch(err => console.log("ERROR " + String(err).slice(0, 160)));
+' 2>&1 | tail -n1
+}
+
+# Read-only database ownership check, run as a Job IN the cluster (RDS is reached
+# from pods; credentials stay in the pod). Each database is opened with the
+# login its own Secret key holds (in a broken install that is the master login)
+# and asked: how many tables does the master user own, and do the key tables
+# hold rows? Prints one line per database:
+#   DB <name> master_owned=<n> rows=<table>:<count>,... | DB <name> ERROR <detail>
+db_ownership_check() {
+  local name="kit-db-ownership" master="${RDS_ADMIN_USER:-postgres}"
+  local img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
+  local script; script="$(private_tmp)"
+  cat > "$script" <<'SH'
+set -u
+check() { # db urlvar keytables...
+  local db="$1" url="${!2:-}"; shift 2
+  [ -n "$url" ] || { echo "DB $db ERROR no URL in the Secret"; return; }
+  local q="SELECT count(*) FROM pg_tables WHERE tableowner = '$MASTER' AND schemaname NOT IN ('pg_catalog','information_schema')"
+  local n; n="$(psql "$url" -X -A -t -v ON_ERROR_STOP=1 -c "$q" 2>&1)" || { echo "DB $db ERROR $(printf '%s' "$n" | tr '\n' ' ' | head -c 140)"; return; }
+  local rows="" t c sch
+  for t in "$@"; do
+    # A failed lookup is "unknown", never "no such table".
+    if ! sch="$(psql "$url" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT schemaname FROM pg_tables WHERE tablename = '$t' AND schemaname NOT IN ('pg_catalog','information_schema') LIMIT 1" 2>/dev/null)"; then
+      rows="${rows}${rows:+,}$t:unknown"; continue
+    fi
+    [ -n "$sch" ] || continue
+    c="$(psql "$url" -X -A -t -c "SELECT count(*) FROM \"$sch\".\"$t\"" 2>/dev/null)" || c="unknown"
+    [ -n "$c" ] || c="unknown"
+    rows="${rows}${rows:+,}$t:$c"
+  done
+  echo "DB $db master_owned=$(printf '%s' "$n" | tr -d '[:space:]') rows=${rows:-none}"
+}
+check relaycontrol CONTROL_URL users workspaces organizations sessions agents
+check relaycast CAST_URL workspaces agents messages channels
+check hoopdb HOOP_URL session_index sessions session_events events
+# Which instance the Secrets point at (host only, never credentials).
+for v in CONTROL_URL CAST_URL HOOP_URL; do u="${!v:-}"; [ -n "$u" ] && printf '%s\n' "$u" | sed -E 's#^[a-z]+://([^@/]*@)?([^:/?]+).*#HOST \2#'; done | sort -u
+echo "DONE"
+SH
+  k delete job "$name" --ignore-not-found >/dev/null 2>&1
+  k delete cm "$name" --ignore-not-found >/dev/null 2>&1
+  k create cm "$name" --from-file=check.sh="$script" >/dev/null || { echo "DB all ERROR can't create the check ConfigMap"; return 1; }
+  jq -n --arg n "$name" --arg img "$img" --arg m "$master" '
+   { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n },
+     spec: { backoffLimit: 0, ttlSecondsAfterFinished: 300, template: { spec: {
+       restartPolicy: "Never", automountServiceAccountToken: false,
+       securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
+       volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca", optional: true } } ],
+       containers: [ { name: "psql", image: $img, command: ["bash", "/s/check.sh"],
+         env: [ { name: "MASTER", value: $m }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
+           { name: "CONTROL_URL", valueFrom: { secretKeyRef: { name: "agent-relay-secrets", key: "database-url", optional: true } } },
+           { name: "CAST_URL", valueFrom: { secretKeyRef: { name: "agent-relay-secrets", key: "database-owner-url", optional: true } } },
+           { name: "HOOP_URL", valueFrom: { secretKeyRef: { name: "agent-relay-secrets", key: "HOOPDB_URL", optional: true } } } ],
+         securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+         volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
+    | k apply -f - >/dev/null || { echo "DB all ERROR can't create the check Job"; return 1; }
+  local s="" _
+  for _ in $(seq "${DBCHECK_WAIT_LOOPS:-60}"); do
+    s="$(k get job "$name" -o jsonpath='{.status.succeeded}{"/"}{.status.failed}' 2>/dev/null || true)"
+    [[ "$s" == 1/* || "$s" == */1 ]] && break; sleep "${DBCHECK_POLL:-3}"
+  done
+  local out; out="$(k logs "job/$name" 2>/dev/null || true)"
+  # Only a completed Job with exactly one valid line per database counts.
+  if [[ "$s" != 1/* ]] || ! grep -q '^DONE$' <<<"$out"; then
+    grep '^DB ' <<<"$out" || true
+    echo "DB all ERROR the check Job did not complete (status '$s')"
+  else
+    local d
+    for d in relaycontrol relaycast hoopdb; do
+      [[ "$(grep -cE "^DB $d (master_owned=[0-9]+ rows=|ERROR )" <<<"$out")" == 1 ]] || echo "DB $d ERROR no single result for this database"
+    done
+    grep '^DB ' <<<"$out"
+    # Plan B: RDS_HOST is another instance than the one the Secrets use.
+    if [[ -n "${RDS_HOST:-}" ]] && grep '^HOST ' <<<"$out" | grep -qv " $RDS_HOST\$"; then
+      if grep '^HOST ' <<<"$out" | grep -q " $RDS_HOST\$"; then
+        echo "HOSTMIX the Secrets point at several hosts ($(grep '^HOST ' <<<"$out" | cut -d' ' -f2 | tr '\n' ' ')), RDS_HOST is $RDS_HOST"
+      else
+        echo "PLANB RDS_HOST $RDS_HOST is not the instance the Secrets use ($(grep '^HOST ' <<<"$out" | cut -d' ' -f2 | tr '\n' ' '))"
+      fi
+    fi
+  fi
+  k delete job "$name" --ignore-not-found --wait=false >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
+}
+# Decision from db_ownership_check lines on stdin.
+db_ownership_decision() {
+  awk '
+    /^PLANB / { planb=$0; next }
+    /^HOSTMIX / { mix=$0; next }
+    /^DB / { if ($3 == "ERROR") { err=1; next }
+             seen[$2]=1
+             split($3, a, "="); mo += a[2] + 0
+             split($4, b, "="); n = split(b[2], r, ",")
+             for (i = 1; i <= n; i++) { split(r[i], kv, ":")
+               # A fresh install seeds exactly one bootstrap admin user and one
+               # organization in relaycontrol (seen live on 2026.11.18): only more
+               # than that is use; every other key table: any row is use.
+               lim = ($2 == "relaycontrol" && (kv[1] == "users" || kv[1] == "organizations")) ? 1 : 0
+               if (kv[2] == "unknown") unk=1; else if (kv[2] + 0 > lim) data=1 } }
+    END {
+      # A host mismatch never yields a path: the target itself was not checked.
+      if (mix != "")      { print "UNKNOWN: " substr(mix, 9) "; fix the Secrets/RDS_HOST so they agree, then rerun 01"; exit }
+      if (planb != "")    { print "UNKNOWN (Plan B): " substr(planb, 7) ". The check above is for the old instance only; if RDS_HOST is a NEW, empty PostgreSQL 16+ instance, run 03 (no reset) against it; otherwise point the Secrets at it and rerun 01"; exit }
+      if (err || !seen["relaycontrol"] || !seen["relaycast"] || !seen["hoopdb"]) {
+                          print "UNKNOWN: not every database could be checked (see above); ask their DBA before choosing a path"; exit }
+      if (mo == 0)        print "in-place OK: no table is owned by the master login (03 in place)"
+      else if (data)      print "data present: STOP. Master-owned tables hold rows: new PostgreSQL 16+ instance, or contact Agent Relay support"
+      else if (unk)       print "data present: STOP. Master-owned tables, and their row counts could not be read: treat as data, contact Agent Relay support"
+      else                print "reset needed: confirm nothing stored, then 03 --reset-databases (" mo " master-owned tables; key tables hold only the install seed: 1 bootstrap admin, 1 organization)"
+    }'
+}

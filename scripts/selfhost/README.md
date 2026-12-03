@@ -2,6 +2,11 @@
 
 ## Installing on EKS + RDS: configure-rds.sh
 
+For an existing EKS cluster with RDS, OpenSearch FGAC, Pod Identity, an ALB
+and Okta, the step-by-step recipe in
+[`recipes/eks-rds-okta/`](recipes/eks-rds-okta/README.md) wraps this script
+with preflight, triage, OpenSearch roles, ingress, Okta and verification.
+
 `configure-rds.sh` is the primary install path for EKS with RDS. From the folder
 that holds your filled-in `values.yaml`, with the RDS master password at hand:
 

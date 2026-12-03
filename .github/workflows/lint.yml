@@ -96,6 +96,11 @@ jobs:
       - name: Self-hosted operator script tests
         run: scripts/selfhost/tests/run-tests.sh
 
+      # The EKS + RDS + Okta recipe: stubbed kubectl/aws/helm/Okta, no cluster.
+      # Its Okta render tests pull the pinned chart and skip if that fails.
+      - name: EKS RDS Okta recipe tests
+        run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
+
       # scripts/selfhost/ci-deploy.sh (environment deploys from CI): drop guard, apply/rollback flow, no secret output.
       - name: Support diagnostics tests
         run: python3 -m unittest discover -s scripts/support/tests -p 'test_*.py' -v
