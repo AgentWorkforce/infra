@@ -21,7 +21,7 @@ import type { Deliverer, DeliveryRef } from "./deliver.ts";
 import { withLock } from "./lock.ts";
 import { decisionFromText, RelayVerificationError, requestFromText, verifiedMessage, type Decision as RelayDecision, type RelayApi, type Verified } from "./relay.ts";
 import { noOwnerDelegates, type OwnerDelegateSource } from "./owner-delegates.ts";
-import { approverCounts, capabilityGuards, checkDelegatedApproval, checkOwnerDelegateApproval, checkWorkspaceAuto, ownerDelegableProblem, ownerDelegatesProblems, SESSION_POLICY_MAX_CHARS, WORKSPACE_GUARD_PREFIX, workspaceAutoProblems, decide, NAMESPACE_TAG_KEY, newNamespace, sessionName, type Allowlist, type CredentialRequest, type Decision, type OwnerDelegateGrant, type Principal, type RunClaim, type SessionPolicy } from "./policy.ts";
+import { approverCounts, capabilityGuards, checkDelegatedApproval, checkOwnerDelegateApproval, checkWorkspaceAuto, delegationIdentityMatches, ownerDelegableProblem, ownerDelegatesProblems, sameRelayIdentity, SESSION_POLICY_MAX_CHARS, WORKSPACE_GUARD_PREFIX, workspaceAutoProblems, decide, NAMESPACE_TAG_KEY, newNamespace, sessionName, type Allowlist, type CredentialRequest, type Decision, type OwnerDelegateGrant, type Principal, type RunClaim, type SessionPolicy } from "./policy.ts";
 import type { StsClient } from "./sts.ts";
 import { fullOwnerConflict, fullOwnerDelegateProblems, fullOwnerIdMatches, grantExpiry, sha256, SHA256_RE, type FullOwnerDelegate } from "./temporary-grants.ts";
 
@@ -291,7 +291,13 @@ export class Broker {
           else if (this.fullOwnerExpiry(full)) approver = full.agent;
         } else if (req.delegate) {
           // Say up front whether the named delegate can approve this, so the request goes to the right approver.
-          const check = req.delegate === requester.name ? { ok: false as const, reason: "a requester cannot approve its own request" } : checkDelegatedApproval(pending, { name: req.delegate, address: req.delegate, kind: "agent", agentId: this.deps.allowlist.delegatedApprovers?.find((d) => d.agent === req.delegate)?.agentId }, this.deps.allowlist, this.deps.now());
+          const named = this.deps.allowlist.delegatedApprovers?.find((d) => d.agent === req.delegate);
+          // Preview the configured pin. The approval DM still has to prove it independently.
+          const candidate: Principal = {
+            name: req.delegate, address: req.delegate, kind: "agent",
+            agentId: named?.agentId, principalId: named?.principalId, workspaceId: requester.workspaceId,
+          };
+          const check = checkDelegatedApproval(pending, candidate, this.deps.allowlist, this.deps.now());
           if (check.ok) approver = req.delegate;
           else reasons.push(check.reason);
         }
@@ -368,8 +374,9 @@ export class Broker {
   private ownerDelegable(p: Pending): boolean {
     const list = this.deps.allowlist;
     if (ownerDelegatesProblems(list).length || !p.requester.agentId) return false;
-    const live = this.deps.ownerDelegates.load(this.deps.now()).grants.filter((g) => g.agentId !== p.requester.agentId);
-    return live.length > 0 && ownerDelegableProblem(p, list) === undefined;
+    const hasDelegate = this.deps.ownerDelegates.load(this.deps.now()).grants.some((g) =>
+      !delegationIdentityMatches(g, p.requester) && (g.principalId === undefined || !!p.requester.principalId));
+    return hasDelegate && ownerDelegableProblem(p, list) === undefined;
   }
 
   /**
@@ -392,12 +399,12 @@ export class Broker {
       // A human on humanApprovers exactly as before; otherwise only a delegate, inside its capability, before its expiry.
       let delegation: AuditEvent["delegation"];
       // Owner delegates may use a host grant or the temporary full owner grant.
-      let owner: OwnerDelegateGrant | undefined;
+      let owner: (OwnerDelegateGrant & { agentId: string }) | undefined;
       const full = this.configuredFullOwnerDelegate();
       if (!approverCounts(approver, this.deps.allowlist)) {
-        if (full && approver.agentId && fullOwnerIdMatches(full, approver.agentId)) {
+        if (full && approver.agentId && fullOwnerIdMatches(full, approver)) {
           if (!brokerName || !once || approver.kind !== "agent" || approver.name === brokerName) return reject("a full owner delegate must approve from its own verified Relay DM", p);
-          const conflict = fullOwnerConflict(p.request, p.requester, full);
+          const conflict = fullOwnerConflict(p.request, p.requester, full, approver);
           if (conflict) return reject(conflict, p);
           const expires = this.fullOwnerExpiry(full);
           if (!expires) return reject("the full owner delegate grant is not active", p);
@@ -408,13 +415,12 @@ export class Broker {
           if (!check.ok) return reject(check.reason, p);
           owner = check.grant;
         } else {
-          if (approver.name === p.requester.name) return reject("a requester cannot approve its own request", p);
           const check = checkDelegatedApproval(p, approver, this.deps.allowlist, this.deps.now());
           if (!check.ok) return reject(check.reason, p);
           delegation = { delegate: check.delegate.agent, capability: check.capability, grants: check.grants, expiresAt: check.delegate.expiresAt };
         }
       }
-      if (approver.name === p.requester.name) return reject("a requester cannot approve its own request", p);
+      if (sameRelayIdentity(approver, p.requester)) return reject("a requester cannot approve its own request", p);
       const ageMin = (this.deps.now().getTime() - Date.parse(p.createdAt)) / 60_000;
       if (ageMin > this.deps.allowlist.approvalWindowMinutes) {
         renameSync(path, join(this.deps.stateDir, "consumed", `${p.requestId}.json`));
@@ -458,11 +464,13 @@ export class Broker {
       // The broker verified who the delegate is, not that the owner said the words it relayed: the owner is told, every time.
       const account = this.deps.allowlist.accounts[p.request.account];
       const result = reply.outcome === "issued" ? `credentials expire ${reply.expiration}` : `no credentials were issued (${reply.reasons.join("; ")})`;
+      const pin = owner.principalId ?? owner.agentId;
+      const pinType = owner.principalId === undefined ? "agent id" : "principal id";
       const revoke = owner.source === "allowlist"
         ? "To revoke this grant, remove it through a reviewed allowlist change."
-        : "Not yours? Remove that agent id from the broker host's owner-delegates file.";
+        : `Not yours? Remove that ${pinType} from the broker host's owner-delegates file.`;
       const noticeResult = owner.source === "allowlist" && reply.outcome !== "issued" ? "no credentials were issued" : result;
-      const noticeGrant = owner.source === "allowlist" ? "" : `Relay agent id ${owner.agentId}, `;
+      const noticeGrant = owner.source === "allowlist" ? "" : `Relay ${pinType} ${pin}, `;
       return { ...reply, ownerNotice: `AWS credential request ${p.requestId} from ${p.requester.name} for account ${p.request.account} (${account?.label ?? "?"}) was approved in your name by your owner delegate ${approver.name} (${noticeGrant}grant until ${owner.expiresAt}); ${noticeResult}. ${revoke}` };
     });
   }

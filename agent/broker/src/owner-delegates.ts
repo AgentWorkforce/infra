@@ -7,7 +7,8 @@
  * The one source today is a JSON file on the broker host, installed by the
  * owner as root:
  *   { "version": 1, "grantedBy": "<human approver>",
- *     "delegates": [ { "agentId": "<Relay agent id>", "expiresAt": "<ISO 8601 UTC>", "note": "…" } ] }
+ *     "delegates": [ { "principalId": "<Relay principal id>", "expiresAt": "<ISO 8601 UTC>", "note": "…" } ] }
+ * Legacy entries may use agentId in place of principalId.
  * It grants nothing (with the reason) unless it is a regular file, not a
  * symlink, owned by root, not writable by group or others, valid JSON of this
  * shape, and from the allowlist's ownerDelegates.grantedBy. A bad entry is
@@ -19,6 +20,7 @@
  */
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { MAX_DELEGATION_DAYS, ownerDelegatesProblems, type Allowlist, type OwnerDelegateGrant, type OwnerDelegateGrants } from "./policy.ts";
+import { isRelayAgentId, isRelayPrincipalId } from "./relay.ts";
 
 export const DEFAULT_OWNER_DELEGATES_FILE = "/etc/aws-cred-broker/owner-delegates.json";
 
@@ -106,22 +108,27 @@ export function hostFileSource(path: string, list: Allowlist, facts: (fd: number
       const problems: string[] = [];
       const seen = new Map<string, number>();
       for (const e of f.delegates as unknown[]) {
-        const id = e && typeof e === "object" ? (e as Record<string, unknown>).agentId : undefined;
-        if (typeof id === "string") seen.set(id, (seen.get(id) ?? 0) + 1);
+        if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+        const { agentId, principalId } = e as Record<string, unknown>;
+        if (isRelayAgentId(agentId)) seen.set(agentId, (seen.get(agentId) ?? 0) + 1);
+        if (isRelayPrincipalId(principalId)) seen.set(principalId, (seen.get(principalId) ?? 0) + 1);
       }
       const grants: OwnerDelegateGrant[] = [];
       (f.delegates as unknown[]).forEach((e, i) => {
         // Entries are named by position: a problem never repeats a name or a note.
         const drop = (why: string) => problems.push(`${path}: delegates[${i}] dropped: ${why}`);
         if (!e || typeof e !== "object" || Array.isArray(e)) return drop("not an object");
-        const { agentId, expiresAt } = e as Record<string, unknown>;
-        if (typeof agentId !== "string" || !/^[0-9]{6,32}$/.test(agentId)) return drop("agentId must be a Relay agent id");
-        if ((seen.get(agentId) ?? 0) > 1) return drop("its agentId is listed more than once");
+        const { agentId: rawAgentId, principalId, expiresAt } = e as Record<string, unknown>;
+        if (principalId !== undefined && !isRelayPrincipalId(principalId)) return drop("principalId must be a Relay principal id");
+        const agentId = isRelayAgentId(rawAgentId) ? rawAgentId : undefined;
+        if ((rawAgentId !== undefined || principalId === undefined) && !agentId) return drop("agentId must be a Relay agent id");
+        if (agentId && (seen.get(agentId) ?? 0) > 1) return drop("its agentId is listed more than once");
+        if (principalId && (seen.get(principalId) ?? 0) > 1) return drop("its principalId is listed more than once");
         if (typeof expiresAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(expiresAt) || Number.isNaN(Date.parse(expiresAt))) return drop("expiresAt must be an ISO 8601 UTC time");
         const expires = Date.parse(expiresAt);
         if (!(now.getTime() < expires)) return drop(`expired at ${expiresAt}`);
         if (expires - now.getTime() > MAX_DELEGATION_DAYS * 86_400_000) return drop(`expiresAt is more than ${MAX_DELEGATION_DAYS} days away`);
-        grants.push({ agentId, expiresAt, grantedBy: o.grantedBy, source: o.source });
+        grants.push({ ...(agentId ? { agentId } : {}), ...(principalId ? { principalId } : {}), expiresAt, grantedBy: o.grantedBy, source: o.source });
       });
       return { grants, problems };
     },

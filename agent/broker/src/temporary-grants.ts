@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
+import { principalApprovalProblem, sameRelayIdentity, type Allowlist, type CredentialRequest, type Principal } from "./policy.ts";
+import { isRelayAgentId, isRelayPrincipalId } from "./relay.ts";
 
 export const ACTIVATION_DIR = "/opt/aws-cred-broker/temporary-grants";
-const RELAY_ID_RE = /^[0-9]{6,32}$/;
 const GRANT_ID_RE = /^[a-z0-9-]{3,80}$/;
 export const SHA256_RE = /^[0-9a-f]{64}$/;
 const GRANT_LIFETIME_MS = 7 * 24 * 60 * 60_000;
@@ -27,7 +27,9 @@ export interface RunTagRenewal extends TemporaryGrant {
 
 export interface FullOwnerDelegate extends TemporaryGrant {
   agent: string;
-  agentIdSha256: string;
+  /** Legacy pin, used only when the grant has no principal digest. */
+  agentIdSha256?: string;
+  principalIdSha256?: string;
 }
 
 export function sha256(value: string): string {
@@ -95,25 +97,48 @@ export function fullOwnerDelegateProblems(list: Allowlist): string[] {
   if (!grant || typeof grant.grantId !== "string" || !GRANT_ID_RE.test(grant.grantId) ||
       !list.humanApprovers.includes(grant.grantedBy) || typeof grant.agent !== "string" ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$/.test(grant.agent) ||
-      typeof grant.agentIdSha256 !== "string" || !SHA256_RE.test(grant.agentIdSha256) ||
+      (grant.principalIdSha256 !== undefined && !isDigest(grant.principalIdSha256)) ||
+      ((grant.agentIdSha256 !== undefined || grant.principalIdSha256 === undefined) && !isDigest(grant.agentIdSha256)) ||
       list.humanApprovers.includes(grant.agent) ||
-      list.delegatedApprovers?.some((delegate) => delegate.agent === grant.agent || fullOwnerIdMatches(grant, delegate.agentId)) ||
+      list.delegatedApprovers?.some((delegate) => delegate.agent === grant.agent || fullOwnerIdMatches(grant, delegate) || fullOwnerAgentIdMatches(grant, delegate.agentId)) ||
       list.runTagRenewal?.grantId === grant.grantId) return ["invalid full owner delegate grant"];
   return [];
 }
 
-export function fullOwnerIdMatches(grant: FullOwnerDelegate, agentId: string): boolean {
-  return typeof agentId === "string" && RELAY_ID_RE.test(agentId) && sha256(agentId) === grant.agentIdSha256;
+function isDigest(value: unknown): value is string {
+  return typeof value === "string" && SHA256_RE.test(value);
 }
 
-export function fullOwnerConflict(request: CredentialRequest, requester: Principal, delegate: FullOwnerDelegate): string | undefined {
+function fullOwnerAgentIdMatches(grant: FullOwnerDelegate, agentId: string | undefined): boolean {
+  return isRelayAgentId(agentId) && sha256(agentId) === grant.agentIdSha256;
+}
+
+export function fullOwnerIdMatches(grant: FullOwnerDelegate, sender: Pick<Principal, "agentId" | "principalId">): boolean {
+  if (grant.principalIdSha256 !== undefined) return isRelayPrincipalId(sender.principalId) && sha256(sender.principalId) === grant.principalIdSha256;
+  return fullOwnerAgentIdMatches(grant, sender.agentId);
+}
+
+export function fullOwnerConflict(request: CredentialRequest, requester: Principal, delegate: FullOwnerDelegate, approver?: Principal): string | undefined {
   if (!requester.agentId) return "the requester must be verified by Relay";
-  if (fullOwnerIdMatches(delegate, requester.agentId) || requester.name === delegate.agent) return "a requester cannot approve its own request";
-  if (!Array.isArray(request.involvedAgentIds) ||
-      request.involvedAgentIds.some((id) => typeof id !== "string" || !RELAY_ID_RE.test(id))) {
+  if (fullOwnerIdMatches(delegate, requester) || requester.name === delegate.agent ||
+      (approver && sameRelayIdentity(approver, requester))) {
+    return "a requester cannot approve its own request";
+  }
+  if (delegate.principalIdSha256 !== undefined) {
+    const problem = principalApprovalProblem(requester, approver ? approver.workspaceId : requester.workspaceId);
+    if (problem) return problem;
+  }
+  if (!Array.isArray(request.involvedAgentIds) || !request.involvedAgentIds.every(isRelayAgentId)) {
     return "a full owner delegate requires the requester's builder and coordinator declaration";
   }
-  if (request.involvedAgentIds.some((id) => fullOwnerIdMatches(delegate, id))) return "a delegate cannot approve a request it built or coordinated";
+  if (request.involvedAgentIds.some((id) => id === approver?.agentId || fullOwnerAgentIdMatches(delegate, id))) {
+    return "a delegate cannot approve a request it built or coordinated";
+  }
+  // A registration id can outlive its record. Relay cannot resolve an earlier
+  // registration to a stable principal here, so defer these requests to the owner.
+  if (delegate.principalIdSha256 !== undefined && request.involvedAgentIds.length > 0) {
+    return "a principal-pinned delegate cannot verify the declared builders and coordinators";
+  }
   return undefined;
 }
 

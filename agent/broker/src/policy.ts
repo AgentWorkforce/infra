@@ -8,6 +8,7 @@
  * tests can pin every tier.
  */
 
+import { isRelayAgentId, isRelayPrincipalId } from "./relay.ts";
 import { stagingSummaryProfile } from "./staging-summary-profile.ts";
 import type { FullOwnerDelegate, RunTagRenewal } from "./temporary-grants.ts";
 
@@ -71,7 +72,7 @@ export interface Allowlist {
 /**
  * Khaliq's rule (2026-11-23): a Relay agent he names as his delegate may pass
  * on his approval. The allowlist holds no delegate, only the switch: grants
- * (immutable Relay agent ids, each with an expiry) come from `source`.
+ * (Relay principal or agent ids, each with an expiry) come from `source`.
  */
 export interface OwnerDelegates {
   /** Where grants are read from. Only "host-file" exists (a root-owned file on the broker host). */
@@ -85,9 +86,10 @@ export interface OwnerDelegates {
   notDelegable?: string[];
 }
 
-/** One live grant, as a grant source returns it: an agent id, never a name. */
+/** One live grant, pinned to a Relay principal or agent id. */
 export interface OwnerDelegateGrant {
-  agentId: string;
+  agentId?: string;
+  principalId?: string;
   expiresAt: string;
   grantedBy: string;
   source: string;
@@ -131,12 +133,10 @@ export interface WorkspaceCapability extends DelegatedCapability {
 export interface DelegatedApprover {
   /** The Relay agent's name, as the Relay server resolves the approval message's sender. */
   agent: string;
-  /**
-   * The Relay agent id the name must resolve to (Relaycast agent_id). A name
-   * can be re-registered by another session; the id can't, so a new holder of
-   * the name never inherits the delegation. Re-pinning is an allowlist change.
-   */
-  agentId: string;
+  /** Legacy pin, used only when the grant has no stable principal id. */
+  agentId?: string;
+  /** The stable Relaycast principal_id, verified by the broker. */
+  principalId?: string;
   /** Hard expiry (ISO 8601, UTC). After it the delegate's approvals are refused. At most MAX_DELEGATION_DAYS ahead. */
   expiresAt: string;
   /** Who granted it, and why: for the reviewer and the audit log. */
@@ -182,8 +182,29 @@ export interface Principal {
   kind: "agent" | "human";
   /** The Relay agent id, when the sender was verified with the Relay server (relay.ts). Delegated approval requires it. */
   agentId?: string;
+  /** The stable principal verified from the sender's Relaycast record. */
+  principalId?: string;
   /** The sender's Relaycast workspace, when verified with the Relay server. Workspace auto-issue requires it. */
   workspaceId?: string;
+}
+
+/** An explicitly configured principal pin takes precedence over the legacy agent id. */
+export function delegationIdentityMatches(pin: { principalId?: string; agentId?: string }, sender: Principal): boolean {
+  if (pin.principalId !== undefined) return isRelayPrincipalId(pin.principalId) && pin.principalId === sender.principalId;
+  return isRelayAgentId(pin.agentId) && pin.agentId === sender.agentId;
+}
+
+export function sameRelayIdentity(a: Principal, b: Principal): boolean {
+  return a.name === b.name ||
+    (a.agentId !== undefined && a.agentId === b.agentId) ||
+    (a.principalId !== undefined && a.principalId === b.principalId && !!a.workspaceId && a.workspaceId === b.workspaceId);
+}
+
+/** Principal-pinned approvals need a requester principal for the self-approval check. */
+export function principalApprovalProblem(requester: Principal, approverWorkspaceId: string | undefined): string | undefined {
+  if (!isRelayPrincipalId(requester.principalId) || !requester.agentId) return "the requester's stable principal must be verified by Relay";
+  if (!requester.workspaceId || requester.workspaceId !== approverWorkspaceId) return "the requester and delegate must be in the same Relay workspace";
+  return undefined;
 }
 
 export interface CredentialRequest {
@@ -672,7 +693,8 @@ export function delegationConfigProblems(list: Allowlist): string[] {
     if (list.humanApprovers.includes(d.agent)) problems.push(`${who}: is a human approver already`);
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(String(d.expiresAt)) || Number.isNaN(Date.parse(d.expiresAt))) problems.push(`${who}: expiresAt must be an ISO 8601 UTC time`);
     if (!list.humanApprovers.includes(d.grantedBy)) problems.push(`${who}: grantedBy must be a human approver`);
-    if (typeof d.agentId !== "string" || !/^[0-9]{6,32}$/.test(d.agentId)) problems.push(`${who}: agentId must be its Relay agent id`);
+    if (d.principalId !== undefined && !isRelayPrincipalId(d.principalId)) problems.push(`${who}: principalId must be its Relay principal id`);
+    if ((d.agentId !== undefined || d.principalId === undefined) && !isRelayAgentId(d.agentId)) problems.push(`${who}: agentId must be its Relay agent id`);
     if (!Array.isArray(d.requesters) || d.requesters.length === 0) problems.push(`${who}: requesters must list the agents whose requests it may approve`);
     else for (const r of d.requesters) if (typeof r !== "string" || !NAME_RE.test(r) || r === d.agent || list.humanApprovers.includes(r)) problems.push(`${who}: requester ${JSON.stringify(r)} must be another agent's Relay name`);
     if (!Array.isArray(d.capabilities) || d.capabilities.length === 0) problems.push(`${who}: no capabilities`);
@@ -788,8 +810,8 @@ export type DelegatedCheck =
 
 /**
  * May this agent approve this pending request? Only if all of:
- * - it is a delegated approver, verified by the Relay server as the agent id
- *   the delegation pins, its delegation hasn't expired (and runs at
+ * - it is a delegated approver, verified by the Relay server as the principal
+ *   or agent id the delegation pins, its delegation hasn't expired (and runs at
  *   most MAX_DELEGATION_DAYS from now), and the delegation config is sound;
  * - the requester named it (request.delegate), so the broker built the
  *   delegate's IAM guards into the policy, and is on its requesters list;
@@ -804,10 +826,18 @@ export type DelegatedCheck =
 export function checkDelegatedApproval(p: { request: CredentialRequest; requester: Principal; sessionPolicy: SessionPolicy }, approver: Principal, list: Allowlist, now: Date): DelegatedCheck {
   const d = (list.delegatedApprovers ?? []).find((x) => x.agent === approver.name);
   if (!d) return { ok: false, reason: `${approver.name} (${approver.kind}) is not an approver: only a human on humanApprovers, or a delegate on delegatedApprovers, can approve` };
-  if (approver.agentId !== d.agentId) return { ok: false, reason: `${approver.name} is not the Relay agent the delegation names (agent id ${approver.agentId ?? "unverified"}, not ${d.agentId}): only ${list.humanApprovers.join(", ")} can approve` };
+  if (sameRelayIdentity(approver, p.requester)) return { ok: false, reason: "a requester cannot approve its own request" };
   const no = (reason: string): DelegatedCheck => ({ ok: false, reason: `${d.agent} can't approve this as a delegate: ${reason}; only ${list.humanApprovers.join(", ")} can` });
   const config = delegationConfigProblems(list);
   if (config.length) return no(`the delegation config is unsound (${config.join("; ")})`);
+  if (!delegationIdentityMatches(d, approver)) {
+    if (d.principalId !== undefined) return no("its Relay principal does not match the delegation");
+    return { ok: false, reason: `${approver.name} is not the Relay agent the delegation names (agent id ${approver.agentId ?? "unverified"}, not ${d.agentId}): only ${list.humanApprovers.join(", ")} can approve` };
+  }
+  if (d.principalId !== undefined) {
+    const problem = principalApprovalProblem(p.requester, approver.workspaceId);
+    if (problem) return no(problem);
+  }
   const expires = Date.parse(d.expiresAt);
   if (!(now.getTime() < expires)) return no(`its delegation expired at ${d.expiresAt}`);
   if (expires - now.getTime() > MAX_DELEGATION_DAYS * 86_400_000) return no(`its delegation runs past ${MAX_DELEGATION_DAYS} days`);
@@ -993,14 +1023,16 @@ export function ownerDelegableProblem(p: { request: CredentialRequest; sessionPo
   return undefined;
 }
 
-export type OwnerDelegateCheck = { ok: true; grant: OwnerDelegateGrant } | { ok: false; reason: string };
+export type OwnerDelegateCheck =
+  | { ok: true; grant: OwnerDelegateGrant & { agentId: string } }
+  | { ok: false; reason: string };
 
 /**
  * May this agent approve this pending request as an owner delegate? Only if
  * all of:
  * - the allowlist has a sound ownerDelegates block;
  * - the approver and the requester were both verified by the Relay server,
- *   and the approver's agent id (never its name) has a live grant from the
+ *   and the approver's principal or agent id has a live grant from the
  *   block's grantedBy, not expired and at most MAX_DELEGATION_DAYS out;
  * - the approver is not the requester and not the broker's own Relay identity;
  * - an owner delegate could approve the request at all (ownerDelegableProblem).
@@ -1016,7 +1048,7 @@ export function checkOwnerDelegateApproval(p: { request: CredentialRequest; requ
   const config = ownerDelegatesProblems(list);
   if (config.length) return { ok: false, reason: `${notApprover} (owner delegation is off: ${config.join("; ")})` };
   if (!approver.agentId || brokerName === undefined) return { ok: false, reason: `${notApprover} (an owner delegate approves only by a message the Relay server verified)` };
-  const grant = loaded.grants.find((g) => g.agentId === approver.agentId);
+  const grant = loaded.grants.find((g) => delegationIdentityMatches(g, approver));
   if (!grant) return { ok: false, reason: `${notApprover} (${loaded.grants.length === 0 && loaded.problems.length ? `owner-delegate grants unavailable: ${loaded.problems.join("; ")}` : "no owner-delegate grant for this agent id"})` };
   // The source already dropped these; a grant is checked again where it is used.
   if (grant.grantedBy !== o.grantedBy || grant.source !== o.source) return { ok: false, reason: `the owner-delegate grant is not ${o.grantedBy}'s from ${o.source}; needs ${humans}'s own DM` };
@@ -1025,8 +1057,12 @@ export function checkOwnerDelegateApproval(p: { request: CredentialRequest; requ
   if (expires - now.getTime() > MAX_DELEGATION_DAYS * 86_400_000) return { ok: false, reason: `the owner-delegate grant runs past ${MAX_DELEGATION_DAYS} days; needs ${humans}'s own DM` };
   if (approver.name === brokerName) return { ok: false, reason: `the broker's own Relay identity cannot approve as an owner delegate; needs ${humans}'s own DM` };
   if (!p.requester.agentId) return { ok: false, reason: `owner delegates cannot approve this: the requester wasn't verified with the Relay server; needs ${humans}'s own DM` };
-  if (approver.agentId === p.requester.agentId || approver.name === p.requester.name) return { ok: false, reason: "a requester cannot approve its own request" };
+  if (sameRelayIdentity(approver, p.requester)) return { ok: false, reason: "a requester cannot approve its own request" };
+  if (grant.principalId !== undefined) {
+    const problem = principalApprovalProblem(p.requester, approver.workspaceId);
+    if (problem) return { ok: false, reason: `owner delegates cannot approve this: ${problem}; needs ${humans}'s own DM` };
+  }
   const why = ownerDelegableProblem(p, list);
   if (why) return { ok: false, reason: why };
-  return { ok: true, grant };
+  return { ok: true, grant: { ...grant, agentId: approver.agentId } };
 }
