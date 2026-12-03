@@ -720,5 +720,15 @@ expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
 
+# redactor survives a failing log write (it sits on 03's tee branch) --------------
+o="$(python3 - "$KIT/redact.py" <<'X'
+import subprocess, os, sys
+r, w = os.pipe(); os.close(r)
+p = subprocess.run([sys.executable, '-u', sys.argv[1]], input=b'line\n' * 200000, stdout=w, stderr=subprocess.PIPE)
+print(p.returncode, b'install continues' in p.stderr)
+X
+)"
+expect "redact.py: a failed log write exits 0 and keeps draining (tee never breaks the install)" '[[ "$o" == "0 True" ]]'
+
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
