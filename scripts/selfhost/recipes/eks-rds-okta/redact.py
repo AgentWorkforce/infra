@@ -140,5 +140,24 @@ def main():
         sys.stdout.flush()
 
 
+def run():
+    # The redactor sits on a tee branch: if it dies, tee gets SIGPIPE and the
+    # installer it is logging dies with it. A failed write (a synced or
+    # scanned folder timing out, a full disk) must cost only the log, so stop
+    # writing and keep draining stdin until the installer finishes.
+    try:
+        main()
+    except OSError as e:
+        try:
+            sys.stderr.write(f'redact.py: evidence log write failed ({e}); the install continues, the log is incomplete\n')
+        except OSError:
+            pass
+        try:
+            for _ in sys.stdin:
+                pass
+        except OSError:
+            pass
+
+
 if __name__ == '__main__':
-    main()
+    run()
