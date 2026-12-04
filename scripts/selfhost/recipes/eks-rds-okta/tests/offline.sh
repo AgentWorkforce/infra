@@ -278,6 +278,7 @@ case "$*" in
   *"describe-load-balancers"*) echo "arn:lb" ;;
   *"describe-target-groups"*) printf '%s' "${STUB_TGS:-}" ;;
   *"describe-target-health"*) printf '%s' "${STUB_TG_STATE:-healthy}" ;;
+  *"describe-certificate"*) printf '%s' "${STUB_CERT_JSON:-$(printf '{"Certificate":{"Status":"ISSUED","SubjectAlternativeNames":["%s","*.%s"]}}' "$DOMAIN" "$DOMAIN")}" ;;
   *) exit 0 ;;
 esac
 X
@@ -686,6 +687,16 @@ o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy unavail
 expect "M9 a non-healthy target state fails 05" '[[ $rc == 1 ]]'
 o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy healthy' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
 expect "M9 control: all groups present and healthy passes" '[[ $rc == 0 ]] && grep -q "every target group has healthy targets" <<<"$o"'
+
+# The ALB certificate must cover api./cast./history. (a parent-zone wildcard does not)
+o="$(STUB_CERT_JSON='{"Certificate":{"Status":"ISSUED","SubjectAlternativeNames":["*.example.org"]}}' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "05 refuses a parent-zone wildcard that misses api./cast./history." '[[ $rc == 1 ]] && grep -q "does not cover: api.ar.example.org cast.ar.example.org history.ar.example.org" <<<"$o" && ! grep -q "kubectl.* apply" "$T_LOG/argv.log" 2>/dev/null'
+o="$(STUB_CERT_JSON='{"Certificate":{"Status":"PENDING_VALIDATION","SubjectAlternativeNames":["ar.example.org","*.ar.example.org"]}}' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "05 refuses a certificate that is not ISSUED" '[[ $rc == 1 ]] && grep -q "not ISSUED" <<<"$o"'
+cu() { (cd "$FK" && DOMAIN=ar.example.org bash -c 'source ./lib.sh; cert_uncovered "$1"' _ "$1"); }
+expect "cert_uncovered: DOMAIN + *.DOMAIN covers all four" '[[ -z "$(cu "$(printf "ar.example.org\n*.ar.example.org")")" ]]'
+expect "cert_uncovered: the four exact names cover all four" '[[ -z "$(cu "$(printf "ar.example.org\napi.ar.example.org\ncast.ar.example.org\nhistory.ar.example.org")")" ]]'
+expect "cert_uncovered: a parent wildcard misses three hosts" '[[ "$(cu "*.example.org" | wc -l | tr -d " ")" == 3 ]]'
 
 [[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }
 # pod-identity-check.sh: read-only, AWS CLI only (stub aws)

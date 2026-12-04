@@ -346,3 +346,13 @@ db_ownership_decision() {
       else                print "reset needed: confirm nothing stored, then 03 --reset-databases (" mo " master-owned tables; key tables hold only the install seed: 1 bootstrap admin, 1 organization)"
     }'
 }
+
+# cert_uncovered SANS: print each install host ($DOMAIN, api., cast., history.)
+# that SANS (one name per line) does not cover. A wildcard covers exactly one
+# label: *.example.com covers ar.example.com but NOT api.ar.example.com.
+cert_uncovered() {
+  local h
+  for h in "$DOMAIN" "api.$DOMAIN" "cast.$DOMAIN" "history.$DOMAIN"; do
+    grep -qixF "$h" <<<"$1" || grep -qixF "*.${h#*.}" <<<"$1" || echo "$h"
+  done
+}

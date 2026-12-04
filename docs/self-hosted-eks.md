@@ -189,6 +189,25 @@ Steps (any DNS provider; with Route 53 create the same records there):
 4. Point the four names at the ALB's DNS name (CNAMEs, unproxied, or Route 53
    alias records): `eks-proof-dns.sh alb`, then `cf-hosts`.
 
+**An existing wildcard usually doesn't cover the install.** A wildcard covers
+exactly one label. When `<domain>` is itself a subdomain (`ar.example.com`), a
+certificate for the parent zone (`*.example.com`) covers the dashboard but not
+`api.ar.example.com`, `cast.ar.example.com` or `history.ar.example.com`. The
+dashboard then loads, but the desktop app reports the server can't be reached,
+uploads stay on "Waiting to retry", and web sign-in fails with "That request
+failed". Request `<domain>` plus `*.<domain>` (or the four exact names). Check
+each host without `-k`; a certificate error means the names aren't covered:
+
+```sh
+for h in <domain> api.<domain> cast.<domain> history.<domain>; do
+  curl -sS -o /dev/null -w "$h %{http_code}\n" "https://$h/"
+done
+```
+
+The EKS recipe's `01-preflight.sh` reports each uncovered host, and
+`05-ingress.sh` refuses to apply the Ingress until the certificate covers all
+four.
+
 Why the proof's records are in Cloudflare and not in a delegated Route 53
 zone: the Pippen sandbox's agent-session policy grants ACM (tagged
 `pippen:sandbox`) but no Route 53 writes, so the sandbox cannot own a hosted
