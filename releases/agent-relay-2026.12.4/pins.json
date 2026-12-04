@@ -7,6 +7,12 @@
       "digest": "sha256:790011372c601c8feaf013efdaa258c82f5943a8df1d6eeb11d0f86878c627d1",
       "sourceRepository": "AgentWorkforce/relay-control",
       "sourceRevision": "fec827dab7b64ec0f0a75d82b29f52719ec2320f"
+    },
+    "relay-webapp": {
+      "repository": "ghcr.io/agentworkforce/relay-webapp",
+      "digest": "sha256:a52c3be67982287f0ed546a195cc3a40ec986e507d8e752a37c3ba7e669b972e",
+      "sourceRepository": "AgentWorkforce/relay-web",
+      "sourceRevision": "bcd1a6aeefefeb7f965ea836a0c285920178acbc"
     }
   }
 }
