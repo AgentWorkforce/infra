@@ -13,6 +13,13 @@
       "digest": "sha256:a52c3be67982287f0ed546a195cc3a40ec986e507d8e752a37c3ba7e669b972e",
       "sourceRepository": "AgentWorkforce/relay-web",
       "sourceRevision": "bcd1a6aeefefeb7f965ea836a0c285920178acbc"
+    },
+    "sessions-pipeline": {
+      "repository": "ghcr.io/agentworkforce/sessions-pipeline",
+      "digest": "sha256:84495b4d90c6b0a605ba545a7f4b01b42cb6f1cbd2db21a535ab05b21f49b57f",
+      "sourceRepository": "AgentWorkforce/relayhistory-pipeline",
+      "sourceRevision": "fefbc87c98d12c359d7a2f73f2eab383498ebd31",
+      "publishRunId": 45668679256
     }
   }
 }
