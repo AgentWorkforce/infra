@@ -26,8 +26,8 @@ if [[ "${1:-}" == --render ]]; then cat "$OUT"; exit 0; fi
 # (*.example.com) covers the dashboard (ar.example.com) but not api./cast./
 # history.ar.example.com: the dashboard loads while the desktop app, uploads and
 # sign-in fail. Refuse before touching the ALB.
-CJ="$(aws acm describe-certificate --region "$AWS_REGION" --certificate-arn "$CERT_ARN" --output json 2>/dev/null)" \
-  || die "can't read certificate $CERT_ARN in $AWS_REGION (acm:DescribeCertificate)"
+CJ="$(aws acm describe-certificate --region "$AWS_REGION" --certificate-arn "$CERT_ARN" --output json)" \
+  || die "can't read certificate $CERT_ARN in $AWS_REGION (AWS error above)"
 [[ "$(jq -r .Certificate.Status <<<"$CJ")" == ISSUED ]] || die "certificate $CERT_ARN is $(jq -r .Certificate.Status <<<"$CJ"), not ISSUED"
 UNCOVERED="$(cert_uncovered "$(jq -r '.Certificate.SubjectAlternativeNames[]?' <<<"$CJ")")"
 [[ -z "$UNCOVERED" ]] || die "certificate $CERT_ARN does not cover: $(tr '\n' ' ' <<<"$UNCOVERED")

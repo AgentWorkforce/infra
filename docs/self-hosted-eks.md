@@ -196,7 +196,9 @@ certificate for the parent zone (`*.example.com`) covers the dashboard but not
 dashboard then loads, but the desktop app reports the server can't be reached,
 uploads stay on "Waiting to retry", and web sign-in fails with "That request
 failed". Request `<domain>` plus `*.<domain>` (or the four exact names). Check
-each host without `-k`; a certificate error means the names aren't covered:
+each host without `-k`. A hostname-mismatch error ("no alternative certificate
+subject name matches") means the name isn't covered; other TLS errors (an
+untrusted chain, an expired certificate) need their own fix:
 
 ```sh
 for h in <domain> api.<domain> cast.<domain> history.<domain>; do
