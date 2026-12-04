@@ -407,6 +407,22 @@ Helm and ends with the `helm test` table below. Hand-written Secrets are the
 bring-your-own option and must pass the chart's `databaseGuard`
 (docs/self-hosted-rds-manual-setup.md §1.13).
 
+## Check Okta client authentication
+
+Set `oktaTest.enabled: true` for an Okta installation with relay-control enabled.
+Configure `relay-control.auth.oidc.issuer`, `clientId` and an explicit
+`redirectUrl` equal to the dashboard HTTPS origin plus `/login/oidc/callback`.
+The hook reads only `relay-control.secretKeys.oidcClientSecret` from
+`relay-control.existingSecret`. Run it independently with
+`helm test agent-relay -n agent-relay --filter name=agent-relay-okta --logs`.
+
+The probe verifies the discovery issuer and sends a fabricated authorization code
+to the same-origin HTTPS token endpoint. An HTTP 400 `invalid_grant` indicates
+that Okta accepted client authentication and rejected the code. An
+`invalid_client` response fails the hook. The redirect check establishes local
+configuration agreement. Confirm callback registration separately in Okta or
+through a browser sign-in.
+
 ## Check the install (helm test)
 
 Once the migration Jobs have finished, one command prints the state of the

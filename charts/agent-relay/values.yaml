@@ -696,3 +696,7 @@ durableActorsNetworkPolicy:
 # application; this chart does not enable them or redirect hosted PostHog.
 telemetry-collector:
   fullnameOverride: telemetry-collector
+
+# Run the Okta client authentication check during helm test.
+oktaTest:
+  enabled: false
