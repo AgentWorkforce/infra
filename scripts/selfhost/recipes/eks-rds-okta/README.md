@@ -129,6 +129,7 @@ summary line over a red exit code.
 | helm `origin must be a public HTTPS origin` | a leftover `example.com` in `VALUES` |
 | relaycast stuck in `Init`, `_engine_migrations does not exist` | `kubectl delete job relaycast-migrate-<hash>`, rerun 03 |
 | reset refused: `NOT_OWNER` | rerun 03 without `--reset-databases` |
+| dashboard loads, but the desktop app can't reach the server, uploads stay on "Waiting to retry" and web sign-in says "That request failed" | the certificate misses `api.`/`cast.`/`history.`: a parent-zone wildcard (`*.example.com`) does not cover `api.ar.example.com`. Request `DOMAIN` + `*.DOMAIN`, set `CERT_ARN`, rerun 05 (it refuses an uncovered certificate) |
 | Okta `no_matching_policy` | leave `OKTA_ISSUER` empty (org issuer) |
 | Okta `User is not assigned` | add the person to the group |
 | Okta callback error or spinner | relay-control can't reach `*.okta.com` (06 checks this first) |

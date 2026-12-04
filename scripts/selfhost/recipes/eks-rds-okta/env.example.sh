@@ -37,6 +37,8 @@ export POD_IDENTITY_ROLES=''
 
 # --- Edge (ALB, DNS, TLS) ---------------------------------------------------
 export DOMAIN='<app hostname, e.g. agent-relay.example.com>'             # dashboard; api./cast./history. hang off it
+# A wildcard covers one level: if DOMAIN is ar.example.com, *.example.com does NOT
+# cover api.ar.example.com. Request DOMAIN + *.DOMAIN (or the four names).
 export CERT_ARN='<ACM cert ARN covering DOMAIN, api., cast., history.>'
 export ALB_SCHEME='internal'                      # internal | internet-facing
 export ALB_INBOUND_CIDRS=''                       # optional: only these CIDRs reach the ALB (comma-separated)
