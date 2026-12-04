@@ -377,3 +377,6 @@ durable-actors:
     enabled: true
     configMap: rds-ca
     key: ca.crt
+
+installSecretBackup:
+  enabled: true
