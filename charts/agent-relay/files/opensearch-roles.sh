@@ -1,0 +1,1 @@
+../../../scripts/selfhost/opensearch-roles.sh

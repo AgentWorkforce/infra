@@ -1,0 +1,59 @@
+{{- $f := .Values.opensearchFgac }}
+{{- if not (kindIs "bool" $f.enabled) }}{{ fail "opensearchFgac.enabled must be boolean" }}{{ end }}
+{{- if $f.enabled }}
+{{- if not (regexMatch "^[^[:space:]@]+@sha256:[a-f0-9]{64}$" $f.image) }}{{ fail "opensearchFgac.image requires a digest-pinned operator image" }}{{ end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-fgac" .Release.Name }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fgac
+          image: {{ $f.image | quote }}
+          command: [bash, -c]
+          args:
+            - |
+              {{- required "missing FGAC reconciler" (.Files.Get "files/opensearch-roles.sh") | nindent 14 }}
+            - opensearch-roles
+            - --admin-secret
+          env:
+            - name: INDEXER_ROLE_ARN
+              value: {{ required "opensearchFgac.indexerRoleArn is required" $f.indexerRoleArn | quote }}
+            - name: READER_ROLE_ARN
+              value: {{ required "opensearchFgac.readerRoleArn is required" $f.readerRoleArn | quote }}
+            - name: INDEX_PREFIX
+              value: {{ $f.indexPrefix | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: admin, mountPath: /var/run/fgac, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: admin
+          secret:
+            secretName: {{ required "opensearchFgac.existingAdminSecret is required" $f.existingAdminSecret | quote }}
+            defaultMode: 0440
+            items:
+              - {key: endpoint, path: endpoint}
+              - {key: username, path: username}
+              - {key: password, path: password}
+        - name: tmp
+          emptyDir: {medium: Memory}
+{{- end }}

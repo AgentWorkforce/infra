@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 helm dependency build charts/sessions-pipeline >/dev/null
 helm dependency build charts/agent-relay >/dev/null
 python3 ci/agent-relay/test_ingress_routes.py
+ci/agent-relay/fgac-render.sh
 out=$(helm template proof charts/agent-relay -n agent-relay --no-hooks \
   -f charts/agent-relay/values-gcp-proof.yaml \
   -f charts/agent-relay/ci/gcp-proof-values.yaml)

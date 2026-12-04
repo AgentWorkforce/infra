@@ -80,10 +80,29 @@ umask 077
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
 
+SECRET_MODE=0
 CHECK=0; DIRECT=0; DO_INDEXER=1; DO_READER=1
 while (($#)); do
   case "$1" in
     --check) CHECK=1 ;;
+    --admin-secret)
+      # The mounted Secret binds the credentials to their intended domain.
+      # Keep raw server responses and credential parsing errors out of pod logs.
+      exec 3>&2 >/dev/null 2>&1
+      trap 'rc=$?; if ((rc)); then echo "FGAC reconciliation failed; check the admin Secret, connectivity and role configuration before retrying" >&3; fi' EXIT
+      SECRET_MODE=1
+      dir="${FGAC_SECRET_DIR:-/var/run/fgac}"
+      OPENSEARCH_URL="$(cat "$dir/endpoint")"
+      [[ "$OPENSEARCH_URL" =~ ^https://(vpc|search)-[a-z0-9-]+\.[a-z0-9-]+\.es\.amazonaws\.com(\.cn)?$ ]] || exit 2
+      OS_ADMIN_USER="$(cat "$dir/username")"
+      [[ -n "$OS_ADMIN_USER" && "$OS_ADMIN_USER" != *:* && ! "$OS_ADMIN_USER" =~ [[:cntrl:]] ]] || exit 2
+      OS_ADMIN_PASSWORD_FILE="$dir/password"
+      OS_AUTH=basic
+      OPENSEARCH_INSECURE=false
+      unset OPENSEARCH_CA_FILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR
+      export NO_PROXY='*' no_proxy='*'
+      DIRECT=1
+      ;;
     --direct) DIRECT=1 ;;
     --indexer-only) DO_READER=0 ;;
     --reader-only) DO_INDEXER=0 ;;
@@ -118,6 +137,11 @@ CLEANUPS=()
 cleanup() {
   local rc=$? c
   for c in ${CLEANUPS[@]+"${CLEANUPS[@]}"}; do eval "$c" >/dev/null 2>&1 || true; done
+  if ((rc && SECRET_MODE)); then
+    # os() records only a numeric HTTP code or ERR here, never response text.
+    printf 'FGAC reconciliation failed (last HTTP status %s); check admin access, connectivity and role configuration before retrying\n' \
+      "$(cat "$PRIV/code" 2>/dev/null || echo unavailable)" >&3
+  fi
   rm -rf "$PRIV"
   return $rc
 }
@@ -155,6 +179,7 @@ if [[ "$OS_AUTH" == basic ]]; then
   elif [[ -n "${OS_ADMIN_PASSWORD_CMD:-}" ]]; then OSPW="$(eval "$OS_ADMIN_PASSWORD_CMD")"
   else read -rs -p "    OpenSearch password for ${OS_ADMIN_USER:-admin} (hidden): " OSPW; echo; fi
   [[ -n "$OSPW" ]] || die "empty OpenSearch password"
+  [[ ! "$OSPW" =~ [[:cntrl:]] ]] || die "OpenSearch password contains control characters"
   printf 'user = %s\n' "$(curl_quote "${OS_ADMIN_USER:-admin}:$OSPW")" >"$CFG"; unset OSPW
 else
   need aws
@@ -217,7 +242,7 @@ os() {
   [[ -z "${PF_PID:-}" ]] || kill -0 "$PF_PID" 2>/dev/null || die "kubectl port-forward exited; stopping before another request"
   [[ "$OS_AUTH" == sigv4 ]] && auth=(--aws-sigv4 "aws:amz:$REGION:es")
   : >"$PRIV/body"
-  code="$(curl -sS -o "$PRIV/body" -w '%{http_code}' --max-time "${OS_TIMEOUT:-30}" \
+  code="$(curl -q -sS -o "$PRIV/body" -w '%{http_code}' --max-time "${OS_TIMEOUT:-30}" \
     ${auth[@]+"${auth[@]}"} -K "$CFG" ${CONNECT[@]+"${CONNECT[@]}"} ${TLS[@]+"${TLS[@]}"} \
     -H 'Content-Type: application/json' -X "$1" "https://$HOST:$PORT$2" ${3:+--data-binary "$3"} 2>"$PRIV/curl.err")" || code=ERR
   [[ "$code" =~ ^[0-9]{3}$ && "$code" != 000 ]] || code=ERR
