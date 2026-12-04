@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "version": "2026.12.4",
+  "pins": {
+    "relay-control": {
+      "repository": "ghcr.io/agentworkforce/relay-control",
+      "digest": "sha256:790011372c601c8feaf013efdaa258c82f5943a8df1d6eeb11d0f86878c627d1",
+      "sourceRepository": "AgentWorkforce/relay-control",
+      "sourceRevision": "fec827dab7b64ec0f0a75d82b29f52719ec2320f"
+    }
+  }
+}
