@@ -62,6 +62,8 @@ password at a hidden prompt, stores it in Secrets Manager
    failing, `bash 04-indexer-triage.sh`.
 3. **OpenSearch roles** (only if FGAC is on): `bash 02-opensearch-roles.sh`
    with the OpenSearch admin (`OS_AUTH=basic` for an internal master user).
+   With `ERASER_ROLE_ARN` set it also creates the `relayhistory_eraser` role
+   (delete-by-query on the index prefix) and maps the session eraser role.
 4. **Install or repair:** `bash 03-install.sh` (about 15 minutes). It backs up
    every install Secret first, creates the database logins, writes the
    Secrets, upgrades the chart and waits for migrations. Rerun after a failure
@@ -210,15 +212,28 @@ workers; agree it with the install owner and Agent Relay support, set
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 
-**S3 key.** The eraser runtime only reads a static key
-(`SESSION_ERASE_S3_ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`); it has no Pod Identity
-or IRSA path, and the ingest writer's identity must not be reused. The AWS
-admin creates an IAM user with only the policy from
-`bash 08-session-erase.sh --print-s3-policy` (`s3:ListBucketVersions` on the
-bucket for the key root prefix, `s3:DeleteObjectVersion` on
-`<bucket>/<keyRoot>/*`) and one access key. The script never creates IAM.
-Give the key to `--stage bytes` at its hidden prompt, as two lines on stdin
-with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+**S3 key or eraser role.** The eraser never reuses the ingest writer's
+identity. Pick one:
+- *Static key* (default): the AWS admin creates an IAM user with only the
+  policy from `bash 08-session-erase.sh --print-s3-policy`
+  (`s3:ListBucketVersions` on the bucket for the key root prefix,
+  `s3:DeleteObjectVersion` on `<bucket>/<keyRoot>/*`) and one access key. Give
+  the key to `--stage bytes` at its hidden prompt, as two lines on stdin with
+  `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+- *Eraser role* (ingest on EKS Pod Identity): set `ERASE_AWS_ROLE_ARN` to a
+  dedicated IAM role. The eraser uses the ingest pod's Pod Identity
+  credentials only to call STS `AssumeRole` on that role (900 s sessions) and
+  signs every S3 and OpenSearch request with the role's credentials. The AWS
+  admin creates the role from `bash 08-session-erase.sh --print-iam-policy`:
+  its permissions (`eraserRolePermissions`), its trust policy
+  (`eraserRoleTrust`: `sts:AssumeRole` and `sts:TagSession` for the ingest
+  Pod Identity role) and the statement the ingest role needs
+  (`ingestRoleStatement`: `sts:AssumeRole` on the eraser role). Set
+  `ERASE_INGEST_ROLE_ARN` if this login cannot read the Pod Identity
+  association. No S3 Secret is created. IRSA is not supported. To move an
+  install from a static key to a role, run `--stage bytes-off` first.
+
+The script never creates IAM.
 
 **Search identity.**
 - OpenSearch with fine-grained access control and the internal user database:
@@ -226,9 +241,15 @@ with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
   session documents under the index prefix; put it in a Secret (keys
   `SESSION_ERASE_OPENSEARCH_USERNAME`, `SESSION_ERASE_OPENSEARCH_PASSWORD`)
   and set `ERASE_OPENSEARCH_SECRET`.
-- OpenSearch with IAM/SigV4 only (no FGAC, or no internal user database):
-  `--stage bytes` refuses. The runtime needs a username/password; there is no
-  reviewed SigV4 eraser. Byte deletion, and so the API stage, stays off.
+- OpenSearch with IAM/SigV4 (an IAM master role, no internal user
+  database): use the eraser role above; `--stage bytes` sets
+  `opensearch.auth: sigv4`. The domain access policy must allow the role
+  (`es:ESHttpPost` on `<domain>/<prefix>-*`). With FGAC on, the OpenSearch
+  admin maps the role to the `relayhistory_eraser` FGAC role by rerunning
+  `02-opensearch-roles.sh` with `ERASER_ROLE_ARN` (it records
+  `$STATE_DIR/opensearch-eraser-mapping`; set `ERASE_OPENSEARCH_ROLE_MAPPED=yes`
+  if the mapping was made another way). Without the role, `--stage bytes`
+  refuses on an IAM-only domain and byte deletion stays off.
 - PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
   writes the `bulls96_session_erase_search` URL to
   `$STATE_DIR/secret-files/session-erase-search-runtime/`; `--stage bytes`

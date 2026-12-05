@@ -114,7 +114,7 @@ class OperatorSessionErase(unittest.TestCase):
             for container in job["spec"]["template"]["spec"].get("containers", []):
                 self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(container))
 
-    def test_full_opensearch_contract_uses_dedicated_basic_auth(self):
+    def opensearch_values(self):
         values = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/search-indexer-values.yaml").read_text())
         search = values["searchIndexer"]
         search["locker"]["endpoint"] = "https://s3.us-west-2.amazonaws.com"
@@ -136,6 +136,14 @@ class OperatorSessionErase(unittest.TestCase):
         self.enable_pipeline(values)
         values["operatorSessionErase"]["bytes"]["postgresSearch"]["existingSecret"] = ""
         values["operatorSessionErase"]["bytes"]["opensearch"]["existingSecret"] = "erase-opensearch"
+        return values, search
+
+    def ingest_env(self, docs):
+        ingest_doc = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        return self.env(ingest_doc["spec"]["template"]["spec"]["containers"][0])
+
+    def test_full_opensearch_contract_uses_dedicated_basic_auth(self):
+        values, search = self.opensearch_values()
         docs = self.render("sessions-pipeline", values)
         ingest_doc = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
         env = self.env(ingest_doc["spec"]["template"]["spec"]["containers"][0])
@@ -151,6 +159,77 @@ class OperatorSessionErase(unittest.TestCase):
         mismatch["ingestEdge"]["locker"]["endpoint"] = ""
         mismatch["searchIndexer"]["locker"]["endpoint"] = ""
         self.render("sessions-pipeline", mismatch, fail="LOCKER_ENDPOINT empty or absent")
+
+    ROLE = "arn:aws:iam::123456789012:role/session-eraser"
+
+    def role_values(self):
+        """EKS Pod Identity + IAM-only OpenSearch: the eraser role signs S3 and OpenSearch, no static Secret."""
+        values, search = self.opensearch_values()
+        for locker in (values["ingestEdge"]["locker"], values["searchIndexer"]["locker"]):
+            locker["endpoint"] = ""
+        values["ingestEdge"]["locker"].update(credentials={"mode": "podIdentity"}, existingSecret="")
+        values["ingestEdge"]["serviceAccountName"] = "sessions-ingest"
+        values["sessionReadApi"]["extraEnv"] = [e for e in values["sessionReadApi"]["extraEnv"] if e["name"] != "LOCKER_ENDPOINT"]
+        bytes_ = values["operatorSessionErase"]["bytes"]
+        bytes_["aws"] = {"roleArn": self.ROLE}
+        bytes_["s3Credentials"].update(mode="role", existingSecret="")
+        bytes_["opensearch"].update(auth="sigv4", existingSecret="")
+        return values, search
+
+    def test_eraser_role_renders_no_static_secret(self):
+        values, search = self.role_values()
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        self.assertEqual(env["SESSION_ERASE_AWS_ROLE_ARN"]["value"], self.ROLE)
+        self.assertEqual(env["SESSION_ERASE_S3_AUTH"]["value"], "role")
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_AUTH"]["value"], "sigv4")
+        self.assertEqual(env["SEARCH_INDEX_OPENSEARCH_AWS_REGION"]["value"], search["search"]["opensearch"]["region"])
+        for name in ("SESSION_ERASE_S3_ACCESS_KEY_ID", "SESSION_ERASE_S3_SECRET_ACCESS_KEY", "SESSION_ERASE_OPENSEARCH_USERNAME", "SESSION_ERASE_OPENSEARCH_PASSWORD"):
+            self.assertNotIn(name, env)
+        self.assertFalse(any("secretKeyRef" in item.get("valueFrom", {}) for name, item in env.items()
+                             if name.startswith("SESSION_ERASE_") and not name.startswith("SESSION_ERASE_API_SECRET")))
+        # Either mode alone: the other store keeps its static identity.
+        s3_only = copy.deepcopy(values)
+        s3_only["operatorSessionErase"]["bytes"]["opensearch"].update(auth="basic", existingSecret="erase-opensearch")
+        env = self.ingest_env(self.render("sessions-pipeline", s3_only))
+        self.assertEqual(env["SESSION_ERASE_S3_AUTH"]["value"], "role")
+        self.assertNotIn("SESSION_ERASE_OPENSEARCH_AUTH", env)
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_USERNAME"]["valueFrom"]["secretKeyRef"]["name"], "erase-opensearch")
+        os_only = copy.deepcopy(values)
+        os_only["operatorSessionErase"]["bytes"]["s3Credentials"].update(mode="secret", existingSecret="erase-s3")
+        env = self.ingest_env(self.render("sessions-pipeline", os_only))
+        self.assertNotIn("SESSION_ERASE_S3_AUTH", env)
+        self.assertEqual(env["SESSION_ERASE_S3_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"], "erase-s3")
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_AUTH"]["value"], "sigv4")
+        # The default (secret / basic) render carries none of the role settings.
+        values, _ = self.opensearch_values()
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        for name in ("SESSION_ERASE_AWS_ROLE_ARN", "SESSION_ERASE_S3_AUTH", "SESSION_ERASE_OPENSEARCH_AUTH"):
+            self.assertNotIn(name, env)
+
+    def test_eraser_role_fail_closed(self):
+        bytes_ = lambda v: v["operatorSessionErase"]["bytes"]
+        cases = [
+            (lambda v: bytes_(v)["s3Credentials"].update(existingSecret="erase-s3"), "mode=role uses no static key"),
+            (lambda v: bytes_(v)["opensearch"].update(existingSecret="erase-opensearch"), "auth=sigv4 uses no basic-auth user"),
+            (lambda v: bytes_(v)["aws"].update(roleArn=""), "aws.roleArn must be the dedicated eraser IAM role ARN"),
+            (lambda v: bytes_(v)["aws"].update(roleArn="arn:aws:iam::123456789012:user/eraser"), "aws.roleArn must be the dedicated eraser IAM role ARN"),
+            (lambda v: v["ingestEdge"]["locker"].update(credentials={"mode": "secret"}, existingSecret="ingest-store"), "credentials.mode=podIdentity"),
+            (lambda v: bytes_(v)["s3Credentials"].update(mode="ambient"), "mode must be secret or role"),
+            (lambda v: bytes_(v)["opensearch"].update(auth="iam"), "auth must be basic or sigv4"),
+            (lambda v: (bytes_(v)["s3Credentials"].update(mode="secret", existingSecret="erase-s3"),
+                        bytes_(v)["opensearch"].update(auth="basic", existingSecret="erase-opensearch")), "neither s3Credentials.mode=role nor opensearch.auth=sigv4 uses it"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values, _ = self.role_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # sigv4 on the PostgreSQL backend, and the S3 role against a custom endpoint, are refused.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        values["operatorSessionErase"]["bytes"]["opensearch"]["auth"] = "sigv4"
+        values["operatorSessionErase"]["bytes"]["aws"] = {"roleArn": self.ROLE}
+        self.render("sessions-pipeline", values, fail="requires the opensearch search backend")
 
     def test_fail_closed_guards(self):
         cases = [

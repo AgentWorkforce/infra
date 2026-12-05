@@ -41,7 +41,8 @@ import json, os
 W = os.environ["W"]
 P = os.path.join(W, "state.json")
 DEFAULT = {"fence": False, "bytes": False, "api": False, "handoff": False, "url": "",
-           "apiSecret": "", "s3Secret": "", "pgSecret": "", "osSecret": "", "revision": 7}
+           "apiSecret": "", "s3Secret": "", "pgSecret": "", "osSecret": "", "revision": 7,
+           "roleArn": "", "s3Mode": "secret", "osAuth": "basic"}
 def load():
     s = dict(DEFAULT)
     if os.path.exists(P): s.update(json.load(open(P)))
@@ -59,20 +60,22 @@ def values(s):
       "sessions-pipeline": {
         "ingestEdge": {"enabled": True, "admission": {"mode": "sync"}, "uploadDirect": {"mode": "off"},
                        "postgres": {"poolMax": 4}, "keyRoot": "96bulls", "fullnameOverride": "",
-                       "locker": {"provider": "s3", "bucket": "" if site else "sessions-bucket", "region": "us-east-1" if site else (env("STUB_REGION") or "us-west-2")},
+                       "serviceAccountName": "agent-relay-ingest-edge",
+                       "locker": {"provider": "s3", "bucket": "" if site else "sessions-bucket", "region": "us-east-1" if site else (env("STUB_REGION") or "us-west-2"),
+                                  "credentials": {"mode": env("STUB_INGEST_CREDS") or "podIdentity"}},
                        "networkPolicy": {"enabled": netpol, "ingressFrom": NETPOL.get(env("STUB_NETPOL_FROM") or "webapp") if netpol else []}},
         "sessionReadApi": {"enabled": True, "search": {"clickhouse": {"enabled": False}}},
-        "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch"}},
+        "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": {"region": "us-west-2", "indexPrefix": "relayhistory"}}},
         "nativeConsumer": {"enabled": backend == "postgres"},
         "alleyoop": {"deployment": {"enabled": False}, "ingest": {"replicas": 1}},
         "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
                    "sessionAnalysis": {"enabled": False}},
         "operatorSessionErase": {
           "api": {"enabled": s["api"], "existingSecret": s["apiSecret"], "secretKey": "SESSION_ERASE_API_SECRET", "previousSecretKey": ""},
-          "bytes": {"enabled": s["bytes"],
-                    "s3Credentials": {"existingSecret": s["s3Secret"], "accessKeyIdKey": "SESSION_ERASE_S3_ACCESS_KEY_ID", "secretAccessKeyKey": "SESSION_ERASE_S3_SECRET_ACCESS_KEY"},
+          "bytes": {"enabled": s["bytes"], "aws": {"roleArn": s["roleArn"]},
+                    "s3Credentials": {"mode": s["s3Mode"], "existingSecret": s["s3Secret"], "accessKeyIdKey": "SESSION_ERASE_S3_ACCESS_KEY_ID", "secretAccessKeyKey": "SESSION_ERASE_S3_SECRET_ACCESS_KEY"},
                     "postgresSearch": {"existingSecret": s["pgSecret"], "urlKey": "SESSION_ERASE_SEARCH_POSTGRES_URL"},
-                    "opensearch": {"existingSecret": s["osSecret"], "usernameKey": "SESSION_ERASE_OPENSEARCH_USERNAME", "passwordKey": "SESSION_ERASE_OPENSEARCH_PASSWORD"}}}},
+                    "opensearch": {"auth": s["osAuth"], "existingSecret": s["osSecret"], "usernameKey": "SESSION_ERASE_OPENSEARCH_USERNAME", "passwordKey": "SESSION_ERASE_OPENSEARCH_PASSWORD"}}}},
       "relay-control": {"historyUpload": {"mode": "off"},
                         "sessionErasureApi": {"enabled": s["handoff"], "url": s["url"], "existingSecret": s["apiSecret"] if s["handoff"] else "", "secretKey": "SESSION_ERASE_API_SECRET"}},
     }
@@ -93,8 +96,12 @@ def workload_env(role, f):
         e += [{"name": "SESSION_ERASE_API_ENABLED", "value": "1"},
               {"name": "SESSION_ERASE_API_SECRET", "valueFrom": {"secretKeyRef": {"name": f["apiSecret"], "key": "SESSION_ERASE_API_SECRET"}}}]
     if role == "ingest" and f["bytes"]:
-        e += [{"name": "SESSION_ERASE_BYTES_ENABLED", "value": "1"},
-              {"name": "SESSION_ERASE_S3_ACCESS_KEY_ID", "valueFrom": {"secretKeyRef": {"name": f["s3Secret"], "key": "SESSION_ERASE_S3_ACCESS_KEY_ID"}}}]
+        e += [{"name": "SESSION_ERASE_BYTES_ENABLED", "value": "1"}]
+        if f.get("roleArn"):
+            e += [{"name": "SESSION_ERASE_AWS_ROLE_ARN", "value": f["roleArn"]}, {"name": "SESSION_ERASE_S3_AUTH", "value": "role"}]
+            if f.get("osAuth") == "sigv4": e += [{"name": "SESSION_ERASE_OPENSEARCH_AUTH", "value": "sigv4"}]
+        else:
+            e += [{"name": "SESSION_ERASE_S3_ACCESS_KEY_ID", "valueFrom": {"secretKeyRef": {"name": f["s3Secret"], "key": "SESSION_ERASE_S3_ACCESS_KEY_ID"}}}]
     if role == "control" and f["handoff"]:
         e += [{"name": "SESSION_ERASE_API_URL", "value": f["url"]},
               {"name": "SESSION_ERASE_API_SECRET", "valueFrom": {"secretKeyRef": {"name": f["apiSecret"], "key": "SESSION_ERASE_API_SECRET"}}}]
@@ -149,6 +156,12 @@ if "template" in a:
     if f["fence"] and os.environ.get("STUB_WORKER_ACTIVE"):
         print("Error: operator session erase requires every legacy worker Deployment scaled to zero; worker.components.referee is active", file=sys.stderr); sys.exit(1)
     f.update({"apiSecret": "x", "s3Secret": "x", "url": "http://x"})
+    for p in files():
+        t = open(p).read()
+        m = re.findall(r'roleArn["\']?\s*:\s*["\']?([^"\'\s,}]*)', t)
+        if m: f["roleArn"] = m[-1]
+        m = re.findall(r'(?<![A-Za-z])["\']?auth["\']?\s*:\s*["\']?(sigv4|basic)', t)
+        if m: f["osAuth"] = m[-1]
     docs = []
     for name, comp, role in S.WORKLOADS:
         env = "".join("\n            - name: %s" % e["name"] for e in S.workload_env(role, f))
@@ -173,6 +186,9 @@ if "upgrade" in a:
     st["s3Secret"] = b.get("s3Credentials", {}).get("existingSecret", st["s3Secret"])
     st["pgSecret"] = b.get("postgresSearch", {}).get("existingSecret", st["pgSecret"])
     st["osSecret"] = b.get("opensearch", {}).get("existingSecret", st["osSecret"])
+    st["roleArn"] = b.get("aws", {}).get("roleArn", st["roleArn"])
+    st["s3Mode"] = b.get("s3Credentials", {}).get("mode", st["s3Mode"])
+    st["osAuth"] = b.get("opensearch", {}).get("auth", st["osAuth"])
     ap = sp.get("api", {})
     if "enabled" in ap: st["api"] = ap["enabled"]
     st["apiSecret"] = ap.get("existingSecret", st["apiSecret"])
@@ -267,6 +283,11 @@ if "exec" in a:
 if "get" in a and "pods" in a and "jsonpath" in j:
     for name, _, _ in S.WORKLOADS: print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
     sys.exit(0)
+if "logs" in a:
+    p = os.environ.get("STUB_ROLE_PROBE", "assumed")
+    if p == "assumed": print('{"event":"session_erase_aws_role","outcome":"assumed"}')
+    elif p == "failed": print('{"event":"session_erase_aws_role","outcome":"failed","code":"session_erase_aws_sts_http_403"}')
+    sys.exit(0)
 if "rollout" in a: sys.exit(0)
 if "apply" in a and "--dry-run=client" in a: sys.exit(0)
 sys.exit(0)
@@ -278,6 +299,11 @@ echo "aws $*" >> "$W/aws.log"
 case "$*" in
   *"opensearch describe-domain"*) [[ -n "${STUB_OS_DENY:-}" ]] && { echo "AccessDeniedException" >&2; exit 254; }
     printf '{"DomainStatus":{"AdvancedSecurityOptions":{"Enabled":%s,"InternalUserDatabaseEnabled":%s}}}\n' "${STUB_FGAC:-true}" "${STUB_INTERNAL_DB:-true}" ;;
+  *"eks list-pod-identity-associations"*) [[ "$*" == *"--service-account agent-relay-ingest-edge"* ]] || exit 0; printf '%s\n' "${STUB_INGEST_ASSOC:-a-123}" ;;
+  *"eks describe-pod-identity-association"*) printf '%s\n' "${STUB_INGEST_ROLE:-arn:aws:iam::123456789012:role/agent-relay-ingest}" ;;
+  *"iam get-role"*) case "${STUB_TRUST:-trusts}" in deny) echo "AccessDenied" >&2; exit 254 ;;
+       trusts) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["sts:AssumeRole","sts:TagSession"]}]}\n' "${STUB_INGEST_ROLE:-arn:aws:iam::123456789012:role/agent-relay-ingest}" ;;
+       *) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}\n' ;; esac ;;
   *"get-bucket-versioning"*) case "${STUB_VERSIONING:-Enabled}" in deny) echo "AccessDenied" >&2; exit 254 ;; empty) ;; *) printf '{"Status":"%s"}\n' "${STUB_VERSIONING:-Enabled}" ;; esac ;;
   *) exit 0 ;;
 esac
@@ -556,6 +582,47 @@ expect "print-s3-policy: valid JSON, scoped to bucket + key root, GovCloud parti
 
 o="$(STUB_SITE=1 run08 --print-s3-policy)"; rc=$?
 expect "print-s3-policy: a site: block's bucket wins over the empty component value" '[[ $rc == 0 ]] && jq -e ".Statement[1].Resource == \"arn:aws:s3:::site-bucket/96bulls/*\"" <<<"$o" >/dev/null'
+
+# --- role mode (EKS Pod Identity) ---------------------------------------------------------
+ER=arn:aws:iam::123456789012:role/session-eraser
+o="$(ERASE_AWS_ROLE_ARN=arn:aws:iam::1:role/x run08 --check)"; rc=$?
+expect "role: an ERASE_AWS_ROLE_ARN that is not a role ARN is refused" '[[ $rc != 0 ]] && grep -q "ERASE_AWS_ROLE_ARN must be an IAM role ARN" <<<"$o"'
+o="$(ERASE_AWS_ROLE_ARN=$ER run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: eraser permissions scoped to bucket + key root + index prefix" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement | map(.Action) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",\"es:ESHttpPost\"] and .[1].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*\" and .[2].Resource == \"arn:aws:es:us-west-2:123456789012:domain/search-domain/relayhistory-*\"" <<<"$o" >/dev/null'
+expect "print-iam-policy: trust names the ingest Pod Identity role (read from EKS); ingest statement targets the eraser" 'jq -e ".eraserRoleTrust.Statement[0].Principal.AWS == \"arn:aws:iam::123456789012:role/agent-relay-ingest\" and .eraserRoleTrust.Statement[0].Action == [\"sts:AssumeRole\",\"sts:TagSession\"] and .ingestRoleStatement.Resource == \"$ER\"" <<<"$o" >/dev/null'
+expect "print-iam-policy: FGAC role is the delete-only eraser role, mapped to the eraser" 'jq -e ".opensearchFgacRole.name == \"relayhistory_eraser\" and .opensearchFgacRole.body.index_permissions[0].index_patterns == [\"relayhistory-*\"] and .opensearchFgacMapping.backend_roles == [\"$ER\"]" <<<"$o" >/dev/null'
+expect "print-iam-policy: reads IAM/EKS only, never writes" '! grep -qE " (create|put|attach|update|tag)-" "$W/aws.log"'
+o="$(STUB_BACKEND=postgres run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: no role yet -> placeholder ARN; postgres -> no es statement or FGAC" '[[ $rc == 0 ]] && jq -e "(.ingestRoleStatement.Resource | test(\"<eraser role>\")) and (.eraserRolePermissions.Statement | length) == 2 and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
+
+reset; echo '{"fence": true}' > "$W/state.json"; run08 --stage fence </dev/null >/dev/null
+o="$(STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER run08 --check)"; rc=$?
+expect "role check: next is bytes, every role requirement met, no static-key instructions" '[[ $rc == 0 ]] && grep -q -- "--stage bytes" <<<"$o" && grep -q "PASS  eraser role $ER" <<<"$o" && ! grep -q "S3 eraser Secret" <<<"$o" && ! grep -q "IAM/SigV4-only OpenSearch: no basic-auth" <<<"$o" && ! grep -q "TODO" <<<"$o"'
+o="$(STUB_TRUST=no STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER run08 --check)"; rc=$?
+expect "role check: an unmet role requirement prints the role instructions" 'grep -q "TODO  the eraser role.s trust policy" <<<"$o" && grep -q "Role mode: the AWS admin creates the eraser role" <<<"$o"'
+o="$(STUB_INGEST_CREDS=secret STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: refused unless the ingest uses EKS Pod Identity" '[[ $rc != 0 ]] && grep -q "credentials.mode is secret" <<<"$o" && [[ ! -s "$W/helm.log" ]] || ! grep -q " upgrade " "$W/helm.log"'
+o="$(STUB_TRUST=no STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: a trust policy without the ingest role is refused" '[[ $rc != 0 ]] && grep -q "trust policy does not let arn:aws:iam::123456789012:role/agent-relay-ingest assume it" <<<"$o"'
+o="$(STUB_INGEST_ROLE=$ER STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: the ingest role as the eraser is refused" '[[ $rc != 0 ]] && grep -q "Pod Identity role IS the eraser role" <<<"$o"'
+o="$(ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: FGAC on without a recorded eraser mapping is refused, naming 02" '[[ $rc != 0 ]] && grep -q "not known to be mapped in OpenSearch FGAC" <<<"$o" && grep -q "ERASER_ROLE_ARN=$ER bash 02-opensearch-roles.sh" <<<"$o"'
+printf 'search-domain %s\n' "$ER" > "$T/state/opensearch-eraser-mapping"
+o="$(ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: applies with the recorded FGAC mapping, no static Secret created" '[[ $rc == 0 ]] && grep -q "mapped to the eraser role (verified by 02-opensearch-roles.sh)" <<<"$o" && grep -q "ingest assumes the eraser role $ER for S3" <<<"$o" && grep -q "signs OpenSearch with the eraser role" <<<"$o" && grep -q "assumed the eraser role at startup" <<<"$o" && [[ ! -d "$W/secrets/session-erase-s3" ]]'
+OV="$(ls -t "$SK"/evidence/*-08-session-erase-*/erase-bytes-values.json | head -1)"
+expect "role bytes: overlay = enabled, role, S3 mode role, OpenSearch sigv4, static Secret names cleared" '[[ "$(jq -c "[paths(scalars)] | map(join(\".\"))" "$OV")" == "[\"sessions-pipeline.operatorSessionErase.bytes.enabled\",\"sessions-pipeline.operatorSessionErase.bytes.aws.roleArn\",\"sessions-pipeline.operatorSessionErase.bytes.s3Credentials.mode\",\"sessions-pipeline.operatorSessionErase.bytes.s3Credentials.existingSecret\",\"sessions-pipeline.operatorSessionErase.bytes.opensearch.auth\",\"sessions-pipeline.operatorSessionErase.bytes.opensearch.existingSecret\"]" ]] && jq -e ".[\"sessions-pipeline\"].operatorSessionErase.bytes | .aws.roleArn == \"$ER\" and .s3Credentials.existingSecret == \"\" and .opensearch.auth == \"sigv4\"" "$OV" >/dev/null'
+expect "role bytes: VALUES keeps the role keys and no static key names" 'grep -qE "roleArn: \"?$ER\"?$" "$T/values.yaml" && grep -q "mode: role" "$T/values.yaml" && grep -q "auth: sigv4" "$T/values.yaml" && ! grep -q accessKeyIdKey "$T/values.yaml"'
+o="$(STUB_ROLE_PROBE=failed run08 --check)"; rc=$?
+expect "role check: a failed assume in the ingest log is a FAIL with its code" '[[ $rc == 1 ]] && grep -q "could not assume the eraser role: session_erase_aws_sts_http_403" <<<"$o"'
+o="$(run08 --check)"; rc=$?
+expect "role check: role on, probe assumed, next is api, no S3 Secret listed" '[[ $rc == 0 ]] && grep -q "ingest carries SESSION_ERASE_AWS_ROLE_ARN" <<<"$o" && grep -q -- "--stage api" <<<"$o" && ! grep -q "S3 Secret session-erase-s3" <<<"$o"'
+# switching an install already on with the static key is not done in place
+reset; echo '{"fence": true, "bytes": true, "s3Secret": "session-erase-s3", "osSecret": "os-eraser"}' > "$W/state.json"
+o="$(ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: static bytes already on -> refused, names bytes-off then bytes" '[[ $rc != 0 ]] && grep -q "bytes-off, then --stage bytes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log"'
+rm -f "$T/state/opensearch-eraser-mapping"
 
 [[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }
 echo; echo "session-erase tests: $PASS passed, $FAIL failed"

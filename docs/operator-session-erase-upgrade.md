@@ -32,6 +32,34 @@ All three controls default to `false`. A default render is unchanged.
    same versioned bucket and key root used by ingest. Do not reuse the ingest
    writer credentials. The chart derives bucket, region, endpoint, and key root
    from `ingestEdge`; they cannot be configured a second time.
+
+   On EKS Pod Identity you can instead give the eraser a dedicated IAM role
+   (role mode). Set `operatorSessionErase.bytes.aws.roleArn` and
+   `operatorSessionErase.bytes.s3Credentials.mode: role`, and leave
+   `s3Credentials.existingSecret` empty. The chart then requires
+   `ingestEdge.locker.credentials.mode: podIdentity` and an empty
+   `ingestEdge.locker.endpoint`. The eraser uses the ingest pod's ambient
+   credentials only for STS `GetCallerIdentity` and `AssumeRole` of that role
+   (session `96bulls-session-erase`, 900 s), refuses a role equal to the pod's
+   own, and never falls back to the writer identity. The role needs:
+
+   ```json
+   {"Version": "2012-10-17", "Statement": [
+     {"Effect": "Allow", "Action": "s3:ListBucketVersions",
+      "Resource": "arn:aws:s3:::<bucket>",
+      "Condition": {"StringLike": {"s3:prefix": ["<keyRoot>/*"]}}},
+     {"Effect": "Allow", "Action": "s3:DeleteObjectVersion",
+      "Resource": "arn:aws:s3:::<bucket>/<keyRoot>/*"},
+     {"Effect": "Allow", "Action": "es:ESHttpPost",
+      "Resource": "arn:aws:es:<region>:<account>:domain/<domain>/<prefix>-*"}
+   ]}
+   ```
+
+   (omit the `es:` statement for PostgreSQL search), a trust policy allowing
+   `sts:AssumeRole` and `sts:TagSession` from the ingest Pod Identity role, and
+   the ingest role needs `sts:AssumeRole` on the eraser role. The recipe's
+   `08-session-erase.sh --print-iam-policy` prints all three for an install.
+   IRSA is not supported.
 4. For PostgreSQL search, provision the dedicated
    `bulls96_session_erase_search` login with the supported RDS setup flow:
 
@@ -44,10 +72,24 @@ All three controls default to `false`. A default render is unchanged.
    `operatorSessionErase.bytes.postgresSearch`. For OpenSearch, instead create
    a dedicated basic-auth user and Secret for
    `operatorSessionErase.bytes.opensearch`; the existing index URL and prefix
-   remain the target. This requires fine-grained access control with the
-   internal user database enabled; an IAM-only domain cannot satisfy the
-   runtime's dedicated username/password contract, so use PostgreSQL or leave
-   byte erasure off until a separately reviewed SigV4 eraser exists.
+   remain the target. That requires fine-grained access control with the
+   internal user database enabled. On an IAM (SigV4) domain, use role mode
+   above with `operatorSessionErase.bytes.opensearch.auth: sigv4` and an empty
+   `opensearch.existingSecret`; the region comes from
+   `searchIndexer.search.opensearch.region`. With FGAC on, map the eraser role
+   to a role that allows only delete-by-query on the prefix (delete-by-query
+   runs its own scrolled search, so search and scroll are needed too):
+
+   ```json
+   {"cluster_permissions": ["indices:data/write/bulk"],
+    "index_permissions": [{"index_patterns": ["<prefix>-*"],
+      "allowed_actions": ["indices:data/write/delete/byquery",
+        "indices:data/write/bulk*", "indices:data/write/delete",
+        "indices:data/read/search*", "indices:data/read/scroll*",
+        "indices:admin/refresh*"]}]}
+   ```
+
+   with `backend_roles: ["<eraser role ARN>"]` in its role mapping.
 5. Complete the image's migrations before rolling runtime replicas. Ensure
    `ingestEdge.postgres.poolMax` is at least 2.
 
