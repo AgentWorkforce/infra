@@ -455,7 +455,12 @@ function secretLines(e, pid) {
 }
 function mapsTo(e, pid) {
   const parts = [];
-  if (asList(e.values).length) parts.push(`values ${asList(e.values).map(code).join(', ')}`);
+  // A reader entry is documented with standalone paths in its details, but
+  // sessions-pipeline profiles configure that chart through its alias.
+  const paths = asList(e.values).map((p) =>
+    profileById[pid]?.chart === 'sessions-pipeline' && entryCharts(e).length === 1 && entryCharts(e)[0] === 'session-read-api'
+      ? `sessionReadApi.${p}` : p);
+  if (paths.length) parts.push(`values ${paths.map(code).join(', ')}`);
   if (entryEnv(e).length) parts.push(`env ${entryEnv(e).map(code).join(', ')}`);
   parts.push(...new Set(secretLines(e, pid)));
   return parts.join('; ');
