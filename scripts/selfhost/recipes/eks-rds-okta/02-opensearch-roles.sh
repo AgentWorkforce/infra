@@ -117,8 +117,10 @@ check_role() { # role wantJSON
       .[$n] as $h
       | (($w.cluster_permissions - ($h.cluster_permissions // [])) | length == 0)
         and ([$w.index_permissions[] as $wp
-              | any(($h.index_permissions // [])[]; (.index_patterns == $wp.index_patterns)
-                    and (($wp.allowed_actions - (.allowed_actions // [])) | length == 0))] | all)' <<<"$r" >/dev/null 2>&1
+              | [($h.index_permissions // [])[] | select(.index_patterns == $wp.index_patterns
+                    and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == []))
+                 | (.allowed_actions // [])[]] as $have
+              | ($wp.allowed_actions - $have) | length == 0] | all)' <<<"$r" >/dev/null 2>&1
   then ok "role $1 has every required permission"
   else bad "role $1 lacks required permissions: $(jq -c --arg n "$1" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null)"; fi
 }
