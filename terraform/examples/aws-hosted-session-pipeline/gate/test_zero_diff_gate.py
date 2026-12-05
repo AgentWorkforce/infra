@@ -3,6 +3,7 @@ import unittest
 from zero_diff_gate import check, parse_allow, parse_expect
 
 ESM = "aws_lambda_event_source_mapping.events"
+QUEUE = "module.pipeline.aws_sqs_queue.events"
 
 
 def rc(address, actions, before=None, after=None, importing=False, after_unknown=None):
@@ -17,6 +18,7 @@ def esm(n):
 
 
 ALLOW = [parse_allow(f"{ESM}:scaling_config.0.maximum_concurrency=20->25")]
+DELAY_ALLOW = [parse_allow(f"{QUEUE}:delay_seconds=30->10")]
 
 
 def plan(*changes, **top):
@@ -28,7 +30,22 @@ class Gate(unittest.TestCase):
         self.assertEqual(check(plan(rc("aws_sqs_queue.events", ["no-op"], importing=True)), []), [])
 
     def test_approved_concurrency_change_passes(self):
-        self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25), importing=True)), ALLOW), [])
+        self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25))), ALLOW), [])
+
+    def test_exact_queue_delay_change_passes(self):
+        queue = rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10})
+        self.assertEqual(check(plan(queue), DELAY_ALLOW), [])
+        self.assertTrue(check(plan(queue), ALLOW))
+
+    def test_queue_delay_gate_refuses_extra_change_or_import(self):
+        queue = rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10})
+        extra = rc(ESM, ["update"], esm(20), esm(25))
+        imported = rc("aws_sqs_queue_policy.events", ["no-op"], importing=True)
+        self.assertTrue(check(plan(queue, extra), DELAY_ALLOW))
+        self.assertTrue(any("cannot include imports" in p for p in check(plan(queue, imported), DELAY_ALLOW)))
+        self.assertTrue(any("cannot include imports" in p for p in check(plan(
+            rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10}, importing=True)
+        ), DELAY_ALLOW)))
 
     def test_other_attribute_on_same_resource_refused(self):
         after = esm(25)

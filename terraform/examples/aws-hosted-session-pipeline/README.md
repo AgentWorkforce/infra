@@ -106,6 +106,21 @@ Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bull
 dispatch and holds through the apply. After a verified successful apply, the adopted resources are removed from Alchemy
 state (no destroy) and the deploy guard is verified; only then is the freeze lifted.
 
+## Protected indexer queue delay plan
+
+On reviewed main, dispatch `hosted-session-pipeline` with
+`mode=plan-indexer-queue-delay`. The plan job uses the existing protected
+plan environment. It overrides the hosted root's 30-second baseline with
+10 seconds after loading private tfvars. The gate accepts only
+`module.pipeline.aws_sqs_queue.events:delay_seconds=30->10` in place.
+Pending imports, unrelated changes and drift are refused. The mapping cap
+operation is separate.
+
+The queue delay mode has no apply job. It requires the queue to be in
+Terraform state under the existing writer handoff. Return the main revision,
+plan run ID, SHA-256 and sanitized one-field diff for owner review. Keep the
+saved plan in the private plan store.
+
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
@@ -248,6 +263,7 @@ checks its GitHub environment (see the bootstrap README).
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
 | briefs\_queue | Push-summary queue. create plans the queue, DLQ, policy, alarm and a DISABLED mapping; esm\_enabled turns consumption on (production enablement, held). | ```object({ create = optional(bool, false) esm_enabled = optional(bool, false) max_concurrency = optional(number, 2) batch_size = optional(number, 10) max_receive_count = optional(number, 8) # The contract's producer is the ingest writer: it sends the hint right after the authoritative manifest CAS. # Its sending identities (for example the srv-writer IAM principal) come from the private tfvars. Empty: only the # pipeline role (recovery sweep) can send. Send-only, TLS-only. producer_principal_arns = optional(list(string), []) })``` | `{}` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
+| delivery\_delay\_seconds | Session-events queue delivery delay. Keep the 30-second adoption baseline and use the protected plan-only override for the reviewed 10-second target. | `number` | `30` | no |
 | event\_source\_metrics | Event source mapping metrics\_config, as live (for example ["EventCount"]). | `list(string)` | `[]` | no |
 | function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket). | `map(string)` | `{}` | no |
 | function\_timeout\_seconds | The function's live timeout. The queue's visibility timeout must be at least this. | `number` | `300` | no |

@@ -16,6 +16,7 @@
 # Pinned by the workflow, not by environment variables: IMPORT_ONLY (required, true or false; true runs the gate
 #   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
 #   adoption plan must contain with exactly those live values).
+# QUEUE_DELAY_PLAN_ONLY selects the reviewed queue delay override for the plan mode only.
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit, for the same CI_TARGET.
 # CI_ENVIRONMENT (in CI): the job's GitHub environment. `check-environment plan|apply` runs as a step before AWS
@@ -131,10 +132,17 @@ case "${1:-}" in
   plan)
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
+    plan_vars=(-var-file="$VARS")
+    if [ "${QUEUE_DELAY_PLAN_ONLY:-false}" = true ]; then
+      [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] \
+        && [ "${GATE_ALLOW:-}" = 'module.pipeline.aws_sqs_queue.events:delay_seconds=30->10' ] \
+        || die "queue delay mode requires the exact post-adoption queue update gate"
+      plan_vars+=(-var=delivery_delay_seconds=10)
+    fi
     check_environment plan
     fetch_tfvars "$VARS"
     init
-    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
+    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s "${plan_vars[@]}" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
       || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
     "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
@@ -154,7 +162,13 @@ case "${1:-}" in
       summary "$WORK/tfplan"; echo
       sed -E 's/^(REFUSED|PASS)/- \1/' "$WORK/gate.txt"; echo
       echo "Full plan text: in the plan store under run \`$RUN\` (reviewers with plan-store read)."
-      [ $status = 0 ] && echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
+      if [ $status = 0 ]; then
+        if [ "${QUEUE_DELAY_PLAN_ONLY:-false}" = true ]; then
+          echo 'Plan only: the session-events queue `delay_seconds` changes from 30 to 10. Return this saved-plan receipt for owner review.'
+        else
+          echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
+        fi
+      fi
     } > "$WORK/summary.md"
     exit $status
     ;;
