@@ -27,7 +27,9 @@ UID.
 {{- if dig "enabled" true $p -}}
 {{- $targets := list -}}
 {{- $si := .Values.searchIndexer | default dict -}}
-{{- if and (or (dig "enabled" false $si) (dig "v2" "enabled" false $si)) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) -}}
+{{- $siV2 := get $si "v2" | default dict -}}
+{{- if not (kindIs "map" $siV2) }}{{ fail "searchIndexer.v2 must be a map" }}{{ end -}}
+{{- if and (or (dig "enabled" false $si) (get $siV2 "enabled")) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) -}}
 {{- $targets = append $targets (dict
   "role" "indexer" "workload" "the search indexer" "runtime" "bun"
   "sa" (dig "serviceAccount" "name" "" $si) "createSa" (dig "serviceAccount" "create" false $si) "saAnnotations" (dig "serviceAccount" "annotations" dict $si)
