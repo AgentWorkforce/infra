@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2016,SC2012  # expect strings are eval'd later; ls -d of known names
+# Offline tests for 09-upgrade.sh: no cluster, no AWS, no network. Stubs stand
+# in for kubectl, helm and curl; 03-install.sh and 07-verify.sh are replaced by
+# stubs that record what they saw and move the stub "release" forward. Run on
+# its own (bash tests/upgrade.sh) or through tests/offline.sh.
+set -uo pipefail
+umask 077   # STATE_DIR must be private (09 refuses otherwise), as on the runner
+KIT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="$(cd "$KIT/../../../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+t_ok()  { echo "PASS  $*"; PASS=$((PASS+1)); }
+t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
+expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
+B="${UPGRADE_TEST_BASH:-bash}"
+
+SK="$T/kit"; W="$T/w"; mkdir -p "$SK" "$W" "$T/bin"
+cp -R "$KIT"/*.sh "$KIT"/redact.py "$KIT"/vendor "$SK"/
+( cd "$SK/vendor" && while read -r _ path; do
+    [[ -f "$path" ]] || { mkdir -p "$(dirname "$path")"; cp "$REPO/$path" "$path"; }; done < SHA256SUMS
+  : > SHA256SUMS
+  for f in scripts/selfhost/configure-rds.sh scripts/selfhost/eks-alb-ingress.sh scripts/support/diagnose-install.py; do
+    printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f" >> SHA256SUMS; done )
+
+ENV0="# test env
+export KUBE_CONTEXT=stub EKS_CLUSTER=stub AWS_REGION=us-west-2 NAMESPACE=agent-relay RELEASE=agent-relay
+export RELEASE_VERSION='2026.11.24'
+export HELM_CHART='oci://example/charts/agent-relay'
+export CHART_VERSION='0.7.91'                     # chart of release 2026.11.24
+export HELM_EXTRA_VALUES='values-eks.yaml values-eks-native.yaml'
+export VALUES=$T/values.yaml ADMIN_EMAIL=admin@example.org
+export RDS_HOST=db.example.org DOMAIN=ar.example.org
+export STATE_DIR=$T/state"
+VALUES0='relay-control:
+  dashboardUrl: https://ar.example.org/   # the dashboard
+sessions-pipeline:
+  ingestEdge:
+    enabled: true
+  worker:
+    replicas: 1'
+
+# The stub release: $W/rel holds "revision status chart" lines, oldest first.
+cat > "$T/bin/helm" <<'X'
+#!/usr/bin/env bash
+a="$*"; echo "$a" >> "$W/helm.log"
+case "$a" in
+  *" history "*)
+    [[ -n "${STUB_NO_RELEASE:-}" ]] && { echo "Error: release: not found" >&2; exit 1; }
+    awk 'BEGIN { printf "[" } { printf "%s{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\"}", (NR>1?",":""), $1, $2, $3 } END { print "]" }' "$W/rel" ;;
+  "show chart "*)
+    v="${a##*--version }"; v="${v%% *}"
+    case " ${STUB_REGISTRY:-0.7.91 0.7.114 0.7.115} " in *" $v "*) printf 'name: agent-relay\nversion: %s\n' "$v" ;;
+      *) echo "Error: oci://example/charts/agent-relay:$v: not found" >&2; exit 1 ;; esac ;;
+  "pull "*)
+    d="${a##*--untardir }"; d="${d%% *}"; v="${a##*--version }"; v="${v%% *}"
+    mkdir -p "$d/agent-relay"; printf 'name: agent-relay\nversion: %s\n' "$v" > "$d/agent-relay/Chart.yaml" ;;
+  *" template "*)
+    [[ -n "${STUB_RENDER_FAIL:-}" ]] && { echo "Error: execution error: relay-control: replicaCount must be 1" >&2; exit 1; }
+    echo "kind: Deployment"
+    # like the chart: a key that is set renders its variable (0.7.115+)
+    if [[ -z "${STUB_OLD_CHART:-}" ]]; then
+      prev=""; for w in $a; do [[ "$prev" == -f ]] && cat "$w" 2>/dev/null; prev="$w"; done > "$W/rendered-values"
+      m="$(sed -nE 's/^ +capturePolicyUploads: *"?([a-z]+)"?.*/\1/p' "$W/rendered-values" | tail -n1)"
+      if [[ -n "$m" ]]; then
+        echo "            - { name: RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
+        echo "            - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
+      fi
+    fi ;;
+  *) exit 0 ;;
+esac
+X
+cat > "$T/bin/kubectl" <<'X'
+#!/usr/bin/env bash
+a="$*"
+case "$a" in
+  *"version -o json"*) echo '{"serverVersion":{"gitVersion":"v1.31.2-eks-1"}}' ;;
+  *"api-versions"*) printf 'v1\napps/v1\nbatch/v1\nnetworking.k8s.io/v1\n' ;;
+  *"get deploy -l"*"jsonpath"*) echo "relay-control ghcr.io/agentworkforce/relay-control@sha256:1111111111111111111111111111111111111111111111111111111111111111 " ;;
+  *"get pods -l"*"jsonpath"*) [[ -n "${STUB_PODS_FAIL:-}" ]] && exit 1
+     echo "docker-pullable://ghcr.io/agentworkforce/relay-control@sha256:1111111111111111111111111111111111111111111111111111111111111111" ;;
+  *) exit 0 ;;
+esac
+X
+# curl: only the release manifests of known releases exist.
+cat > "$T/bin/curl" <<'X'
+#!/usr/bin/env bash
+url=""; out=""; while (( $# )); do case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac; shift; done
+echo "$url" >> "$W/curl.log"
+case "$url" in
+  */agent-relay-2026.12.5/release-manifest.json) c=0.7.115; v=2026.12.5 ;;
+  */agent-relay-2026.12.4/release-manifest.json) c=0.7.114; v=2026.12.4 ;;
+  */agent-relay-2026.11.24/release-manifest.json) c=0.7.91; v=2026.11.24 ;;
+  */agent-relay-2026.11.9/release-manifest.json) c=0.7.60; v=2026.11.9 ;;
+  *) echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+esac
+[[ -n "${STUB_MANIFEST_NOCHART:-}" ]] && c=""
+j="{\"schema\":1,\"version\":\"$v\",\"chart\":{\"path\":\"charts/agent-relay\",\"version\":\"$c\"},\"images\":[{\"name\":\"relay-control\",\"ref\":\"ghcr.io/agentworkforce/relay-control@sha256:2222222222222222222222222222222222222222222222222222222222222222\"}]}"
+if [[ -n "$out" ]]; then printf '%s' "$j" > "$out"; else printf '%s' "$j"; fi
+X
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/aws"
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH" W
+
+# 03 stub: reads env.sh as the real one does, records it, and (unless told
+# otherwise) moves the release one revision forward to CHART_VERSION.
+cat > "$SK/03-install.sh" <<'X'
+source "$(dirname "$0")/lib.sh"
+echo "STUB03 RELEASE_VERSION=$RELEASE_VERSION CHART_VERSION=${CHART_VERSION:-} HELM_CHART_VERSION=${HELM_CHART_VERSION:-unset}" | tee -a "$W/03.log"
+cp "$VALUES" "$W/values-seen-by-03"
+last="$(tail -n1 "$W/rel")"; rev="${last%% *}"
+case "${STUB_03:-ok}" in
+  ok) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; exit 0 ;;
+  early) echo "ERROR: no verified backup of the install Secrets"; exit 1 ;;
+  helmfail) echo "$((rev + 1)) failed $CHART_VERSION" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
+  table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
+esac
+X
+cat > "$SK/07-verify.sh" <<'X'
+echo "STUB07 $*" | tee -a "$W/07.log"; exit "${STUB_07_RC:-0}"
+X
+
+reset() { # [env.sh] [values] [release lines]
+  rm -rf "${T:?}/state" "${W:?}"/*; mkdir -p "$T/state"; chmod 700 "$T/state"
+  printf '%s\n' "${1:-$ENV0}" > "$SK/env.sh"
+  printf '%s\n' "${2:-$VALUES0}" > "$T/values.yaml"
+  printf '%s\n' "${3:-6 superseded 0.7.80
+7 deployed 0.7.91}" > "$W/rel"
+}
+run09() { ( cd "$SK" && "$B" 09-upgrade.sh "$@" 2>&1 ); }
+envsum() { (sha256sum "$SK/env.sh" 2>/dev/null || shasum -a 256 "$SK/env.sh") | cut -d' ' -f1; }
+valsum() { (sha256sum "$T/values.yaml" 2>/dev/null || shasum -a 256 "$T/values.yaml") | cut -d' ' -f1; }
+unchanged() { [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" && ! -e "$W/03.log" && ! -e "$W/07.log" ]] && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null; }
+snap() { E0="$(envsum)"; V0="$(valsum)"; }
+
+# --- arguments and version validation (nothing changes) --------------------
+reset; snap
+o="$(run09)"; rc=$?
+expect "no version: usage, non-zero, nothing changed" '[[ $rc != 0 ]] && grep -q "say which release" <<<"$o" && unchanged'
+o="$(run09 12.5)"; rc=$?
+expect "malformed version refused" '[[ $rc != 0 ]] && grep -q "is not a release version" <<<"$o" && unchanged'
+o="$(run09 2026.12.5 --capture-policy maybe)"; rc=$?
+expect "--capture-policy other than report/enforce refused" '[[ $rc != 0 ]] && grep -q "report or enforce" <<<"$o" && unchanged'
+o="$(run09 2026.12.5 --frobnicate)"; rc=$?
+expect "unknown option refused" '[[ $rc != 0 ]] && grep -q "unknown option" <<<"$o" && unchanged'
+o="$(UPGRADE_CONFIRM=yes run09 2026.99.1)"; rc=$?
+expect "unpublished version refused (no release manifest), nothing changed" '[[ $rc != 0 ]] && grep -q "is not a published Agent Relay release" <<<"$o" && unchanged'
+o="$(UPGRADE_CONFIRM=yes STUB_MANIFEST_NOCHART=1 run09 2026.12.5)"; rc=$?
+expect "manifest without a chart version refused" '[[ $rc != 0 ]] && grep -q "names no chart version" <<<"$o" && unchanged'
+o="$(UPGRADE_CONFIRM=yes STUB_REGISTRY="0.7.91" run09 2026.12.5)"; rc=$?
+expect "chart missing from the OCI registry refused" '[[ $rc != 0 ]] && grep -q "chart 0.7.115 of release 2026.12.5 is not in" <<<"$o" && unchanged'
+
+# --- downgrades and release state ---------------------------------------------
+reset "$(sed -e "s/'2026.11.24'/'2026.12.5'/" -e "s/'0.7.91'/'0.7.115'/" <<<"$ENV0")" "$VALUES0" "8 deployed 0.7.115"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.11.24)"; rc=$?
+expect "downgrade (chart 0.7.115 -> 0.7.91) refused, nothing changed" '[[ $rc != 0 ]] && grep -q "never downgrades" <<<"$o" && unchanged'
+o="$(UPGRADE_CONFIRM=yes STUB_REGISTRY="0.7.91 0.7.115" run09 2026.11.24 2>&1)"; rc=$?
+expect "downgrade to a chart still in the registry: refused by the chart check" '[[ $rc != 0 ]] && grep -q "chart 0.7.91 (release 2026.11.24) is older than the installed chart 0.7.115" <<<"$o" && unchanged'
+# env.sh without CHART_VERSION, an older chart deployed: the release check alone refuses
+reset "$(grep -v CHART_VERSION <<<"$ENV0")" "$VALUES0" "7 deployed 0.7.50"; snap
+o="$(UPGRADE_CONFIRM=yes STUB_REGISTRY="0.7.60" run09 2026.11.9)"; rc=$?
+expect "release older than RELEASE_VERSION in env.sh refused" '[[ $rc != 0 ]] && grep -q "release 2026.11.9 is older than RELEASE_VERSION 2026.11.24" <<<"$o" && unchanged'
+reset "$ENV0" "$VALUES0" "7 deployed 0.7.91
+8 pending-upgrade 0.7.115"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "release mid-operation (pending-upgrade) refused" '[[ $rc != 0 ]] && grep -q "is pending-upgrade" <<<"$o" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_NO_RELEASE=1 run09 2026.12.5)"; rc=$?
+expect "no release at all: refused (first install is 03)" '[[ $rc != 0 ]] && grep -q "upgrades an existing install" <<<"$o" && unchanged'
+reset; chmod 755 "$T/state"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "STATE_DIR with group/other access refused" '[[ $rc != 0 ]] && grep -q "is not private" <<<"$o" && unchanged'
+
+# --- confirmation and render check ---------------------------------------------
+reset; snap
+o="$(run09 2026.12.5 </dev/null)"; rc=$?
+expect "no terminal and no UPGRADE_CONFIRM: refused after showing the plan, nothing changed" '[[ $rc != 0 ]] && grep -q "confirm with UPGRADE_CONFIRM=yes" <<<"$o" && grep -q "release   : 2026.11.24 -> 2026.12.5" <<<"$o" && unchanged'
+expect "plan shows chart, Helm revision and image digests on both sides" 'grep -q "0.7.91 (Helm revision 7) -> 0.7.115" <<<"$o" && grep -q "relay-control@sha256:1111" <<<"$o" && grep -q "relay-control@sha256:2222" <<<"$o"'
+o="$(UPGRADE_CONFIRM=no run09 2026.12.5 </dev/null)"; rc=$?
+expect "UPGRADE_CONFIRM other than yes does not confirm" '[[ $rc != 0 ]] && unchanged'
+o="$(UPGRADE_CONFIRM=yes STUB_RENDER_FAIL=1 run09 2026.12.5 --enforce-capture-policy)"; rc=$?
+expect "target chart does not render with VALUES: refused, nothing changed" '[[ $rc != 0 ]] && grep -q "does not render with VALUES" <<<"$o" && unchanged'
+o="$(UPGRADE_CONFIRM=yes STUB_OLD_CHART=1 run09 2026.12.4 --enforce-capture-policy)"; rc=$?
+expect "--enforce-capture-policy on a chart without the keys: refused, VALUES unchanged" '[[ $rc != 0 ]] && grep -q "predates capturePolicyUploads" <<<"$o" && unchanged'
+
+# --- the upgrade ----------------------------------------------------------------
+reset; snap
+o="$(HELM_CHART_VERSION=0.7.91 UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "upgrade 2026.11.24 -> 2026.12.5: PASS, exit 0" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
+expect "03 read the new RELEASE_VERSION/CHART_VERSION from env.sh; a stale HELM_CHART_VERSION in the caller does not reach it" 'grep -q "STUB03 RELEASE_VERSION=2026.12.5 CHART_VERSION=0.7.115 HELM_CHART_VERSION=unset" "$W/03.log"'
+expect "env.sh: only the two values (and the chart comment) changed" '[[ "$(diff "$SK/env.sh" <(printf "%s\n" "$ENV0") | grep -c "^[<>]")" == 4 ]] && grep -q "^export RELEASE_VERSION=.2026.12.5.$" "$SK/env.sh" && grep -q "^export CHART_VERSION=.0.7.115. *# chart of release 2026.12.5$" "$SK/env.sh"'
+expect "VALUES untouched without a capture-policy flag" '[[ "$(valsum)" == "$V0" ]]'
+expect "07 ran after 03" '[[ -s "$W/07.log" ]]'
+REC="$(ls -d "$T"/state/upgrades/*-2026.12.5-* 2>/dev/null | head -n1)"
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+expect "record under STATE_DIR/upgrades: revision, chart, images; env.sh and VALUES copies" '[[ -n "$REC" ]] && grep -q "revision 7 chart 0.7.91 status deployed" "$REC/before.txt" && grep -q "sha256:1111" "$REC/before.txt" && [[ -f "$REC/env.sh.before" && -f "$REC/values.yaml.before" ]]'
+expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades")" == 700 && "$(mode "$REC")" == 700 && "$(mode "$REC/before.txt")" == 600 && "$(mode "$REC/env.sh.before")" == 600 ]]'
+expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
+expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
+expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
+o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
+expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'
+
+reset; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5 --enforce-capture-policy)"; rc=$?
+expect "--enforce-capture-policy: PASS" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
+D="$(diff <(printf "%s\n" "$VALUES0") "$T/values.yaml")"
+expect "--enforce-capture-policy adds exactly the two keys to VALUES (nothing else changes)" '[[ "$(grep -c "^>" <<<"$D")" == 2 && "$(grep -c "^<" <<<"$D")" == 0 ]] && grep -q "^>   capturePolicyUploads: enforce$" <<<"$D" && grep -q "^>     capturePolicyUploads: enforce$" <<<"$D"'
+expect "the two keys sit under relay-control and sessions-pipeline.ingestEdge" 'python3 - "$T/values.yaml" <<"PY"
+import sys
+l = open(sys.argv[1]).read().split("\n")
+rc = l.index("relay-control:"); sp = l.index("sessions-pipeline:"); ie = l.index("  ingestEdge:")
+a = l.index("  capturePolicyUploads: enforce"); b = l.index("    capturePolicyUploads: enforce")
+assert rc < a < sp and ie < b and all(x.startswith("    ") for x in l[ie+1:b+1])
+PY'
+expect "03 ran with the keys in VALUES; VALUES backup is the original" 'grep -q "capturePolicyUploads: enforce" "$W/values-seen-by-03" && diff -q "$(ls -d "$T"/state/upgrades/*/values.yaml.before | head -n1)" <(printf "%s\n" "$VALUES0") >/dev/null'
+expect "capture-policy reminder: the org owner must SAVE only new sessions" 'grep -q "choose .only new sessions. and SAVE" <<<"$o"'
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5 --capture-policy report)"; rc=$?
+expect "--capture-policy report switches both keys to report (still two lines differ)" '[[ $rc == 0 && "$(grep -c "capturePolicyUploads: report" "$T/values.yaml")" == 2 && "$(grep -c capturePolicyUploads "$T/values.yaml")" == 2 ]]'
+
+# --- failure paths ----------------------------------------------------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=early run09 2026.12.5 --enforce-capture-policy)"; rc=$?
+expect "03 stops before Helm: FAIL, env.sh and VALUES restored, 07 not run" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "restored" <<<"$o" && [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" && ! -e "$W/07.log" ]] && grep -q "Nothing to roll back" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=helmfail run09 2026.12.5)"; rc=$?
+expect "helm upgrade fails (failed revision): FAIL, rollback to revision 7 printed, env.sh kept for the rerun" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "rollback agent-relay 7 " <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "rerun after a failed revision: allowed (warns), upgrades, PASS" '[[ $rc == 0 ]] && grep -q "latest revision 8 is failed" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_07_RC=1 run09 2026.12.5)"; rc=$?
+expect "07 fails after the upgrade: FAIL with rollback steps" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Rollback" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=table run09 2026.12.5)"; rc=$?
+expect "03 non-zero but chart deployed and 07 passed: CHECK (exit 2), never PASS" '[[ $rc == 2 ]] && grep -q "RESULT: CHECK" <<<"$o"'
+reset "$ENV0
+export RELEASE_VERSION=2026.11.24"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "env.sh assigning RELEASE_VERSION twice: refused, env.sh restored, 03 not run" '[[ $rc != 0 ]] && grep -q "set 2 times" <<<"$o" && [[ "$(envsum)" == "$E0" && ! -e "$W/03.log" ]]'
+
+# --- the real chart 0.7.115: the keys 09 writes render the variables 09 checks --
+# (needs the chart: CHART_115_DIR=<dir holding agent-relay/>, or a pull from ghcr.io)
+CH="${CHART_115_DIR:-}"
+REALHELM="$(PATH="${PATH#"$T/bin:"}" command -v helm || true)"
+if [[ -z "$CH" && -n "$REALHELM" ]]; then CH="$T/chart"; mkdir -p "$CH"; "$REALHELM" pull oci://ghcr.io/agentworkforce/charts/agent-relay --version 0.7.115 --untar --untardir "$CH" >/dev/null 2>&1 || CH=""; fi
+if [[ -n "$CH" && -n "$REALHELM" ]]; then
+  printf '%s\n' "$VALUES0" > "$T/real.yaml"
+  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/lib.sh")"
+  KEYS="$(sed -nE 's/^  CAP_KEYS="(.*)"$/\1/p' "$KIT/09-upgrade.sh" | sed -e 's/\\"/"/g' -e 's/\$CAP/enforce/g')"
+  ( VALUES="$T/real.yaml"; eval "$SV"; set_values "$KEYS" )
+  out="$("$REALHELM" template agent-relay "$CH/agent-relay" -f "$CH/agent-relay/values-eks.yaml" -f "$CH/agent-relay/values-eks-rds-native.yaml" -f "$T/real.yaml" 2>&1)"
+  expect "real chart 0.7.115 + the keys 09 writes: both variables render as enforce (09's own check)" \
+    'grep -qE "name: RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"?enforce\"?" <<<"$out" && grep -qE "name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"?enforce\"?" <<<"$out"'
+  expect "09 checks the render with exactly that pattern" 'grep -qF "grep -qE \"name: \$var, value: \\\"?\$CAP\\\"?\"" "$KIT/09-upgrade.sh"'
+else
+  echo "SKIP  real-chart render of the capture-policy keys (no chart 0.7.115: set CHART_115_DIR)"
+fi
+
+echo; echo "upgrade tests: $PASS passed, $FAIL failed"
+(( FAIL == 0 ))
