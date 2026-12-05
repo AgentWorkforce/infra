@@ -51,6 +51,18 @@
 {{- if and $c.createServiceAccount (or (not $c.serviceAccountName) (gt (len $c.serviceAccountName) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $c.serviceAccountName))) }}{{ fail "ingestEdge.createServiceAccount requires a DNS-label serviceAccountName" }}{{ end -}}
 {{- $upload := $c.uploadDirect -}}
 {{- if not (has $upload.mode (list "off" "allowlist" "on")) }}{{ fail "ingestEdge.uploadDirect.mode must be off, allowlist or on" }}{{ end -}}
+{{- $readiness := $upload.readinessVerifier -}}
+{{- if not (kindIs "map" $readiness) }}{{ fail "ingestEdge.uploadDirect.readinessVerifier must be an object" }}{{ end -}}
+{{- if not (kindIs "bool" $readiness.enabled) }}{{ fail "ingestEdge.uploadDirect.readinessVerifier.enabled must be a boolean" }}{{ end -}}
+{{- if $readiness.enabled -}}
+{{- if or (eq $upload.mode "off") (ne $ledger "s3") }}{{ fail "ingestEdge.uploadDirect.readinessVerifier requires direct uploads and ingestEdge.ledger=s3" }}{{ end -}}
+{{- range $field := list "url" "issuer" -}}
+{{- if not (regexMatch "^https://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" (toString (get $readiness $field))) }}{{ fail (printf "ingestEdge.uploadDirect.readinessVerifier.%s needs an HTTPS URL" $field) }}{{ end -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $readiness.audience)) (not (regexMatch "^[^[:space:]]+$" (toString $readiness.audience))) }}{{ fail "ingestEdge.uploadDirect.readinessVerifier.audience is required" }}{{ end -}}
+{{- if or (not $readiness.existingSecret) (not (regexMatch "^[A-Za-z0-9._-]+$" (toString $readiness.key))) }}{{ fail "ingestEdge.uploadDirect.readinessVerifier needs an existingSecret and data key" }}{{ end -}}
+{{- if and (eq $readiness.existingSecret $upload.witness.existingSecret) (eq $readiness.key $upload.witness.key) }}{{ fail "ingestEdge.uploadDirect.readinessVerifier must use a different key from the upload witness" }}{{ end -}}
+{{- end -}}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $c.keyRoot) }}{{ fail "ingestEdge.keyRoot must follow relay-upload-inbox-v1" }}{{ end -}}
 {{- if ne $upload.mode "off" -}}
 {{- if ne $admission.mode "async" }}{{ fail "ingestEdge.uploadDirect requires admission.mode=async to keep SQL off the upload hot path" }}{{ end -}}
@@ -397,6 +409,15 @@ spec:
             - name: UPLOAD_WITNESS_KEY
               valueFrom:
                 secretKeyRef: { name: {{ $upload.witness.existingSecret | quote }}, key: {{ $upload.witness.key | quote }} }
+            {{- end }}
+            {{- if $readiness.enabled }}
+            - { name: INGEST_EDGE_RTH_VERIFIER, value: "supabase" }
+            - { name: INGEST_EDGE_RTH_VERIFIER_URL, value: {{ $readiness.url | quote }} }
+            - { name: INGEST_EDGE_RTH_VERIFIER_ISSUER, value: {{ $readiness.issuer | quote }} }
+            - { name: INGEST_EDGE_RTH_VERIFIER_AUDIENCE, value: {{ $readiness.audience | quote }} }
+            - name: INGEST_EDGE_RTH_VERIFIER_JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ $readiness.existingSecret | quote }}, key: {{ $readiness.key | quote }} }
             {{- end }}
           startupProbe:
             {{- if eq $admission.mode "sync" }}
