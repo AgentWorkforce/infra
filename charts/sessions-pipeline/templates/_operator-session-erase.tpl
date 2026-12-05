@@ -52,6 +52,9 @@
 {{- $consumer := ternary .Values.nativeConsumer .Values.searchIndexer $native -}}
 {{- $backend := ternary "postgres" .Values.searchIndexer.search.backend $native -}}
 {{- if and (ne $backend "opensearch") (or (not (kindIs "invalid" $eraseOs.indexVersion)) (not (kindIs "invalid" $eraseOs.eraseBothVersions))) }}{{ fail "operatorSessionErase.bytes.opensearch v2 values require backend=opensearch" }}{{ end -}}
+{{- $v2Active := or .Values.searchIndexer.v2.enabled (and .Values.searchIndexer.enabled (eq (toString (.Values.searchIndexer.search.opensearch.indexVersion | default 1)) "2")) (eq (toString (.Values.sessionReadApi.search.opensearch.indexVersion | default 1)) "2") -}}
+{{- $eraserCoversV2 := or (eq (toString ($eraseOs.indexVersion | default 1)) "2") (eq $eraseOs.eraseBothVersions true) -}}
+{{- if and $erase.bytes.enabled (eq $backend "opensearch") $v2Active (not $eraserCoversV2) }}{{ fail "operatorSessionErase.bytes.opensearch must select v2 or eraseBothVersions=true while a v2 writer or reader is active" }}{{ end -}}
 {{- $backendId := ternary .Values.nativeConsumer.backendId .Values.searchIndexer.search.backendId $native -}}
 {{- $completeSince := ternary .Values.nativeConsumer.completeSince .Values.searchIndexer.completeSince $native -}}
 {{- $keyRoot := ternary .Values.nativeConsumer.keyPrefix .Values.searchIndexer.keyPrefix $native -}}
