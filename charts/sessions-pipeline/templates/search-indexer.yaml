@@ -22,6 +22,7 @@
 {{- end -}}
 {{- if and (not (kindIs "invalid" $c.search.opensearch.eraseBothVersions)) (not (kindIs "bool" $c.search.opensearch.eraseBothVersions)) }}{{ fail "searchIndexer.search.opensearch.eraseBothVersions must be a boolean" }}{{ end -}}
 {{- if and (eq $c.search.opensearch.eraseBothVersions true) (eq (toString ($version | default 1)) "2") }}{{ fail "searchIndexer.search.opensearch.eraseBothVersions is only for v1" }}{{ end -}}
+{{- if and $v2.enabled $c.enabled (not ($c.v2Mode | default false)) (ne $c.search.opensearch.eraseBothVersions true) }}{{ fail "searchIndexer.v2.enabled with the v1 writer requires searchIndexer.search.opensearch.eraseBothVersions=true" }}{{ end -}}
 {{- if and $v2.enabled (not (kindIs "invalid" $v2.numberOfShards)) (or (not (regexMatch "^[1-9][0-9]*$" (toString $v2.numberOfShards))) (gt (int $v2.numberOfShards) 1024)) }}{{ fail "searchIndexer.v2.numberOfShards must be an integer 1..1024" }}{{ end -}}
 {{- if and (ne $c.search.backend "postgres") (or $c.search.postgres.backfillFoldOrgId $c.search.postgres.backfillFoldWorkspaceId) }}{{ fail "searchIndexer.search.postgres backfill values require backend=postgres" }}{{ end -}}
 {{- if ne (not (empty $c.search.postgres.backfillFoldOrgId)) (not (empty $c.search.postgres.backfillFoldWorkspaceId)) }}{{ fail "searchIndexer.search.postgres backfill requires both org and workspace IDs" }}{{ end -}}
@@ -56,6 +57,7 @@
 {{- $backend := $c.search.backend -}}
 {{- if not (has $backend (list "postgres" "opensearch")) }}{{ fail "searchIndexer.search.backend must be postgres or opensearch" }}{{ end -}}
 {{- $backendId := required "searchIndexer.search.backendId requires the projection-state id shared with the read API" $c.search.backendId -}}
+{{- if and (eq $backend "opensearch") (or $v2.enabled (eq (toString ($version | default 1)) "2")) (not (regexMatch "^[A-Za-z0-9._-]{1,125}$" (toString $backendId))) }}{{ fail "searchIndexer.search.backendId for OpenSearch v2 must be 1..125 characters from A-Z, a-z, 0-9, dot, underscore, or hyphen" }}{{ end -}}
 {{- $provider := $c.locker.provider -}}
 {{- if not (has $provider (list "s3" "gcs" "azure")) }}{{ fail "searchIndexer.locker.provider must be s3, gcs or azure" }}{{ end -}}
 {{- $_ := required "searchIndexer.locker.bucket is required" $c.locker.bucket -}}

@@ -29,13 +29,15 @@ UID.
 {{- $si := .Values.searchIndexer | default dict -}}
 {{- $siV2 := get $si "v2" | default dict -}}
 {{- if not (kindIs "map" $siV2) }}{{ fail "searchIndexer.v2 must be a map" }}{{ end -}}
+{{- $siVersion := dig "search" "opensearch" "indexVersion" 1 $si | default 1 -}}
+{{- if and (not (dig "enabled" false $si)) (get $siV2 "enabled") }}{{ $siVersion = 2 }}{{ end -}}
 {{- if and (or (dig "enabled" false $si) (get $siV2 "enabled")) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) -}}
 {{- $targets = append $targets (dict
   "role" "indexer" "workload" "the search indexer" "runtime" "bun"
   "sa" (dig "serviceAccount" "name" "" $si) "createSa" (dig "serviceAccount" "create" false $si) "saAnnotations" (dig "serviceAccount" "annotations" dict $si)
   "image" (printf "%s@%s" $si.image.repository $si.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $si)
   "pullSecrets" ($si.imagePullSecrets | default list) "nodeSelector" ($si.nodeSelector | default dict) "tolerations" ($si.tolerations | default list) "affinity" ($si.affinity | default dict)
-  "search" $si.search.opensearch "roleArn" (dig "indexerRoleArn" "" $p) "urlValue" "site.opensearchUrl or searchIndexer.search.opensearch.url") -}}
+  "search" $si.search.opensearch "indexVersion" $siVersion "roleArn" (dig "indexerRoleArn" "" $p) "urlValue" "site.opensearchUrl or searchIndexer.search.opensearch.url") -}}
 {{- end -}}
 {{- $ra := .Values.sessionReadApi | default dict -}}
 {{- if and (dig "enabled" false $ra) (eq (trim (toString (dig "search" "backend" "" $ra))) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) -}}
@@ -44,11 +46,18 @@ UID.
   "sa" ($ra.serviceAccountName | default "default") "createSa" (dig "serviceAccountCreate" false $ra) "saAnnotations" dict
   "image" (printf "%s@%s" $ra.image.repository $ra.image.digest) "pullPolicy" (dig "image" "pullPolicy" "IfNotPresent" $ra)
   "pullSecrets" ($ra.imagePullSecrets | default list) "nodeSelector" ($ra.nodeSelector | default dict) "tolerations" ($ra.tolerations | default list) "affinity" ($ra.affinity | default dict)
-  "search" $ra.search.opensearch "roleArn" (dig "readerRoleArn" "" $p) "urlValue" "site.opensearchUrl or sessionReadApi.search.opensearch.url") -}}
+  "search" $ra.search.opensearch "indexVersion" (dig "search" "opensearch" "indexVersion" 1 $ra | default 1) "roleArn" (dig "readerRoleArn" "" $p) "urlValue" "site.opensearchUrl or sessionReadApi.search.opensearch.url") -}}
 {{- end -}}
 {{- if $targets -}}
 {{- $base := printf "%s-search-preflight" .Release.Name | trunc 45 | trimSuffix "-" -}}
 {{- $script := .Files.Get "files/search-preflight.mjs" -}}
+{{- /* Keep the existing v1 script and its default ConfigMap byte-identical.
+Only a selected v2 target gets a script whose index probe follows its version. */ -}}
+{{- $indexLine := "index: `${prefix}-transcript-events`," -}}
+{{- $scriptV2 := replace $indexLine "index: `${prefix}-transcript-events${env.PREFLIGHT_INDEX_VERSION === \"2\" ? \"-v2\" : \"\"}`," $script -}}
+{{- $hasV2 := false -}}
+{{- range $t := $targets }}{{ if eq (toString ($t.indexVersion | default 1)) "2" }}{{ $hasV2 = true }}{{ end }}{{ end -}}
+{{- if and $hasV2 (eq $scriptV2 $script) }}{{ fail "search preflight v2 script patch no longer matches the v1 index line" }}{{ end -}}
 {{- $labels := dict "app.kubernetes.io/name" "search-preflight" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 {{- $phases := list (dict "hook" "pre-install,pre-upgrade" "suffix" "" "cmWeight" "-10" "podWeight" "-5" "cmDelete" "before-hook-creation,hook-succeeded" "podDelete" "before-hook-creation,hook-succeeded") -}}
 {{- if dig "helmTest" true $p }}{{ $phases = append $phases (dict "hook" "test" "suffix" "-test" "cmWeight" "-10" "podWeight" "0" "cmDelete" "before-hook-creation" "podDelete" "before-hook-creation") }}{{ end -}}
@@ -72,6 +81,23 @@ metadata:
 data:
   search-preflight.mjs: |
     {{- $script | nindent 4 }}
+{{- if $hasV2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-v2" $base }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $ph.hook }}
+    helm.sh/hook-weight: {{ $ph.cmWeight | quote }}
+    helm.sh/hook-delete-policy: {{ $ph.cmDelete }}
+    agentworkforce.dev/preflight: "true"
+data:
+  search-preflight.mjs: |
+    {{- $scriptV2 | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- $made := list -}}
@@ -110,7 +136,10 @@ automountServiceAccountToken: false
 {{- end }}
 {{- range $ph := $phases }}
 {{- range $t := $targets }}
-{{- $podSpec := include "sessions-pipeline.searchPreflight.podSpec" (dict "root" $ "t" $t "p" $p "configMap" $base "inline" (ternary $script "" (eq $ph.hook "test"))) }}
+{{- $targetV2 := eq (toString ($t.indexVersion | default 1)) "2" -}}
+{{- $targetScript := ternary $scriptV2 $script $targetV2 -}}
+{{- $targetConfigMap := ternary (printf "%s-v2" $base) $base $targetV2 -}}
+{{- $podSpec := include "sessions-pipeline.searchPreflight.podSpec" (dict "root" $ "t" $t "p" $p "configMap" $targetConfigMap "inline" (ternary $targetScript "" (eq $ph.hook "test"))) }}
 ---
 {{- if eq $ph.hook "test" }}
 apiVersion: v1
