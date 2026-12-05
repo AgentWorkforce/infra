@@ -531,7 +531,10 @@ relay-control:
   capturePolicyUploads: enforce     # SELFHOST_CAPTURE_POLICY_UPLOADS
 ```
 
-- The ingest edge (`ingestEdge.enabled`) checks batch uploads. It refuses 409
+- The ingest edge checks batch uploads, so the first value only takes effect
+  where `sessions-pipeline.ingestEdge.enabled: true` (the RDS-native layering,
+  `values-eks-rds-native.yaml`, enables it). Without the ingest edge nothing
+  renders and batch uploads stay unchecked. It refuses 409
   `capture_policy_stale` when the request names no policy revision or an older
   one (Desktop reads the policy again and retries), and 422
   `capture_policy_session_predates_policy` when, under `sharing_mode: new`, a

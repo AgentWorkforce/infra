@@ -48,12 +48,20 @@ def ingest_env(rendered):
 
 
 def control_env(rendered):
-    dep = next(d for d in rendered if d["kind"] == "Deployment" and "control" in d["metadata"]["name"]
-               and "webapp" not in d["metadata"]["name"])
-    pod = dep["spec"]["template"]["spec"]
-    containers = {c["name"]: {e["name"]: e.get("value") for e in c.get("env", [])}
-                  for c in pod["containers"] + pod.get("initContainers", [])}
-    return containers
+    """Env per container of the Control Deployment and of every Job (the migration Job), keyed kind/name/container."""
+    out = {}
+    for d in rendered:
+        name = d["metadata"]["name"]
+        if d["kind"] == "Deployment" and "control" in name and "webapp" not in name:
+            pod, prefix = d["spec"]["template"]["spec"], ""
+        elif d["kind"] == "Job":
+            pod, prefix = d["spec"]["template"]["spec"], f"Job/{name}/"
+        else:
+            continue
+        for c in pod["containers"] + pod.get("initContainers", []):
+            out[prefix + c["name"]] = {e["name"]: e.get("value") for e in c.get("env", [])}
+    assert "api" in out, "no Control Deployment rendered"
+    return out
 
 
 class IngestEdge(Base):
@@ -98,7 +106,9 @@ class IngestEdge(Base):
     def test_disabled_ingest_edge_renders_nothing(self):
         v = self.values("enforce")
         v["ingestEdge"]["enabled"] = False
-        self.assertNotIn(PIPELINE_ENV, helm("sessions-pipeline", v).stdout)
+        p = helm("sessions-pipeline", v)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn(PIPELINE_ENV, p.stdout)
 
 
 class Control(Base):
@@ -120,6 +130,8 @@ class Control(Base):
         for mode in ("report", "enforce"):
             with self.subTest(mode=mode):
                 containers = control_env(self.ok("relay-control", self.values(mode)))
+                # The migration Job must be rendered and checked too (extraEnv reaches it; this value must not).
+                self.assertTrue(any(k.startswith("Job/") and k.endswith("/migrate") for k in containers), sorted(containers))
                 self.assertEqual(containers["api"][CONTROL_ENV], mode)
                 for name, env in containers.items():
                     if name != "api":

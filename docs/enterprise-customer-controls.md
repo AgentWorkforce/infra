@@ -48,7 +48,7 @@ renders nothing and leaves the check on `report` (log only):
 
 | Chart value | Env | Checks |
 | --- | --- | --- |
-| `sessions-pipeline.ingestEdge.capturePolicyUploads` | `RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS` | Batch uploads at the ingest edge: 409 `capture_policy_stale` (no or an older policy revision), 422 `capture_policy_session_predates_policy` (under `sharing_mode: new`, a session whose first activity predates `sharing_mode_since`). |
+| `sessions-pipeline.ingestEdge.capturePolicyUploads` | `RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS` | Batch uploads at the ingest edge (only with `ingestEdge.enabled: true`): 409 `capture_policy_stale` (no or an older policy revision), 422 `capture_policy_session_predates_policy` (under `sharing_mode: new`, a session whose first activity predates `sharing_mode_since`). |
 | `relay-control.capturePolicyUploads` | `SELFHOST_CAPTURE_POLICY_UPLOADS` | The direct-upload credentials ask: 409 `capture_policy_stale`. |
 
 Each accepts `report` or `enforce`; any other value fails the render. Set both
