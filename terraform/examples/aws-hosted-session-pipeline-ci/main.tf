@@ -224,6 +224,17 @@ locals {
   # Adoption is import-only (#owner-decisions 252475473259192320, 252484218791096320): an import writes only state.
   adoption_writes = [local.write_state, local.no_deletes]
 
+  # Bind both cap directions to the exact mapping ARN. The AWS provider
+  # omits FunctionName for cap-only updates, so constrain it when present.
+  # The saved-plan gate pins the allowed field and values.
+  indexer_mapping_writes = concat(local.adoption_writes, var.indexer_mapping_uuid == null ? [] : [{
+    Sid       = "UpdateIndexerMapping"
+    Effect    = "Allow"
+    Action    = "lambda:UpdateEventSourceMapping"
+    Resource  = "arn:${local.p}:lambda:${local.region}:${local.acct}:event-source-mapping:${var.indexer_mapping_uuid}"
+    Condition = { ArnEqualsIfExists = { "lambda:FunctionArn" = local.function_arn } }
+  }])
+
   full_writes = [
     local.write_state,
     local.write_mapping,
@@ -241,6 +252,24 @@ locals {
     { Sid = "WriteTranscriptsKey", Effect = "Allow", Action = ["kms:PutKeyPolicy"], Resource = var.pipeline.kms_key_arn },
     local.no_deletes,
   ]
+
+  apply_writes = {
+    adoption          = jsonencode(local.adoption_writes)
+    "indexer-mapping" = jsonencode(local.indexer_mapping_writes)
+    full              = jsonencode(local.full_writes)
+  }
+
+  # Index the rendered policies so a private mapping pin affects only the apply policy.
+  ci_policy = {
+    plan = jsonencode({
+      Version   = "2012-10-17"
+      Statement = concat(local.common_reads, local.plan_only)
+    })
+    apply = jsonencode({
+      Version   = "2012-10-17"
+      Statement = concat(local.common_reads, jsondecode(local.apply_writes[var.apply_scope]))
+    })
+  }
 }
 
 resource "aws_iam_role" "ci" {
@@ -255,10 +284,7 @@ resource "aws_iam_role_policy" "ci" {
   for_each = aws_iam_role.ci
   name     = "hosted-session-pipeline"
   role     = each.value.name
-  policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(local.common_reads, jsondecode(each.key == "plan" ? jsonencode(local.plan_only) : (var.apply_scope == "full" ? jsonencode(local.full_writes) : jsonencode(local.adoption_writes))))
-  })
+  policy   = local.ci_policy[each.key]
 }
 
 # --- Bootstrap-root CI roles (#owner-decisions 252481389935652864) ---
