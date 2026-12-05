@@ -206,6 +206,9 @@ class OperatorSessionErase(unittest.TestCase):
             (lambda v: v["operatorSessionErase"]["bytes"]["s3Credentials"].update(existingSecret="erase-api"), "API and S3 eraser credentials"),
             (lambda v: v["operatorSessionErase"]["bytes"]["postgresSearch"].update(existingSecret="erase-s3"), "Postgres search and S3 eraser credentials"),
             (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(existingSecret="stale-opensearch"), "opensearch must stay empty"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions=False), "v2 values require backend=opensearch"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions=True), "v2 values require backend=opensearch"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions="true"), "eraseBothVersions must be a boolean"),
             (lambda v: v["sessionReadApi"].update(extraEnv=[]), "literal sessionReadApi.extraEnv"),
         ]
         for mutate, message in cases:
