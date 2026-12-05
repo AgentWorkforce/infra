@@ -1,0 +1,626 @@
+{
+  "attributes": {
+    "bypassrls": false,
+    "connlimit": -1,
+    "createdb": false,
+    "createrole": false,
+    "inherit": false,
+    "login": true,
+    "replication": false,
+    "superuser": false,
+    "valid_until": null
+  },
+  "databases": [
+    {
+      "database": "hoopdb",
+      "grantable": [],
+      "privileges": [
+        "CONNECT"
+      ]
+    },
+    {
+      "database": "postgres",
+      "grantable": [],
+      "privileges": [
+        "CONNECT",
+        "TEMPORARY"
+      ]
+    },
+    {
+      "database": "template1",
+      "grantable": [],
+      "privileges": [
+        "CONNECT"
+      ]
+    }
+  ],
+  "default_acl_entries": 0,
+  "explicit_grants": [
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.event_projection_epoch",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.event_projection_ready",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.harness",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.org_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.session_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_directory.workspace_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.bucket",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.canonical_machine_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.canonical_session_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.content_sha256",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.created_at",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.deleted_at",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.harness",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.machine_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.manifest_key",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.org_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.raw_format",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.revision",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.session_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.storage_provider",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.user_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "column sessions.session_index.workspace_id",
+      "privilege": "SELECT"
+    },
+    {
+      "grantable": false,
+      "object": "database hoopdb",
+      "privilege": "CONNECT"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.analysis_read_v1(text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.babysitter_evidence_page_for(text,jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_search_gate_for(text,text,text,text,text,text,text,text,boolean,text,jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_sessions_for(text,timestamp with time zone,text,text,integer,text,text,text,text,text,boolean,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_session_stages_for_target_paged(text,text,text,text,text,text,text,text,boolean,text,jsonb,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_session_stages_for_target(text,text,text,text,text,text,text,text,boolean,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_session_stages_for(text,text,text,text,text,text,text,text,boolean,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.buffered_turn_sources_for(text,text,text,text,text,text,boolean,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_advisories_ack_v1(text,text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_advisories_ack_v2(text,text,text,text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_advisories_pending_for_v1(text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_advisories_pending_for_v2(text,text,text,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_advisories_pending_for_v3(text,text,text,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_output_facts_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.coordination_write_facts_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.digest_narrative_read(text,date,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_erased(text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.list_session_directory_for(text,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text[],text[],timestamp with time zone,text,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.list_session_directory_readiness_for(text,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text[],text[],timestamp with time zone,text,text,integer,boolean)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.output_facts_coverage_for(text,timestamp with time zone,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.output_facts_events_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.output_facts_outputs_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.query_session_directory_activity_for(text,timestamp with time zone,timestamp with time zone,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.query_session_directory_for(text,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.query_session_directory_readiness_for(text,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,text,integer,boolean)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_delete_by_hash(text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_delete_for(text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_issue(text,text,text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,text,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_issue_v2(text,text,text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,text,timestamp with time zone,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_refresh(text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.read_api_token_verify(text,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.relayfacts_list_v1(text,text,text,timestamp with time zone,uuid,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.relayfacts_topics_v1(text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_brief_summary_for(text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_brief_titles_for(text,text[],text[])",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_directory_activity_for(text,timestamp with time zone,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_directory_users_for(text,timestamp with time zone,timestamp with time zone,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_intel_workspace_alerts_v1(text,text,integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_intel_workspace_claims_v1(text,text,text[],integer)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_summary_activity_for(text,timestamp with time zone,timestamp with time zone)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "schema sessions",
+      "privilege": "USAGE"
+    }
+  ],
+  "extension_functions_execute": 118,
+  "functions_execute": [
+    {
+      "function": "sessions.analysis_read_v1(text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.babysitter_evidence_page_for(text,jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_search_gate_for(text,text,text,text,text,text,text,text,boolean,text,jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_sessions_for(text,timestamp with time zone,text,text,integer,text,text,text,text,text,boolean,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_session_stages_for_target_paged(text,text,text,text,text,text,text,text,boolean,text,jsonb,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_session_stages_for_target(text,text,text,text,text,text,text,text,boolean,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_session_stages_for(text,text,text,text,text,text,text,text,boolean,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.buffered_turn_sources_for(text,text,text,text,text,text,boolean,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_advisories_ack_v1(text,text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_advisories_ack_v2(text,text,text,text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_advisories_pending_for_v1(text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_advisories_pending_for_v2(text,text,text,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_advisories_pending_for_v3(text,text,text,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_output_facts_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.coordination_write_facts_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.digest_narrative_read(text,date,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_erased(text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.list_session_directory_for(text,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text[],text[],timestamp with time zone,text,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.list_session_directory_readiness_for(text,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text[],text[],timestamp with time zone,text,text,integer,boolean)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.output_facts_coverage_for(text,timestamp with time zone,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.output_facts_events_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.output_facts_outputs_for(text,timestamp with time zone,timestamp with time zone,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.query_session_directory_activity_for(text,timestamp with time zone,timestamp with time zone,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.query_session_directory_for(text,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.query_session_directory_readiness_for(text,text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],boolean,text[],text[],text,text[],text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,text,integer,boolean)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_delete_by_hash(text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_delete_for(text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_issue(text,text,text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,text,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_issue_v2(text,text,text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,text,timestamp with time zone,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_refresh(text,text,text,text,text,text,timestamp with time zone,text,timestamp with time zone,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.read_api_token_verify(text,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.relayfacts_list_v1(text,text,text,timestamp with time zone,uuid,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.relayfacts_topics_v1(text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_brief_summary_for(text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_brief_titles_for(text,text[],text[])",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_directory_activity_for(text,timestamp with time zone,timestamp with time zone)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_directory_users_for(text,timestamp with time zone,timestamp with time zone,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_intel_workspace_alerts_v1(text,text,integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_intel_workspace_claims_v1(text,text,text[],integer)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_summary_activity_for(text,timestamp with time zone,timestamp with time zone)",
+      "security_definer": true
+    }
+  ],
+  "functions_execute_grantable": [],
+  "member_of": [],
+  "members": [],
+  "owns": {
+    "databases": 0,
+    "functions": 0,
+    "relations": 0,
+    "schemas": 0
+  },
+  "policies": [
+    {
+      "command": "r",
+      "permissive": true,
+      "policy": "session_directory_read_api",
+      "relation": "sessions.session_directory",
+      "to_public": false,
+      "using": "((org_id = current_setting('bulls96_read.org_id'::text, true)) AND (workspace_id = current_setting('bulls96_read.workspace_id'::text, true)))",
+      "with_check": null
+    },
+    {
+      "command": "r",
+      "permissive": true,
+      "policy": "session_index_read_api",
+      "relation": "sessions.session_index",
+      "to_public": false,
+      "using": "((org_id = current_setting('bulls96_read.org_id'::text, true)) AND (workspace_id = current_setting('bulls96_read.workspace_id'::text, true)))",
+      "with_check": null
+    }
+  ],
+  "relations": [
+    {
+      "columns": {
+        "SELECT": [
+          "event_projection_epoch",
+          "event_projection_ready",
+          "harness",
+          "org_id",
+          "session_id",
+          "workspace_id"
+        ]
+      },
+      "relation": "sessions.session_directory"
+    },
+    {
+      "columns": {
+        "SELECT": [
+          "bucket",
+          "canonical_machine_id",
+          "canonical_session_id",
+          "content_sha256",
+          "created_at",
+          "deleted_at",
+          "harness",
+          "machine_id",
+          "manifest_key",
+          "org_id",
+          "raw_format",
+          "revision",
+          "session_id",
+          "storage_provider",
+          "user_id",
+          "workspace_id"
+        ]
+      },
+      "relation": "sessions.session_index"
+    }
+  ],
+  "role": "bulls96_read_api",
+  "row_security": [
+    {
+      "enabled": true,
+      "forced": false,
+      "relation": "sessions.session_directory"
+    },
+    {
+      "enabled": true,
+      "forced": false,
+      "relation": "sessions.session_index"
+    }
+  ],
+  "schemas": [
+    {
+      "privileges": [
+        "USAGE"
+      ],
+      "schema": "public"
+    },
+    {
+      "privileges": [
+        "USAGE"
+      ],
+      "schema": "sessions"
+    }
+  ],
+  "settings": [
+    {
+      "config": [
+        "default_transaction_read_only=on",
+        "statement_timeout=2s"
+      ],
+      "database": "*"
+    }
+  ]
+}

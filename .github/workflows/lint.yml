@@ -489,3 +489,64 @@ jobs:
           SERVICES_IMAGE: ghcr.io/agentworkforce/96bulls-services:kind-${{ steps.pin.outputs.sha }}
           SERVICES_SRC: .services-src
         run: ci/sessions-pipeline-search-worker-role/kind.sh
+
+  # HoopDb Cloud SQL two-login upgrade fixture (#578), offline: a disposable
+  # PostgreSQL 16 service container (no published ports, no secrets) shaped
+  # like Cloud SQL (non-superuser CREATEROLE/CREATEDB administrator in
+  # cloudsqlsuperuser), the pinned relayhistory-pipeline SQL and migrator
+  # (ci/hoopdb-cloudsql-two-login-upgrade/pipeline.pin), and both runtime logins
+  # activated as the GCP guide does. Per-login baselines, effective-access
+  # probes, the refused bootstrap rerun (55000) and drift refusals must pass;
+  # the positive upgrade case is reported as pending until Pipeline pins a
+  # supported sequence. Every generated password stays inside the run.
+  hoopdb-two-login-upgrade:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Same image as ci/hoopdb-cloudsql-two-login-upgrade/lib-images.sh PG_IMAGE (test.sh checks).
+        image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        env:
+          # Trust only until test.sh sets a generated superuser password and
+          # switches every login to scram-sha-256. No port is published.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: cloudsqladmin
+          POSTGRES_DB: postgres
+        options: >-
+          --memory 768m
+          --health-cmd "pg_isready -h 127.0.0.1 -U cloudsqladmin -d postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Changed?
+        id: changed
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ] \
+            || git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+              | grep -Eq '^(ci/hoopdb-cloudsql-two-login-upgrade/|docs/gcp-install/cloud-sql-setup\.sh$|charts/agent-relay/values-gcp\.yaml$|\.github/workflows/lint\.yml$)'; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch and verify the pinned relayhistory-pipeline commit
+        if: steps.changed.outputs.run == 'true'
+        run: ci/hoopdb-cloudsql-two-login-upgrade/fetch-pipeline.sh "$RUNNER_TEMP/relayhistory-pipeline"
+
+      - name: Two-login baselines, probes, refusals (positive upgrade pending)
+        if: steps.changed.outputs.run == 'true'
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PIPELINE_SRC: ${{ runner.temp }}/relayhistory-pipeline
+          OUT_DIR: ${{ runner.temp }}/hoopdb-two-login-results
+        run: ci/hoopdb-cloudsql-two-login-upgrade/test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.changed.outputs.run == 'true'
+        with:
+          name: hoopdb-two-login-upgrade
+          path: ${{ runner.temp }}/hoopdb-two-login-results
+          if-no-files-found: ignore

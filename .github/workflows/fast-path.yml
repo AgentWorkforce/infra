@@ -1071,6 +1071,55 @@ jobs:
       ESO_VERSION: v2.14.0
     permissions:
       contents: read
+  lint-hoopdb-two-login-upgrade:
+    if: inputs.stage == 'charts'
+    needs:
+    - gate
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: cloudsqladmin
+          POSTGRES_DB: postgres
+        options: --memory 768m --health-cmd "pg_isready -h 127.0.0.1 -U cloudsqladmin -d postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.gate.outputs.sha }}
+        fetch-depth: 0
+    - name: Changed?
+      id: changed
+      run: |
+        if [ "${{ github.event_name }}" != pull_request ] \
+          || git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+            | grep -Eq '^(ci/hoopdb-cloudsql-two-login-upgrade/|docs/gcp-install/cloud-sql-setup\.sh$|charts/agent-relay/values-gcp\.yaml$|\.github/workflows/lint\.yml$)'; then
+          echo run=true >> "$GITHUB_OUTPUT"
+        fi
+    - name: Fetch and verify the pinned relayhistory-pipeline commit
+      if: steps.changed.outputs.run == 'true'
+      run: ci/hoopdb-cloudsql-two-login-upgrade/fetch-pipeline.sh "$RUNNER_TEMP/relayhistory-pipeline"
+    - name: Two-login baselines, probes, refusals (positive upgrade pending)
+      if: steps.changed.outputs.run == 'true'
+      env:
+        PG_CONTAINER: ${{ job.services.postgres.id }}
+        PIPELINE_SRC: ${{ runner.temp }}/relayhistory-pipeline
+        OUT_DIR: ${{ runner.temp }}/hoopdb-two-login-results
+      run: ci/hoopdb-cloudsql-two-login-upgrade/test.sh
+    - uses: actions/upload-artifact@v4
+      if: always() && steps.changed.outputs.run == 'true'
+      with:
+        name: hoopdb-two-login-upgrade
+        path: ${{ runner.temp }}/hoopdb-two-login-results
+        if-no-files-found: ignore
+    env:
+      HELM_VERSION: v4.3.1
+      KUBECONFORM_VERSION: v0.8.0
+      ESO_VERSION: v2.14.0
+    permissions:
+      contents: read
   charts:
     if: inputs.stage == 'charts'
     needs:
@@ -1083,6 +1132,7 @@ jobs:
     - lint-db-guard-kind
     - lint-relaycast-smoke
     - lint-search-worker-role-kind
+    - lint-hoopdb-two-login-upgrade
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: write

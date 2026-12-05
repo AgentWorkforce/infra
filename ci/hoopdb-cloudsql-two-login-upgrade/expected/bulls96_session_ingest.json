@@ -1,0 +1,819 @@
+{
+  "attributes": {
+    "bypassrls": false,
+    "connlimit": -1,
+    "createdb": false,
+    "createrole": false,
+    "inherit": false,
+    "login": true,
+    "replication": false,
+    "superuser": false,
+    "valid_until": null
+  },
+  "databases": [
+    {
+      "database": "hoopdb",
+      "grantable": [],
+      "privileges": [
+        "CONNECT"
+      ]
+    },
+    {
+      "database": "postgres",
+      "grantable": [],
+      "privileges": [
+        "CONNECT",
+        "TEMPORARY"
+      ]
+    },
+    {
+      "database": "template1",
+      "grantable": [],
+      "privileges": [
+        "CONNECT"
+      ]
+    }
+  ],
+  "default_acl_entries": 0,
+  "explicit_grants": [
+    {
+      "grantable": false,
+      "object": "database hoopdb",
+      "privilege": "CONNECT"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.canonical_project_events_claim_v1(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.canonical_project_events_release_v1(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.canonical_project_events_sent_v1(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_acquire_slot(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_babysitter_retention_register(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_babysitter_retention_written(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_buffer_gc_claim(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_buffer_gc_finish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_buffer_gc_prepare(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_buffer_gc_swap(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_claim_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_claim_buffered_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_commit_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_commit_buffered_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_commit_revisions(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_fanout_fence(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_frozen_source_receipt(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_frozen_source_witness(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_inventory_claim(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_inventory_finish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_inventory_heartbeat(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_inventory_page(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_inventory_refs(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_mask_get(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_mask_register(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_plan_carriers_page(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_plan_claim(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_plan_heartbeat(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_plan_refs_page(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_scope_begin(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_scope_build_keys(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_scope_capture(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_history_scope_install(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_erase_receipt(text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_authorize(text,text,text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_begin(text,text,text,text,text,text,text,text,text,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_next(uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_purge(text,text,text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_release(text,text,text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_step(text,text,text,text,uuid,text,text,bigint,text)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_write_begin(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_write_failed(text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_operator_runtime_write_finish(text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_origin_claim_buffered_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_origin_commit_buffered_batch(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_origin_prepare_buffer_stage(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_prepare_buffer_stage(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_privacy_authority_begin(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_privacy_authority_complete(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_abandon(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_candidates(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_claim(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_defer(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_gc_claim(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_gc_finish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_heartbeat(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_prepare(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_publish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_publication_register_objects(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_release_slot(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_reset_uploaded_sessions(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_selfhost_set_session_uploads(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_set_session_uploads(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_source_control_begin(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_source_control_complete(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_turn_capability(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.ingest_turn_register(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.relayfacts_evidence_erase_session_v1(text,text,text,text,uuid)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_capture(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_large_job(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_mask_page(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_register_artifact(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_register_object(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_replay_descriptor(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_replay_publish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_source_lock(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_state_publish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_summary_get(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.session_history_summary_publish(jsonb)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.upload_consent_apply_v1(text,text,text,jsonb,boolean,bigint)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "function sessions.upload_consent_snapshot_v1(text,text,text,text,jsonb,bigint)",
+      "privilege": "EXECUTE"
+    },
+    {
+      "grantable": false,
+      "object": "schema sessions",
+      "privilege": "USAGE"
+    }
+  ],
+  "extension_functions_execute": 118,
+  "functions_execute": [
+    {
+      "function": "sessions.canonical_project_events_claim_v1(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.canonical_project_events_release_v1(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.canonical_project_events_sent_v1(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_acquire_slot(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_babysitter_retention_register(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_babysitter_retention_written(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_buffer_gc_claim(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_buffer_gc_finish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_buffer_gc_prepare(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_buffer_gc_swap(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_claim_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_claim_buffered_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_commit_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_commit_buffered_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_commit_revisions(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_fanout_fence(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_frozen_source_receipt(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_frozen_source_witness(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_inventory_claim(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_inventory_finish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_inventory_heartbeat(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_inventory_page(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_inventory_refs(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_mask_get(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_mask_register(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_plan_carriers_page(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_plan_claim(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_plan_heartbeat(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_plan_refs_page(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_scope_begin(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_scope_build_keys(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_scope_capture(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_history_scope_install(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_erase_receipt(text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_authorize(text,text,text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_begin(text,text,text,text,text,text,text,text,text,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_next(uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_purge(text,text,text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_release(text,text,text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_step(text,text,text,text,uuid,text,text,bigint,text)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_write_begin(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_write_failed(text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_operator_runtime_write_finish(text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_origin_claim_buffered_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_origin_commit_buffered_batch(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_origin_prepare_buffer_stage(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_prepare_buffer_stage(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_privacy_authority_begin(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_privacy_authority_complete(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_abandon(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_candidates(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_claim(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_defer(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_gc_claim(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_gc_finish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_heartbeat(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_prepare(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_publish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_publication_register_objects(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_release_slot(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_reset_uploaded_sessions(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_selfhost_set_session_uploads(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_set_session_uploads(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_source_control_begin(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_source_control_complete(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_turn_capability(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.ingest_turn_register(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.relayfacts_evidence_erase_session_v1(text,text,text,text,uuid)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_capture(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_large_job(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_mask_page(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_register_artifact(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_register_object(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_replay_descriptor(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_replay_publish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_source_lock(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_state_publish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_summary_get(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.session_history_summary_publish(jsonb)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.upload_consent_apply_v1(text,text,text,jsonb,boolean,bigint)",
+      "security_definer": true
+    },
+    {
+      "function": "sessions.upload_consent_snapshot_v1(text,text,text,text,jsonb,bigint)",
+      "security_definer": true
+    }
+  ],
+  "functions_execute_grantable": [],
+  "member_of": [],
+  "members": [],
+  "owns": {
+    "databases": 0,
+    "functions": 0,
+    "relations": 0,
+    "schemas": 0
+  },
+  "policies": [],
+  "relations": [],
+  "role": "bulls96_session_ingest",
+  "row_security": [],
+  "schemas": [
+    {
+      "privileges": [
+        "USAGE"
+      ],
+      "schema": "public"
+    },
+    {
+      "privileges": [
+        "USAGE"
+      ],
+      "schema": "sessions"
+    }
+  ],
+  "settings": [
+    {
+      "config": [
+        "idle_in_transaction_session_timeout=10s",
+        "lock_timeout=2s",
+        "statement_timeout=5s"
+      ],
+      "database": "*"
+    }
+  ]
+}
