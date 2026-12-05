@@ -3,15 +3,10 @@ mock_provider "aws" {}
 variables {
   account_id = "111122223333"
   region     = "us-east-1"
-  grant      = jsondecode(file("tests/fixtures/grant.json"))
 }
 
 run "default_creates_nothing" {
   command = plan
-
-  variables {
-    grant = null
-  }
 
   assert {
     condition     = length(aws_iam_role_policy.diagnostic) == 0
@@ -21,6 +16,10 @@ run "default_creates_nothing" {
 
 run "enables_only_the_exact_request_for_fifteen_minutes" {
   command = plan
+
+  variables {
+    grant = jsondecode(file("tests/fixtures/grant.json"))
+  }
 
   assert {
     condition = (
@@ -109,6 +108,10 @@ run "uses_exact_object_context_without_a_bucket_key" {
 
 run "stores_the_policy_in_mock_state" {
   command = apply
+
+  variables {
+    grant = jsondecode(file("tests/fixtures/grant.json"))
+  }
 }
 
 run "retires_the_inline_policy" {
@@ -148,6 +151,7 @@ run "rejects_a_region_outside_the_sessions_broker_ceiling" {
   command = plan
 
   variables {
+    grant  = jsondecode(file("tests/fixtures/grant.json"))
     region = "us-west-2"
   }
 
