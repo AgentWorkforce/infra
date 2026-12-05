@@ -175,6 +175,13 @@ class SearchV2(unittest.TestCase):
         chart = ROOT / 'charts/session-read-api'
         reader = next(d for d in docs(render(values, chart)) if d['kind'] == 'Deployment')
         self.assertEqual(env(reader)['SEARCH_INDEX_OPENSEARCH_INDEX_VERSION'], '2')
+        values['search']['backendId'] = 'a' * 125
+        self.assertEqual(render(values, chart).returncode, 0)
+        values['search']['backendId'] = 'a' * 126
+        result = render(values, chart)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('backendId for OpenSearch v2 must be at most 125 characters', result.stderr)
+        values['search']['backendId'] = 'idx-1'
         values['search']['opensearch']['indexVersion'] = 3
         result = render(values, chart)
         self.assertNotEqual(result.returncode, 0)
