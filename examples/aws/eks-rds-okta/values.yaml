@@ -1,0 +1,60 @@
+# Copy privately and replace the synthetic site, network, role and OIDC inputs.
+# Load after values-eks.yaml and values-eks-rds-native.yaml from 2026.12.1.
+site:
+  domain: relay.example.org
+  region: &region us-east-1
+  sessionsBucket: replace-with-sessions-bucket
+  opensearchUrl: https://search.example.org
+  orgId: replace-with-stable-org-id
+  orgName: Example Organization
+  adminEmail: admin@example.org
+  rds: true
+
+eksIngress:
+  enabled: true
+  certificateArn: arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000
+
+databaseGuard:
+  repair: { enabled: true }
+  statusTest: { rbac: { create: true } }
+
+relaycast:
+  networkPolicy:
+    ingressFrom: &edgePeers
+      - podSelector: {}
+      - &subnetA { ipBlock: { cidr: 10.0.0.0/24 } }
+      - &subnetB { ipBlock: { cidr: 10.0.1.0/24 } }
+
+relay-webapp:
+  networkPolicy: { ingressFrom: *edgePeers }
+
+relay-control:
+  networkPolicy: { ingressFrom: *edgePeers }
+  secretKeys: { oidcClientSecret: oidc-client-secret }
+  auth:
+    oidc:
+      issuer: https://example.okta.com/oauth2/default
+      clientId: replace-with-okta-client-id
+      allowedDomains: [example.org]
+      displayName: Okta
+
+sessions-pipeline:
+  searchPreflight:
+    enabled: true
+    helmTest: true
+    eksClusterName: replace-with-cluster-name
+    eksRegion: *region
+    indexerRoleArn: arn:aws:iam::000000000000:role/example-indexer
+    readerRoleArn: arn:aws:iam::000000000000:role/example-reader
+  sessionReadApi:
+    config: { existingSecret: agent-relay-secrets }
+    networkPolicy: { publicFrom: [*subnetA, *subnetB] }
+  ingestEdge:
+    relaycontrol: { url: http://relay-control.agent-relay.svc.cluster.local }
+    config:
+      existingSecret: agent-relay-secrets
+      databaseUrlKey: ingest-database-url
+      introspectSecretKey: relaycontrol-introspect-secret
+  searchIndexer:
+    config: { existingSecret: agent-relay-secrets }
+    bootstrap: { existingSecret: agent-relay-secrets, key: search-owner-config }
