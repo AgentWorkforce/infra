@@ -53,7 +53,7 @@ G
 chmod +x "$T/bin/"*
 # Offline: the runner checks environments only when CI_ENVIRONMENT is set (each case sets it explicitly), even when the
 # suite itself runs inside GitHub Actions.
-unset GITHUB_ACTIONS CI_ENVIRONMENT QUEUE_DELAY_PLAN_ONLY
+unset GITHUB_ACTIONS CI_ENVIRONMENT QUEUE_DELAY_TARGET
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
@@ -100,17 +100,20 @@ if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL:
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
 ! grep -q "plans/hosted" "$T/w1/summary.md" || { echo "FAIL: private plan-store prefix in summary"; exit 1; }
 
-# A queue delay plan pins the override after private tfvars and cannot be applied by adoption.
-queue_allow="module.pipeline.aws_sqs_queue.events:delay_seconds=30->10"
-okrun 103
-jq -n '{
+# The queue workflow pins one change per direction and binds each apply to its own plan.
+mk_queue_delay() {
+  jq -n --argjson before "$1" --argjson after "$2" '{
   complete: true, applyable: true, resource_changes: [{
     address: "module.pipeline.aws_sqs_queue.events",
-    change: {actions: ["update"], before: {delay_seconds: 30}, after: {delay_seconds: 10}, after_unknown: {}}
+    change: {actions: ["update"], before: {delay_seconds: $before}, after: {delay_seconds: $after}, after_unknown: {}}
   }]
 }' > "$T/plan.json"
-QUEUE_DELAY_PLAN_ONLY=true GATE_ALLOW="$queue_allow" "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
-grep -q 'Plan only: the session-events queue' "$T/qdelay/summary.md" \
+}
+okrun 103
+okrun 104
+mk_queue_delay 30 10
+QUEUE_DELAY_TARGET=10 "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
+grep -q 'Gate | PASS' "$T/qdelay/summary.md" \
   || { echo "FAIL: queue delay plan summary missing"; exit 1; }
 awk '/^-var-file=/{vars=NR} /^-var=delivery_delay_seconds=10$/{delay=NR} END{exit !(vars && delay > vars)}' "$T/s3/plan.args" \
   || { echo "FAIL: queue delay target did not override private tfvars"; exit 1; }
@@ -120,8 +123,27 @@ if IMPORT_ONLY=true "$SCRIPT" apply "$T/qapply" 215-1 103-1 "$queue_sha" >"$T/qa
 fi
 grep -q 'IMPORT_ONLY changed since the plan' "$T/qapply.log" \
   || { echo "FAIL: adoption apply did not check the queue plan mode"; exit 1; }
+if QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse_wrong" 216-1 103-1 "$queue_sha" >"$T/qreverse_wrong.log" 2>&1; then
+  echo "FAIL: rollback apply accepted the forward queue delay plan"; exit 1
+fi
+grep -q 'GATE_ALLOW changed since the plan' "$T/qreverse_wrong.log" \
+  || { echo "FAIL: rollback apply did not check the forward queue plan gate"; exit 1; }
 [ ! -e "$T/s3/plans_hosted_session-pipeline_103-1_apply-attempt.json" ] \
-  || { echo "FAIL: adoption apply claimed the queue delay plan"; exit 1; }
+  || { echo "FAIL: a mismatched apply claimed the forward queue delay plan"; exit 1; }
+QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/qforward" 217-1 103-1 "$queue_sha" >/dev/null
+mk_queue_delay 10 30
+QUEUE_DELAY_TARGET=30 "$SCRIPT" plan "$T/qrestore" 104-1 >/dev/null
+restore_sha=$(sha256sum "$T/qrestore/tfplan" | cut -d' ' -f1)
+if QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/qforward_wrong" 218-1 104-1 "$restore_sha" >"$T/qforward_wrong.log" 2>&1; then
+  echo "FAIL: forward apply accepted the queue delay rollback plan"; exit 1
+fi
+grep -q 'GATE_ALLOW changed since the plan' "$T/qforward_wrong.log" \
+  || { echo "FAIL: forward apply did not check the rollback queue plan gate"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_104-1_apply-attempt.json" ] \
+  || { echo "FAIL: forward apply claimed the queue delay rollback plan"; exit 1; }
+QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse" 219-1 104-1 "$restore_sha" >/dev/null
+[ "$(grep -c '^applied$' "$T/s3/applied")" = 3 ] \
+  || { echo "FAIL: both matching queue delay applies must succeed"; exit 1; }
 
 # Apply binding: same commit, a successful run of this workflow.
 mk 20 25; export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"

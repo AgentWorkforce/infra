@@ -16,7 +16,7 @@
 # Pinned by the workflow, not by environment variables: IMPORT_ONLY (required, true or false; true runs the gate
 #   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
 #   adoption plan must contain with exactly those live values).
-# QUEUE_DELAY_PLAN_ONLY selects the reviewed queue delay override for the plan mode only.
+# QUEUE_DELAY_TARGET selects the exact queue delay transition for saved plan creation and validation.
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit, for the same CI_TARGET.
 # CI_ENVIRONMENT (in CI): the job's GitHub environment. `check-environment plan|apply` runs as a step before AWS
@@ -41,6 +41,16 @@ TF=${TF_BIN:-terraform}
 [ "$IMPORT_ONLY" = true ] || [ -z "${GATE_INCREMENTAL:-}" ] || die "GATE_INCREMENTAL is only for IMPORT_ONLY=true"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 TARGET=${CI_TARGET:-pipeline}
+case "${QUEUE_DELAY_TARGET:-}" in
+  "") ;;
+  10) queue_delay_before=30 ;;
+  30) queue_delay_before=10 ;;
+  *) die "unsupported queue delay target" ;;
+esac
+if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] || die "queue delay requires post-adoption pipeline mode"
+  GATE_ALLOW="module.pipeline.aws_sqs_queue.events:delay_seconds=${queue_delay_before}->${QUEUE_DELAY_TARGET}"
+fi
 
 check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials are assumed, and again inside each mode.
   [ "${GITHUB_ACTIONS:-}" = true ] || [ -n "${CI_ENVIRONMENT:-}" ] || return 0   # local runs (tests without CI) skip
@@ -133,11 +143,8 @@ case "${1:-}" in
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
     plan_vars=(-var-file="$VARS")
-    if [ "${QUEUE_DELAY_PLAN_ONLY:-false}" = true ]; then
-      [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] \
-        && [ "${GATE_ALLOW:-}" = 'module.pipeline.aws_sqs_queue.events:delay_seconds=30->10' ] \
-        || die "queue delay mode requires the exact post-adoption queue update gate"
-      plan_vars+=(-var=delivery_delay_seconds=10)
+    if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+      plan_vars+=("-var=delivery_delay_seconds=$QUEUE_DELAY_TARGET")
     fi
     check_environment plan
     fetch_tfvars "$VARS"
@@ -163,8 +170,9 @@ case "${1:-}" in
       sed -E 's/^(REFUSED|PASS)/- \1/' "$WORK/gate.txt"; echo
       echo "Full plan text: in the plan store under run \`$RUN\` (reviewers with plan-store read)."
       if [ $status = 0 ]; then
-        if [ "${QUEUE_DELAY_PLAN_ONLY:-false}" = true ]; then
-          echo 'Plan only: the session-events queue `delay_seconds` changes from 30 to 10. Return this saved-plan receipt for owner review.'
+        if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+          printf 'Session-events queue `delay_seconds`: %s → %s. Return this saved-plan receipt for owner review.\n' \
+            "$queue_delay_before" "$QUEUE_DELAY_TARGET"
         else
           echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
         fi

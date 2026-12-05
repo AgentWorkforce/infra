@@ -159,7 +159,7 @@ variable "other_notifications" {
 # --- Queues and mapping ---
 
 variable "delivery_delay_seconds" {
-  description = "Session-events queue delivery delay. Keep the 30-second adoption baseline and use the protected plan-only override for the reviewed 10-second target."
+  description = "Session-events queue delivery delay. The adoption baseline is 30 seconds and the protected queue workflow pins each reviewed change."
   type        = number
   default     = 30
 }
