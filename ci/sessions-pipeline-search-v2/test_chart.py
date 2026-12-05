@@ -92,6 +92,19 @@ class SearchV2(unittest.TestCase):
         values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = None
         self.assertEqual(render(values).returncode, 0, 'v2-only needs no v1 erasure flag')
 
+    def test_bootstrap_only_requires_boolean_enabled_bootstrap(self):
+        values = copy.deepcopy(INDEXER)
+        values['searchIndexer']['v2'] = {'enabled': True, 'bootstrapOnly': True}
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
+        for enabled, expected in ((False, 'requires v2.enabled=true and bootstrap.enabled=true'),
+                                  ('false', 'bootstrap.enabled must be a boolean'),
+                                  ('true', 'bootstrap.enabled must be a boolean')):
+            with self.subTest(enabled=enabled):
+                values['searchIndexer']['bootstrap']['enabled'] = enabled
+                result = render(values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+
     def test_v2_backend_id_matches_runtime_state_limit(self):
         values = copy.deepcopy(INDEXER)
         values['searchIndexer']['enabled'] = False

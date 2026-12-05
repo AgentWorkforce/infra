@@ -7,6 +7,7 @@
 {{- if not (kindIs "map" $c.search.postgres) }}{{ fail "searchIndexer.search.postgres must be a map" }}{{ end -}}
 {{- if not (kindIs "bool" $v2.enabled) }}{{ fail "searchIndexer.v2.enabled must be a boolean" }}{{ end -}}
 {{- if not (kindIs "bool" $v2.bootstrapOnly) }}{{ fail "searchIndexer.v2.bootstrapOnly must be a boolean" }}{{ end -}}
+{{- if and $v2.bootstrapOnly (not (kindIs "bool" $c.bootstrap.enabled)) }}{{ fail "searchIndexer.bootstrap.enabled must be a boolean for v2.bootstrapOnly" }}{{ end -}}
 {{- if and $v2.bootstrapOnly (or (not $v2.enabled) (not $c.bootstrap.enabled)) }}{{ fail "searchIndexer.v2.bootstrapOnly requires v2.enabled=true and bootstrap.enabled=true" }}{{ end -}}
 {{- if and $v2.bootstrapOnly (not $c.enabled) }}{{ fail "searchIndexer.v2.bootstrapOnly requires the v1 writer to remain enabled" }}{{ end -}}
 {{- if and $v2.enabled (ne $c.search.backend "opensearch") }}{{ fail "searchIndexer.v2.enabled requires the OpenSearch backend" }}{{ end -}}

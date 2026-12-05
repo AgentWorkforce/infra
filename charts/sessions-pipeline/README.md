@@ -268,6 +268,8 @@ new writer or reader. Keep `searchIndexer.search.backendId`, `keyPrefix`,
 `completeSince`, OpenSearch prefix and ServiceAccount stable across versions.
 The [pipeline runbook](https://github.com/AgentWorkforce/relayhistory-pipeline/blob/main/docs/transcript-search-v2.md)
 defines the backfill checks and reader qualification.
+For an existing OpenSearch domain, run `scripts/selfhost/opensearch-roles.sh`
+to add the indexer `_analyze` grant, then use its `--check` mode to verify it.
 
 1. Keep `searchIndexer.enabled=true` and the reader on v1. Set
    `searchIndexer.search.opensearch.eraseBothVersions=true` and
@@ -275,7 +277,10 @@ defines the backfill checks and reader qualification.
    exists when byte erasure is enabled. An explicit `indexVersion=1` on each
    makes the rollout state visible; leaving it unset retains v1.
 2. Set `searchIndexer.v2.enabled=true`, `v2.bootstrapOnly=true`, and optionally
-   `v2.numberOfShards` (default 3). Wait for the separate v2 bootstrap Job to
+   `v2.numberOfShards` (default 3). The Job-first phase also requires
+   `searchIndexer.bootstrap.enabled=true` and
+   `searchIndexer.bootstrap.existingSecret` set to the owner-connection Secret.
+   Wait for the separate v2 bootstrap Job to
    complete. Then set `v2.bootstrapOnly=false`; the Job name stays the same
    while the v2 Deployment starts under the existing indexer ServiceAccount.
    During overlap, the indexer preflight still probes v1; the v2 bootstrap Job
@@ -283,8 +288,8 @@ defines the backfill checks and reader qualification.
    that ServiceAccount. Once v1 is disabled, the indexer preflight probes v2.
 3. After v2 catches up and the reader is qualified, set
    `sessionReadApi.search.opensearch.indexVersion=2`. Keep v1 through the
-   rollback window. To roll back, set the reader back to 1 and restart search
-   pagination.
+   rollback window. To roll back, set the reader back to 1. Clients must
+   discard v2 cursors and restart pagination from the first page in exact mode.
 4. After the rollback window, set `searchIndexer.enabled=false` while keeping
    `v2.enabled=true`. Set `operatorSessionErase.bytes.opensearch.indexVersion=2`
    and set `operatorSessionErase.bytes.opensearch.eraseBothVersions=false`.
