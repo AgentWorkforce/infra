@@ -633,6 +633,9 @@ o="$(STUB_ROLE_PROBE=none ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$
 expect "role api: no assume evidence in the ingest logs -> refused" '[[ $rc != 0 ]] && grep -q "no session_erase_aws_role line in the ingest logs" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: a failed assume -> refused" '[[ $rc != 0 ]] && grep -q "could not assume the eraser role" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+reset; echo "{\"fence\": true, \"bytes\": true, \"api\": true, \"handoff\": true, \"apiSecret\": \"session-erase-api\", \"url\": \"http://agent-relay-ingest-edge.agent-relay.svc.cluster.local\", \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"sigv4\"}" > "$W/state.json"
+o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
+expect "role api: already on but the assume failed -> refused, not 'already on'" '[[ $rc != 0 ]] && ! grep -q "already on (every rollout finished)" <<<"$o" && grep -q "could not assume the eraser role" <<<"$o"'
 # mixed modes the chart allows stay as the release has them
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"basic\", \"osSecret\": \"os-eraser\"}" > "$W/state.json"
 o="$(run08 --check)"; rc=$?

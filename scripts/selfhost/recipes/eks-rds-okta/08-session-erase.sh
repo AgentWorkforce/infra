@@ -1122,7 +1122,8 @@ case "$STAGE" in
     bytes_prereqs > "$REQ" ;;
   api)
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
-      && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]]; then
+      && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
+      && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
       ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
     fi
     api_prereqs > "$REQ" ;;
