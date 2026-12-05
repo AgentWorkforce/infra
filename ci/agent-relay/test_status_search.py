@@ -116,6 +116,33 @@ class StatusSearchRows(unittest.TestCase):
         expected = 'a' * 32 + '-v2'
         self.assertIn(expected, [w['deployment'] for w in config(named)['searchWorkloads']])
         self.assertIn(expected, {d['metadata']['name'] for d in named if d['kind'] == 'Deployment'})
+        colliding_v1 = 'a' * 32 + '-v2'
+        collision = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                           '--set', 'sessions-pipeline.searchIndexer.search.opensearch.eraseBothVersions=true',
+                           '--set', f'sessions-pipeline.searchIndexer.fullnameOverride={colliding_v1}')
+        expected_v2 = 'a' * 31 + '-v2a'
+        self.assertIn(expected_v2, [w['deployment'] for w in config(collision)['searchWorkloads']])
+        self.assertEqual({colliding_v1, expected_v2},
+                         {d['metadata']['name'] for d in collision if d['kind'] == 'Deployment' and
+                          d['metadata']['name'].startswith('a' * 31)})
+
+    def test_v2_only_keeps_database_guard_indexer_target(self):
+        def targets(*args):
+            docs = render(*args)
+            cm = next(d for d in docs if d['kind'] == 'ConfigMap' and
+                      d['metadata']['name'] == 'agent-relay-status')
+            return json.loads(cm['data']['targets.json'])
+
+        retired = targets('--set', 'sessions-pipeline.searchIndexer.enabled=false',
+                          '--set', 'sessions-pipeline.searchIndexer.v2.enabled=true')
+        indexer = [t for t in retired if t['role'] == 'search indexer runtime']
+        self.assertEqual(len(indexer), 1)
+        self.assertEqual(indexer[0]['secret'], 'search-indexer-runtime')
+        self.assertEqual(indexer[0]['ca'], {'kind': 'configMap', 'name': 'rds-ca', 'key': 'ca.crt'})
+        self.assertIn('search-indexer-owner', [t['secret'] for t in retired if t['role'] == 'HoopDb owner'])
+
+        off = targets('--set', 'sessions-pipeline.searchIndexer.enabled=false')
+        self.assertNotIn('search indexer runtime', [t['role'] for t in off])
 
     def test_nonmap_v2_reports_chart_validation_error(self):
         cmd = ['helm', 'template', 'agent-relay', str(CHART), '-n', 'agent-relay']

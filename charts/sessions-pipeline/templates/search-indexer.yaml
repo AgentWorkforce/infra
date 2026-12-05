@@ -425,9 +425,14 @@ spec:
 {{- $original := .Values.searchIndexer -}}
 {{- $v2 := deepCopy $original -}}
 {{- $baseName := default (printf "%s-search-indexer" .Release.Name) $original.fullnameOverride -}}
-{{- /* The wait and guard ConfigMaps truncate names to 36 and 35 chars. Keep
-      the v2 suffix inside both bounds even with a 44-character v1 name. */ -}}
-{{- $_ := set $v2 "fullnameOverride" (printf "%s-v2" ($baseName | trunc 32 | trimSuffix "-")) -}}
+{{- /* The guard ConfigMap truncates names to 35 characters. Keep the v2
+      discriminator within that bound and change it if v1 already uses it. */ -}}
+{{- $v2Name := printf "%s-v2" ($baseName | trunc 32 | trimSuffix "-") -}}
+{{- if eq ($baseName | trunc 35) ($v2Name | trunc 35) -}}
+{{- $v2Name = printf "%s-v2a" ($baseName | trunc 31 | trimSuffix "-") -}}
+{{- end -}}
+{{- if eq ($baseName | trunc 35) ($v2Name | trunc 35) }}{{ fail "searchIndexer.v2 name must differ from the v1 name before ConfigMap truncation" }}{{ end -}}
+{{- $_ := set $v2 "fullnameOverride" $v2Name -}}
 {{- $_ := set $v2.search.opensearch "indexVersion" 2 -}}
 {{- $_ := set $v2.search.opensearch "numberOfShards" ($original.v2.numberOfShards | default 3) -}}
 {{- $_ := set $v2.search.opensearch "eraseBothVersions" nil -}}

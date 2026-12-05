@@ -272,10 +272,11 @@ For an existing OpenSearch domain, run `scripts/selfhost/opensearch-roles.sh`
 to add the indexer `_analyze` grant, then use its `--check` mode to verify it.
 
 1. Keep `searchIndexer.enabled=true` and the reader on v1. Set
-   `searchIndexer.search.opensearch.eraseBothVersions=true` and
-   `operatorSessionErase.bytes.opensearch.eraseBothVersions=true` before v2
-   exists when byte erasure is enabled. An explicit `indexVersion=1` on each
-   makes the rollout state visible; leaving it unset retains v1.
+   `searchIndexer.search.opensearch.eraseBothVersions=true` before v2 exists.
+   When byte erasure is enabled, also set
+   `operatorSessionErase.bytes.opensearch.eraseBothVersions=true`. An explicit
+   `indexVersion=1` on each makes the rollout state visible; leaving it unset
+   retains v1.
 2. Set `searchIndexer.v2.enabled=true`, `v2.bootstrapOnly=true`, and optionally
    `v2.numberOfShards` (default 3). The Job-first phase also requires
    `searchIndexer.bootstrap.enabled=true` and

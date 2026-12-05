@@ -92,8 +92,9 @@ tlsCa: root, pg (a postgres TLS block), path, want -> {configMap, key}. */ -}}
 {{- $out = append $out (dict "secret" $ingest.config.existingSecret "key" ($ingest.config.databaseUrlKey | default "database-url") "format" "url" "role" "ingest edge" "ca" (include "agent-relay.dbGuard.caRef" (include "agent-relay.dbGuard.tlsCa" (dict "root" $ "pg" (dig "postgres" dict $ingest) "path" "ingestEdge.postgres" "want" (eq (dig "postgres" "tlsProfile" "custom-ca" $ingest | default "custom-ca" | toString) "custom-ca")) | fromJson) | fromJson)) -}}
 {{- end -}}
 {{- $search := $sp.searchIndexer | default dict -}}
-{{- $searchCa := include "agent-relay.dbGuard.caRef" (include "agent-relay.dbGuard.tlsCa" (dict "root" $ "pg" (dig "postgres" dict $search) "path" "searchIndexer.postgres" "want" (and $search.enabled (eq (dig "postgres" "tlsProfile" "custom-ca" $search | toString) "custom-ca"))) | fromJson) | fromJson -}}
-{{- if $search.enabled -}}
+{{- $searchRuns := or $search.enabled (dig "v2" "enabled" false $search) -}}
+{{- $searchCa := include "agent-relay.dbGuard.caRef" (include "agent-relay.dbGuard.tlsCa" (dict "root" $ "pg" (dig "postgres" dict $search) "path" "searchIndexer.postgres" "want" (and $searchRuns (eq (dig "postgres" "tlsProfile" "custom-ca" $search | toString) "custom-ca"))) | fromJson) | fromJson -}}
+{{- if $searchRuns -}}
 {{- if dig "config" "existingSecret" "" $search -}}
 {{- $out = append $out (dict "secret" $search.config.existingSecret "key" ($search.config.key | default "RELAYHISTORY_PIPELINE_CONSUMER_SECRET") "format" "json" "field" "hoopdb_url" "role" "search indexer runtime" "ca" $searchCa) -}}
 {{- end -}}

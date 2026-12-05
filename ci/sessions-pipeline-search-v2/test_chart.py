@@ -166,19 +166,27 @@ class SearchV2(unittest.TestCase):
         self.assertNotEqual(jobs[0], next_jobs[0])
 
     def test_long_v1_name_keeps_distinct_bootstrap_configmaps(self):
-        values = copy.deepcopy(INDEXER)
-        values['searchIndexer']['fullnameOverride'] = 'a' * 44
-        values['searchIndexer']['v2'] = {'enabled': True}
-        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
-        objects = docs(render(values))
-        identities = [(d['kind'], d['metadata']['name']) for d in objects if
-                      d['kind'] in ('ConfigMap', 'Deployment', 'Job') and
-                      d['metadata']['name'].startswith('a')]
-        self.assertEqual(len(identities), len(set(identities)))
-        configmaps = [d['metadata']['name'] for d in objects if d['kind'] == 'ConfigMap' and
-                      d['metadata']['name'].startswith('a')]
-        self.assertEqual(len(configmaps), 4)
-        self.assertEqual(len([name for name in configmaps if '-v2-' in name]), 2)
+        for v1_name in ('a' * 44, 'a' * 32 + '-v2', 'a' * 32 + '-v2tail'):
+            with self.subTest(v1_name=v1_name):
+                values = copy.deepcopy(INDEXER)
+                values['searchIndexer']['fullnameOverride'] = v1_name
+                values['searchIndexer']['v2'] = {'enabled': True}
+                values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
+                objects = docs(render(values))
+                identities = [(d['kind'], d['metadata']['name']) for d in objects if
+                              d['kind'] in ('ConfigMap', 'Deployment', 'Job') and
+                              d['metadata']['name'].startswith('a')]
+                self.assertEqual(len(identities), len(set(identities)))
+                deployments = [d['metadata']['name'] for d in objects if d['kind'] == 'Deployment' and
+                               d['metadata']['name'].startswith('a')]
+                self.assertEqual(len(deployments), 2)
+                self.assertIn(v1_name, deployments)
+                expected_v2 = ('a' * 32 + '-v2') if len(v1_name) == 44 else ('a' * 31 + '-v2a')
+                self.assertIn(expected_v2, deployments)
+                configmaps = [d['metadata']['name'] for d in objects if d['kind'] == 'ConfigMap' and
+                              d['metadata']['name'].startswith('a')]
+                self.assertEqual(len(configmaps), 4)
+                self.assertEqual(len([name for name in configmaps if name.startswith(expected_v2 + '-')]), 2)
 
     def test_reader_index_selection_and_refusal(self):
         values = yaml.safe_load((ROOT / 'charts/session-read-api/ci/default-values.yaml').read_text())
