@@ -426,7 +426,7 @@ spec:
 {{- $_ := set $v2 "v2Mode" true -}}
 {{- $_ := set $v2 "enabled" true -}}
 {{- if $original.enabled }}{{- $_ := set $v2.serviceAccount "create" false }}{{- end -}}
-{{- $_ := set $v2.outputFacts.bootstrap "enabled" false -}}
+{{- if $original.enabled }}{{- $_ := set $v2.outputFacts.bootstrap "enabled" false }}{{- end -}}
 {{- $_ := set .Values "searchIndexer" $v2 -}}
 {{- printf "\n---\n" -}}
 {{- include "sessions-pipeline.searchIndexer.render" . -}}

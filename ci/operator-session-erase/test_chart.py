@@ -143,6 +143,24 @@ class OperatorSessionErase(unittest.TestCase):
         self.assertEqual(env["SESSION_ERASE_OPENSEARCH_PASSWORD"]["valueFrom"]["secretKeyRef"], {"name": "erase-opensearch", "key": "password"})
         self.assertEqual(env["SEARCH_INDEX_OPENSEARCH_URL"]["value"], search["search"]["opensearch"]["url"])
 
+        parallel = copy.deepcopy(values)
+        parallel["searchIndexer"]["v2"] = {"enabled": True}
+        self.render("sessions-pipeline", parallel, fail="must select v2 or eraseBothVersions=true")
+        parallel["operatorSessionErase"]["bytes"]["opensearch"]["eraseBothVersions"] = True
+        dual_docs = self.render("sessions-pipeline", parallel)
+        dual_ingest = next(d for d in self.deployments(dual_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        self.assertEqual(self.env(dual_ingest["spec"]["template"]["spec"]["containers"][0])["SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS"]["value"], "true")
+        parallel["sessionReadApi"]["search"]["opensearch"]["indexVersion"] = 2
+        self.render("sessions-pipeline", parallel)
+        retired = copy.deepcopy(parallel)
+        retired["searchIndexer"]["enabled"] = False
+        retired["operatorSessionErase"]["bytes"]["opensearch"].update(indexVersion=2, eraseBothVersions=False)
+        self.render("sessions-pipeline", retired)
+
+        primary_v2 = copy.deepcopy(values)
+        primary_v2["searchIndexer"]["search"]["opensearch"]["indexVersion"] = 2
+        self.render("sessions-pipeline", primary_v2, fail="must select v2 or eraseBothVersions=true")
+
         mismatch = copy.deepcopy(values)
         mismatch["ingestEdge"]["locker"]["provider"] = "gcs"
         self.render("sessions-pipeline", mismatch, fail="Locker providers to match")

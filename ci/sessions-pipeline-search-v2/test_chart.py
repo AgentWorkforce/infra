@@ -89,6 +89,27 @@ class SearchV2(unittest.TestCase):
                               d['metadata']['name'] == 'agent-relay-search-indexer' and
                               d['metadata']['labels'].get('app.kubernetes.io/name') == 'session-search-indexer']), 1)
 
+    def test_v2_only_keeps_output_facts_bootstrap_rerunnable(self):
+        values = copy.deepcopy(INDEXER)
+        values['searchIndexer']['v2'] = {'enabled': True}
+        values['searchIndexer']['outputFacts'] = {
+            'enabled': True, 'bootstrap': {'enabled': True, 'runId': 'workspace-a'}}
+        parallel = docs(render(values))
+        self.assertEqual(len([d for d in parallel if d['kind'] == 'Job' and
+                              '-output-facts-' in d['metadata']['name']]), 1)
+        values['searchIndexer']['enabled'] = False
+        first = docs(render(values))
+        jobs = [d['metadata']['name'] for d in first if d['kind'] == 'Job' and
+                '-output-facts-' in d['metadata']['name']]
+        self.assertEqual(len(jobs), 1)
+        self.assertIn('-v2-output-facts-', jobs[0])
+        values['searchIndexer']['outputFacts']['bootstrap']['runId'] = 'workspace-b'
+        second = docs(render(values))
+        next_jobs = [d['metadata']['name'] for d in second if d['kind'] == 'Job' and
+                     '-output-facts-' in d['metadata']['name']]
+        self.assertEqual(len(next_jobs), 1)
+        self.assertNotEqual(jobs[0], next_jobs[0])
+
     def test_long_v1_name_keeps_distinct_bootstrap_configmaps(self):
         values = copy.deepcopy(INDEXER)
         values['searchIndexer']['fullnameOverride'] = 'a' * 44
