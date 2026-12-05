@@ -121,12 +121,13 @@ workspace is not on a static list, and its reads would answer 501. */ -}}
 {{- if not (has $effective (list "postgres" "clickhouse" "opensearch")) }}{{ fail "session-read-api: search.backend must be postgres, clickhouse or opensearch" }}{{ end -}}
 {{- if and (ne $effective "opensearch") (not (kindIs "invalid" (dig "indexVersion" nil ($c.search.opensearch | default dict)))) }}{{ fail "session-read-api: search.opensearch.indexVersion requires the OpenSearch backend" }}{{ end -}}
 {{- if has $effective (list "postgres" "opensearch") -}}
-{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" (toString $c.search.backendId)) }}{{ fail "session-read-api: search.backendId is required for postgres and opensearch and must match the indexer" }}{{ end -}}
+{{- $v2Backend := and (eq $effective "opensearch") (eq (toString ($c.search.opensearch.indexVersion | default 1)) "2") -}}
+{{- if and $v2Backend (not (regexMatch "^[A-Za-z0-9._-]{1,125}$" (toString $c.search.backendId))) }}{{ fail "session-read-api: search.backendId for OpenSearch v2 must be 1..125 ASCII letters, digits, dot, underscore or hyphen" }}{{ end -}}
+{{- if and (not $v2Backend) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" (toString $c.search.backendId))) }}{{ fail "session-read-api: search.backendId is required for postgres and opensearch and must match the indexer" }}{{ end -}}
 {{- end -}}
 {{- if eq $effective "opensearch" -}}
 {{- $version := $c.search.opensearch.indexVersion -}}
 {{- if and (not (kindIs "invalid" $version)) (not (has (toString $version) (list "1" "2"))) }}{{ fail "session-read-api: search.opensearch.indexVersion must be 1 or 2" }}{{ end -}}
-{{- if and (eq (toString ($version | default 1)) "2") (gt (len (toString $c.search.backendId)) 125) }}{{ fail "session-read-api: search.backendId for OpenSearch v2 must be at most 125 characters" }}{{ end -}}
 {{- if not (regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$" (toString $c.search.opensearch.url)) }}{{ fail "session-read-api: search.opensearch.url must be a base https origin" }}{{ end -}}
 {{- if not (regexMatch "^[a-z]{2}(-[a-z]+)+-[0-9]+$" (toString $c.search.opensearch.region)) }}{{ fail "session-read-api: search.opensearch.region must be an AWS region" }}{{ end -}}
 {{- if and $c.search.opensearch.indexPrefix (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" (toString $c.search.opensearch.indexPrefix))) }}{{ fail "session-read-api: search.opensearch.indexPrefix must be lowercase letters, digits, _ or -" }}{{ end -}}
