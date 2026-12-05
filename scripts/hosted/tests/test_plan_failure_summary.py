@@ -65,6 +65,24 @@ class PlanFailureSummary(unittest.TestCase):
         }])
         self.assertIn("| provider auth | `unavailable` |", output)
 
+    def test_private_provider_configuration_address_supplies_only_classification(self):
+        cases = [
+            ('provider["registry.terraform.io/hashicorp/aws"]', "provider auth"),
+            ('module.child["private-key-canary"].provider["registry.opentofu.org/hashicorp/aws"].private_alias', "provider auth"),
+            ('provider["registry.terraform.io/hashicorp/aws"]invalid', "auth"),
+            ('provider["registry.terraform.io/hashicorp/google"].private_alias', "auth"),
+        ]
+        for address, category in cases:
+            with self.subTest(address=address):
+                output = self.render([{
+                    "summary": "Retrieving AWS account details: validating credentials",
+                    "detail": "InvalidClientTokenId private-provider-canary",
+                    "address": address,
+                }])
+                self.assertIn(f"| {category} | `unavailable` |", output)
+                self.assertNotIn("registry.", output)
+                self.assertNotIn("private_alias", output)
+
     def test_auth_without_layer_evidence_stays_generic(self):
         for heading in (None, "Retrieving AWS account details: validating credentials"):
             with self.subTest(heading=heading):
@@ -75,6 +93,14 @@ class PlanFailureSummary(unittest.TestCase):
                 self.assertIn("| auth | `unavailable` |", output)
                 self.assertNotIn("backend state auth", output)
                 self.assertNotIn("provider auth", output)
+
+    def test_init_workspace_listing_auth_is_backend_state(self):
+        output = self.render(stderr=(
+            "│ Error: Failed to get existing workspaces: Unable to list objects\n"
+            "│ operation error S3: ListObjectsV2, status code: 403 private-workspace-canary\n"
+        ))
+        self.assertIn("| backend state auth | `unavailable` |", output)
+        self.assertNotIn("| auth |", output)
 
     def test_stderr_keeps_auth_in_its_own_diagnostic(self):
         output = self.render(stderr=(
