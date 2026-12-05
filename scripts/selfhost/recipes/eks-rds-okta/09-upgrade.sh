@@ -143,11 +143,23 @@ REAL_VALUES="$VALUES"; VALUES="$NEWVALUES"
 helm_args
 VALUES="$REAL_VALUES"; CHART_VERSION="$OLD_CV"
 RENDER="$(private_tmp)"
-if ! helm --kube-context "$KUBE_CONTEXT" template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" ${CAPS[@]+"${CAPS[@]}"} > "$RENDER" 2>"$err"; then
+if ! helm --kube-context "$KUBE_CONTEXT" template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" --is-upgrade "${HELM_ARGS[@]}" ${CAPS[@]+"${CAPS[@]}"} > "$RENDER" 2>"$err"; then
   sed 's/^/    /' "$err" | head -n 20 | redact
   die "chart $TCHART does not render with VALUES (above): fix VALUES, then rerun; nothing changed"
 fi
 ok "chart $TCHART renders with VALUES"
+# Operator session erase (08) settings the cluster runs must survive: an upgrade
+# from a VALUES that lacks the fence would take it off and can bring erased
+# sessions back. Compare the deployed manifest with the render, per setting.
+LIVE="$(private_tmp)"
+helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get manifest "$RELEASE" > "$LIVE" 2>"$err" \
+  || die "can't read the deployed manifest (helm get manifest: $(head -c 200 "$err")) to check the session-erase settings; nothing changed"
+for var in SESSION_ERASE_FENCE_ENFORCED SESSION_ERASE_BYTES_ENABLED SESSION_ERASE_API_ENABLED SESSION_ERASE_API_URL; do
+  nl="$(grep -cE "name: \"?$var\"?([,} ]|$)" "$LIVE" || true)"; nr="$(grep -cE "name: \"?$var\"?([,} ]|$)" "$RENDER" || true)"
+  if (( nl > nr )); then
+    die "the cluster runs $var on $nl workload(s) but chart $TCHART with VALUES renders it on $nr: VALUES lacks the session-erase settings 08 turned on, and the upgrade would turn them off (erased sessions could come back). Write them into VALUES with  bash 08-session-erase.sh --check  (it names the stage) and rerun that stage, then rerun 09; nothing changed"
+  fi
+done
 if [[ -n "$CAP" ]]; then
   for var in RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS SELFHOST_CAPTURE_POLICY_UPLOADS; do
     grep -qE "name: $var, value: \"?$CAP\"?" "$RENDER" \
@@ -189,6 +201,19 @@ if ! { cp "$ENVF" "$ENV_BAK" && cmp -s "$ENVF" "$ENV_BAK"; }; then die "could no
 if ! { cp "$VALUES" "$VALUES_BAK" && cmp -s "$VALUES" "$VALUES_BAK"; }; then die "could not back up VALUES; nothing changed"; fi
 chmod 600 "$ENV_BAK" "$VALUES_BAK"
 info "recorded $RECORDED, env.sh and VALUES: $REC"
+# The rollback copies are the first ones taken while revision $DREV was the
+# deployed one: a retry after a failed revision already has $TO in env.sh, and
+# restoring that copy after a helm rollback would reinstall $TO on the next 03.
+RB_ENV="$ENV_BAK"; RB_VALUES="$VALUES_BAK"
+for d in "$STATE_DIR"/upgrades/*/; do
+  [[ -f "$d/before.txt" && -f "$d/env.sh.before" && -f "$d/values.yaml.before" ]] || continue
+  if [[ "$(head -n1 "$d/before.txt")" == "release $RELEASE revision $DREV chart $DCHART status deployed" ]]; then
+    RB_ENV="${d%/}/env.sh.before"; RB_VALUES="${d%/}/values.yaml.before"; break
+  fi
+done
+# shellcheck disable=SC2016  # expanded by the child bash that sources the copy
+RB_RV="$(env -u RELEASE_VERSION bash -c '. "$1" >/dev/null 2>&1; printf "%s" "${RELEASE_VERSION:-}"' _ "$RB_ENV")"
+[[ "$RB_ENV" == "$ENV_BAK" ]] || info "rollback copies (from the first attempt at revision $DREV, RELEASE_VERSION ${RB_RV:-?}): ${RB_ENV%/*}"
 
 restore_files() {
   if cp "$ENV_BAK" "$ENVF" && cp "$VALUES_BAK" "$VALUES"; then info "env.sh and VALUES restored from $REC"
@@ -214,14 +239,18 @@ def edit(var, val, required):
     if not hits:
         if required:
             sys.exit(f"{var} is not set in env.sh")
-        return
+        return False
     i, m = hits[0]
     old = m.group(2); q = old[0] if old[:1] in ("'", '"') else ""
     l = lines[i][:m.start(2)] + q + val + q + lines[i][m.end(2):]
     lines[i] = re.sub(r"(chart of release )\S+", lambda mm: mm.group(1) + rv, l)
+    return True
 edit("RELEASE_VERSION", rv, True)
-edit("CHART_VERSION", cv, False)
-edit("HELM_CHART_VERSION", cv, False)
+had = [edit("CHART_VERSION", cv, False), edit("HELM_CHART_VERSION", cv, False)]
+if not any(had):
+    # 06 and 08 pull the chart at CHART_VERSION: pin it next to RELEASE_VERSION
+    i = next(i for i, l in enumerate(lines) if re.search(r"(^|[\s;])RELEASE_VERSION=", re.split(r"\s#", l, maxsplit=1)[0]) and not l.lstrip().startswith("#"))
+    lines.insert(i + 1, f"export CHART_VERSION='{cv}'   # chart of release {rv} (added by 09-upgrade.sh)")
 open(path, "w").write("\n".join(lines))
 PY
 )"; then
@@ -229,8 +258,8 @@ PY
 fi
 # shellcheck disable=SC2016  # expanded by the child bash that sources env.sh
 got="$(env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION bash -c '. "$1" >/dev/null 2>&1; printf "%s %s" "${RELEASE_VERSION:-}" "${HELM_CHART_VERSION:-${CHART_VERSION:-}}"' _ "$ENVF")"
-[[ "$got" == "$TO $TCHART" || "$got" == "$TO " ]] || { restore_files; die "env.sh reads back as '$got', not '$TO $TCHART'; restored, nothing changed"; }
-ok "env.sh: RELEASE_VERSION=$TO$([[ "$got" == "$TO $TCHART" ]] && echo ", chart $TCHART") (before: $ENV_BAK)"
+[[ "$got" == "$TO $TCHART" ]] || { restore_files; die "env.sh reads back as '$got', not '$TO $TCHART'; restored, nothing changed"; }
+ok "env.sh: RELEASE_VERSION=$TO, chart $TCHART (before: $ENV_BAK)"
 if [[ -n "$CAP" ]]; then
   set_values "$CAP_KEYS" || { restore_files; die "could not write the capture-policy keys into VALUES; restored, nothing changed"; }
   cmp -s "$VALUES" "$NEWVALUES" || { restore_files; die "VALUES differs from the copy that was render-checked; restored, nothing changed"; }
@@ -285,8 +314,9 @@ if (( RESTORED )); then
 else
   log "Rollback (only if $TO misbehaves)"
   info "1. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
-  info "2. cp '$ENV_BAK' '$ENVF'; cp '$VALUES_BAK' '$VALUES'   (so a later 03 does not reinstall $TO)"
-  info "3. Database migrations are forward-only: $FROM on a schema $TO migrated is not supported. If"
+  info "2. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+  info "   (RELEASE_VERSION ${RB_RV:-?}, what revision $BEFORE_REV runs: a later 03 then does not reinstall $TO)"
+  info "3. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"
   info "   it fails after the rollback, restore the RDS snapshot you took before this run (to a new"
   info "   instance) and contact Agent Relay support before pointing anything at it."
   info "   Install Secret backups from 03: $STATE_DIR/backups/ (restore with kubectl apply -f)."

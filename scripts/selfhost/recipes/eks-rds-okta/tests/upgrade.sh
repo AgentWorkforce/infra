@@ -66,7 +66,14 @@ case "$a" in
         echo "            - { name: RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
         echo "            - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
       fi
+    fi
+    # the erase fence on the read API, the consumer and the ingest edge
+    if grep -q "fenceEnforced: true" "$W/rendered-values" 2>/dev/null; then
+      for _ in 1 2 3; do echo "            - { name: SESSION_ERASE_FENCE_ENFORCED, value: \"1\" }"; done
     fi ;;
+  *" get manifest "*)
+    [[ -n "${STUB_MANIFEST_FAIL:-}" ]] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
+    cat "$W/live-manifest" 2>/dev/null; exit 0 ;;
   *) exit 0 ;;
 esac
 X
@@ -187,6 +194,7 @@ expect "--enforce-capture-policy on a chart without the keys: refused, VALUES un
 reset; snap
 o="$(HELM_CHART_VERSION=0.7.91 UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "upgrade 2026.11.24 -> 2026.12.5: PASS, exit 0" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
+expect "the render check runs in upgrade mode (--is-upgrade: upgrade-only chart guards run)" 'grep " template " "$W/helm.log" | grep -q -- "--is-upgrade"'
 expect "03 read the new RELEASE_VERSION/CHART_VERSION from env.sh; a stale HELM_CHART_VERSION in the caller does not reach it" 'grep -q "STUB03 RELEASE_VERSION=2026.12.5 CHART_VERSION=0.7.115 HELM_CHART_VERSION=unset" "$W/03.log"'
 expect "env.sh: only the two values (and the chart comment) changed" '[[ "$(diff "$SK/env.sh" <(printf "%s\n" "$ENV0") | grep -c "^[<>]")" == 4 ]] && grep -q "^export RELEASE_VERSION=.2026.12.5.$" "$SK/env.sh" && grep -q "^export CHART_VERSION=.0.7.115. *# chart of release 2026.12.5$" "$SK/env.sh"'
 expect "VALUES untouched without a capture-policy flag" '[[ "$(valsum)" == "$V0" ]]'
@@ -219,6 +227,24 @@ o="$(UPGRADE_CONFIRM=yes run09 2026.12.5 --capture-policy report)"; rc=$?
 expect "--capture-policy report switches both keys to report (still two lines differ)" '[[ $rc == 0 && "$(grep -c "capturePolicyUploads: report" "$T/values.yaml")" == 2 && "$(grep -c capturePolicyUploads "$T/values.yaml")" == 2 ]]'
 
 # --- failure paths ----------------------------------------------------------------
+FENCE_LIVE='        - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
+        - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
+        - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }'
+reset; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "erase fence live but missing from VALUES: refused (would turn it off), nothing changed" '[[ $rc != 0 ]] && grep -q "SESSION_ERASE_FENCE_ENFORCED on 3 workload(s) but chart 0.7.115 with VALUES renders it on 0" <<<"$o" && unchanged'
+reset "$ENV0" "$VALUES0
+global:
+  operatorSessionErase:
+    fenceEnforced: true"; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "erase fence live and in VALUES: the upgrade proceeds (PASS)" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_MANIFEST_FAIL=1 run09 2026.12.5)"; rc=$?
+expect "deployed manifest unreadable: refused (the erase check cannot run), nothing changed" '[[ $rc != 0 ]] && grep -q "deployed manifest" <<<"$o" && unchanged'
+reset "$(grep -v CHART_VERSION <<<"$ENV0")"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "env.sh without CHART_VERSION: 09 pins CHART_VERSION=0.7.115 after RELEASE_VERSION (06/08 pull at it), 03 sees it" '[[ $rc == 0 ]] && grep -A1 "^export RELEASE_VERSION=" "$SK/env.sh" | grep -q "^export CHART_VERSION=.0.7.115.  *# chart of release 2026.12.5 (added by 09-upgrade.sh)$" && grep -q "STUB03 RELEASE_VERSION=2026.12.5 CHART_VERSION=0.7.115" "$W/03.log"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=early run09 2026.12.5 --enforce-capture-policy)"; rc=$?
 expect "03 stops before Helm: FAIL, env.sh and VALUES restored, 07 not run" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "restored" <<<"$o" && [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" && ! -e "$W/07.log" ]] && grep -q "Nothing to roll back" <<<"$o"'
@@ -227,6 +253,8 @@ o="$(UPGRADE_CONFIRM=yes STUB_03=helmfail run09 2026.12.5)"; rc=$?
 expect "helm upgrade fails (failed revision): FAIL, rollback to revision 7 printed, env.sh kept for the rerun" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "rollback agent-relay 7 " <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "rerun after a failed revision: allowed (warns), upgrades, PASS" '[[ $rc == 0 ]] && grep -q "latest revision 8 is failed" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+FIRST="$(ls -d "$T"/state/upgrades/*/ | head -n1)"
+expect "retry: rollback restores the FIRST attempt's env.sh copy (RELEASE_VERSION 2026.11.24), not the retry's" 'grep -q "cp .${FIRST%/}/env.sh.before" <<<"$o" && grep -q "RELEASE_VERSION 2026.11.24, what revision 7 runs" <<<"$o" && grep -q "2026.12.5" "$(ls -d "$T"/state/upgrades/*/ | tail -n1)env.sh.before"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_07_RC=1 run09 2026.12.5)"; rc=$?
 expect "07 fails after the upgrade: FAIL with rollback steps" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Rollback" <<<"$o"'
