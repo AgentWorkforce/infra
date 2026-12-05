@@ -9,12 +9,12 @@ variable "account_id" {
 }
 
 variable "region" {
-  description = "Verified commercial region shared by the hosted plan store, its KMS key, and broker session."
+  description = "Verified plan-store and KMS region. The existing sessions-prod broker approval route is restricted to us-east-1."
   type        = string
 
   validation {
-    condition     = can(regex("^(af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-[0-9]+$", var.region))
-    error_message = "Use a commercial AWS region."
+    condition     = var.region == "us-east-1"
+    error_message = "The sessions-prod broker issues credentials only for us-east-1. Verify the plan store is in that region."
   }
 }
 

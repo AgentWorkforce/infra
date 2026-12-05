@@ -143,3 +143,13 @@ run "rejects_the_brokers_own_relay_identity" {
 
   expect_failures = [var.grant]
 }
+
+run "rejects_a_region_outside_the_sessions_broker_ceiling" {
+  command = plan
+
+  variables {
+    region = "us-west-2"
+  }
+
+  expect_failures = [var.region]
+}

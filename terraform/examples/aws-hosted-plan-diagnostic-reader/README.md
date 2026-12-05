@@ -6,7 +6,8 @@ for run 47559995021, attempt 1. The policy admits only
 `plans/<hosted state key without .tfstate>/47559995021-1/plan.err` in the verified
 plan-store bucket. The only KMS permission is decrypt through regional S3 using
 the verified key, account, and encryption context. This root has no AWS data
-sources and does not read the diagnostic contents.
+sources and does not read the diagnostic contents. Confirm that the store
+and key are in us-east-1, the only region the deployed sessions broker allows.
 
 Confirm whether the diagnostic object uses an S3 Bucket Key when establishing
 the private inputs. AWS uses the bucket ARN as the KMS context when it does,
@@ -75,6 +76,6 @@ terraform test
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | account\_id | Account that owns the existing sessions broker role, plan store bucket, and KMS key. | `string` | n/a | yes |
-| region | Verified commercial region shared by the hosted plan store, its KMS key, and broker session. | `string` | n/a | yes |
+| region | Verified plan-store and KMS region. The existing sessions-prod broker approval route is restricted to us-east-1. | `string` | n/a | yes |
 | grant | Private binding for one approved Infra Ops broker request. Null removes the temporary inline policy. | ```object({ bucket_name = string state_key = string kms_key_id = string bucket_key = bool source_identity = string request_id = string starts_at = string })``` | `null` | no |
 <!-- END_TF_DOCS -->
