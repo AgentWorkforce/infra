@@ -549,9 +549,18 @@ Before you start:
   running. Do not apply this to an existing install: a MinIO-to-Blob migration
   is not part of this guide.
 - **Image.** The Azure Locker and the Azure runner need sessions-pipeline
-  `10d27ff4` or later in every component above. agent-relay-2026.11.24 pins a
-  services image built from `fefbc87c`, which has them. On an older release,
+  `10d27ff4` or later in every component above. The first release that pins
+  such an image is agent-relay-2026.11.21: 2026.11.21 through 2026.11.24 all
+  pin the same services image, built from `fefbc87c`
+  (`sha256:84495b4d…`). On an older release,
   pin every one of those images, not only `sessionAnalysis.image`.
+- **Endpoint.** Leave `endpoint` empty (the account's public endpoint) or set
+  the same bare https origin (for example a sovereign cloud's blob endpoint) on
+  the ingest edge, the search indexer, the worker and the read API. The ingest
+  edge and the search indexer accept only a bare https origin. The worker
+  chart also takes an Azurite-style endpoint (loopback http, `/<account>`
+  path), but every reader must use the ingest edge's endpoint, so that form
+  cannot be used across this install.
 - **Storage account.** Turn on blob versioning on the account, and create the
   container outside the chart (`lockerInit.enabled: false`). The session
   analysis runner proves versioning at startup with a probe write and erase
