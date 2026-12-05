@@ -55,13 +55,32 @@ VALUES="${VALUES_FILE:-}"
 if [[ -z "$VALUES" ]]; then
   for f in "$HOME"/agent-relay/values-poc.yaml "$HOME"/agent-relay/values.yaml; do [[ -s "$f" ]] && { VALUES="$f"; break; }; done
 fi
-# configure-rds.sh reads services-image as one flow-style line (repository
-# before digest); Helm's export writes a block mapping, so fold it back.
-fold_services_image() {
+# Helm's export writes every image map as a block with `digest` before
+# `repository`, but configure-rds.sh reads them in its own order:
+# - its release-pin update looks for each digest on or after the line with
+#   the image's `repository:`, so every map gets `repository` moved directly
+#   above its `digest` (otherwise an upgrade leaves the workloads on old images);
+# - it reads services-image as one flow-style line (repository before digest),
+#   so that map is folded back to one line.
+normalize_image_maps() {
   python3 - "$1" <<'PY'
 import re, sys
 p = sys.argv[1]
 lines = open(p).read().split('\n')
+ind = lambda s: len(s) - len(s.lstrip())
+# 1. In each block map, put a `repository:` sibling right above its `digest:`.
+i = 0
+while i < len(lines):
+    d = re.match(r'^(\s*)digest:\s*\S', lines[i])
+    if d:
+        n, j = len(d.group(1)), i + 1
+        while j < len(lines) and (not lines[j].strip() or ind(lines[j]) >= n):
+            if ind(lines[j]) == n and re.match(r'^\s*repository:\s*\S', lines[j]):
+                lines.insert(i, lines.pop(j)); i += 1
+                break
+            j += 1
+    i += 1
+# 2. Fold the services-image map to one flow-style line.
 out, i = [], 0
 while i < len(lines):
     m = re.match(r'^(\s*)services-image:\s*$', lines[i])
@@ -91,7 +110,7 @@ if [[ -z "$VALUES" ]]; then
       rm -f "$tmp"
       echo "No values file found and no '$REL' release in '$NS' to read: put yours at ~/agent-relay/values.yaml (or set VALUES_FILE) and rerun."; exit 1
     fi
-    fold_services_image "$tmp" || { rm -f "$tmp"; echo "could not rewrite the exported values"; exit 1; }
+    normalize_image_maps "$tmp" || { rm -f "$tmp"; echo "could not rewrite the exported values"; exit 1; }
     if ! services_image_ok "$tmp"; then
       rm -f "$tmp"
       echo "The '$REL' release's values have no services-image repository and digest that the installer can read."

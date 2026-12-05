@@ -777,7 +777,8 @@ case "$*" in *get-caller-identity*) echo 111122223333;;
 X
 cat > "$AE/bin/helm" <<'X'
 #!/bin/bash
-printf 'relay-control: {}\nx-pins:\n  services-image:\n    digest: sha256:%s\n    repository: ghcr.io/agentworkforce/sessions-pipeline\n' "$(printf 'a%.0s' {1..64})"
+a64="$(printf 'a%.0s' {1..64})"
+printf 'relay-control:\n  image:\n    digest: sha256:%s\n    pullPolicy: IfNotPresent\n    repository: ghcr.io/agentworkforce/relay-webapp\n  replicas: 1\nx-pins:\n  services-image:\n    digest: sha256:%s\n    repository: ghcr.io/agentworkforce/sessions-pipeline\n' "$a64" "$a64"
 X
 chmod +x "$AE/bin/"*
 ae() { (cd "$AE/kit" && printf '%s\n' "${1:-admin@example.com}" | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1); }
@@ -789,6 +790,7 @@ expect "autoenv: cluster, region, OpenSearch, allowed domain, default namespace/
 expect "autoenv: the ISSUED cert covering api./cast./history., not the one-level parent wildcard" 'grep -q "CERT_ARN=.*certificate/abc'"'"'" "$E"'
 expect "autoenv: role ARN exactly as IAM shows it (path kept); none found -> placeholder" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/ops/agent-relay-session-indexer'"'"'" "$E" && grep -q "READER_ROLE_ARN='"'"'<IAM role ARN" "$E" && grep -q "Still to fill in" <<<"$o"'
 expect "autoenv: exported services-image folded to the one line configure-rds.sh reads" 'grep -qE "^  services-image: \{ repository: ghcr.io/agentworkforce/sessions-pipeline, digest: \"sha256:a{64}\" \}$" "$VC"'
+expect "autoenv: every exported image map has repository right above digest (configure-rds.sh pin update finds it)" 'grep -A1 "^    repository: ghcr.io/agentworkforce/relay-webapp$" "$VC" | grep -qE "^    digest: sha256:a{64}$" && grep -q "^    pullPolicy: IfNotPresent$" "$VC" && grep -q "^  replicas: 1$" "$VC"'
 expect "autoenv: env.sh and the values file are mode 600" '[[ "$(stat -c %a "$E" 2>/dev/null || stat -f %Lp "$E")" == 600 && "$(stat -c %a "$VC" 2>/dev/null || stat -f %Lp "$VC")" == 600 ]]'
 expect "autoenv: env.sh sources cleanly and only Okta and role placeholders remain" '( set +u; source "$E" ) && ! grep -E "^export [A-Z_]+=.*<" "$E" | grep -v OKTA_ | grep -qv READER_ROLE_ARN'
 sed -i.tmp -e "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION='2099.1.1'/" -e "s/^export CHART_VERSION=.*/export CHART_VERSION='9.9.9'  # after 09/" -e "s|^export OKTA_ORG=.*|export OKTA_ORG='https://org.example.okta.com'|" "$E" && rm -f "$E.tmp"
