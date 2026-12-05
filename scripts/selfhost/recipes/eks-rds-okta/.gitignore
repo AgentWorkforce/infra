@@ -6,5 +6,3 @@ vendor/scripts/
 *.part
 .go-*
 env.sh.bak.*
-.py-bin/
-env.sh.bak.fix.*

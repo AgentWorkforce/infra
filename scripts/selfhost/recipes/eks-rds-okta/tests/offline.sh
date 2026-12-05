@@ -18,7 +18,7 @@ t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 # 1 syntax ---------------------------------------------------------------------
-for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh "$KIT"/fix.sh; do
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
@@ -760,23 +760,57 @@ cat > "$AE/bin/kubectl" <<'X'
 #!/bin/bash
 case "$*" in *current-context*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; *cluster.server*) echo https://ABC.gr7.us-west-2.eks.amazonaws.com;; *context.cluster*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; esac
 X
+# AE_ASSOC=1: the indexer ServiceAccount is linked (Pod Identity) to a role under a path.
 cat > "$AE/bin/aws" <<'X'
 #!/bin/bash
 case "$*" in *get-caller-identity*) echo 111122223333;;
   *describe-db-instances*) printf '15.8\told.example.rds.amazonaws.com\tpostgres\n17.9\tnew.example.rds.amazonaws.com\tpgadmin\n';;
-  *list-certificates*) echo arn:aws:acm:us-west-2:111122223333:certificate/abc;; *list-domain-names*) echo demo-os;;
-  *get-role*agent-relay-session-indexer*) exit 0;; *get-role*) exit 1;; esac
+  *describe-db-clusters*) :;;
+  *list-certificates*) [[ "$*" == *ISSUED* ]] && printf 'arn:aws:acm:us-west-2:111122223333:certificate/parent\tarn:aws:acm:us-west-2:111122223333:certificate/abc\n';;
+  *describe-certificate*certificate/parent*) printf 'example.com\t*.example.com\n';;
+  *describe-certificate*certificate/abc*) printf 'agent-relay.example.com\tagent-relay.example.com\t*.agent-relay.example.com\n';;
+  *list-domain-names*) echo demo-os;;
+  *list-pod-identity-associations*) [[ -n "${AE_ASSOC:-}" && "$*" == *"--namespace ${AE_NS:-agent-relay}"* ]] && printf '%s-search-indexer\ta-1\n' "${AE_REL:-agent-relay}";;
+  *describe-pod-identity-association*a-1*) echo arn:aws:iam::111122223333:role/team/linked-indexer;;
+  *get-role*-session-indexer*) while [[ "$1" != --role-name ]]; do shift; done; echo "arn:aws:iam::111122223333:role/ops/$2";;
+  *get-role*) exit 254;; esac
 X
-printf '#!/bin/bash\necho "relay-control: {}"\n' > "$AE/bin/helm"; chmod +x "$AE/bin/"*
-o="$(cd "$AE/kit" && echo admin@example.com | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"; rc=$?
-E="$AE/kit/env.sh"
+cat > "$AE/bin/helm" <<'X'
+#!/bin/bash
+printf 'relay-control: {}\nx-pins:\n  services-image:\n    digest: sha256:%s\n    repository: ghcr.io/agentworkforce/sessions-pipeline\n' "$(printf 'a%.0s' {1..64})"
+X
+chmod +x "$AE/bin/"*
+ae() { (cd "$AE/kit" && printf '%s\n' "${1:-admin@example.com}" | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1); }
+o="$(ae)"; rc=$?
+E="$AE/kit/env.sh"; VC="$AE/home/agent-relay/values-current.yaml"
 expect "autoenv: writes env.sh, exit 0" '[[ $rc == 0 && -f $E ]]'
 expect "autoenv: picks the only PostgreSQL 16+ instance and its master user" 'grep -q "RDS_HOST='"'"'new.example.rds.amazonaws.com'"'"'" "$E" && grep -q "RDS_ADMIN_USER='"'"'pgadmin'"'"'" "$E"'
-expect "autoenv: cluster, region, cert, OpenSearch, existing indexer role, allowed domain" 'grep -q "EKS_CLUSTER='"'"'demo-eks'"'"'" "$E" && grep -q "AWS_REGION='"'"'us-west-2'"'"'" "$E" && grep -q "certificate/abc" "$E" && grep -q "OPENSEARCH_DOMAIN='"'"'demo-os'"'"'" "$E" && grep -q "role/agent-relay-session-indexer" "$E" && grep -q "ALLOWED_DOMAIN='"'"'example.com'"'"'" "$E"'
-expect "autoenv: env.sh and the values file are mode 600" '[[ "$(stat -c %a "$E" 2>/dev/null || stat -f %Lp "$E")" == 600 && "$(stat -c %a "$AE/home/agent-relay/values-current.yaml" 2>/dev/null || stat -f %Lp "$AE/home/agent-relay/values-current.yaml")" == 600 ]]'
-expect "autoenv: env.sh sources cleanly and only Okta placeholders remain" '( set +u; source "$E" ) && ! grep -E "^export [A-Z_]+=.*<" "$E" | grep -qv OKTA_'
-o="$(cd "$AE/kit" && echo admin@example.com | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"
-expect "autoenv: rerun keeps the previous env.sh as a backup" 'ls "$AE/kit"/env.sh.bak.* >/dev/null 2>&1'
+expect "autoenv: cluster, region, OpenSearch, allowed domain, default namespace/release" 'grep -q "EKS_CLUSTER='"'"'demo-eks'"'"'" "$E" && grep -q "AWS_REGION='"'"'us-west-2'"'"'" "$E" && grep -q "OPENSEARCH_DOMAIN='"'"'demo-os'"'"'" "$E" && grep -q "ALLOWED_DOMAIN='"'"'example.com'"'"'" "$E" && grep -q "^export NAMESPACE='"'"'agent-relay'"'"'" "$E"'
+expect "autoenv: the ISSUED cert covering api./cast./history., not the one-level parent wildcard" 'grep -q "CERT_ARN=.*certificate/abc'"'"'" "$E"'
+expect "autoenv: role ARN exactly as IAM shows it (path kept); none found -> placeholder" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/ops/agent-relay-session-indexer'"'"'" "$E" && grep -q "READER_ROLE_ARN='"'"'<IAM role ARN" "$E" && grep -q "Still to fill in" <<<"$o"'
+expect "autoenv: exported services-image folded to the one line configure-rds.sh reads" 'grep -qE "^  services-image: \{ repository: ghcr.io/agentworkforce/sessions-pipeline, digest: \"sha256:a{64}\" \}$" "$VC"'
+expect "autoenv: env.sh and the values file are mode 600" '[[ "$(stat -c %a "$E" 2>/dev/null || stat -f %Lp "$E")" == 600 && "$(stat -c %a "$VC" 2>/dev/null || stat -f %Lp "$VC")" == 600 ]]'
+expect "autoenv: env.sh sources cleanly and only Okta and role placeholders remain" '( set +u; source "$E" ) && ! grep -E "^export [A-Z_]+=.*<" "$E" | grep -v OKTA_ | grep -qv READER_ROLE_ARN'
+cp "$E" "$T/ae-prev"; echo "# my edit" >> "$VC"
+o="$(ae "o'connor@example.org")"; rc=$?
+bak="$(ls "$AE/kit"/env.sh.bak.* 2>/dev/null | head -n1)"
+expect "autoenv: rerun keeps the previous env.sh byte for byte as a backup" '[[ $rc == 0 && -n "$bak" ]] && cmp -s "$bak" "$T/ae-prev"'
+expect "autoenv: rerun reuses the earlier values export (local edits kept)" 'grep -q "^# my edit" "$VC" && grep -q "Reusing" <<<"$o"'
+expect "autoenv: an apostrophe in a value round-trips and later settings survive" '( set +u; source "$E"; [[ "$ADMIN_EMAIL" == "o'"'"'connor@example.org" && "$RDS_HOST" == new.example.rds.amazonaws.com && "$OPENSEARCH_DOMAIN" == demo-os ]] )'
+rm -f "$VC"; cp "$E" "$T/ae-prev2"; printf '#!/bin/bash\nexit 1\n' > "$AE/bin/helm"
+o="$(ae)"; rc=$?
+expect "autoenv: no release to read -> exit 1, no values file left behind, env.sh unchanged" '[[ $rc == 1 && ! -e "$VC" ]] && ! ls "$AE/home/agent-relay"/.values-current.* >/dev/null 2>&1 && cmp -s "$E" "$T/ae-prev2"'
+printf '#!/bin/bash\nprintf "relay-control: {}\\n"\n' > "$AE/bin/helm"
+o="$(ae)"; rc=$?
+expect "autoenv: export without a services-image pin -> exit 1, nothing written" '[[ $rc == 1 && ! -e "$VC" ]] && grep -q "services-image" <<<"$o"'
+cat > "$AE/bin/helm" <<'X'
+#!/bin/bash
+[[ "$*" == *"-n custom-ns get values custom-rel"* ]] || exit 1
+printf 'x-pins:\n  services-image: { repository: r.example/s, digest: "sha256:%s" }\n' "$(printf 'b%.0s' {1..64})"
+X
+o="$(cd "$AE/kit" && echo admin@example.com | AE_ASSOC=1 AE_NS=custom-ns AE_REL=custom-rel NAMESPACE=custom-ns RELEASE=custom-rel AUTOENV_REFRESH_VALUES=1 HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"; rc=$?
+expect "autoenv: NAMESPACE/RELEASE overrides read that release and are written into env.sh" '[[ $rc == 0 ]] && grep -q "^export NAMESPACE='"'"'custom-ns'"'"'" "$E" && grep -q "^export RELEASE='"'"'custom-rel'"'"'" "$E" && grep -q "b\{64\}" "$VC"'
+expect "autoenv: the role linked to the ServiceAccount wins over a name guess" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/team/linked-indexer'"'"'" "$E"'
 
 # 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
 # /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
