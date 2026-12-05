@@ -134,11 +134,6 @@ Before a later operation on a different field, check that its private
 input for `delivery_delay_seconds` agrees with the live queue. The
 unrelated-diff gate refuses a plan that would also change the delay.
 
-If Terraform exits before producing a saved plan, the job summary shows
-the error category and static resource address or block when available.
-Full diagnostics go to the private plan store. Failed plans have no digest
-for review or apply.
-
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
@@ -196,6 +191,10 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
+If Terraform exits before producing a saved plan, the job summary shows
+the error category and static resource address or block when available.
+Full diagnostics go to the private plan store. Failed plans have no digest
+for review or apply.
 `IMPORT_ONLY=true` and `GATE_EXPECT` are pinned for adoption. Both queue delay directions
 use `IMPORT_ONLY=false`, empty adoption expectations, and the exact `GATE_ALLOW` derived from the pinned queue target.
 Adoption apply refuses queue plans. An apply also requires the plan's manifest to name
