@@ -371,6 +371,8 @@ searchIndexer:
   # the v1 consumer's object prefix, backend ID, Secret and ServiceAccount.
   v2:
     enabled: false
+    # First rollout phase: create the v2 bootstrap Job before starting its writer.
+    bootstrapOnly: false
     numberOfShards: null
   # Runtime consumer only; requires a qualified bounded-repair services image.
   # This does not enable committed discovery or qualify native latency.

@@ -63,6 +63,19 @@ class SearchV2(unittest.TestCase):
         self.assertEqual(env(job)['SEARCH_INDEX_OPENSEARCH_INDEX_VERSION'], '2')
         self.assertEqual(job['spec']['template']['spec']['serviceAccountName'], v1['spec']['template']['spec']['serviceAccountName'])
 
+    def test_v2_bootstrap_phase_precedes_writer_without_rotating_job(self):
+        values = copy.deepcopy(INDEXER)
+        values['searchIndexer']['v2'] = {'enabled': True, 'bootstrapOnly': True}
+        first = docs(render(values))
+        self.assertNotIn('proof-search-indexer-v2', [d['metadata']['name'] for d in first if d['kind'] == 'Deployment'])
+        names = [d['metadata']['name'] for d in first if d['kind'] == 'Job' and
+                 d['metadata']['name'].startswith('proof-search-indexer-v2-bootstrap-')]
+        self.assertEqual(len(names), 1)
+        values['searchIndexer']['v2']['bootstrapOnly'] = False
+        second = docs(render(values))
+        self.assertIn('proof-search-indexer-v2', [d['metadata']['name'] for d in second if d['kind'] == 'Deployment'])
+        self.assertIn(names[0], [d['metadata']['name'] for d in second if d['kind'] == 'Job'])
+
     def test_postgres_backfill_is_bootstrap_only(self):
         values = copy.deepcopy(INDEXER)
         search = values['searchIndexer']['search']
@@ -159,6 +172,7 @@ class SearchV2(unittest.TestCase):
             ({'search': {'postgres': {'backfillFoldOrgId': 'org'}}}, 'require backend=postgres'),
             ({'v2': {'enabled': 'true'}}, 'v2.enabled must be a boolean'),
             ({'v2': {'numberOfShards': 3}}, 'requires v2.enabled=true'),
+            ({'v2': {'bootstrapOnly': True}}, 'requires v2.enabled=true'),
             ({'v2': {'extraEnv': []}}, 'v2.extraEnv is unsupported'),
             ({'v2Mode': True}, 'v2Mode is internal'),
         ]
