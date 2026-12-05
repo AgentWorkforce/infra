@@ -111,6 +111,9 @@ spec:
             {{- end }}
             {{- if eq $backend "opensearch" }}
             - { name: SEARCH_INDEX_OPENSEARCH_URL, value: {{ $c.search.opensearch.url | quote }} }
+            {{- with $c.search.opensearch.indexVersion }}
+            - { name: SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, value: {{ . | toString | quote }} }
+            {{- end }}
             - { name: SEARCH_INDEX_OPENSEARCH_AUTH, value: sigv4 }
             - { name: SEARCH_INDEX_OPENSEARCH_AWS_REGION, value: {{ $c.search.opensearch.region | quote }} }
             {{- with $c.search.opensearch.indexPrefix }}
