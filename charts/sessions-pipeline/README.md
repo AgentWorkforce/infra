@@ -278,6 +278,9 @@ defines the backfill checks and reader qualification.
    `v2.numberOfShards` (default 3). Wait for the separate v2 bootstrap Job to
    complete. Then set `v2.bootstrapOnly=false`; the Job name stays the same
    while the v2 Deployment starts under the existing indexer ServiceAccount.
+   During overlap, the indexer preflight still probes v1; the v2 bootstrap Job
+   verifies v2 index creation, mapping, shard settings and `_analyze` under
+   that ServiceAccount. Once v1 is disabled, the indexer preflight probes v2.
 3. After v2 catches up and the reader is qualified, set
    `sessionReadApi.search.opensearch.indexVersion=2`. Keep v1 through the
    rollback window. To roll back, set the reader back to 1 and restart search
