@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # variables are read inside the eval'd expect strings
 # Offline tests for 08-session-erase.sh: no cluster, no AWS. Python stubs stand
 # in for kubectl, helm and aws and keep a small "cluster" in $W (Helm values,
 # Deployment env, Secrets) so the stages run end to end. Run on its own
