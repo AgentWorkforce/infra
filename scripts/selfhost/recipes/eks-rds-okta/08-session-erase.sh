@@ -385,12 +385,13 @@ role_instructions() {
 }
 # The ingest runtime logs one probe of the eraser role at startup:
 # {"event":"session_erase_aws_role","outcome":"assumed"|"failed","code":...} (codes only).
-# The pods of ingest Deployment $1 (its template labels, without pod-template-hash).
+# The running pods of ingest Deployment $1 (its template labels, without pod-template-hash);
+# a Failed/Succeeded leftover (an evicted pod) serves nothing and is not read.
 ingest_pods() {
   local sel
   sel="$(live "[.[] | select(.name == \"$1\") | .podLabels | to_entries[] | select(.key != \"pod-template-hash\") | \"\\(.key)=\\(.value)\"] | join(\",\")")"
   [[ -n "$sel" ]] || return 0
-  k get pods -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | awk -v d="$1-" 'index($1, d) == 1 { print $1 }' || true
+  k get pods -l "$sel" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | awk -v d="$1-" 'index($1, d) == 1 { print $1 }' || true
 }
 # role_probe_line: that line from EVERY serving ingest pod (each must have one; the first
 # failed or missing one wins), empty when a pod has none.

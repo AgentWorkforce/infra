@@ -643,7 +643,8 @@ expect "role api: already on but the assume failed -> refused, not 'already on'"
 o="$(STUB_ROLE_PROBE2=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: one ingest replica failed its assume -> refused (every serving pod is read)" '[[ $rc != 0 ]] && grep -q "could not assume the eraser role" <<<"$o" && grep -q "logs pod/agent-relay-ingest-edge-7d9f-fghij" "$W/k.log"'
 o="$(STUB_LIVE_ROLE=arn:aws:iam::123456789012:role/old-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
-expect "role bytes: the ingest runs another role than the release names -> not 'already on'" '! grep -q "byte deletion is already on" <<<"$o"'
+# (the stub keeps serving the old role after the upgrade, so the run's own verification then fails)
+expect "role bytes: the ingest runs another role than the release names -> not 'already on', reapplied" '! grep -q "byte deletion is already on" <<<"$o" && grep -q " upgrade " "$W/helm.log" && grep -q "ingest does not carry SESSION_ERASE_AWS_ROLE_ARN=$ER" <<<"$o"'
 # mixed modes the chart allows stay as the release has them
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"basic\", \"osSecret\": \"os-eraser\"}" > "$W/state.json"
 o="$(run08 --check)"; rc=$?
