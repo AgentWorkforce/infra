@@ -118,11 +118,12 @@ class StatusSearchRows(unittest.TestCase):
         cmd = ['helm', 'template', 'agent-relay', str(CHART), '-n', 'agent-relay']
         for f in FILES:
             cmd += ['-f', str(f)]
-        result = subprocess.run(cmd + ['--set', 'sessions-pipeline.searchIndexer.v2=true'],
-                                capture_output=True, text=True, cwd=ROOT)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('searchIndexer.v2 must be a map', result.stderr)
-        self.assertNotIn('error calling dig', result.stderr)
+        for extra in ([], ['--set', 'sessions-pipeline.searchIndexer.enabled=false']):
+            result = subprocess.run(cmd + extra + ['--set', 'sessions-pipeline.searchIndexer.v2=true'],
+                                    capture_output=True, text=True, cwd=ROOT)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('searchIndexer.v2 must be a map', result.stderr)
+            self.assertNotIn('error calling dig', result.stderr)
 
     def test_search_off_has_no_search_rows(self):
         cfg = config(render('--set', 'sessions-pipeline.searchIndexer.enabled=false',

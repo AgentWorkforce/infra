@@ -178,6 +178,7 @@ class SearchV2(unittest.TestCase):
             ({'search': {'opensearch': {'indexVersion': 2, 'numberOfShards': 1025}}}, 'integer 1..1024'),
             ({'search': {'postgres': {'backfillFoldOrgId': 'org'}}}, 'require backend=postgres'),
             ({'v2': {'enabled': 'true'}}, 'v2.enabled must be a boolean'),
+            ({'enabled': False, 'v2': True}, 'v2 must be a map'),
             ({'v2': {'numberOfShards': 3}}, 'requires v2.enabled=true'),
             ({'v2': {'bootstrapOnly': True}}, 'requires v2.enabled=true'),
             ({'v2': {'extraEnv': []}}, 'v2.extraEnv is unsupported'),
