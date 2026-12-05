@@ -88,6 +88,9 @@ for d in "${dirs[@]}"; do
     run -C "$ROOT/$d" python3 -m unittest discover -s proof -p 'test_*.py'
     run -C "$ROOT/$d" python3 tests/check_first_plan.py "$TF_BIN"
   fi
+  if want test && [ "$d" = "examples/aws-hosted-session-pipeline" ] && have python3; then
+    run -C "$ROOT/$d" python3 tests/check_queue_delay_plan.py "$TF_BIN"
+  fi
   if want test && [ "$d" = "examples/aws-rds-application-proof" ] && have python3; then
     run -C "$ROOT/$d" python3 tests/check_graph.py "$TF_BIN"
     run -C "$ROOT/$d" python3 tests/check_sentinel_version.py "$TF_BIN"

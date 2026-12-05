@@ -232,7 +232,7 @@ PATTERN="$INDEX_PREFIX-*"
 IDX_ROLE="$(jq -cn --arg p "$PATTERN" '{cluster_permissions:["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],
   index_permissions:[{index_patterns:[$p],allowed_actions:["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get",
     "indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*",
-    "indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}]}')"
+    "indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}')"
 RD_ROLE="$(jq -cn --arg p "$PATTERN" '{index_permissions:[{index_patterns:[$p],allowed_actions:["read"]}]}')"
 # The ARN as given and the path-less form STS reports.
 arn_forms() { jq -cn --arg a "$1" '[$a, ($a | sub(":role/.*/(?<n>[^/]+)$"; ":role/\(.n)"))] | if .[0] == .[1] then [.[0]] else . end'; }

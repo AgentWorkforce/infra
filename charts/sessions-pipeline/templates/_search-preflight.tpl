@@ -49,6 +49,9 @@ containers:
       - { name: PREFLIGHT_OPENSEARCH_URL, value: {{ $t.search.url | quote }} }
       - { name: PREFLIGHT_OPENSEARCH_REGION, value: {{ $t.search.region | default "" | quote }} }
       - { name: PREFLIGHT_INDEX_PREFIX, value: {{ $t.search.indexPrefix | default "relayhistory" | quote }} }
+      {{- if eq (toString ($t.indexVersion | default 1)) "2" }}
+      - { name: PREFLIGHT_INDEX_VERSION, value: "2" }
+      {{- end }}
       - { name: PREFLIGHT_URL_VALUE, value: {{ $t.urlValue | quote }} }
       - { name: PREFLIGHT_SERVICE_ACCOUNT, value: {{ $t.sa | quote }} }
       - name: PREFLIGHT_NAMESPACE

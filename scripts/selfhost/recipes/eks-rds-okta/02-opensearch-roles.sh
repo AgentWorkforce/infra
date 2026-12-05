@@ -73,7 +73,7 @@ who="$(os GET /_plugins/_security/authinfo 2>/dev/null || true)"
 [[ -n "$who" ]] || die "OpenSearch refused this login (not an FGAC admin, or the domain policy denies it)"
 info "signed in as $(jq -r '.user_name' <<<"$who" 2>/dev/null) (backend roles: $(jq -c '.backend_roles' <<<"$who" 2>/dev/null))"
 
-IDX_ROLE='{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}]}'
+IDX_ROLE='{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}'
 RD_ROLE='{"cluster_permissions":["cluster_composite_ops_ro"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"]}]}'
 
 # Merge the wanted backend roles into an existing mapping (keeps everything else).
@@ -117,8 +117,10 @@ check_role() { # role wantJSON
       .[$n] as $h
       | (($w.cluster_permissions - ($h.cluster_permissions // [])) | length == 0)
         and ([$w.index_permissions[] as $wp
-              | any(($h.index_permissions // [])[]; (.index_patterns == $wp.index_patterns)
-                    and (($wp.allowed_actions - (.allowed_actions // [])) | length == 0))] | all)' <<<"$r" >/dev/null 2>&1
+              | [($h.index_permissions // [])[] | select(.index_patterns == $wp.index_patterns
+                    and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == []))
+                 | (.allowed_actions // [])[]] as $have
+              | ($wp.allowed_actions - $have) | length == 0] | all)' <<<"$r" >/dev/null 2>&1
   then ok "role $1 has every required permission"
   else bad "role $1 lacks required permissions: $(jq -c --arg n "$1" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null)"; fi
 }

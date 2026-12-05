@@ -60,6 +60,10 @@ class AzureBlob(unittest.TestCase):
     def azure(self, overrides=None, fail=None):
         return self.render(BASE + [AZURE], overrides, fail)
 
+    def test_null_v2_uses_indexer_validation(self):
+        self.azure({"searchIndexer": {"enabled": False, "v2": None}},
+                   fail="searchIndexer.v2.enabled must be a boolean")
+
     def test_every_locker_reader_and_writer_on_the_container(self):
         services = self.locker_env(self.azure())
         self.assertEqual(set(services), {"session-ingest", "session-pipeline-consumer", "session-pipeline-consumer-bootstrap", "hoopdb-migrate"})

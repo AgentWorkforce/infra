@@ -367,6 +367,15 @@ sessionReadApi:
 # default. Run it with exactly one replica. Its ServiceAccount must carry the
 # Pod Identity association Terraform creates for the search indexer role.
 searchIndexer:
+  # A second consumer and bootstrap Job for the v2 OpenSearch index. It shares
+  # the v1 consumer's object prefix, backend ID, Secret and ServiceAccount.
+  # While v1 is enabled, its eraseBothVersions must be true before v2 starts.
+  v2:
+    enabled: false
+    # First rollout phase: create the v2 bootstrap Job before starting its writer.
+    bootstrapOnly: false
+    # Unset creates the v2 index with 3 primary shards; integer 1..1024.
+    numberOfShards: null
   # Runtime consumer only; requires a qualified bounded-repair services image.
   # This does not enable committed discovery or qualify native latency.
   boundedRepair:
@@ -403,12 +412,20 @@ searchIndexer:
   search:
     backend: opensearch
     # Projection-state id; must equal the read API's SEARCH_INDEX_POSTGRES_BACKEND_ID.
+    # For OpenSearch v2: 1..125 ASCII letters, digits, dot, underscore or hyphen.
     backendId: ""
     opensearch:
       # https endpoint without path. Requests are signed with Pod Identity credentials.
       url: ""
       region: ""
       indexPrefix: relayhistory
+      # Unset keeps the image's v1 default and the existing Pod template.
+      indexVersion: null
+      numberOfShards: null
+      eraseBothVersions: null
+    postgres:
+      backfillFoldOrgId: ""
+      backfillFoldWorkspaceId: ""
   locker:
     # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
     # Blob, Shared Key from existingSecret[accountKeyKey], credentials.mode
@@ -625,6 +642,8 @@ operatorSessionErase:
       # Dedicated basic-auth eraser identity. Used only when the active search
       # consumer and reader use OpenSearch.
       existingSecret: ""
+      indexVersion: null
+      eraseBothVersions: null
       usernameKey: SESSION_ERASE_OPENSEARCH_USERNAME
       passwordKey: SESSION_ERASE_OPENSEARCH_PASSWORD
 
@@ -799,6 +818,21 @@ ingestEdge:
   # (RELAYHISTORY_SELFHOST_HEARTBEAT_ACCEPT). Needs a services image from pipeline
   # #431 or later.
   heartbeatAccept: false
+  # Capture policy upload check on batch uploads
+  # (RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS). null (the default) renders
+  # nothing and the ingest edge uses report. report: log a violating upload
+  # (capture_policy_upload_violation) and accept it. enforce: refuse it, 409
+  # capture_policy_stale (missing or older policy revision header) or 422
+  # capture_policy_session_predates_policy (under sharing_mode new, a session
+  # whose first activity predates sharing_mode_since), even when a Desktop
+  # sends it. The 422 check needs the org owner to have SAVED sharing_mode new
+  # on the Policies page: a deployment default (relay-control
+  # sharing.defaultMode) has no sharing_mode_since. Set relay-control
+  # capturePolicyUploads to the same value to check the direct-upload
+  # credentials ask too. Anything else fails render. Needs a services image
+  # from pipeline #532 or later; an older image ignores the variable (README
+  # "Capture policy upload check").
+  capturePolicyUploads: null
   maxPerUser: 4
   maxPerOrg: 32
   serviceAccountName: ""

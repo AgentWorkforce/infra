@@ -69,6 +69,7 @@ module "pipeline" {
   queue_max_message_size = var.queue_max_message_size
   event_source_metrics   = var.event_source_metrics
 
+  delivery_delay_seconds      = var.delivery_delay_seconds
   visibility_timeout_seconds  = var.visibility_timeout_seconds
   max_concurrency             = var.max_concurrency
   reconcile_minutes           = var.reconcile_minutes

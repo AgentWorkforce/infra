@@ -18,6 +18,41 @@ whatever branch you have checked out. Every script writes what it saw to
 `evidence/` with credentials redacted on a best-effort basis (`redact.py`);
 treat `evidence/` as confidential (it holds hostnames).
 
+## Upgrading an existing install
+
+Take a manual RDS snapshot first (database migrations are forward-only), then:
+
+```sh
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5
+# also refuse uploads that break the organization's capture policy:
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
+```
+
+`09-upgrade.sh` refuses a version that is not a published release (its
+`release-manifest.json` and its chart in the OCI registry) and any downgrade,
+renders the new chart with `VALUES` before anything changes, shows the Helm
+revision, chart and image digests before and after, and asks you to confirm
+(`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
+revision, digests and copies of `env.sh` and `VALUES` under
+`$STATE_DIR/upgrades/`, writes `RELEASE_VERSION` and `CHART_VERSION` into
+`env.sh` (so every later `03`, `06`, `07` and `08` run stays on the new
+release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
+through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
+but 03 exited non-zero: read its table) or `FAIL`, plus the exact
+`helm rollback` command to the recorded revision. If 03 stops before Helm
+changes anything (Helm history still shows the same latest revision),
+`env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
+09 leaves them as written and prints the `cp` commands to restore them.
+
+`--enforce-capture-policy` (or `--capture-policy report`, which only logs
+violations; the docs suggest it first) adds
+`sessions-pipeline.ingestEdge.capturePolicyUploads` and
+`relay-control.capturePolicyUploads` to `VALUES` and checks both render
+(chart 0.7.115 / release 2026.12.5 or later, ingest edge on). An organization
+owner must then choose **only new sessions** on the Policies page and **save**
+it: until then the "session predates the policy" check has no start time. See
+[Enforcing the capture policy on uploads](../../../../docs/self-hosted-eks.md#enforcing-the-capture-policy-on-uploads).
+
 ## Check Pod Identity first (read-only, AWS CLI only)
 
 Before install day, the AWS admin can run this without the rest of the recipe:
@@ -131,6 +166,7 @@ summary line over a red exit code.
 | helm `origin must be a public HTTPS origin` | a leftover `example.com` in `VALUES` |
 | relaycast stuck in `Init`, `_engine_migrations does not exist` | `kubectl delete job relaycast-migrate-<hash>`, rerun 03 |
 | reset refused: `NOT_OWNER` | rerun 03 without `--reset-databases` |
+| dashboard loads, but the desktop app can't reach the server, uploads stay on "Waiting to retry" and web sign-in says "That request failed" | the certificate misses `api.`/`cast.`/`history.`: a parent-zone wildcard (`*.example.com`) does not cover `api.ar.example.com`. Request `DOMAIN` + `*.DOMAIN`, set `CERT_ARN`, rerun 05 (it refuses an uncovered certificate) |
 | Okta `no_matching_policy` | leave `OKTA_ISSUER` empty (org issuer) |
 | Okta `User is not assigned` | add the person to the group |
 | Okta callback error or spinner | relay-control can't reach `*.okta.com` (06 checks this first) |
@@ -150,8 +186,107 @@ real person sign in, then deactivate, test and delete the old secret in the
 Okta console. `bash 06-okta.sh --off` removes the whole OIDC block and proves
 login-config has no OIDC.
 
+## Optional: deleting sessions (operator session erase)
+
+Off by default. A workspace owner can hard-delete a session only once all
+three stages of
+[`docs/operator-session-erase-upgrade.md`](../../../../docs/operator-session-erase-upgrade.md)
+are on. `08-session-erase.sh` runs them on an existing install, one stage per
+run, in order.
+
+**Start with the read-only check.** It changes nothing and is what to send
+when asking for help with a half-configured install:
+
+```sh
+bash 08-session-erase.sh --check
+```
+
+It always reports the three switches, the erase env each runtime Deployment
+really carries (read API, search consumer, ingest edge, relay-control) and
+unfinished rollouts, Jobs that wrongly carry the fence, the erase Secrets
+(names and keys only), the search backend (and OpenSearch FGAC), bucket
+versioning, whether `VALUES` carries every erase key that is on, and an
+unauthenticated probe of the erase route from Control when the API is on.
+Then it names the next stage and lists only that stage's unmet requirements
+with their fixes: the admission, direct-upload and Control grant modes and the
+legacy ingest/worker Deployments appear while the fence is the next stage;
+the S3 key, search identity and pool size while bytes is; the NetworkPolicy
+and API Secret while the API is. FAIL = half-configured or drifted; TODO = not
+done yet.
+
+| Stage | Changes | Needs first |
+|---|---|---|
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer |
+| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket; `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
+| `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
+
+Each stage runs a read-only preflight and refuses on anything unmet, renders
+the chart with the cluster's Kubernetes and API versions and the deployed
+values + only its keys (and with `VALUES` + every erase key that is on after
+the stage, the fence included, so a later `03`/`06` keeps them), asks for
+confirmation (`ERASE_CONFIRM=yes` to skip), backs up the install Secrets and
+records the Helm revision and image digests, then runs one
+`helm upgrade --reuse-values -f <the stage's keys>` at the deployed chart
+version and verifies in the documented order (read API, consumer, ingest,
+Control). The keys are also written into `VALUES` (backup kept). A stage that
+is already on in every serving pod changes nothing in the cluster but still
+writes any erase key `VALUES` lacks (an install enabled by hand, an older
+`VALUES`); `--check` fails while `VALUES` lacks one. A stage counts a switch
+as on or off only once its rollout has finished (no old pod still serving).
+
+`STATE_DIR` holds the Secret backups and credential files: every stage
+refuses unless the whole tree belongs to you with no group/other access and
+no symlinks (`chmod -R go-rwx "$STATE_DIR"`). Keep it on the dedicated,
+encrypted runner the install uses, and wipe it (after moving the backups to
+your secret store) when the runner is retired.
+
+**Default installs stop at the fence.** The chart's default legacy worker
+components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
+install, and the fence refuses them. Scaling them to zero stops those
+workers; agree it with the install owner and Agent Relay support, set
+`sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
+`03-install.sh` before `--stage fence`.
+
+**S3 key.** The eraser runtime only reads a static key
+(`SESSION_ERASE_S3_ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`); it has no Pod Identity
+or IRSA path, and the ingest writer's identity must not be reused. The AWS
+admin creates an IAM user with only the policy from
+`bash 08-session-erase.sh --print-s3-policy` (`s3:ListBucketVersions` on the
+bucket for the key root prefix, `s3:DeleteObjectVersion` on
+`<bucket>/<keyRoot>/*`) and one access key. The script never creates IAM.
+Give the key to `--stage bytes` at its hidden prompt, as two lines on stdin
+with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+
+**Search identity.**
+- OpenSearch with fine-grained access control and the internal user database:
+  the OpenSearch admin creates a dedicated internal user that may only delete
+  session documents under the index prefix; put it in a Secret (keys
+  `SESSION_ERASE_OPENSEARCH_USERNAME`, `SESSION_ERASE_OPENSEARCH_PASSWORD`)
+  and set `ERASE_OPENSEARCH_SECRET`.
+- OpenSearch with IAM/SigV4 only (no FGAC, or no internal user database):
+  `--stage bytes` refuses. The runtime needs a username/password; there is no
+  reviewed SigV4 eraser. Byte deletion, and so the API stage, stays off.
+- PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
+  writes the `bulls96_session_erase_search` URL to
+  `$STATE_DIR/secret-files/session-erase-search-runtime/`; `--stage bytes`
+  turns that file into Secret `ERASE_PG_SECRET`. The dedicated-owner RDS layout
+  this recipe installs leaves that login NOLOGIN with no reviewed activation
+  path, so on those installs `--stage bytes` refuses.
+
+**Roll back** in reverse: `--stage api-off` (ingest API and Control handoff
+off together; fence and bytes stay), then `--stage bytes-off`. There is no
+fence-off: once any erase exists, removing the fence can bring erased bytes
+or search rows back. Before the first erase, a failed upgrade may go back to
+the Helm revision and images the stage recorded (`$STATE_DIR/session-erase/`:
+configured image references and the running image IDs), plus the RDS snapshot
+you took before confirming its prompt. The stage only asks about that snapshot
+and records nothing about it: write its identifier down next to that record
+before you confirm. After the first erase, keep the erase records and recover
+only with fence-capable images and values.
+
 ## Tests
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
-`helm` and Okta (no cluster, no cloud). CI runs it in `lint.yml`. Run it after
-any edit.
+`helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
+for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, both
+under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.

@@ -1690,7 +1690,7 @@ def classify_opensearch(result, target, role_arn=''):
         role_body = json.dumps({'cluster_permissions': ['cluster_monitor', 'indices:data/write/bulk', 'indices:data/read/mget'], 'index_permissions': [{
             'index_patterns': [prefix+'-*'], 'allowed_actions': ['write', 'create_index', 'indices:data/write/bulk*',
             'indices:monitor/settings/get', 'indices:admin/mapping/put', 'indices:data/read/search*', 'indices:data/read/scroll*',
-            'indices:data/read/mget*', 'indices:data/write/delete/byquery', 'indices:admin/refresh*', 'indices:admin/get']}]},
+            'indices:data/read/mget*', 'indices:data/write/delete/byquery', 'indices:admin/refresh*', 'indices:admin/get', 'indices:admin/analyze']}]},
             separators=(',', ':'))
         return ('FAIL', 'OpenSearch '+host+' refused the search indexer (403 from fine-grained access control): its role is not mapped'
                 +(' (it arrived as '+who['user']+')' if who.get('user') else '')+'.',

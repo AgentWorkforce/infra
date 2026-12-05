@@ -10,6 +10,8 @@ export NAMESPACE='agent-relay'
 export RELEASE='agent-relay'
 
 # --- Release (the versions this recipe was proven with) ----------------------
+# Upgrade later with  bash 09-upgrade.sh <version>: it rewrites these two lines
+# (copy kept under $STATE_DIR/upgrades/). Set each one once.
 export RELEASE_VERSION='2026.11.24'
 export HELM_CHART='oci://ghcr.io/agentworkforce/charts/agent-relay'
 export CHART_VERSION='0.7.91'                     # chart of release 2026.11.24
@@ -37,6 +39,8 @@ export POD_IDENTITY_ROLES=''
 
 # --- Edge (ALB, DNS, TLS) ---------------------------------------------------
 export DOMAIN='<app hostname, e.g. agent-relay.example.com>'             # dashboard; api./cast./history. hang off it
+# A wildcard covers one level: if DOMAIN is ar.example.com, *.example.com does NOT
+# cover api.ar.example.com. Request DOMAIN + *.DOMAIN (or the four names).
 export CERT_ARN='<ACM cert ARN covering DOMAIN, api., cast., history.>'
 export ALB_SCHEME='internal'                      # internal | internet-facing
 export ALB_INBOUND_CIDRS=''                       # optional: only these CIDRs reach the ALB (comma-separated)
@@ -46,6 +50,14 @@ export OKTA_ORG='https://<their-org>.okta.com'
 export OKTA_ISSUER=''                             # empty = org issuer (recommended)
 export OKTA_GROUP='<Okta group allowed to use Agent Relay>'
 export ALLOWED_DOMAIN='<email domain allowed to sign in, e.g. example.com>'
+
+# --- Operator session erase (optional; 08-session-erase.sh) -----------------
+# Kubernetes Secret NAMES only; the values never go in this file. Defaults shown.
+# If the release already references a Secret, that name wins.
+export ERASE_API_SECRET='session-erase-api'        # API bearer; --stage api creates it if missing
+export ERASE_S3_SECRET='session-erase-s3'          # the eraser's own static S3 key (see --print-s3-policy)
+export ERASE_PG_SECRET='session-erase-search-runtime'  # PostgreSQL search only: bulls96_session_erase_search URL
+export ERASE_OPENSEARCH_SECRET=''                  # OpenSearch only: dedicated basic-auth eraser user (FGAC internal DB)
 
 # Where configure-rds.sh keeps credential files (back this folder up)
 export STATE_DIR="$HOME/.agent-relay-install"
