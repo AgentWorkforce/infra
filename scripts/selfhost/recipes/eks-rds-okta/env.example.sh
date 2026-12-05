@@ -49,5 +49,13 @@ export OKTA_ISSUER=''                             # empty = org issuer (recommen
 export OKTA_GROUP='<Okta group allowed to use Agent Relay>'
 export ALLOWED_DOMAIN='<email domain allowed to sign in, e.g. example.com>'
 
+# --- Operator session erase (optional; 08-session-erase.sh) -----------------
+# Kubernetes Secret NAMES only; the values never go in this file. Defaults shown.
+# If the release already references a Secret, that name wins.
+export ERASE_API_SECRET='session-erase-api'        # API bearer; --stage api creates it if missing
+export ERASE_S3_SECRET='session-erase-s3'          # the eraser's own static S3 key (see --print-s3-policy)
+export ERASE_PG_SECRET='session-erase-search-runtime'  # PostgreSQL search only: bulls96_session_erase_search URL
+export ERASE_OPENSEARCH_SECRET=''                  # OpenSearch only: dedicated basic-auth eraser user (FGAC internal DB)
+
 # Where configure-rds.sh keeps credential files (back this folder up)
 export STATE_DIR="$HOME/.agent-relay-install"

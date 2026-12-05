@@ -149,8 +149,88 @@ real person sign in, then deactivate, test and delete the old secret in the
 Okta console. `bash 06-okta.sh --off` removes the whole OIDC block and proves
 login-config has no OIDC.
 
+## Optional: deleting sessions (operator session erase)
+
+Off by default. A workspace owner can hard-delete a session only once all
+three stages of
+[`docs/operator-session-erase-upgrade.md`](../../../../docs/operator-session-erase-upgrade.md)
+are on. `08-session-erase.sh` runs them on an existing install, one stage per
+run, in order.
+
+**Start with the read-only check.** It changes nothing and is what to send
+when asking for help with a half-configured install:
+
+```sh
+bash 08-session-erase.sh --check
+```
+
+It reports the three switches, the erase env each runtime Deployment really
+carries (read API, search consumer, ingest edge, relay-control), Jobs that
+wrongly carry the fence, the erase Secrets (names and keys only), the admission,
+direct-upload and Control grant modes, legacy ingest/worker Deployments, the
+search backend (and OpenSearch FGAC), bucket versioning, an unauthenticated
+probe of the erase route from Control when the API is on, and the next stage
+with each unmet requirement and its fix. FAIL = half-configured or drifted;
+TODO = not done yet.
+
+| Stage | Changes | Needs first |
+|---|---|---|
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer |
+| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket; `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
+| `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
+
+Each stage runs a read-only preflight and refuses on anything unmet, renders
+the chart with the deployed values + only its keys (and with `VALUES` + the
+same keys, so a later `03`/`06` keeps them), asks for confirmation
+(`ERASE_CONFIRM=yes` to skip), backs up the install Secrets and records the
+Helm revision and image digests, then runs one
+`helm upgrade --reuse-values -f <the stage's keys>` at the deployed chart
+version and verifies in the documented order (read API, consumer, ingest,
+Control). The keys are also written into `VALUES` (backup kept).
+
+**Default installs stop at the fence.** The chart's default legacy worker
+components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
+install, and the fence refuses them. Scaling them to zero stops those
+workers; agree it with the install owner and Agent Relay support, set
+`sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
+`03-install.sh` before `--stage fence`.
+
+**S3 key.** The eraser runtime only reads a static key
+(`SESSION_ERASE_S3_ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`); it has no Pod Identity
+or IRSA path, and the ingest writer's identity must not be reused. The AWS
+admin creates an IAM user with only the policy from
+`bash 08-session-erase.sh --print-s3-policy` (`s3:ListBucketVersions` on the
+bucket for the key root prefix, `s3:DeleteObjectVersion` on
+`<bucket>/<keyRoot>/*`) and one access key. The script never creates IAM.
+Give the key to `--stage bytes` at its hidden prompt, as two lines on stdin
+with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+
+**Search identity.**
+- OpenSearch with fine-grained access control and the internal user database:
+  the OpenSearch admin creates a dedicated internal user that may only delete
+  session documents under the index prefix; put it in a Secret (keys
+  `SESSION_ERASE_OPENSEARCH_USERNAME`, `SESSION_ERASE_OPENSEARCH_PASSWORD`)
+  and set `ERASE_OPENSEARCH_SECRET`.
+- OpenSearch with IAM/SigV4 only (no FGAC, or no internal user database):
+  `--stage bytes` refuses. The runtime needs a username/password; there is no
+  reviewed SigV4 eraser. Byte deletion, and so the API stage, stays off.
+- PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
+  writes the `bulls96_session_erase_search` URL to
+  `$STATE_DIR/secret-files/session-erase-search-runtime/`; `--stage bytes`
+  turns that file into Secret `ERASE_PG_SECRET`. The dedicated-owner RDS layout
+  this recipe installs leaves that login NOLOGIN with no reviewed activation
+  path, so on those installs `--stage bytes` refuses.
+
+**Roll back** in reverse: `--stage api-off` (ingest API and Control handoff
+off together; fence and bytes stay), then `--stage bytes-off`. There is no
+fence-off: once any erase exists, removing the fence can bring erased bytes
+or search rows back. Before the first erase, a failed upgrade may go back to
+the Helm revision and database snapshot the stage recorded; after it, keep
+the erase records and recover only with fence-capable images and values.
+
 ## Tests
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
-`helm` and Okta (no cluster, no cloud). CI runs it in `lint.yml`. Run it after
-any edit.
+`helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
+for `08-session-erase.sh` under `/bin/bash`. CI runs it in `lint.yml`. Run it
+after any edit.

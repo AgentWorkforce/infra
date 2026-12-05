@@ -149,6 +149,69 @@ helm_upgrade_release() {
   helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@"
 }
 
+# Write settings into VALUES (block-style YAML, comments kept). Used by 06 and
+# 08 so a later 03-install.sh (VALUES + the same -f files) keeps them.
+set_values() { # JSON list of [path[], value, raw?]
+  SETTINGS="$1" python3 - "$VALUES" <<'PY'
+import json, os, re, sys
+path = sys.argv[1]; lines = open(path).read().split("\n")
+KEY = lambda k: re.compile(r"^(\s*)" + re.escape(k) + r"\s*:(\s|$)")
+def scalar(v, raw):
+    if raw: return v
+    if isinstance(v, bool): return "true" if v else "false"
+    return json.dumps(v) if re.search(r"[:#{}\[\],&*!|>'\"%@`]|^\s|\s$", v) or v in ("", "true", "false", "null") else v
+def set_path(keys, value, raw):
+    start, end, parent = 0, len(lines), -1
+    for depth, key in enumerate(keys):
+        child, found, i = None, None, start
+        while i < end:
+            l = lines[i]; st = l.lstrip(" ")
+            if not st or st.startswith("#"): i += 1; continue
+            ind = len(l) - len(st)
+            if ind <= parent: break
+            if child is None: child = ind
+            if ind == child and KEY(key).match(l): found = i; break
+            i += 1
+        if found is None:
+            indent = child if child is not None else parent + 2
+            ins = start if child is None else i
+            while ins > start and (not lines[ins-1].strip() or lines[ins-1].lstrip().startswith("#")): ins -= 1
+            new = []
+            for d, k in enumerate(keys[depth:]):
+                pad = " " * (indent + 2*d)
+                new.append(pad + k + (": " + scalar(value, raw) if d == len(keys)-depth-1 else ":"))
+            lines[ins:ins] = new; return True
+        rest = lines[found].split(":", 1)[1].strip()
+        if depth == len(keys) - 1:
+            # replace the key and any block under it (incl. "- item" lists at the key's indent)
+            j = found + 1
+            while j < len(lines):
+                l = lines[j]; st = l.lstrip(" "); ind = len(l) - len(st)
+                if st and not st.startswith("#") and (ind < child or (ind == child and not st.startswith("- "))): break
+                j += 1
+            while j > found + 1 and (not lines[j-1].strip() or lines[j-1].lstrip().startswith("#")): j -= 1
+            m = KEY(key).match(lines[found])
+            lines[found:j] = [m.group(1) + key + ": " + scalar(value, raw)]
+            return True
+        if rest and not rest.startswith("#"):
+            if rest in ("{}",):   # empty flow map: turn into a block
+                lines[found] = lines[found].split(":", 1)[0] + ":"
+            else:
+                return False
+        start, parent = found + 1, child
+        j = start
+        while j < len(lines):
+            l = lines[j]; st = l.lstrip(" ")
+            if st and not st.startswith("#") and len(l) - len(st) <= parent: break
+            j += 1
+        end = j
+    return False
+for keys, value, raw in json.loads(os.environ["SETTINGS"]):
+    if not set_path(keys, value, raw): sys.exit("could not set " + ".".join(keys) + " (unusual YAML shape); edit VALUES by hand")
+open(path, "w").write("\n".join(lines))
+PY
+}
+
 # Private backup of the deployed install Secrets (the only copy of the
 # encryption keys once configure-rds.sh has run). Never under evidence/.
 # Writes $STATE_DIR/backups/<ts>/secrets.json (0600) and verifies it.
