@@ -5967,14 +5967,14 @@ grants. It installs no schema, selects no image and enables no profile.
 
 **Parallel OpenSearch v2 writer** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
 
-Disabled by default. Enables a second consumer and bootstrap Job with the v1 consumer identity, object prefix and backend ID. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
+Disabled by default. Enables a second consumer with the v1 consumer identity, object prefix and backend ID. When bootstrap is enabled with an owner Secret, also creates the v2 bootstrap Job. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
 
 - Default: `false`
 - Choices: `false`; `true`
 - Provided by: operator
 - Values: `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`
 - Env: `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS`
-- Verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
+- Verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly requires v1 and boolean bootstrap.enabled=true with an owner Secret; it creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
 - Sources: [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml), [`charts/sessions-pipeline/values.yaml`](../charts/sessions-pipeline/values.yaml)
 
 #### opt.sessions-pipeline.search-index-version

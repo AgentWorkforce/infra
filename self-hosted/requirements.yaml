@@ -11051,7 +11051,7 @@ entries:
   - id: opt.sessions-pipeline.search-v2-writer
     kind: option
     title: Parallel OpenSearch v2 writer
-    description: Disabled by default. Enables a second consumer and bootstrap Job with the v1 consumer identity, object prefix and backend ID. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
+    description: Disabled by default. Enables a second consumer with the v1 consumer identity, object prefix and backend ID. When bootstrap is enabled with an owner Secret, also creates the v2 bootstrap Job. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
     chart: sessions-pipeline
     values: [searchIndexer.v2.enabled, searchIndexer.v2.bootstrapOnly, searchIndexer.v2.numberOfShards]
     env: [SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS]
@@ -11060,7 +11060,7 @@ entries:
     provided_by: operator
     default: false
     choices: [{ value: false }, { value: true }]
-    verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
+    verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly requires v1 and boolean bootstrap.enabled=true with an owner Secret; it creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
     sources: [charts/sessions-pipeline/templates/search-indexer.yaml, charts/sessions-pipeline/values.yaml]
 
   - id: opt.sessions-pipeline.search-index-version

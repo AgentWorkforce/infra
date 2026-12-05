@@ -151,6 +151,13 @@ class OperatorSessionErase(unittest.TestCase):
         dual_docs = self.render("sessions-pipeline", parallel)
         dual_ingest = next(d for d in self.deployments(dual_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
         self.assertEqual(self.env(dual_ingest["spec"]["template"]["spec"]["containers"][0])["SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS"]["value"], "true")
+        v2_eraser = copy.deepcopy(parallel)
+        v2_eraser["operatorSessionErase"]["bytes"]["opensearch"].update(indexVersion=2, eraseBothVersions=False)
+        v2_eraser_docs = self.render("sessions-pipeline", v2_eraser)
+        v2_eraser_ingest = next(d for d in self.deployments(v2_eraser_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        v2_eraser_env = self.env(v2_eraser_ingest["spec"]["template"]["spec"]["containers"][0])
+        self.assertEqual(v2_eraser_env["SEARCH_INDEX_OPENSEARCH_INDEX_VERSION"]["value"], "2")
+        self.assertNotIn("SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS", v2_eraser_env)
         parallel["sessionReadApi"]["search"]["opensearch"]["indexVersion"] = 2
         self.render("sessions-pipeline", parallel)
         retired = copy.deepcopy(parallel)
