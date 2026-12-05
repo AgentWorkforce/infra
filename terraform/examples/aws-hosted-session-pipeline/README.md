@@ -106,6 +106,34 @@ Alchemy ownership handoff (relayhistory-pipeline): the sessions-prod `bin/96bull
 dispatch and holds through the apply. After a verified successful apply, the adopted resources are removed from Alchemy
 state (no destroy) and the deploy guard is verified; only then is the freeze lifted.
 
+## Protected indexer queue delay
+
+On reviewed main, dispatch `hosted-session-pipeline` with
+`mode=plan-indexer-queue-delay`. The plan job uses the existing protected
+plan environment. It sets the target to 10 seconds after loading private
+tfvars. The gate accepts only
+`module.pipeline.aws_sqs_queue.events:delay_seconds=30->10` in place.
+Pending imports, unrelated changes and drift are refused. The mapping cap
+operation is separate.
+
+The queue must be in Terraform state under the existing writer handoff.
+Return the main revision, plan run ID, SHA-256 and sanitized one-field diff
+for owner review. Keep the saved plan in the private plan store. Infra Ops
+uses `mode=apply-indexer-queue-delay` with that run ID and approved digest.
+The protected apply role needs existing `sqs:SetQueueAttributes` permission
+on the exact queue. Apply checks the environment approval and operation
+binding before it consumes the saved plan.
+
+Record indexing latency and DLQ depth before the change. If either rises,
+Infra Ops uses `mode=plan-indexer-queue-delay-rollback` to plan the exact
+10-to-30 update. Use `mode=apply-indexer-queue-delay-rollback` with that
+reviewed reverse plan and read back 30. Each direction rejects a saved plan
+from the other direction.
+
+Before a later operation on a different field, check that its private
+input for `delivery_delay_seconds` agrees with the live queue. The
+unrelated-diff gate refuses a plan that would also change the delay.
+
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
@@ -163,8 +191,9 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
-`IMPORT_ONLY` and `GATE_EXPECT` are pinned in the workflow (adoption). `GATE_ALLOW` is for a later, separately approved
-change in a reviewed workflow edit; `IMPORT_ONLY=true` refuses it. An apply also requires the plan's manifest to name
+`IMPORT_ONLY=true` and `GATE_EXPECT` are pinned for adoption. Both queue delay directions
+use `IMPORT_ONLY=false`, empty adoption expectations, and the exact `GATE_ALLOW` derived from the pinned queue target.
+Adoption apply refuses queue plans. An apply also requires the plan's manifest to name
 this plan run, match this commit, workflow, `IMPORT_ONLY` and `GATE_EXPECT`, and the selected attempt of that run to be
 a successful `workflow_dispatch` of this workflow on `main` at this commit. Before any AWS credentials are assumed, each job
 checks its GitHub environment (see the bootstrap README).
@@ -248,6 +277,7 @@ checks its GitHub environment (see the bootstrap README).
 | briefs\_enabled | The brief schedule's state. Enabling briefs in production needs its own go from Khaliq. | `bool` | `false` | no |
 | briefs\_queue | Push-summary queue. create plans the queue, DLQ, policy, alarm and a DISABLED mapping; esm\_enabled turns consumption on (production enablement, held). | ```object({ create = optional(bool, false) esm_enabled = optional(bool, false) max_concurrency = optional(number, 2) batch_size = optional(number, 10) max_receive_count = optional(number, 8) # The contract's producer is the ingest writer: it sends the hint right after the authoritative manifest CAS. # Its sending identities (for example the srv-writer IAM principal) come from the private tfvars. Empty: only the # pipeline role (recovery sweep) can send. Send-only, TLS-only. producer_principal_arns = optional(list(string), []) })``` | `{}` | no |
 | bucket\_policy\_id | The bucket policy's Id field, if live has one. | `string` | `null` | no |
+| delivery\_delay\_seconds | Session-events queue delivery delay. The adoption baseline is 30 seconds and the protected queue workflow pins each reviewed change. | `number` | `30` | no |
 | event\_source\_metrics | Event source mapping metrics\_config, as live (for example ["EventCount"]). | `list(string)` | `[]` | no |
 | function\_environment | The function's environment variables exactly as live (private tfvars), excluding SEARCH\_INDEX\_SKIP\_CURRENT\_ENABLED. Redacted in plan output and CI logs; stored in the saved plan and state (SSE-KMS, private state bucket). | `map(string)` | `{}` | no |
 | function\_timeout\_seconds | The function's live timeout. The queue's visibility timeout must be at least this. | `number` | `300` | no |

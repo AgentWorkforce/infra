@@ -158,6 +158,12 @@ variable "other_notifications" {
 
 # --- Queues and mapping ---
 
+variable "delivery_delay_seconds" {
+  description = "Session-events queue delivery delay. The adoption baseline is 30 seconds and the protected queue workflow pins each reviewed change."
+  type        = number
+  default     = 30
+}
+
 variable "visibility_timeout_seconds" {
   description = "session-events visibility timeout (old stack: 6 x 300 = 1800)."
   type        = number

@@ -97,6 +97,17 @@ run "mirrors_the_old_stack" {
   }
 }
 
+run "indexer_queue_delay_plan" {
+  command = plan
+
+  variables { delivery_delay_seconds = 10 }
+
+  assert {
+    condition     = output.event_source_mapping_max_concurrency == 25
+    error_message = "The queue delay override leaves the mapping cap unchanged."
+  }
+}
+
 run "optional_schedule_group" {
   command = apply
   variables {
