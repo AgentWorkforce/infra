@@ -126,6 +126,7 @@ workspace is not on a static list, and its reads would answer 501. */ -}}
 {{- if eq $effective "opensearch" -}}
 {{- $version := $c.search.opensearch.indexVersion -}}
 {{- if and (not (kindIs "invalid" $version)) (not (has (toString $version) (list "1" "2"))) }}{{ fail "session-read-api: search.opensearch.indexVersion must be 1 or 2" }}{{ end -}}
+{{- if and (eq (toString ($version | default 1)) "2") (gt (len (toString $c.search.backendId)) 125) }}{{ fail "session-read-api: search.backendId for OpenSearch v2 must be at most 125 characters" }}{{ end -}}
 {{- if not (regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$" (toString $c.search.opensearch.url)) }}{{ fail "session-read-api: search.opensearch.url must be a base https origin" }}{{ end -}}
 {{- if not (regexMatch "^[a-z]{2}(-[a-z]+)+-[0-9]+$" (toString $c.search.opensearch.region)) }}{{ fail "session-read-api: search.opensearch.region must be an AWS region" }}{{ end -}}
 {{- if and $c.search.opensearch.indexPrefix (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" (toString $c.search.opensearch.indexPrefix))) }}{{ fail "session-read-api: search.opensearch.indexPrefix must be lowercase letters, digits, _ or -" }}{{ end -}}

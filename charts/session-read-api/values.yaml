@@ -167,7 +167,8 @@ search:
   # postgres, clickhouse or opensearch; requires a compatible image.
   backend: postgres
   # SEARCH_INDEX_POSTGRES_BACKEND_ID. Required for postgres and opensearch. It and
-  # completeSince must match the indexer's values.
+  # completeSince must match the indexer's values. OpenSearch v2 allows at most
+  # 125 characters because the runtime appends .v2 to the projection ID.
   backendId: ""
   # READ_API_SEARCH_PARTIAL_SESSIONS: refuse (the image default) or skip. skip
   # answers a workspace search 200 with `incomplete` and leaves out sessions the
