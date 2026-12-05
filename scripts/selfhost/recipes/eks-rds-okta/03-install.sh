@@ -71,7 +71,7 @@ log "Running configure-rds.sh $RELEASE_VERSION (log: $EVID/install.log, redacted
 START=$(date +%s)
 set +e
 env "${ENVV[@]}" bash "$KIT/vendor/scripts/selfhost/configure-rds.sh" ${ARGS[@]+"${ARGS[@]}"} 2>&1 \
-  | tee >(redact --drain-on-write-error > "$EVID/install.log")
+  | tee >({ redact --drain-on-write-error > "$EVID/install.log" || cat > /dev/null; })
 rc=${PIPESTATUS[0]}
 set -e
 sleep 1   # let the redacting tee finish writing
