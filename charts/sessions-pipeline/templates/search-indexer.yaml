@@ -1,9 +1,37 @@
+{{- define "sessions-pipeline.searchIndexer.render" -}}
 {{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $c := mergeOverwrite (deepCopy .Values.searchIndexer) (include "sessions-pipeline.rdsCa.block" (dict "root" . "block" "searchIndexer") | fromJson) -}}
+{{- $v2 := $c.v2 | default dict -}}
+{{- if not (kindIs "map" $v2) }}{{ fail "searchIndexer.v2 must be a map" }}{{ end -}}
+{{- range $key := keys $v2 }}{{ if not (has $key (list "enabled" "numberOfShards")) }}{{ fail (printf "searchIndexer.v2.%s is unsupported" $key) }}{{ end }}{{ end -}}
+{{- if not (kindIs "map" $c.search.postgres) }}{{ fail "searchIndexer.search.postgres must be a map" }}{{ end -}}
+{{- if not (kindIs "bool" $v2.enabled) }}{{ fail "searchIndexer.v2.enabled must be a boolean" }}{{ end -}}
+{{- if and $v2.enabled (ne $c.search.backend "opensearch") }}{{ fail "searchIndexer.v2.enabled requires the OpenSearch backend" }}{{ end -}}
+{{- if and (not $v2.enabled) (not (kindIs "invalid" $v2.numberOfShards)) }}{{ fail "searchIndexer.v2.numberOfShards requires v2.enabled=true" }}{{ end -}}
+{{- if and $v2.enabled (not ($c.v2Mode | default false)) (ne (toString ($c.search.opensearch.indexVersion | default 1)) "1") }}{{ fail "searchIndexer.v2.enabled requires the primary indexer to remain v1" }}{{ end -}}
+{{- $version := $c.search.opensearch.indexVersion -}}
+{{- if and (ne $c.search.backend "opensearch") (or (not (kindIs "invalid" $version)) (not (kindIs "invalid" $c.search.opensearch.numberOfShards)) (not (kindIs "invalid" $c.search.opensearch.eraseBothVersions))) }}{{ fail "searchIndexer.search.opensearch v2 values require backend=opensearch" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $version)) (not (has (toString $version) (list "1" "2"))) }}{{ fail "searchIndexer.search.opensearch.indexVersion must be 1 or 2" }}{{ end -}}
+{{- $shards := $c.search.opensearch.numberOfShards -}}
+{{- if not (kindIs "invalid" $shards) -}}
+{{- if ne (toString ($version | default 1)) "2" }}{{ fail "searchIndexer.search.opensearch.numberOfShards requires indexVersion=2" }}{{ end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $shards))) (lt (int $shards) 1) (gt (int $shards) 1024) }}{{ fail "searchIndexer.search.opensearch.numberOfShards must be an integer 1..1024" }}{{ end -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" $c.search.opensearch.eraseBothVersions)) (not (kindIs "bool" $c.search.opensearch.eraseBothVersions)) }}{{ fail "searchIndexer.search.opensearch.eraseBothVersions must be a boolean" }}{{ end -}}
+{{- if and (eq $c.search.opensearch.eraseBothVersions true) (eq (toString ($version | default 1)) "2") }}{{ fail "searchIndexer.search.opensearch.eraseBothVersions is only for v1" }}{{ end -}}
+{{- if and $v2.enabled (not (kindIs "invalid" $v2.numberOfShards)) (or (not (regexMatch "^[1-9][0-9]*$" (toString $v2.numberOfShards))) (gt (int $v2.numberOfShards) 1024)) }}{{ fail "searchIndexer.v2.numberOfShards must be an integer 1..1024" }}{{ end -}}
+{{- if and (ne $c.search.backend "postgres") (or $c.search.postgres.backfillFoldOrgId $c.search.postgres.backfillFoldWorkspaceId) }}{{ fail "searchIndexer.search.postgres backfill values require backend=postgres" }}{{ end -}}
+{{- if ne (not (empty $c.search.postgres.backfillFoldOrgId)) (not (empty $c.search.postgres.backfillFoldWorkspaceId)) }}{{ fail "searchIndexer.search.postgres backfill requires both org and workspace IDs" }}{{ end -}}
+{{- if or $c.search.postgres.backfillFoldOrgId $c.search.postgres.backfillFoldWorkspaceId -}}
+{{- if or (not $c.enabled) (not $c.bootstrap.enabled) }}{{ fail "searchIndexer.search.postgres backfill requires the enabled bootstrap Job" }}{{ end -}}
+{{- range $value := list $c.search.postgres.backfillFoldOrgId $c.search.postgres.backfillFoldWorkspaceId -}}
+{{- if or (not (kindIs "string" $value)) (ne (trim $value) $value) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._:-]*$" $value)) }}{{ fail "searchIndexer.search.postgres backfill IDs must be nonempty identifiers without whitespace" }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if not (kindIs "bool" $c.enabled) }}{{ fail "searchIndexer.enabled must be a boolean" }}{{ end -}}
 {{- if not (kindIs "map" $c.boundedRepair) }}{{ fail "searchIndexer.boundedRepair must be a map" }}{{ end -}}
 {{- if not (kindIs "bool" $c.boundedRepair.enabled) }}{{ fail "searchIndexer.boundedRepair.enabled must be a boolean" }}{{ end -}}
-{{- if and $c.boundedRepair.enabled (not $c.enabled) }}{{ fail "searchIndexer.boundedRepair requires searchIndexer.enabled=true" }}{{ end -}}
+{{- if and $c.boundedRepair.enabled (not (or $c.enabled $v2.enabled)) }}{{ fail "searchIndexer.boundedRepair requires searchIndexer.enabled=true or v2.enabled=true" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $c.readerMaxRuleset)) (not (has (toString $c.readerMaxRuleset) (list "8" "9" "10"))) }}{{ fail "searchIndexer.readerMaxRuleset must be one of 8, 9, or 10" }}{{ end -}}
 {{- if $c.enabled -}}
 {{- $reconcile := $c.reconcile -}}
@@ -195,7 +223,7 @@ metadata:
   labels:
     app.kubernetes.io/name: session-search-indexer
     app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/component: search-indexer
+    app.kubernetes.io/component: {{ ternary "search-indexer-v2" "search-indexer" ($c.v2Mode | default false) }}
     helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 spec:
   # Never two reconcile loops at once.
@@ -205,7 +233,7 @@ spec:
     matchLabels: &selector
       app.kubernetes.io/name: session-search-indexer
       app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: search-indexer
+      app.kubernetes.io/component: {{ ternary "search-indexer-v2" "search-indexer" ($c.v2Mode | default false) }}
   template:
     metadata:
       labels: *selector
@@ -279,7 +307,13 @@ spec:
 {{- $bootstrapGuardName := printf "%s-bootstrap-guard-%s" ($name | trunc 35 | trimSuffix "-") ($bootstrapGuard | sha256sum | trunc 8) }}
 {{- /* The shared scrub contract renders into this Job outside $c. Keep it in
       the content address so each rollout phase creates a new immutable Job. */}}
-{{- $bootstrapInputs := dict "searchIndexer" (omit $c "reconcile" "boundedRepair" "outputFacts" "limits" "streaming" "stagedReconcile") "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
+{{- $bootstrapConfig := omit (deepCopy $c) "reconcile" "boundedRepair" "outputFacts" "limits" "streaming" "stagedReconcile" "v2" "v2Mode" -}}
+{{- $osInputs := $bootstrapConfig.search.opensearch -}}
+{{- range $key := list "indexVersion" "numberOfShards" "eraseBothVersions" -}}
+{{- if kindIs "invalid" (get $osInputs $key) }}{{- $_ := unset $osInputs $key }}{{- end -}}
+{{- end -}}
+{{- if and (empty $bootstrapConfig.search.postgres.backfillFoldOrgId) (empty $bootstrapConfig.search.postgres.backfillFoldWorkspaceId) }}{{- $_ := unset $bootstrapConfig.search "postgres" }}{{- end -}}
+{{- $bootstrapInputs := dict "searchIndexer" $bootstrapConfig "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -374,4 +408,27 @@ spec:
     spec:
       {{- $factsPod | nindent 6 }}
 {{- end }}
+{{- end -}}
+
+{{- end -}}
+{{- if hasKey .Values.searchIndexer "v2Mode" }}{{ fail "searchIndexer.v2Mode is internal and cannot be set" }}{{ end -}}
+{{- include "sessions-pipeline.searchIndexer.render" . -}}
+{{- if .Values.searchIndexer.v2.enabled -}}
+{{- $original := .Values.searchIndexer -}}
+{{- $v2 := deepCopy $original -}}
+{{- $baseName := default (printf "%s-search-indexer" .Release.Name) $original.fullnameOverride -}}
+{{- /* The wait and guard ConfigMaps truncate names to 36 and 35 chars. Keep
+      the v2 suffix inside both bounds even with a 44-character v1 name. */ -}}
+{{- $_ := set $v2 "fullnameOverride" (printf "%s-v2" ($baseName | trunc 32 | trimSuffix "-")) -}}
+{{- $_ := set $v2.search.opensearch "indexVersion" 2 -}}
+{{- $_ := set $v2.search.opensearch "numberOfShards" ($original.v2.numberOfShards | default 3) -}}
+{{- $_ := set $v2.search.opensearch "eraseBothVersions" nil -}}
+{{- $_ := set $v2 "v2Mode" true -}}
+{{- $_ := set $v2 "enabled" true -}}
+{{- if $original.enabled }}{{- $_ := set $v2.serviceAccount "create" false }}{{- end -}}
+{{- $_ := set $v2.outputFacts.bootstrap "enabled" false -}}
+{{- $_ := set .Values "searchIndexer" $v2 -}}
+{{- printf "\n---\n" -}}
+{{- include "sessions-pipeline.searchIndexer.render" . -}}
+{{- $_ := set .Values "searchIndexer" $original -}}
 {{- end -}}

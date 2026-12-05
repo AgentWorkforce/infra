@@ -367,6 +367,11 @@ sessionReadApi:
 # default. Run it with exactly one replica. Its ServiceAccount must carry the
 # Pod Identity association Terraform creates for the search indexer role.
 searchIndexer:
+  # A second consumer and bootstrap Job for the v2 OpenSearch index. It shares
+  # the v1 consumer's object prefix, backend ID, Secret and ServiceAccount.
+  v2:
+    enabled: false
+    numberOfShards: null
   # Runtime consumer only; requires a qualified bounded-repair services image.
   # This does not enable committed discovery or qualify native latency.
   boundedRepair:
@@ -409,6 +414,13 @@ searchIndexer:
       url: ""
       region: ""
       indexPrefix: relayhistory
+      # Unset keeps the image's v1 default and the existing Pod template.
+      indexVersion: null
+      numberOfShards: null
+      eraseBothVersions: null
+    postgres:
+      backfillFoldOrgId: ""
+      backfillFoldWorkspaceId: ""
   locker:
     # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
     # Blob, Shared Key from existingSecret[accountKeyKey], credentials.mode
@@ -625,6 +637,8 @@ operatorSessionErase:
       # Dedicated basic-auth eraser identity. Used only when the active search
       # consumer and reader use OpenSearch.
       existingSecret: ""
+      indexVersion: null
+      eraseBothVersions: null
       usernameKey: SESSION_ERASE_OPENSEARCH_USERNAME
       passwordKey: SESSION_ERASE_OPENSEARCH_PASSWORD
 
