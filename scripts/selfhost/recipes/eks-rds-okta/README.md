@@ -90,8 +90,13 @@ password at a hidden prompt, stores it in Secrets Manager
 
 ## Steps
 
-1. **Settings.** `cp env.example.sh env.sh` and fill it in. `VALUES` is your
-   filled-in values file. No passwords go in `env.sh`.
+1. **Settings.** `bash autoenv.sh <app domain>` writes `env.sh` from the
+   cluster and AWS (read-only). It asks for the first admin's email, plus the
+   RDS endpoint and master user when there is not exactly one PostgreSQL 16+
+   database, and the OpenSearch domain when there is more than one. Set
+   `NAMESPACE`/`RELEASE` for a non-default install; both go into `env.sh`.
+   Review what it prints and fill in any placeholder it lists. Or `cp env.example.sh env.sh` and fill it in. `VALUES` is your filled-in
+   values file. No passwords go in `env.sh`.
 2. **Look first (read-only).**
    `bash 00-collect.sh`, `bash 01-preflight.sh`, and if the search indexer is
    failing, `bash 04-indexer-triage.sh`.

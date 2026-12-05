@@ -5,3 +5,4 @@ __pycache__/
 vendor/scripts/
 *.part
 .go-*
+env.sh.bak.*
