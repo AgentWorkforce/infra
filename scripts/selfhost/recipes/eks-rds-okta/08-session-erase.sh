@@ -340,7 +340,14 @@ eraser_trust() {
       [(.Statement | if type == "array" then .[] else . end) | select(.Effect == "Allow")
        | select([.Action] | flatten | any(. == "sts:AssumeRole" or . == "sts:*"))
        | [.Principal.AWS] | flatten | any(. == $a or . == $b)] | any' <<<"$r" >/dev/null 2>&1
-  then echo trusts; else echo no; fi
+  then echo trusts
+  # a broader principal (the account root, *) narrowed by a Condition (aws:PrincipalArn, ...):
+  # valid, but not evaluated here; the ingest's startup assume probe decides
+  elif jq -e '[(.Statement | if type == "array" then .[] else . end) | select(.Effect == "Allow")
+       | select([.Action] | flatten | any(. == "sts:AssumeRole" or . == "sts:*"))
+       | select(.Condition != null)] | length > 0' <<<"$r" >/dev/null 2>&1
+  then echo conditional
+  else echo no; fi
 }
 # The account of the eraser role, or of the ingest role when no eraser role is known yet.
 role_account() { local a="${ROLE_ARN:-$INGEST_ROLE}"; [[ -n "$a" ]] && cut -d: -f5 <<<"$a" || echo "<account>"; }
@@ -514,6 +521,7 @@ role_prereqs() {
     t="$(eraser_trust)"
     case "$t" in
       trusts) echo "OK eraser role trusts the ingest Pod Identity role $INGEST_ROLE (sts:AssumeRole)" ;;
+      conditional) echo "OK eraser role trust policy allows sts:AssumeRole under a Condition this check does not evaluate; the ingest's startup assume probe decides (checked after the stage and before the API stage)" ;;
       no) echo "NO the eraser role's trust policy does not let $INGEST_ROLE assume it :: the AWS admin applies eraserRoleTrust from --print-iam-policy" ;;
       *) echo "OK eraser role trust policy not readable with this login (iam:GetRole); the ingest logs show the assume result after the stage" ;;
     esac
@@ -603,8 +611,12 @@ api_prereqs() {
   (( FENCE )) && fence_live_ok && echo "OK fence enforced everywhere" || echo "NO the fence is not on everywhere :: --stage fence first"
   (( BYTES )) && role_all ingest bytes && echo "OK byte deletion enabled on the ingest edge" \
     || echo "NO byte deletion is not on :: --stage bytes first (the documented order is fence, bytes, then API)"
-  # role mode: bytes "on" is not enough, the serving ingest must have assumed the eraser role
+  # role mode: bytes "on" is not enough, the serving ingest must have assumed the eraser role,
+  # and it must run the role and store modes the release names (the API upgrade does not change them)
   (( ROLE )) && role_probe_req
+  if (( BYTES )) && ! live_role_settings_match; then
+    echo "NO the serving ingest runs other eraser settings than the release names ($(live '[.[] | select(.role == "ingest") | "role \(.roleArn // "-"), S3 \(.s3Auth // "static"), OpenSearch \(.osAuth // "basic")"] | unique | join("; ")')) :: rerun --stage bytes first so the ingest runs them"
+  fi
   if vt "$SP.ingestEdge.networkPolicy.enabled"; then
     local from='.ingressFrom'; vt '.global.relaygate.gateOnly.enabled' && from='.gateOnlyFrom'
     local pl; pl="$(live '[.[] | select(.role == "control") | .podLabels] | first // empty')"
@@ -1217,7 +1229,9 @@ case "$STAGE" in
     role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED=1"
     [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
       && ok "relay-control calls $API_URL" || bad "relay-control does not carry SESSION_ERASE_API_URL=$API_URL"
-    # the API rollout replaced the ingest pods: they must assume the role too
+    # the API rollout replaced the ingest pods: they run the release's eraser settings and assume the role
+    live_role_settings_match && ok "ingest runs the release's eraser role and store modes" \
+      || bad "ingest does not run the release's eraser role and store modes (rerun --stage bytes)"
     (( ROLE )) && role_probe
     p="$(api_probe)"
     [[ "$p" == "STATUS 401" ]] && ok "an unauthenticated erase call from Control is refused (401): the route is on and authenticating" \
