@@ -297,8 +297,10 @@ to add the indexer `_analyze` grant, then use its `--check` mode to verify it.
    The v2 writer retains the output-facts
    bootstrap Job when configured; change its `runId` for a new workspace.
 
-For PostgreSQL search, set `searchIndexer.search.postgres.backfillFoldOrgId`
-and `backfillFoldWorkspaceId` together for each existing workspace and rerun
+For PostgreSQL search, keep `searchIndexer.enabled=true` and
+`searchIndexer.bootstrap.enabled=true`. Set
+`searchIndexer.search.postgres.backfillFoldOrgId` and
+`backfillFoldWorkspaceId` together for each existing workspace and rerun
 the consumer bootstrap Job after the migration. These values reach only that
 Job. Change them for the next workspace, and complete the fold backfill before
 switching the reader.
