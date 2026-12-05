@@ -69,6 +69,7 @@ jobs:
       GATE_ALLOW: ${{ vars.GATE_ALLOW }}
       CI_ENVIRONMENT: hosted-session-pipeline-plan
       GH_TOKEN: ${{ github.token }}
+      REPORT_PLAN_FAILURE: "true"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: hashicorp/setup-terraform@v4
