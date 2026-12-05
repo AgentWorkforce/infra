@@ -28,7 +28,15 @@ class Gate(unittest.TestCase):
         self.assertEqual(check(plan(rc("aws_sqs_queue.events", ["no-op"], importing=True)), []), [])
 
     def test_approved_concurrency_change_passes(self):
-        self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25), importing=True)), ALLOW), [])
+        self.assertEqual(check(plan(rc(ESM, ["update"], esm(20), esm(25))), ALLOW), [])
+
+    def test_post_adoption_change_refuses_imports(self):
+        mapping = rc(ESM, ["update"], esm(20), esm(25))
+        for p in (
+            plan(rc(ESM, ["update"], esm(20), esm(25), importing=True)),
+            plan(mapping, rc("aws_sqs_queue.events", ["no-op"], importing=True)),
+        ):
+            self.assertTrue(any("cannot include imports" in problem for problem in check(p, ALLOW)))
 
     def test_other_attribute_on_same_resource_refused(self):
         after = esm(25)

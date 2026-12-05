@@ -16,6 +16,7 @@
 # Pinned by the workflow, not by environment variables: IMPORT_ONLY (required, true or false; true runs the gate
 #   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
 #   adoption plan must contain with exactly those live values).
+# The pipeline workflow also pins the exact GATE_ALLOW and INDEXER_MAX_CONCURRENCY for the one post-adoption plan.
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit, for the same CI_TARGET.
 # CI_ENVIRONMENT (in CI): the job's GitHub environment. `check-environment plan|apply` runs as a step before AWS
@@ -40,6 +41,12 @@ TF=${TF_BIN:-terraform}
 [ "$IMPORT_ONLY" = true ] || [ -z "${GATE_INCREMENTAL:-}" ] || die "GATE_INCREMENTAL is only for IMPORT_ONLY=true"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 TARGET=${CI_TARGET:-pipeline}
+plan_args=()
+if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+  [[ "$TARGET" = pipeline && "$IMPORT_ONLY" = false && "$INDEXER_MAX_CONCURRENCY" =~ ^[0-9]+$ ]] \
+    || die "INDEXER_MAX_CONCURRENCY requires a post-adoption pipeline plan"
+  plan_args+=("-var=max_concurrency=$INDEXER_MAX_CONCURRENCY")
+fi
 
 check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials are assumed, and again inside each mode.
   [ "${GITHUB_ACTIONS:-}" = true ] || [ -n "${CI_ENVIRONMENT:-}" ] || return 0   # local runs (tests without CI) skip
@@ -134,7 +141,7 @@ case "${1:-}" in
     check_environment plan
     fetch_tfvars "$VARS"
     init
-    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
+    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" "${plan_args[@]}" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
       || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
     "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
