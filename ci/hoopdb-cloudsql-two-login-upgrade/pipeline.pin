@@ -1,0 +1,6 @@
+# AgentWorkforce/relayhistory-pipeline inputs for this fixture. Pinned by commit,
+# never by branch. fetch-pipeline.sh refuses any checkout whose HEAD, migrations
+# tree or listed file hashes (pipeline-files.sha256) differ.
+commit=60980e0eb5a7632a188a293aa37452cee0c3885c
+migrations_tree=57ef3b92de4529827314422efaf8806ca11be094
+bootstrap_tree=54189b06ea9a52faa3a888558d0b4a29675726b0
