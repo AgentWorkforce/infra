@@ -24,7 +24,7 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
   assert {
     condition = (
       length(aws_iam_role_policy.diagnostic) == 1 &&
-      aws_iam_role_policy.diagnostic[0].name == "read-hosted-plan-diagnostic-47559995021-1" &&
+      aws_iam_role_policy.diagnostic[0].name == "read-hosted-plan-diagnostics" &&
       aws_iam_role_policy.diagnostic[0].role == "agent-broker-sessions-read"
     )
     error_message = "only an inline policy on the existing approval-tier role is enabled"
@@ -46,17 +46,20 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
       Version = "2012-10-17"
       Statement = [
         {
-          Sid      = "ReadOneAttemptDiagnostic"
-          Effect   = "Allow"
-          Action   = "s3:GetObject"
-          Resource = "arn:aws:s3:::example.mock-hosted-plan-store/plans/hosted/example/47559995021-1/plan.err"
+          Sid    = "ReadTwoAttemptDiagnostics"
+          Effect = "Allow"
+          Action = "s3:GetObject"
+          Resource = [
+            "arn:aws:s3:::example.mock-queue-plan-store/plans/hosted/queue/47559995021-1/plan.err",
+            "arn:aws:s3:::example.mock-cap-plan-store/plans/hosted/cap/47561588321-1/plan.err",
+          ]
           Condition = {
             DateGreaterThanEquals = { "aws:CurrentTime" = "2026-12-05T20:15:00Z" }
             DateLessThan          = { "aws:CurrentTime" = "2026-12-05T20:30:00Z" }
             Bool                  = { "aws:SecureTransport" = "true" }
             StringEquals = {
               "aws:PrincipalTag/broker-request-id" = "cb-123456789abc"
-              "aws:PrincipalTag/agent-run"         = "queue-plan-diag-47559995021-1"
+              "aws:PrincipalTag/agent-run"         = "hosted-plan-diagnostics"
               "aws:PrincipalTag/agent"             = "infra-ops-fixture"
               "aws:SourceIdentity"                 = "infra-ops-fixture"
               "aws:RequestedRegion"                = "us-east-1"
@@ -65,7 +68,7 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
           }
         },
         {
-          Sid      = "DecryptDiagnosticThroughS3"
+          Sid      = "DecryptQueueDelayDiagnosticThroughS3"
           Effect   = "Allow"
           Action   = "kms:Decrypt"
           Resource = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-0000-0000-000000000001"
@@ -74,35 +77,61 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
             DateLessThan          = { "aws:CurrentTime" = "2026-12-05T20:30:00Z" }
             StringEquals = {
               "aws:PrincipalTag/broker-request-id" = "cb-123456789abc"
-              "aws:PrincipalTag/agent-run"         = "queue-plan-diag-47559995021-1"
+              "aws:PrincipalTag/agent-run"         = "hosted-plan-diagnostics"
               "aws:PrincipalTag/agent"             = "infra-ops-fixture"
               "aws:SourceIdentity"                 = "infra-ops-fixture"
               "aws:RequestedRegion"                = "us-east-1"
               "kms:ViaService"                     = "s3.us-east-1.amazonaws.com"
               "kms:CallerAccount"                  = "111122223333"
-              "kms:EncryptionContext:aws:s3:arn"   = "arn:aws:s3:::example.mock-hosted-plan-store"
+              "kms:EncryptionContext:aws:s3:arn"   = "arn:aws:s3:::example.mock-queue-plan-store"
+            }
+          }
+        },
+        {
+          Sid      = "DecryptIndexerCapDiagnosticThroughS3"
+          Effect   = "Allow"
+          Action   = "kms:Decrypt"
+          Resource = "arn:aws:kms:us-east-1:111122223333:key/00000000-0000-0000-0000-000000000002"
+          Condition = {
+            DateGreaterThanEquals = { "aws:CurrentTime" = "2026-12-05T20:15:00Z" }
+            DateLessThan          = { "aws:CurrentTime" = "2026-12-05T20:30:00Z" }
+            StringEquals = {
+              "aws:PrincipalTag/broker-request-id" = "cb-123456789abc"
+              "aws:PrincipalTag/agent-run"         = "hosted-plan-diagnostics"
+              "aws:PrincipalTag/agent"             = "infra-ops-fixture"
+              "aws:SourceIdentity"                 = "infra-ops-fixture"
+              "aws:RequestedRegion"                = "us-east-1"
+              "kms:ViaService"                     = "s3.us-east-1.amazonaws.com"
+              "kms:CallerAccount"                  = "111122223333"
+              "kms:EncryptionContext:aws:s3:arn"   = "arn:aws:s3:::example.mock-cap-plan-store/plans/hosted/cap/47561588321-1/plan.err"
             }
           }
         },
       ]
     })
-    error_message = "the policy must contain only the full object read and S3-mediated decrypt permissions"
+    error_message = "the policy must contain only the two exact reads and their S3-mediated decrypt permissions"
   }
 }
 
-run "uses_exact_object_context_without_a_bucket_key" {
+run "selects_the_encryption_context_for_each_object" {
   command = plan
 
   variables {
-    grant = merge(jsondecode(file("tests/fixtures/grant.json")), { bucket_key = false })
+    grant = merge(jsondecode(file("tests/fixtures/grant.json")), {
+      queue_delay = merge(jsondecode(file("tests/fixtures/grant.json")).queue_delay, { bucket_key = false })
+      indexer_cap = merge(jsondecode(file("tests/fixtures/grant.json")).indexer_cap, { bucket_key = true })
+    })
   }
 
   assert {
-    condition = (
-      jsondecode(aws_iam_role_policy.diagnostic[0].policy).Statement[1].Condition.StringEquals["kms:EncryptionContext:aws:s3:arn"] ==
-      "arn:aws:s3:::example.mock-hosted-plan-store/plans/hosted/example/47559995021-1/plan.err"
-    )
-    error_message = "without a bucket key the decrypt context is the exact diagnostic object"
+    condition = [
+      for statement in slice(jsondecode(aws_iam_role_policy.diagnostic[0].policy).Statement, 1, 3) :
+      statement.Condition.StringEquals["kms:EncryptionContext:aws:s3:arn"]
+      ] == [
+      "arn:aws:s3:::example.mock-queue-plan-store/plans/hosted/queue/47559995021-1/plan.err",
+      "arn:aws:s3:::example.mock-cap-plan-store",
+    ]
+    error_message = "each decrypt statement selects its own exact bucket or object context"
   }
 }
 
@@ -131,7 +160,9 @@ run "rejects_an_object_prefix_with_a_wildcard" {
   command = plan
 
   variables {
-    grant = merge(jsondecode(file("tests/fixtures/grant.json")), { state_key = "hosted/*/example.tfstate" })
+    grant = merge(jsondecode(file("tests/fixtures/grant.json")), {
+      indexer_cap = merge(jsondecode(file("tests/fixtures/grant.json")).indexer_cap, { state_key = "hosted/*/cap.tfstate" })
+    })
   }
 
   expect_failures = [var.grant]

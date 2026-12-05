@@ -1,5 +1,5 @@
 variable "account_id" {
-  description = "Account that owns the existing sessions broker role, plan store bucket, and KMS key."
+  description = "Account that owns the existing sessions broker role, diagnostic buckets, and KMS keys."
   type        = string
 
   validation {
@@ -9,7 +9,7 @@ variable "account_id" {
 }
 
 variable "region" {
-  description = "Verified plan-store and KMS region. The existing sessions-prod broker approval route is restricted to us-east-1."
+  description = "Verified diagnostic storage and KMS region. The existing sessions-prod broker approval route is restricted to us-east-1."
   type        = string
 
   validation {
@@ -21,10 +21,18 @@ variable "region" {
 variable "grant" {
   description = "Private binding for one approved Infra Ops broker request. Null removes the temporary inline policy."
   type = object({
-    bucket_name     = string
-    state_key       = string
-    kms_key_id      = string
-    bucket_key      = bool
+    queue_delay = object({
+      bucket_name = string
+      state_key   = string
+      kms_key_id  = string
+      bucket_key  = bool
+    })
+    indexer_cap = object({
+      bucket_name = string
+      state_key   = string
+      kms_key_id  = string
+      bucket_key  = bool
+    })
     source_identity = string
     request_id      = string
     starts_at       = string
@@ -32,13 +40,16 @@ variable "grant" {
   default = null
 
   validation {
-    condition = var.grant == null ? true : (
-      can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.grant.bucket_name)) &&
-      !strcontains(var.grant.bucket_name, "..") &&
-      can(regex("^([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.tfstate$", var.grant.state_key)) &&
-      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.grant.kms_key_id))
-    )
-    error_message = "The bucket, hosted state key and KMS key ID must be literal identifiers without wildcards."
+    condition = var.grant == null ? true : alltrue([
+      for store in [var.grant.queue_delay, var.grant.indexer_cap] : (
+        can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", store.bucket_name)) &&
+        !strcontains(store.bucket_name, "..") &&
+        can(regex("^([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.tfstate$", store.state_key)) &&
+        can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", store.kms_key_id)) &&
+        store.bucket_key != null
+      )
+    ])
+    error_message = "Supply each diagnostic's literal bucket, hosted state key, KMS key ID and its verified Bucket Key mode."
   }
 
   validation {
