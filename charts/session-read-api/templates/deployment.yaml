@@ -90,6 +90,9 @@ spec:
             - { name: READ_API_ORIGIN, value: {{ $c.origin | quote }} }
             - { name: READ_API_COMPLETE_SINCE, value: {{ $c.completeSince | quote }} }
             - { name: READ_API_DIRECTORY_WORKSPACES, value: {{ trim $c.directoryWorkspaces | quote }} }
+            {{- if $c.sessionListFilters.enabled }}
+            - { name: READ_API_SESSION_LIST_FILTERS, value: "true" }
+            {{- end }}
             {{- if $c.login.advertisesSync }}
             - { name: RELAYHISTORY_SELFHOST_LOGIN_ADVERTISES_SYNC, value: "true" }
             {{- end }}
@@ -97,8 +100,10 @@ spec:
             {{- if has $backend (list "postgres" "opensearch") }}
             - { name: SEARCH_INDEX_POSTGRES_BACKEND_ID, value: {{ $c.search.backendId | quote }} }
             {{- end }}
-            {{- with $c.search.partialSessions }}
-            {{- if not (has . (list "refuse" "skip")) }}{{ fail "search.partialSessions must be refuse or skip" }}{{ end }}
+            {{- $partial := $c.search.partialSessions }}
+            {{- if not (or (kindIs "invalid" $partial) (kindIs "string" $partial)) }}{{ fail "search.partialSessions must be refuse or skip (or skip-bounded with a qualified services image), or unset" }}{{ end }}
+            {{- with $partial }}
+            {{- if not (has . (list "refuse" "skip" "skip-bounded")) }}{{ fail "search.partialSessions must be refuse or skip (or skip-bounded with a qualified services image)" }}{{ end }}
             - { name: READ_API_SEARCH_PARTIAL_SESSIONS, value: {{ . | quote }} }
             {{- end }}
             {{- if eq (dig "sessionPartialRetryable" false $c.search) true }}

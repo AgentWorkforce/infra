@@ -140,7 +140,10 @@ set_key() { # secret key value
 CHART=charts/agent-relay
 # The test CA above is a bring-your-own rds-ca, so the example's chart-managed
 # RDS CA (global.rdsCa) is replaced by the explicit per-component CA values.
-VALUES=(-f "$CHART/values-eks.yaml" -f "$CHART/values-eks-native.yaml" -f examples/aws/values.yaml -f ci/rds-ca/legacy-values.yaml)
+VALUES=(-f "$CHART/values-eks.yaml" -f "$CHART/values-eks-native.yaml" -f examples/aws/values.yaml -f ci/rds-ca/legacy-values.yaml
+  # kind has no EKS Pod Identity or OpenSearch: the search preflight (correctly)
+  # refuses that install. Its own kind proof is ci/sessions-pipeline-search-preflight.
+  --set sessions-pipeline.searchPreflight.enabled=false)
 helm_run() { helm --kube-context "$CTX" "$@" agent-relay "$CHART" -n "$NS" "${VALUES[@]}" --timeout 4m; }
 expect_refused() { # name grep-pattern... ; runs helm install --dry-run=server
   local name="$1"; shift
@@ -150,13 +153,13 @@ expect_refused() { # name grep-pattern... ; runs helm install --dry-run=server
   ok "$name"
 }
 
-# 1. Every URL logs in as the RDS master (the Automation Anywhere rehearsal).
+# 1. Every URL logs in as the RDS master (a customer rehearsal).
 write_secrets postgres
 expect_refused "render guard refuses the master login in every URL" \
   'AR_DB_LOGIN: the database credentials' \
   'agent-relay-secrets: database-url logs in as "postgres" (a database master/administrator login). Each service needs its own login.' \
   'search-indexer-owner: RELAYHISTORY_PIPELINE_CONSUMER_SECRET logs in as "postgres"' \
-  'Run scripts/selfhost/configure-rds.sh'
+  'Fix: create any missing Secret (even empty), then run the same helm command again with --set databaseGuard.repair.enabled=true'
 [[ "$(grep -c 'logs in as "postgres"' "$WORK/out")" == 10 ]] || fail "expected all 10 URLs reported"
 sed -n '/AR_DB_LOGIN/,$p' "$WORK/out" >"$WORK/master-message.txt"
 helm --kube-context "$CTX" status agent-relay -n "$NS" >/dev/null 2>&1 && fail "a release exists after a refused install"
@@ -296,6 +299,12 @@ for area in migrations workloads s3 search; do
   grep -qE "^  $area  " "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table lacks a $area row"; }
 done
 grep -qE '^  migrations  +relaycast-migrate ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: no per-Job migrations row with rbac.create"; }
+# The search indexer and read API get their own rows (Deployment and pods), not workloads rows.
+# kind has no OpenSearch and the search runtime lacks USAGE on sessions here: the
+# indexer never becomes ready, so its row must FAIL (the false-pass this guards).
+grep -qE '^  search  +indexer  +FAIL  .*deployment/agent-relay-search-indexer' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: the unready search indexer is not a FAIL row"; }
+grep -qE '^  search  +reader  +(ok|FAIL)  ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: no search reader row with rbac.create"; }
+! grep -qE '^  workloads  +agent-relay-(search-indexer|read-api) ' "$WORK/status.txt" || { cat "$WORK/status.txt" >&2; fail "status table: search workloads counted twice"; }
 grep -q '^UNHEALTHY: ' "$WORK/status.txt" || fail "status table has no verdict"
 ! grep -Eq 'postgres(ql)?://' "$WORK/status.txt" || fail "a URL reached the status output"
 [[ -z "$(helm template agent-relay "$CHART" -n "$NS" "${VALUES[@]}" | yq -N 'select(.kind == "Role" or .kind == "RoleBinding") | .metadata.name')" ]] \

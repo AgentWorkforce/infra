@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { Broker } from "../broker/src/broker.ts";
 import { defaultDeliverer } from "../broker/src/deliver.ts";
 import type { Allowlist } from "../broker/src/policy.ts";
-import { decisionFromText, dmChannelId, relaycastApi, requestFromText, whois, type RelayAgent, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
+import { decisionFromText, dmChannelId, relaycastApi, requestFromText, verifiedMessage, whois, type RelayAgent, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 import type { StsClient } from "../broker/src/sts.ts";
 
 const base = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
@@ -87,6 +88,25 @@ test("a spoofed display name is refused: the sender is the message's agent_id, r
   assert.equal(r.outcome, "denied");
   assert.match(r.reasons[0]!, /doesn't resolve to its own agent record/);
   assert.equal(calls.length, 0);
+});
+
+test("a Relay principal comes from the matching sender record and conflicting message metadata is refused", async () => {
+  const name = "tersemigrationgrok";
+  const principalId = "prn_801000000000000030";
+  const messages = [
+    msg("1000010", name, "{}", { principalId }),
+    msg("1000011", name, "{}", { principalId: "prn_801000000000000031" }),
+    msg("1000012", name, "{}"),
+  ];
+  const relay = fakeRelay(messages);
+  const withPrincipal = { ...relay, async agentByName(n: string) {
+    return n === name ? { ...agents[name]!, principalId } : relay.agentByName(n);
+  } };
+  assert.equal((await verifiedMessage(withPrincipal, messages[0]!.id, NOW, BROKER)).principal.principalId, principalId);
+  await assert.rejects(verifiedMessage(withPrincipal, messages[1]!.id, NOW, BROKER), /principal doesn't match/);
+  await assert.rejects(verifiedMessage(relay, messages[0]!.id, NOW, BROKER), /principal doesn't match/);
+  assert.equal((await verifiedMessage(withPrincipal, messages[2]!.id, NOW, BROKER)).principal.principalId, principalId);
+  assert.equal((await verifiedMessage(relay, messages[2]!.id, NOW, BROKER)).principal.principalId, undefined);
 });
 
 test("refused: channel posts, stale messages, unknown ids, bodies that aren't the request", async () => {
@@ -177,14 +197,14 @@ test("the Relaycast client: bearer token, the documented routes, 404 is absent",
     const h = new Headers(init?.headers);
     seen.push({ url, auth: h.get("Authorization"), ua: h.get("User-Agent") });
     if (url.endsWith("/v1/messages/42")) {
-      return new Response(JSON.stringify({ ok: true, data: { id: "42", agent_id: "7", agent_name: "a-b", agent_address: "a-b@h", text: "hi", channel_id: "dmch_x", created_at: "2026-11-15T21:59:00.000Z" } }));
+      return new Response(JSON.stringify({ ok: true, data: { id: "42", agent_id: "7", agent_principal_id: "prn_801000000000000032", agent_name: "a-b", agent_address: "a-b@h", text: "hi", channel_id: "dmch_x", created_at: "2026-11-15T21:59:00.000Z" } }));
     }
-    if (url.endsWith("/v1/agents/a-b")) return new Response(JSON.stringify({ ok: true, data: { id: "7", name: "a-b", type: "agent", workspace_id: "rw_x" } }));
+    if (url.endsWith("/v1/agents/a-b")) return new Response(JSON.stringify({ ok: true, data: { id: "7", name: "a-b", type: "agent", workspace_id: "rw_x", principal_id: "prn_801000000000000032" } }));
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
   const api = relaycastApi("https://cast.example/", "obs_token", fakeFetch);
-  assert.deepEqual(await api.message("42"), { id: "42", agentId: "7", agentName: "a-b", agentAddress: "a-b@h", text: "hi", channelId: "dmch_x", createdAt: "2026-11-15T21:59:00.000Z" });
-  assert.deepEqual(await api.agentByName("a-b"), { id: "7", name: "a-b", type: "agent", workspaceId: "rw_x" });
+  assert.deepEqual(await api.message("42"), { id: "42", agentId: "7", principalId: "prn_801000000000000032", agentName: "a-b", agentAddress: "a-b@h", text: "hi", channelId: "dmch_x", createdAt: "2026-11-15T21:59:00.000Z" });
+  assert.deepEqual(await api.agentByName("a-b"), { id: "7", name: "a-b", type: "agent", workspaceId: "rw_x", principalId: "prn_801000000000000032" });
   assert.equal(await api.message("43"), undefined);
   assert.deepEqual(seen.map((s) => s.url), ["https://cast.example/v1/messages/42", "https://cast.example/v1/agents/a-b", "https://cast.example/v1/messages/43"]);
   assert.ok(seen.every((s) => s.auth === "Bearer obs_token"));
@@ -220,11 +240,12 @@ test("whois: a read-only lookup of one agent's id and type, nothing else", async
   await assert.rejects(whois(renamed, "neon-exit-lead"), /different agent/);
 });
 
-test("the CLI whois: relay mode only, --name only, prints id and type from the Relay API, never the token", async () => {
+test("the CLI whois prints the public identity fields and principal digest from Relay", async () => {
+  const principalId = "prn_801000000000000033";
   const seen: { url: string; auth: string | undefined }[] = [];
   const server = createServer((req, res) => {
     seen.push({ url: req.url ?? "", auth: req.headers.authorization });
-    if (req.url === "/v1/agents/neon-exit-lead") return void res.end(JSON.stringify({ ok: true, data: { id: "248000000000000001", name: "neon-exit-lead", type: "agent", workspace_id: "rw_secretish" } }));
+    if (req.url === "/v1/agents/neon-exit-lead") return void res.end(JSON.stringify({ ok: true, data: { id: "248000000000000001", name: "neon-exit-lead", type: "agent", workspace_id: "rw_secretish", principal_id: principalId } }));
     res.statusCode = 404;
     res.end("{}");
   });
@@ -241,7 +262,10 @@ test("the CLI whois: relay mode only, --name only, prints id and type from the R
   try {
     const ok = await run(["whois", "--name", "neon-exit-lead"]);
     assert.equal(ok.code, 0, ok.out);
-    assert.deepEqual(JSON.parse(ok.out), { name: "neon-exit-lead", agentId: "248000000000000001", type: "agent" });
+    assert.deepEqual(JSON.parse(ok.out), {
+      name: "neon-exit-lead", agentId: "248000000000000001", type: "agent",
+      principalId, principalIdSha256: createHash("sha256").update(principalId).digest("hex"),
+    });
     assert.ok(!ok.out.includes("obs_whois_token") && !ok.out.includes("rw_secretish"), "neither the token nor the workspace is printed");
     assert.deepEqual(seen, [{ url: "/v1/agents/neon-exit-lead", auth: "Bearer obs_whois_token" }]);
     assert.match((await run(["whois", "--name", "nobody"])).out, /Relay has no agent nobody/);

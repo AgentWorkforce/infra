@@ -1,14 +1,18 @@
 apiVersion: v2
 name: sessions-pipeline
 type: application
-version: 0.8.70
+version: 0.8.81
 # The Sessions Pipeline services image version the app subcharts default to.
 appVersion: "0.1.0"
 description: >
   The sessions pipeline in one release: the sessions-pipeline-worker and
   session-ingest-api app charts, plus optional Postgres (CloudNativePG Cluster),
-  session-object-storage (MinIO) and an OpenTelemetry collector. Hook-free, so `helm install` and
-  Alchemy's `helm template --no-hooks` + server-side apply behave the same.
+  session-object-storage (MinIO) and an OpenTelemetry collector. Hook-free
+  apart from the search preflight (searchPreflight: pre-install/pre-upgrade
+  checks that block a failing install, annotated agentworkforce.dev/preflight),
+  so `helm template --no-hooks` + server-side apply (Alchemy) installs the same
+  workloads without those checks; check there with
+  scripts/support/diagnose-install.py --only search.
   Requires the CloudNativePG operator when hoopdb.enabled (see deps/PINS.md).
 annotations:
   artifacthub.io/license: Apache-2.0
@@ -23,7 +27,7 @@ sources:
 # Third-party versions MUST match deps/pins.txt (scripts/ci/deps.sh checks).
 dependencies:
   - name: sessions-pipeline-worker
-    version: 0.7.19
+    version: 0.7.22
     repository: file://../sessions-pipeline-worker
     alias: worker
   - name: session-ingest-api
@@ -32,7 +36,7 @@ dependencies:
     repository: file://../session-ingest-api
   - name: session-read-api
     alias: sessionReadApi
-    version: 0.2.18
+    version: 0.2.21
     repository: file://../session-read-api
     condition: sessionReadApi.enabled
   - name: cluster

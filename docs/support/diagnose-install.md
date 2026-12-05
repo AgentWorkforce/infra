@@ -153,7 +153,11 @@ fine-grained role mapping (install step 7) are not evaluated.
 
 The AWS identity needs `eks:ListPodIdentityAssociations`,
 `eks:DescribePodIdentityAssociation` and, for the simulation,
-`iam:SimulatePrincipalPolicy`.
+`iam:SimulatePrincipalPolicy`. The `podidentity-agent` row also needs
+`eks:DescribeCluster`, `eks:DescribeAddon` (on clusters that are not Auto Mode
+only, or Auto Mode clusters with other node groups), and in Kubernetes `list`
+on nodes (Auto Mode) and `get` on DaemonSets in `kube-system`; without them the
+row is `UNKNOWN`.
 
 ## Database checks from inside the cluster
 
@@ -308,6 +312,25 @@ run against the deployed credential source proves those credentials work.
 | HoopDb owner layout | Reports whether the database and sessions schema are owned by the configured migration login. A mismatch is unknown and requires checking the release's owner/bootstrap contract. |
 | Workloads / Jobs / exit codes | Failed migrations, init waits, image pull failures, missing container configuration, unready Deployments or unbound volumes. |
 | Pod Identity (`podidentity.*`) | A ServiceAccount that reads S3 or OpenSearch has no EKS Pod Identity association, or its role's IAM policy lacks that access. |
+| Pod Identity Agent (`podidentity-agent`) | No agent serves the associations' credentials: the cluster is not EKS Auto Mode (`computeConfig.enabled`, which runs the agent on its own nodes with no add-on; a cluster that also has other node groups, nodes without `eks.amazonaws.com/compute-type=auto`, still needs the add-on for them), the `eks-pod-identity-agent` add-on is not ACTIVE, and no ready `kube-system/eks-pod-identity-agent` DaemonSet. PASS as soon as one source confirms the agent; when none does and one of them cannot be read, UNKNOWN (not FAIL). |
+
+Report rows hold fixed text plus a few cluster-supplied strings (a Job's
+termination message, an OpenSearch error body). Those are redacted before
+they are printed or written: URL passwords, `Bearer`/`SSWS`/`Basic`
+credentials, AWS access key ids, PEM private keys, long opaque tokens and the
+value of any credential-named key (`password`, `*_SECRET*`, `*token*`,
+`*_ENCRYPTION_KEY`, `AWS_SECRET_ACCESS_KEY`, `SUMMARY_MASTER_KEYS`, setup
+keys, ...; not keys that only name or point at one, such as `secretName`,
+`tokenFile` or `*_SECRET_FILE`), whether the value is quoted (spaces included), continues over
+several quoted lines, or is a YAML block scalar (`key: |`, `>-2`, `|+` with a
+trailing comment). A `key=value` assignment is masked as the shell reads the
+whole word, so quoted and unquoted pieces joined together (`''tail`, `'a b'c`,
+`"a"'b'`, `$'...'`, `'it'\''s'`) are masked in full. In a unified diff the removed and added sides are tracked
+separately. sha256 digests, git commits, hostnames and resource names
+stay. The same filter is available for other evidence, such as
+`helm test --logs` or a values diff: `... | python3
+scripts/support/diagnose-install.py --redact`. It is best effort; keep
+evidence private.
 
 One section at a time: `--only pod-identity` checks the EKS Pod Identity
 association of every ServiceAccount the release uses (add
@@ -320,6 +343,14 @@ group), no AWS credentials, 403 from fine-grained access control (with the exact
 `relayhistory_indexer` role and rolesmapping bodies, the role ARN in its path and
 pathless forms), 403 from the domain access policy, or a Postgres permission in
 the bootstrap. A full run includes the search section; `--no-search` skips it.
+The chart runs the OpenSearch half of this in the cluster (sessions-pipeline
+`searchPreflight`): as pre-install/pre-upgrade hooks on installs that run hooks
+and use OpenSearch (`--no-hooks`, Alchemy and Postgres search skip them; `helm test`
+runs them on demand), as the indexer's and read API's own ServiceAccounts, with
+the same `create-pod-identity-association` line and the same
+`relayhistory_indexer`/`relayhistory_reader` bodies (a test keeps them equal),
+plus STS, TLS, `_mget`, `_bulk` and reader search probes. It does not check the
+search bootstrap Job or its Postgres permissions; `--only search` still does.
 
 The report uses `PASS`, `FAIL` and `UNKNOWN` with a next step for failures and
 unknowns. Exit status: **0** means all requested checks passed, **1** means at

@@ -375,7 +375,9 @@ Error: INSTALLATION FAILED: execution error at (agent-relay/templates/db-guard.y
 AR_DB_LOGIN: the database credentials in this release's Secrets are wrong; nothing was installed or changed:
   - agent-relay-secrets: database-url logs in as "postgres" (the RDS master user). Each service needs its own login.
   - ...
-Run scripts/selfhost/configure-rds.sh, which creates the logins and writes these Secrets, or see
+Fix: run the same helm command again with --set databaseGuard.repair.enabled=true: the chart then creates one
+dedicated login per service with the master login these Secrets hold (or databaseGuard.repair.masterSecret) and
+rewrites only their database URL keys. Or run scripts/selfhost/configure-rds.sh, or see
 docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins). Then run helm again.
 ```
 
@@ -416,10 +418,116 @@ The hook runs only when relaycast uses PostgreSQL. `helm template --no-hooks`
 (and any tool that applies rendered manifests) skips it; the migrate Jobs still
 refuse a wrong login, later and less readably.
 
+The hook check (not the render-time lookup), on the dedicated `hoopdb_owner`
+layout (`rdsLayout: separate-database`) or with the repair on, refuses a
+PostgreSQL server older than 16 in one line before it judges any login; the
+repair refuses it too, right after it has found the master login and before
+it changes anything (the HoopDb RDS security model needs 16 or later). With
+the repair off, an existing PostgreSQL 15 install on the legacy
+administrator-owned layout, or without HoopDb, is not refused and upgrades as
+before:
+
+```text
+PostgreSQL 15 found; HoopDb needs 16+; create a PostgreSQL 16/17 instance and point the Secrets at it
+```
+
 To turn the guard off for a setup it does not understand, set
 `databaseGuard.enabled=false` (both checks), or
 `databaseGuard.privilegeCheck.enabled=false` (the hook only). Credentials made
 by `scripts/selfhost/configure-rds.sh` or this page always pass.
+
+#### Repair the master-login state in-cluster (`databaseGuard.repair`)
+
+When the Secrets were filled by hand with the master login (the refusal
+above), one `helm upgrade` fixes them, with no script and nothing to run by
+hand. Rerun the same command with the flag:
+
+```bash
+helm upgrade --install agent-relay <chart> -n agent-relay <your -f files> \
+  --set databaseGuard.repair.enabled=true --timeout 20m
+```
+
+Helm returns once its hooks and objects are applied; the activation Job (step 4)
+finishes a few minutes later. To have Helm wait for it too, add
+`--wait --wait-for-jobs --timeout 30m` (`--wait` alone does not wait for Jobs).
+
+What happens, in order:
+
+1. **`<release>-db-repair`** (a pre-install/pre-upgrade hook, before the
+   check above) takes the master login from the URLs that log in as one of
+   `databaseGuard.masterLogins` (or as another login with CREATEROLE and
+   CREATEDB), or from `databaseGuard.repair.masterSecret` when you name a
+   Secret holding `username` and `password` (preferred when given; needed once
+   no Secret URL holds the master any more). That Secret's password is sent
+   only to its own host: its `host` key, or `databaseGuard.repair.host` (the RDS
+   endpoint); the service URLs must point at that host. It then does Phase 1 of this page
+   in-cluster: the three databases, the relaycontrol and relaycast owner and
+   runtime logins, and the dedicated `hoopdb_owner` layout of §1.9 (never the
+   legacy administrator-owned one), with generated passwords. A login whose
+   Secret already holds a working password keeps it.
+2. It merge-patches **only the database-URL keys** of the existing Secrets, in
+   the shape each service reads: bare URLs, `{"supabase_url": ...}` for the
+   read API and `{"hoopdb_url": ...}` for the search indexer (other JSON fields
+   are kept). Every other key (application keys, the encryption key,
+   `SUMMARY_MASTER_KEYS`) is untouched; no Secret is replaced. The HoopDb
+   logins no service reads yet are kept as `hoopdb-login-url-<login>` keys next
+   to `HOOPDB_MIGRATION_URL`. Deployments that read a changed Secret restart,
+   and this release's failed or unfinished Jobs that read one (a migrate Job that failed on
+   the master login keeps its name, so Helm would never rerun it) are deleted
+   for Helm to create again in the same upgrade.
+3. The check above then verifies every new login.
+4. **`<release>-db-activate-r<revision>`** (an ordinary Job, not a hook, so
+   `--wait` and `--atomic` work) waits for this revision's HoopDb migrate Job,
+   then does Phase 2 (the read API, ingest and search logins) and restarts the
+   read API and ingest edge if they are not ready.
+
+When on, the chart also sets the HoopDb layout values of §1.11 if your values
+leave them unset: `sessions-pipeline.worker.migrations.rdsLayout:
+separate-database`, `worker.migrations.hoopdb` (the HoopDb Secret, key
+`HOOPDB_MIGRATION_URL`) and `searchIndexer.bootstrap.existingSecret:
+search-indexer-owner`. It needs `worker.migrations.databaseMode: rds`.
+
+It is safe to run again, and to leave on: a re-run, and an install made by
+`configure-rds.sh`, change nothing. Before any login changes it saves the
+passwords it chose in the key `db-repair-plan` of the HoopDb owner's Secret;
+a run that stops part way (a failed Secret patch, a killed Pod, a failed
+restart) is finished by the next `helm upgrade`, and the key is removed at the
+end. It refuses, before changing anything:
+
+- PostgreSQL older than 16 (the line above);
+- a HoopDb database already migrated by the master (the legacy layout of
+  Phase 3), or Control or Relaycast tables owned by another login (an earlier
+  run as the master). The repair never drops anything. When the master login
+  owns them (relay-control's or relaycast's migrations ran with the master in
+  the Secrets), the refusal names
+  `--set databaseGuard.repair.reownMasterObjects=true` (off by default): on,
+  the objects the master owns in those two databases (schemas, tables, views,
+  materialized views, sequences, types, routines; not extension members) become
+  `control_owner`'s / `relaycast_owner`'s in one transaction per database,
+  every row kept. The flag check happens before anything changes; the re-own
+  itself runs while the logins are set up, so anything else the master still
+  owns there (a text search configuration, an operator) rolls back only that
+  database's transaction, after the logins (and any database already
+  re-owned) were changed: the repair refuses, naming it, and a rerun finishes.
+  Another login's tables are always refused; HoopDb is never re-owned. Otherwise, if those databases hold no data you need,
+  `configure-rds.sh --reset-databases` drops them, or use a new PostgreSQL 16+
+  instance;
+- a Secret that does not exist (create it empty: `kubectl -n agent-relay create
+  secret generic <name>`), or one `externalSecrets` manages;
+- `rdsLayout: master-owner`.
+
+Its Role exists only while the hooks run and allows `get` and `patch` on the
+exact Secrets it rewrites (plus `get` on `masterSecret`), `patch` on this
+release's Deployments and `delete` on its Jobs, each by name (as they exist
+when Helm renders the upgrade), and `list` on both. The activation Job may
+read only this revision's Helm release record (to name the migrate Job) and
+patch only the read API and ingest edge. Its pods use the pull Secrets of
+relaycast and `sessions-pipeline.worker`, plus
+`databaseGuard.repair.imagePullSecrets`. Nothing prints a URL
+or a password. Read what a failed run did with
+`kubectl -n agent-relay logs job/agent-relay-db-repair` (or
+`job/agent-relay-db-activate-r<revision>`). The hooks run only under Helm, not
+under `helm template --no-hooks`.
 
 ## Phase 2: after the HoopDb migration Job succeeds
 

@@ -7,19 +7,24 @@
 //
 //   migrations     the release's Jobs (Kubernetes API; needs the optional
 //                  read-only Role, databaseGuard.statusTest.rbac.create)
-//   workloads      Deployment ready replicas
+//   workloads      Deployment ready replicas, and no pod crash-looping or
+//                  stuck (workload-health.mjs)
 //   database       every Secret's database URL: the login connects over
 //                  verify-full TLS and passes relaycast's identity rules
 //                  (lib.mjs, the same check as the databaseGuard hook)
 //   ca             the CA bundle parses and matches the configured sha256
 //   pod identity   workloads that use S3 got AWS credentials injected
 //   s3, search     the bucket endpoint and OpenSearch answer over HTTPS
+//   search         the search indexer and read API (search reader) are ready
+//                  and not crash-looping, and the sessions-pipeline search
+//                  preflight helm test Pods (run before this one) passed
 //
 // Never prints a URL, password or Secret value.
 import { readFileSync, existsSync } from "node:fs";
 import { createHash, X509Certificate } from "node:crypto";
 import https from "node:https";
 import { checkTargets, targets, caFor } from "./lib.mjs";
+import { deploymentHealth, searchWorkloadRows, preflightRows } from "./workload-health.mjs";
 
 const env = process.env;
 const cfg = JSON.parse(env.STATUS_CONFIG || "{}");
@@ -50,8 +55,11 @@ const ns = encodeURIComponent(cfg.namespace);
 const sel = encodeURIComponent(`app.kubernetes.io/instance=${cfg.release}`);
 
 let pods = [];
+// Set when the Pod list failed: the pod-level checks (crash loops, preflight
+// results) then say they did not run instead of passing on no evidence.
+let podsError = "";
 if (rbac) {
-  try { pods = (await kube(`/api/v1/namespaces/${ns}/pods?labelSelector=${sel}`)).items; } catch {}
+  try { pods = (await kube(`/api/v1/namespaces/${ns}/pods?labelSelector=${sel}`)).items; } catch (err) { podsError = err.message || String(err); }
 }
 /** The first line a failed Job's Pod left in its termination message. */
 function jobCause(job) {
@@ -93,22 +101,19 @@ else try {
   add("migrations", "jobs", "skip", `Kubernetes API unavailable (${err.message})`);
 }
 
+// The search workloads get their own rows (area search), not a second workloads row.
+const searchDeps = new Set((cfg.searchWorkloads ?? []).map((w) => w.deployment));
+let deps = null;
+let depsError = "";
 if (!rbac) add("workloads", "deployments", "skip", `${howTo}: kubectl -n ${cfg.namespace} get deployments -l app.kubernetes.io/instance=${cfg.release}`);
 else try {
-  const deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
-  for (const d of deps.sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
-    const want = d.spec.replicas ?? 1;
-    const st = d.status ?? {};
-    const ready = st.readyReplicas ?? 0;
-    const updated = st.updatedReplicas ?? 0;
-    // Old pods stay ready during a stuck rollout: count only the current revision.
-    const current = (st.observedGeneration ?? 0) >= (d.metadata.generation ?? 1);
-    // Old-revision pods still count as ready/available: require that none remain.
-    const ok = current && updated >= want && (st.replicas ?? updated) === updated && ready >= want && (st.availableReplicas ?? 0) >= want;
-    add("workloads", d.metadata.name, ok ? "ok" : "FAIL",
-      ok ? `${ready}/${want} ready` : `${ready}/${want} ready, ${updated}/${want} on the current revision${current ? "" : " (rollout not observed yet)"}`);
+  deps = (await kube(`/apis/apps/v1/namespaces/${ns}/deployments?labelSelector=${sel}`)).items;
+  for (const d of deps.filter((x) => !searchDeps.has(x.metadata.name)).sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))) {
+    const h = deploymentHealth(d, podsError ? null : pods, Date.now(), podsError);
+    add("workloads", d.metadata.name, h.status, h.detail);
   }
 } catch (err) {
+  depsError = err.message || String(err);
   add("workloads", "deployments", "skip", `Kubernetes API unavailable (${err.message})`);
 }
 
@@ -161,6 +166,7 @@ if (cfg.s3?.bucket && cfg.s3.provider === "s3") {
     bySa.set(sa, e);
   }
   if (!rbac) add("pod identity", "s3 workloads", "skip", `${howTo}: kubectl -n ${cfg.namespace} get pods -o yaml | grep AWS_CONTAINER_CREDENTIALS_FULL_URI`);
+  else if (podsError) add("pod identity", "s3 workloads", "skip", `Kubernetes API unavailable (${podsError}): pods not read`);
   else if (bySa.size === 0) add("pod identity", "s3 workloads", "skip", "no running pod uses the S3 bucket yet");
   for (const [sa, e] of [...bySa].sort())
     add("pod identity", `serviceaccount/${sa}`, e.ok === e.total ? "ok" : "FAIL",
@@ -200,6 +206,20 @@ for (const u of [...new Set(cfg.search ?? [])]) {
 }
 if (!(cfg.search ?? []).length) add("search", "opensearch", "skip", "no OpenSearch URL configured");
 
+// --- Search workloads and the search preflight -----------------------------------
+for (const r of searchWorkloadRows({ workloads: cfg.searchWorkloads ?? [], deps, pods: podsError ? null : pods, podsError, namespace: cfg.namespace,
+    howTo: depsError ? `Kubernetes API unavailable (${depsError}); run` : howTo }))
+  add("search", r.check, r.status, r.detail);
+// cfg.searchPreflight: the roles whose preflight test Pod this release renders;
+// a Pod kept from before a role or the preflight was turned off is not read.
+const preflightRoles = Array.isArray(cfg.searchPreflight) ? cfg.searchPreflight : [];
+if (preflightRoles.length) {
+  const preflightLog = `kubectl -n ${cfg.namespace} logs -l app.kubernetes.io/name=search-preflight`;
+  if (!rbac) add("search", "preflight", "skip", `${howTo}: ${preflightLog} (the preflight test Pods fail helm test on their own)`);
+  else if (podsError) add("search", "preflight", "skip", `Kubernetes API unavailable (${podsError}): preflight results not read; ${preflightLog}`);
+  else for (const r of preflightRows(pods, cfg.namespace, preflightRoles)) add("search", r.check, r.status, r.detail);
+}
+
 // --- Table ------------------------------------------------------------------------
 const w = (k) => Math.max(...rows.map((r) => String(r[k]).length));
 const [wa, wc] = [w("area"), w("check")];
@@ -209,5 +229,5 @@ for (const r of rows) console.log(`  ${r.area.padEnd(wa)}  ${r.check.padEnd(wc)}
 const failed = rows.filter((r) => r.status === "FAIL");
 console.log(failed.length ? `UNHEALTHY: ${failed.length} check(s) failed` : `HEALTHY: ${rows.filter((r) => r.status === "ok").length} check(s) ok`);
 if (failed.some((r) => r.area === "database"))
-  console.log("Database logins: run scripts/selfhost/configure-rds.sh, or see https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins");
+  console.log("Database logins: run the same helm upgrade again (with all its -f files) plus --set databaseGuard.repair.enabled=true, or run scripts/selfhost/configure-rds.sh; see https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins");
 process.exit(failed.length ? 1 : 0);

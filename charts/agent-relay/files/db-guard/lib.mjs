@@ -45,10 +45,18 @@ const MASTER_CHECKS = new Set([
   "not_bypassrls",
   "no_privileged_memberships",
 ]);
-export const POINTER =
-  "Run scripts/selfhost/configure-rds.sh, which creates the logins and writes these Secrets, " +
-  "or see docs/self-hosted-rds-manual-setup.md §1.3 " +
+// The chart passes its own pointer (it names databaseGuard.repair).
+export const POINTER = process.env.DB_GUARD_POINTER ||
+  "Fix: run the same helm command again with --set databaseGuard.repair.enabled=true, " +
+  "or run scripts/selfhost/configure-rds.sh, or see docs/self-hosted-rds-manual-setup.md §1.3 " +
   "(https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).";
+// HoopDb's RDS security model (dedicated hoopdb_owner, PostgreSQL 16 role
+// grants) needs PostgreSQL 16 or later.
+export const MIN_SERVER_VERSION_NUM = 160000;
+export function pgTooOldMessage(versionNum) {
+  return `PostgreSQL ${Math.floor(Number(versionNum) / 10000)} found; HoopDb needs 16+; ` +
+    "create a PostgreSQL 16/17 instance and point the Secrets at it";
+}
 const SESSIONS_READERS = new Set(["HoopDb runtime", "read API", "ingest edge", "search indexer runtime"]);
 const RELAYCAST_ROLES = { owner: "relaycast_owner", runtime: "relaycast_runtime" };
 
@@ -72,7 +80,7 @@ export function caFor(t) {
 }
 
 /** URL from the mounted Secret value, or a problem string. */
-function readUrl(t) {
+export function readUrl(t) {
   const file = `${secretsDir}/${t.secret}/${t.key}`;
   if (!existsSync(file)) {
     return { skip: t.external, problem: `Secret ${t.secret} or its key ${t.key} does not exist` };
@@ -94,7 +102,7 @@ function readUrl(t) {
   return { url: raw };
 }
 
-function parse(url) {
+export function parse(url) {
   let u;
   try {
     u = new URL(url);
@@ -102,17 +110,23 @@ function parse(url) {
     return null;
   }
   if (!/^postgres(ql)?:$/.test(u.protocol) || !u.hostname || !u.username) return null;
-  return {
-    host: u.hostname.replace(/^\[|\]$/g, ""),
-    port: Number(u.port || 5432),
-    database: decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres",
-    user: decodeURIComponent(u.username),
-    password: decodeURIComponent(u.password),
-  };
+  // A malformed percent escape (a literal % in a hand-written password) makes
+  // the URL unusable, never the whole check.
+  try {
+    return {
+      host: u.hostname.replace(/^\[|\]$/g, ""),
+      port: Number(u.port || 5432),
+      database: decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres",
+      user: decodeURIComponent(u.username),
+      password: decodeURIComponent(u.password),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Plain-language reason for a connection error (no URL or password). */
-function connectProblem(err, c, t) {
+export function connectProblem(err, c, t) {
   const code = err?.code;
   if (code === "28P01")
     return `login "${c.user}" was refused (password authentication failed): the login does not exist on ${c.host}, or its password differs from the Secret`;
@@ -137,7 +151,9 @@ async function checkTarget(t, opts = {}) {
   const r = readUrl(t);
   if (r.problem) return r.skip ? { label, status: "skip", detail: `${r.problem} (managed by externalSecrets; checked next run)` } : { label, status: "FAIL", detail: r.problem };
   const c = parse(r.url);
-  if (!c) return { label, status: "FAIL", detail: "is not a postgres:// URL with a host and a login" };
+  if (!c) return { label, status: "FAIL", detail: /%(?![0-9A-Fa-f]{2})/u.test(r.url)
+    ? "has a % that is not a valid percent escape (write a literal % in a password as %25)"
+    : "is not a postgres:// URL with a host and a login" };
   if (masters.has(c.user.toLowerCase()) && !t.allowMaster) {
     return { label, status: "FAIL", login: c.user, detail: `logs in as "${c.user}" (a database master/administrator login). Each service needs its own login` };
   }
@@ -218,4 +234,76 @@ export async function checkTargets(opts = {}) {
     } else if (!prev) byLogin.set(r.login, { i, label: r.label });
   }
   return results;
+}
+
+/** TLS options for one connection: verify-full against the target's CA;
+ * null when no CA is mounted. */
+export function sslFor(t, host) {
+  if (sslmodeOverride === "disable") return false;
+  const ca = caFor(t);
+  return ca ? postgresTlsOptions({ host, ca }) : null;
+}
+
+/** A connected pg.Client for c ({host,port,database,user,password}) with t's
+ * CA, or throws. Never puts the password in an error. */
+export async function connect(t, c, applicationName = "agent-relay-db-guard") {
+  const ssl = sslFor(t, c.host);
+  if (ssl === null) throw Object.assign(new Error(`no CA bundle mounted (${t.ca?.kind ?? "CA"} ${t.ca?.name ?? "unset"})`), { code: "NO_CA" });
+  const client = new pg.Client({
+    host: c.host, port: c.port, database: c.database, user: c.user, password: c.password,
+    ssl, connectionTimeoutMillis: connectTimeoutMs, query_timeout: 60000, application_name: applicationName,
+  });
+  client.on("error", () => {});
+  try {
+    await client.connect();
+  } catch (err) {
+    await client.end().catch(() => {});
+    throw err;
+  }
+  return client;
+}
+
+const HOOPDB_ROLES = new Set(["HoopDb runtime", "HoopDb owner", "read API", "ingest edge", "search indexer runtime"]);
+
+/**
+ * The PostgreSQL version check, before any login is judged: one clear line
+ * when a database server is older than 16, else null. Connects once per server
+ * with the first URL that logs in (any login, the master included: it only
+ * reads server_version_num). scope (DB_GUARD_REQUIRE_PG16, set by the chart):
+ *   "all"     databaseGuard.repair is on: every server it would set up;
+ *   "hoopdb"  the dedicated hoopdb_owner layout (rdsLayout separate-database):
+ *             the HoopDb server only, whose security model needs 16+;
+ *   ""        nothing (a legacy master-owner HoopDb, or no HoopDb): existing
+ *             PostgreSQL 15 installs keep upgrading as before.
+ */
+export async function serverVersionProblem(scope = env.DB_GUARD_REQUIRE_PG16 || "") {
+  if (scope !== "all" && scope !== "hoopdb") return null;
+  const done = new Set();
+  for (const t of targets) {
+    if (scope === "hoopdb" && !HOOPDB_ROLES.has(t.role)) continue;
+    const r = readUrl(t);
+    if (r.problem) continue;
+    const c = parse(r.url);
+    if (!c) continue;
+    const server = `${c.host}:${c.port}`;
+    if (done.has(server)) continue;
+    let client;
+    try {
+      client = await connect(t, c);
+    } catch (err) {
+      // An unreachable server is tried once: the per-login check reports it.
+      if (["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ECONNRESET", "NO_CA"].includes(err?.code)
+        || /timeout/i.test(err?.message ?? "")) done.add(server);
+      continue;
+    }
+    try {
+      const num = Number((await client.query("SELECT current_setting('server_version_num') AS v")).rows[0].v);
+      done.add(server);
+      if (num < MIN_SERVER_VERSION_NUM) return pgTooOldMessage(num);
+    } catch {
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+  return null;
 }

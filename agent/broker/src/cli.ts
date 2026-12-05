@@ -11,7 +11,7 @@
  *   cli.ts sweep
  *   cli.ts verify-audit
  *   cli.ts ship-audit                 copy new audit lines to CloudWatch (ship.ts); a systemd timer runs it every minute
- *   cli.ts whois   --name N          read-only: N's Relay agent id and type (to pin delegatedApprovers[].agentId)
+ *   cli.ts whois   --name N          read-only: N's Relay agent id, type, and stable principal and digest when available
  * Either mode:
  *   cli.ts owner-delegates            read-only: how many owner-delegate grants are live, and what is wrong with the source
  * Identity flags (--from-*), stdin requests and the bare approve/refuse
@@ -45,6 +45,7 @@ import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
 import { relaycastApi, RelayVerificationError, whois } from "./relay.ts";
 import { awsCliLogs, shipAudit, shipDir, type ShipResult } from "./ship.ts";
 import { awsCliSts } from "./sts.ts";
+import { ACTIVATION_DIR, installedGrantActivation } from "./temporary-grants.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -83,15 +84,17 @@ const allowlist = JSON.parse(readFileSync(allowlistPath, "utf8")) as Allowlist;
 const tokenFile = process.env.BROKER_RELAY_TOKEN_FILE;
 const ownerDelegates = hostFileSource(process.env.BROKER_OWNER_DELEGATES_FILE ?? DEFAULT_OWNER_DELEGATES_FILE, allowlist);
 if (positionals[0] === "owner-delegates") {
-  // Read-only: no state, no audit, no Relay call. Agent ids and expiries only; the file holds no secret.
+  // Read-only: no state, audit or Relay call. Each grant reports its stored
+  // principal and/or legacy agent id, plus its expiry.
   const { grants, problems } = allowlist.ownerDelegates === undefined ? { grants: [], problems: ["owner delegation is off: the allowlist has no ownerDelegates block"] } : ownerDelegates.load(new Date());
-  process.stdout.write(JSON.stringify({ source: allowlist.ownerDelegates?.source ?? null, file: ownerDelegates.where, valid: grants.length, grants: grants.map((g) => ({ agentId: g.agentId, expiresAt: g.expiresAt })), problems }, null, 2) + "\n");
+  process.stdout.write(JSON.stringify({ source: allowlist.ownerDelegates?.source ?? null, file: ownerDelegates.where, valid: grants.length, grants: grants.map((g) => ({ agentId: g.agentId, principalId: g.principalId, expiresAt: g.expiresAt })), problems }, null, 2) + "\n");
   process.exit(0);
 }
 const broker = new Broker({
   allowlist,
   stateDir,
   ownerDelegates,
+  grantActivation: (grantId) => installedGrantActivation(ACTIVATION_DIR, grantId),
   sts: awsCliSts(),
   deliverer: defaultDeliverer(process.env.BROKER_DELIVERY_DIR ?? join(homedir(), ".aws-broker", "creds")),
 });

@@ -22,6 +22,7 @@ from the foundation's Serverless VPC Access connector.
 | `values.yaml` | Site values template (placeholders filled in step 9) |
 | `external-secrets-values.yaml` | Optional overlay: the install Secrets from Google Secret Manager through External Secrets Operator (step 10 d) |
 | `cloud-sql-setup.sh` | Database and role setup in Jobs inside the cluster (steps 8 and 13) |
+| `create-secrets.sh` | The five Kubernetes Secrets (step 10a); safe to rerun, never changes a key already in the cluster |
 | `helm-secrets-prepare.sh` | Secrets for helm-secrets with SOPS, or vals with Google Secret Manager (step 10) |
 | `create-workload-identity.sh` | Optional: the Workload Identity grants with gcloud |
 | `managed-values-byo.sh` | Bring-your-own: builds `managed-values.json` from your resources |

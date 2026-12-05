@@ -16,6 +16,9 @@
 - { name: SEARCH_INDEX_POSTGRES_BACKEND_ID, value: {{ $c.search.backendId | quote }} }
 {{- if eq .service "session-pipeline-consumer" }}
 {{- $reconcile := $c.reconcile | default dict }}
+{{- if $c.boundedRepair.enabled }}
+- { name: CONSUMER_BOUNDED_REPAIR_ENABLED, value: "true" }
+{{- end }}
 {{- if not (kindIs "invalid" $reconcile.intervalSeconds) }}
 - { name: CONSUMER_RECONCILE_EVERY_SECONDS, value: {{ $reconcile.intervalSeconds | int64 | toString | quote }} }
 {{- end }}
@@ -163,4 +166,31 @@ volumes:
   - name: bootstrap-guard
     configMap: { name: {{ $bootstrapGuard | quote }} }
   {{- end }}
+{{- end -}}
+{{- /* sessions-pipeline.opensearchUrl: a bare host (a VPC endpoint copied
+without its scheme, optionally with a port or one trailing slash) becomes
+https://<host> (a port must be 1-65535; a non-string is never converted).
+Anything else is returned unchanged, so the existing checks
+still refuse http://, a path, credentials or a query with their own message. */ -}}
+{{- define "sessions-pipeline.opensearchUrl" -}}
+{{- $v := toString . -}}
+{{- if and (kindIs "string" .) (regexMatch "^[a-z0-9.-]+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?/?$" $v) -}}
+{{- printf "https://%s" (trimSuffix "/" $v) -}}
+{{- else -}}
+{{- $v -}}
+{{- end -}}
+{{- end -}}
+{{- /* sessions-pipeline.normalizeOpensearchUrls: applies the rule above in
+place to searchIndexer and sessionReadApi, so every template sees the
+corrected URL (the read-API subchart applies the same rule to its own values).
+Idempotent. */ -}}
+{{- define "sessions-pipeline.normalizeOpensearchUrls" -}}
+{{- range $k := list "searchIndexer" "sessionReadApi" -}}
+{{- $block := index $.Values $k | default dict -}}
+{{- $os := dig "search" "opensearch" nil $block -}}
+{{- /* Strings only: true or 123 must still fail the URL checks, not become https://true. */ -}}
+{{- if and (kindIs "map" $os) (kindIs "string" (get $os "url")) (get $os "url") -}}
+{{- $_ := set $os "url" (include "sessions-pipeline.opensearchUrl" (get $os "url")) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

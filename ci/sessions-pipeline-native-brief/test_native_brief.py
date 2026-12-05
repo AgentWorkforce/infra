@@ -120,6 +120,145 @@ class NativeBrief(unittest.TestCase):
         hosted=self.selected();hosted['components']['session-brief']['env']=[{'name':'SESSION_BRIEF_QUEUE_URL','value':'https://sqs.example/q'}]
         self.render(hosted,refuses='SESSION_BRIEF_QUEUE_URL')
 
+    def test_first_summary_default_is_single_worker_and_explicit_off_is_identical(self):
+        values = self.selected()
+        baseline = self.render(values)
+        self.assertNotIn('SESSION_BRIEF_FIRST_SUMMARY_', json.dumps(baseline))
+        values['nativeBrief']['firstSummary'] = {'enabled': False, 'windowSeconds': 120, 'freshReplicas': 1}
+        self.assertEqual(baseline, self.render(values))
+        self.assertEqual(len([d for d in baseline if d['kind'] == 'Deployment']), 1)
+
+    def test_first_summary_pair_has_disjoint_selectors_shared_preflight_and_explicit_policies(self):
+        values = self.analytics_selected()
+        baseline = self.render(values)
+        old = next(d for d in baseline if d['kind'] == 'Deployment')
+        values['nativeBrief']['firstSummary'] = {'enabled': True, 'windowSeconds': 90, 'freshReplicas': 2}
+        values['nativeBrief']['sweepSeconds'] = 5
+        docs = self.render(values)
+        deployments = [d for d in docs if d['kind'] == 'Deployment']
+        self.assertEqual(len(deployments), 2)
+        backfill = next(d for d in deployments if d['metadata']['name'] == old['metadata']['name'])
+        fresh = next(d for d in deployments if d['metadata']['name'] != old['metadata']['name'])
+        self.assertEqual(backfill['spec']['selector'], old['spec']['selector'])
+        self.assertEqual(backfill['spec']['replicas'], 1)
+        self.assertEqual(fresh['spec']['replicas'], 2)
+        old_selector = backfill['spec']['selector']['matchLabels']
+        fresh_labels = fresh['spec']['template']['metadata']['labels']
+        self.assertFalse(all(fresh_labels.get(k) == v for k, v in old_selector.items()))
+        self.assertNotEqual(backfill['spec']['selector'], fresh['spec']['selector'])
+        pods = [d['spec']['template']['spec'] for d in (backfill, fresh)]
+        self.assertEqual(pods[0]['initContainers'], pods[1]['initContainers'])
+        self.assertNotIn('OPENAI_API_KEY', json.dumps(pods[1]['initContainers']))
+        for key in ('serviceAccountName', 'securityContext', 'volumes'):
+            self.assertEqual(pods[0][key], pods[1][key])
+        envs = []
+        for deployment, lane in ((backfill, 'backfill'), (fresh, 'fresh')):
+            pod = deployment['spec']['template']['spec']
+            container = pod['containers'][0]
+            self.assertEqual(deployment['spec']['strategy']['type'], 'Recreate')
+            self.assertEqual(container['image'], old['spec']['template']['spec']['containers'][0]['image'])
+            self.assertEqual(pod['initContainers'][0]['image'], container['image'])
+            env = {entry['name']: entry for entry in container['env']}
+            self.assertEqual(len(env), len(container['env']))
+            self.assertEqual(env['SERVICE']['value'], 'session-brief')
+            self.assertEqual(env.pop('SESSION_BRIEF_FIRST_SUMMARY_LANE')['value'], lane)
+            self.assertEqual(env['SESSION_BRIEF_FIRST_SUMMARY_WINDOW_SECONDS']['value'], '90')
+            self.assertEqual(env['SESSION_BRIEF_SWEEP_SECONDS']['value'], '5')
+            envs.append(env)
+        self.assertEqual(envs[0], envs[1])
+        policies = [d for d in docs if d['kind'] == 'NetworkPolicy']
+        model = [d for d in policies if '-brief-openai' in d['metadata']['name']]
+        analytics = [d for d in policies if '-brief-analytics' in d['metadata']['name']]
+        for group in (model, analytics):
+            self.assertEqual(len(group), 2)
+            self.assertEqual({d['spec']['podSelector']['matchLabels']['app.kubernetes.io/component'] for d in group}, {'session-brief', 'session-brief-fresh'})
+            self.assertEqual(group[0]['spec']['egress'], group[1]['spec']['egress'])
+        self.assertEqual(pods[0]['containers'][0]['command'], pods[1]['containers'][0]['command'])
+        self.assertEqual(pods[0]['containers'][0]['args'], pods[1]['containers'][0]['args'])
+
+    def test_first_summary_fresh_name_follows_custom_backfill_name_without_collision(self):
+        values = self.selected()
+        values['components']['session-brief']['fullnameOverride'] = 'custom-native'
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        names = {d['metadata']['name'] for d in self.render(values) if d['kind'] == 'Deployment'}
+        self.assertEqual(names, {'custom-native', 'custom-native-fresh'})
+
+    def test_first_summary_reserves_existing_global_headroom_only_for_backfill(self):
+        values = self.analytics_selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        baseline = self.render(values)
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 500
+        changed = self.render(values)
+        self.assertEqual(len(baseline), len(changed))
+        differences = []
+        for before, after in zip(baseline, changed):
+            if before == after:
+                continue
+            self.assertEqual(after['kind'], 'Deployment')
+            pod = after['spec']['template']['spec']
+            env = pod['containers'][0]['env']
+            lane = next(e['value'] for e in env if e['name'] == 'SESSION_BRIEF_FIRST_SUMMARY_LANE')
+            self.assertEqual(lane, 'backfill')
+            cap = next(e for e in env if e['name'] == 'SESSION_BRIEF_GLOBAL_DAILY_CAP')
+            self.assertEqual(cap['value'], '1500')
+            cap['value'] = '2000'
+            self.assertEqual(after, before, 'only the backfill global cap may change')
+            differences.append(lane)
+        self.assertEqual(differences, ['backfill'])
+        for deployment in [d for d in self.render(values) if d['kind'] == 'Deployment']:
+            env = {e['name']: e.get('value') for e in deployment['spec']['template']['spec']['containers'][0]['env']}
+            self.assertEqual(env['SESSION_BRIEF_SESSION_DAILY_CAP'], '10')
+            self.assertEqual(env['SESSION_BRIEF_GLOBAL_DAILY_CAP'], '2000' if env['SESSION_BRIEF_FIRST_SUMMARY_LANE'] == 'fresh' else '1500')
+        # Reserve is against the selected existing cap, not an additional allowance.
+        values['nativeBrief']['globalDailyCap'] = 11
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 10
+        caps = [e['value'] for d in self.render(values) if d['kind'] == 'Deployment'
+                for e in d['spec']['template']['spec']['containers'][0]['env'] if e['name'] == 'SESSION_BRIEF_GLOBAL_DAILY_CAP']
+        self.assertCountEqual(caps, ['1', '11'])
+        values['components']['session-brief']['env'] = [{'name': 'SESSION_BRIEF_GLOBAL_DAILY_CAP', 'value': '2000'}]
+        self.render(values, 'nativeBrief manages SESSION_BRIEF_GLOBAL_DAILY_CAP')
+
+    def test_first_summary_reserve_zero_is_compatible_and_invalid_reserves_are_refused(self):
+        values = self.selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        baseline = self.render(values)
+        values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = 0
+        self.assertEqual(baseline, self.render(values))
+        for reserve in (-1, 0.5, '1', True, 10000000, 2000, 2001):
+            with self.subTest(reserve=reserve):
+                values['nativeBrief']['firstSummary']['reservedDailyAttempts'] = reserve
+                self.render(values, 'reservedDailyAttempts')
+        values['nativeBrief']['firstSummary'] = {'enabled': False, 'reservedDailyAttempts': 1}
+        self.render(values, 'requires firstSummary.enabled=true')
+        values['nativeBrief']['firstSummary'] = {'enabled': True, 'reservedDailyAttempts': 0}
+        values['nativeBrief']['globalDailyCap'] = 0
+        self.render(values, 'globalDailyCap must be an integer 1')
+
+    def test_first_summary_refuses_invalid_config_and_unmanaged_override(self):
+        for settings in (True, {'enabled': 'true'}, {'enabled': True, 'windowSeconds': 0},
+                         {'enabled': True, 'windowSeconds': 3601}, {'enabled': True, 'windowSeconds': '90'},
+                         {'enabled': True, 'freshReplicas': 0}, {'enabled': True, 'freshReplicas': 11},
+                         {'enabled': True, 'freshReplicas': 1.5}):
+            with self.subTest(settings=settings):
+                values = self.selected()
+                values['nativeBrief']['firstSummary'] = settings
+                self.render(values, 'nativeBrief.firstSummary')
+        values = self.selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        values['components']['referee'] = {'enabled': True}
+        self.render(values, 'active sibling workers')
+        values = self.selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        values['migrations']['enabled'] = True
+        self.render(values, 'migration Job image')
+        values = self.selected()
+        values['nativeBrief']['firstSummary'] = {'enabled': True}
+        values['components']['session-brief']['env'] = [{'name': 'SESSION_BRIEF_FIRST_SUMMARY_LANE', 'value': 'all'}]
+        self.render(values, 'nativeBrief manages SESSION_BRIEF_FIRST_SUMMARY_LANE')
+        values = self.selected()
+        values['components']['session-brief-fresh'] = {'enabled': False}
+        self.render(values, 'session-brief-fresh is managed')
+
     def test_default_has_no_brief_resources_or_model_secret(self):
         docs=self.render({});s=json.dumps(docs)
         self.assertNotIn('SESSION_BRIEF_CANONICAL_INPUT',s);self.assertNotIn('OPENAI_API_KEY',s)

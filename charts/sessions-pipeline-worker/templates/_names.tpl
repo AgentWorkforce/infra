@@ -28,7 +28,9 @@ Usage: include "sessions-pipeline-worker.fit" "<name>"
 Component object name. Usage: include "sessions-pipeline-worker.componentName" (dict "context" . "component" "referee")
 */}}
 {{- define "sessions-pipeline-worker.componentName" -}}
-{{- if and (not .context.Values.legacyResourceNames) (hasKey (dict "bob-costas" "" "hoopdb-indexer" "" "referee" "" "session-brief" "" "coordination-advisor" "") .component) -}}
+{{- if eq .component "session-brief-fresh" -}}
+{{- include "sessions-pipeline-worker.fit" (printf "%s-fresh" (include "sessions-pipeline-worker.componentName" (dict "context" .context "component" "session-brief"))) -}}
+{{- else if and (not .context.Values.legacyResourceNames) (hasKey (dict "bob-costas" "" "hoopdb-indexer" "" "referee" "" "session-brief" "" "coordination-advisor" "") .component) -}}
 {{- $override := dig .component "fullnameOverride" "" .context.Values.components -}}
 {{- if $override -}}
 {{- include "sessions-pipeline-worker.fit" $override -}}

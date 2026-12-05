@@ -532,7 +532,7 @@ class LocalTests(unittest.TestCase):
         with patch.multiple(local_stack, DESKTOP_RELEASES=False, CONTROL=control, WEBAPP=webapp):
             self.assert_final_render(experimental=False)
 
-    def test_google_oidc_renders_control_sign_in_and_egress_only_when_stored(self):
+    def test_oidc_renders_control_sign_in_and_egress_only_when_stored(self):
         control, webapp = local_stack.profile_images(False)
         with tempfile.TemporaryDirectory() as tmp, patch.multiple(local_stack, DESKTOP_RELEASES=False, CONTROL=control, WEBAPP=webapp):
             stack = LocalStack.__new__(LocalStack)
@@ -566,6 +566,52 @@ class LocalTests(unittest.TestCase):
             (stack.state / "google-oidc.json").write_text(json.dumps({"client_id": "not-google", "client_secret": "x"}))
             with self.assertRaises(local_stack.StackError):
                 stack.google_oidc()
+            # Any https issuer (an Okta org here) through the same file.
+            (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": "https://example.okta.com/",
+                "client_id": "0oaexample", "client_secret": "not-a-real-secret", "display_name": "Okta",
+                "allowed_domains": ["example.com"]}))
+            okta_values = stack.values("serve", tenant)
+            oidc = okta_values["relay-control"]["auth"]["oidc"]
+            # Kept exactly: Control compares it with the provider's published issuer.
+            self.assertEqual((oidc["issuer"], oidc["clientId"], oidc["displayName"]), ("https://example.okta.com/", "0oaexample", "Okta"))
+            result = subprocess.run(["helm", "template", "agent-relay", "charts/agent-relay", "-n", "agent-relay", "-f", "-", "--is-upgrade"],
+                cwd=ROOT, input=json.dumps(okta_values), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("not-a-real-secret", result.stdout)
+            api = next(d for d in yaml.safe_load_all(result.stdout) if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "relay-control")
+            names = {e["name"]: e.get("value") for c in api["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])}
+            self.assertEqual((names["SELFHOST_OIDC_ISSUER"], names["SELFHOST_OIDC_CLIENT_ID"], names["SELFHOST_OIDC_DISPLAY_NAME"]),
+                ("https://example.okta.com/", "0oaexample", "Okta"))
+            self.assertEqual(names["SELFHOST_OIDC_ALLOWED_DOMAINS"], "example.com")
+            self.assertIn("SELFHOST_OIDC_CLIENT_SECRET_FILE", names)
+            (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": "https://accounts.google.com/",
+                "client_id": "not-google", "client_secret": "x"}))
+            with self.assertRaises(local_stack.StackError):
+                stack.google_oidc()  # Google's client-id check applies with a trailing slash too
+            (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": "https://example.okta.com",
+                "client_id": "0oa", "client_secret": "x", "display_name": 7}))
+            with self.assertRaises(local_stack.StackError):
+                stack.google_oidc()
+            for bad in ("http://example.okta.com", "https://example.okta.com:8443", "https://u:p@example.okta.com",
+                        "https://.okta.com", "https://example..okta.com", "https://-x.okta.com", "https://localhost"):
+                (stack.state / "google-oidc.json").write_text(json.dumps({"issuer": bad, "client_id": "0oaexample", "client_secret": "x"}))
+                with self.assertRaises(local_stack.StackError):
+                    stack.google_oidc()
+
+    def test_oidc_install_rejects_bad_client_without_replacing_the_stored_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = LocalStack.__new__(LocalStack)
+            stack.state = Path(tmp)
+            stored = stack.state / "google-oidc.json"
+            good = {"client_id": "1-x.apps.googleusercontent.com", "client_secret": "kept", "allowed_domains": ["agentrelay.com"]}
+            stored.write_text(json.dumps(good))
+            bad = json.dumps({"issuer": "http://example.okta.com", "client_id": "0oa", "client_secret": "x"})
+            with patch.object(stack, "docker"), patch.object(stack, "owned"), patch.object(stack, "up_local") as up, \
+                    patch.object(local_stack.sys, "stdin", io.StringIO(bad)):
+                with self.assertRaises(local_stack.StackError):
+                    stack.install_google_oidc()
+            up.assert_not_called()
+            self.assertEqual(json.loads(stored.read_text()), good)
 
     def test_google_oidc_secret_reconciles_when_control_bootstrap_is_cached(self):
         with tempfile.TemporaryDirectory() as tmp:

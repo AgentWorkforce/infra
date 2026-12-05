@@ -703,18 +703,23 @@ jobs:
       run: ci/actors-s3/render.sh
     - name: relaycast PostgreSQL backend render assertions
       run: ci/relaycast/render.sh
+    - name: Install self-hosted operator test dependencies
+      run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
     - name: Self-hosted operator script tests
       run: scripts/selfhost/tests/run-tests.sh
+    - name: EKS RDS Okta recipe tests
+      run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
     - name: Support diagnostics tests
       run: python3 -m unittest discover -s scripts/support/tests -p 'test_*.py' -v
     - name: CI deploy script tests
       run: |
-        python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet --break-system-packages "pyyaml==6.0.2"
         python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_deploy.py' -v
     - name: CI Terraform script tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_terraform.py' -v
     - name: RDS eraser role with a non-superuser owner
       run: scripts/selfhost/tests/rds-erase-search-postgres-test.sh
+    - name: db-repair re-own on PostgreSQL 16-18 (composite-only master objects)
+      run: ci/agent-relay/db-repair/reown-postgres-test.sh
     - name: Customer handoff package smoke
       run: ci/customer-handoff/smoke.sh
     - name: sessions-pipeline profile render matrix
@@ -741,6 +746,8 @@ jobs:
         python3 ci/agent-relay/test_control_webapp_names.py -v
         python3 ci/agent-relay/test_eks_alb_ingress.py -v
         python3 ci/agent-relay/test_site_values.py -v
+        python3 ci/agent-relay/test_db_repair.py -v
+        python3 ci/agent-relay/test_status_search.py -v
         python3 ci/agent-relay/test_traefik_ingress.py -v
         python3 ci/agent-relay/test_gate_relayfacts_routes.py -v
         python3 ci/agent-relay/test_release_candidate.py -v
@@ -748,7 +755,11 @@ jobs:
         python3 ci/agent-relay/test_install_pack.py -v
         python3 ci/agent-relay/test_release_manifest.py -v
         python3 ci/agent-relay/test_search_limits.py -v
+        python3 ci/agent-relay/test_session_list_filters.py -v
         python3 ci/agent-relay/test_search_cadence.py -v
+        python3 ci/agent-relay/test_search_bounded_repair.py -v
+        python3 ci/sessions-pipeline-search-preflight/test_chart.py -v
+        node --test ci/sessions-pipeline-search-preflight/preflight.test.mjs
         python3 ci/agent-relay/test_search_streaming.py -v
         python3 ci/agent-relay/test_search_staged.py -v
         python3 ci/agent-relay/test_native_history_connection.py -v
@@ -790,6 +801,7 @@ jobs:
         python3 ci/pipeline-analytics/test_chart.py -v
         python3 ci/control-analytics/test_chart.py -v
         python3 ci/control-sharing/test_chart.py -v
+        python3 ci/capture-policy-uploads/test_chart.py -v
         python3 ci/control-features/test_chart.py -v
         python3 ci/operator-session-erase/test_chart.py -v
         python3 ci/sessions-pipeline-s3-ledger/test_chart.py -v
@@ -933,7 +945,7 @@ jobs:
       run: |
         if [ "${{ github.event_name }}" != pull_request ] \
           || git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
-            | grep -Eq '^(charts/agent-relay/(templates/(_db-guard\.tpl|db-guard\.yaml)|files/db-guard/|values\.yaml|values-eks)|charts/(relaycast|relay-control|sessions-pipeline)/values\.yaml|ci/agent-relay/db-guard/|examples/aws/)'; then
+            | grep -Eq '^(charts/agent-relay/(templates/(_db-guard\.tpl|db-guard\.yaml|_db-repair\.tpl|db-repair\.yaml|site/)|files/db-guard/|files/db-repair/|values\.yaml|values-eks)|charts/(relaycast|relay-control|sessions-pipeline)/values\.yaml|ci/agent-relay/db-guard/|examples/aws/)'; then
           echo run=true >> "$GITHUB_OUTPUT"
         fi
     - uses: azure/setup-helm@v4

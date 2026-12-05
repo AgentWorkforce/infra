@@ -1,0 +1,196 @@
+{{- /*
+Database login repair: databaseGuard.repair.enabled (templates/_db-repair.tpl,
+docs/self-hosted-rds-manual-setup.md "Credential guard"). Off by default; off,
+nothing here renders. The repair itself is a Helm hook: under helm template
+--no-hooks it does not run, and the db-guard check and migrate Jobs still
+refuse master logins.
+
+Order on install/upgrade:
+  pre   -30  ServiceAccount, Role, RoleBinding, ConfigMap (db-repair)
+  pre   -20  Job db-repair: master login -> dedicated logins, Secret URL keys
+  pre   -10/-5  db-guard ConfigMap and check (templates/db-guard.yaml)
+        then the release: migrate Jobs, search bootstrap, workloads, and the
+        Job db-activate-r<revision> (an ordinary release Job, not a hook):
+        waits for the HoopDb migrate Job, then rds-setup.sh post (read API,
+        ingest, search logins), then restarts the read API and ingest edge
+        if they are not ready.
+The pre-hook RBAC and ConfigMap are deleted once the hooks succeed; a failed
+repair Job stays until the next run so its log explains why:
+kubectl logs job/<release>-db-repair
+*/ -}}
+{{- if include "agent-relay.dbRepair.enabled" . }}
+{{- include "agent-relay.dbRepair.check" . }}
+{{- $g := .Values.databaseGuard | default dict -}}
+{{- $r := $g.repair | default dict -}}
+{{- $name := include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-repair" "max" 52) -}}
+{{- /* One lookup of the live objects for both the Role and the config. */ -}}
+{{- $live := dict "deployments" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "apps/v1" "kind" "Deployment") | fromJsonArray) "jobs" (include "agent-relay.dbRepair.liveNames" (dict "root" . "api" "batch/v1" "kind" "Job") | fromJsonArray) -}}
+{{- $labels := dict "app.kubernetes.io/name" "db-repair" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
+{{- $secrets := include "agent-relay.dbRepair.secretNames" . | fromJsonArray -}}
+{{- $master := dig "masterSecret" "name" "" $r | toString -}}
+{{- $pre := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" "agentworkforce.dev/db-repair" "true" -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $pre) | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $pre) | nindent 4 }}
+rules:
+  # Only the Secrets holding this release's database URLs: read, and a merge
+  # patch of their URL keys. No list, create or delete.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson $secrets }}
+    verbs: [get, patch]
+  {{- if and $master (not (has $master $secrets)) }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $master | quote }}]
+    verbs: [get]
+  {{- end }}
+  # Find the readers of a changed Secret (list cannot be narrowed by name), and
+  # restart only this release's Deployments, by name. Their failed Jobs (a
+  # migrate Job that failed on the master login keeps its name, so Helm never
+  # reruns it) may be deleted, by name, for Helm to create again.
+  - { apiGroups: [apps], resources: [deployments], verbs: [list] }
+  {{- with $live.deployments }}
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: {{ toJson . }}
+    verbs: [patch]
+  {{- end }}
+  - { apiGroups: [batch], resources: [jobs], verbs: [list] }
+  {{- with $live.jobs }}
+  - apiGroups: [batch]
+    resources: [jobs]
+    resourceNames: {{ toJson . }}
+    verbs: [get, delete]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $pre) | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace | quote }} }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-30") $pre) | nindent 4 }}
+data:
+  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" true "live" $live) | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations: {{- toYaml (merge (dict "helm.sh/hook-weight" "-20") $pre) | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $r.activeDeadlineSeconds | default 600 | int64 }}
+  template:
+    metadata:
+      labels: {{- toYaml (dict "app.kubernetes.io/name" "db-repair" "app.kubernetes.io/instance" .Release.Name) | nindent 8 }}
+    spec:
+      {{- include "agent-relay.dbRepair.pod" (dict "root" . "serviceAccount" $name "configMap" $name "container" "repair" "script" "repair.mjs" "hook" true) | nindent 6 }}
+{{- /* rds-setup.sh post, only for HoopDb on RDS (an operator-supplied HoopDb
+owner URL). An ordinary release Job, not a post hook: helm upgrade --wait (and
+--atomic) waits for the workloads before running post hooks, and the read API
+and ingest edge become Ready only after these grants, so a hook would wait on
+itself. Named per release revision, so every upgrade reruns it (it is
+idempotent) and Helm removes the previous one. */ -}}
+{{- $owner := dict -}}
+{{- range (include "agent-relay.dbGuard.targets" . | fromJsonArray) }}{{ if and (eq .role "HoopDb owner") (eq .format "url") (not $owner) }}{{ $owner = . }}{{ end }}{{ end -}}
+{{- if and $owner (dig "activate" "enabled" true $r) }}
+{{- $act := include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-activate" "max" 46) -}}
+{{- $alabels := merge (dict "app.kubernetes.io/name" "db-activate") (omit $labels "app.kubernetes.io/name") -}}
+{{- $env := list (dict "name" "HOOPDB_OWNER_URL" "valueFrom" (dict "secretKeyRef" (dict "name" $owner.secret "key" $owner.key))) -}}
+{{- range $t := (include "agent-relay.dbGuard.targets" . | fromJsonArray) -}}
+{{- $var := get (dict "read API" "READ_API_LOGIN" "ingest edge" "INGEST_LOGIN" "search indexer runtime" "SEARCH_LOGIN") $t.role -}}
+{{- if $var }}{{ $env = append $env (dict "name" $var "valueFrom" (dict "secretKeyRef" (dict "name" $t.secret "key" $t.key "optional" true))) }}{{ end -}}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $act }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $alabels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $act }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $alabels | nindent 4 }}
+rules:
+  # This revision's Helm release record only: it names the exact HoopDb
+  # migrate Job to wait for. The logins arrive as environment variables.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ printf "sh.helm.release.v1.%s.v%d" .Release.Name (int64 .Release.Revision) | quote }}]
+    verbs: [get]
+  - { apiGroups: [batch], resources: [jobs], verbs: [get] }
+  # Restart the read API and ingest edge, by name, when they are not ready.
+  - { apiGroups: [apps], resources: [deployments], verbs: [list] }
+  {{- with include "agent-relay.dbRepair.activateDeployments" . | fromJsonArray }}
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: {{ toJson . }}
+    verbs: [patch]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $act }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $alabels | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $act }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ $act }}, namespace: {{ .Release.Namespace | quote }} }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $act }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml $alabels | nindent 4 }}
+data:
+  {{- include "agent-relay.dbRepair.scriptData" (dict "root" . "hook" false "live" $live) | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-r%d" $act (int64 .Release.Revision) }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{- toYaml (merge (dict "app.kubernetes.io/component" "db-activate") $alabels) | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ dig "activate" "activeDeadlineSeconds" 1800 $r | int64 }}
+  template:
+    metadata:
+      labels: {{- toYaml (dict "app.kubernetes.io/name" "db-activate" "app.kubernetes.io/instance" .Release.Name) | nindent 8 }}
+    spec:
+      {{- include "agent-relay.dbRepair.pod" (dict "root" . "serviceAccount" $act "configMap" $act "container" "activate" "script" "activate.mjs" "env" $env "hook" false) | nindent 6 }}
+{{- end }}
+{{- end }}

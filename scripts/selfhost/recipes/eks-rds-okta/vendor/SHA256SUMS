@@ -1,0 +1,3 @@
+fcb384afaeaa2164f53b52eac307beab4156af21eda0e3d2a3fe86bb112bf382  scripts/selfhost/configure-rds.sh
+396cd8253023f9c81be9366ddacaf831a2224700ae2df93b42670c80af2ebc63  scripts/selfhost/eks-alb-ingress.sh
+2373571c960fdd2b37174cea0eb5f9c11049fdf7ae700f4f272a777783a5579c  scripts/support/diagnose-install.py

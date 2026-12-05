@@ -129,8 +129,25 @@ tlsCa: root, pg (a postgres TLS block), path, want -> {configMap, key}. */ -}}
 {{- if not (hasKey $g "enabled") }}true{{ else if not (kindIs "bool" $g.enabled) }}{{ fail "databaseGuard.enabled must be true or false" }}{{ else if $g.enabled }}true{{ end -}}
 {{- end }}
 
+{{- /* Where the db-guard hook refuses PostgreSQL older than 16: "all" with
+databaseGuard.repair, "hoopdb" for the dedicated hoopdb_owner layout (its RDS
+security model needs 16+), "" otherwise, so an existing PostgreSQL 15 install
+(legacy master-owner HoopDb, or no HoopDb) upgrades as before. */ -}}
+{{- define "agent-relay.dbGuard.requirePg16" -}}
+{{- $sp := index .Values "sessions-pipeline" | default dict -}}
+{{- if include "agent-relay.dbRepair.enabled" . -}}
+all
+{{- else if and (dig "sessionsPipeline" true (.Values.components | default dict)) (not (dig "hoopdb" "enabled" true $sp)) (eq (dig "worker" "migrations" "rdsLayout" "" $sp | toString) "separate-database") -}}
+hoopdb
+{{- end -}}
+{{- end }}
+
 {{- define "agent-relay.dbGuard.pointer" -}}
-Run scripts/selfhost/configure-rds.sh, which creates the logins and writes these Secrets, or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
+{{- if include "agent-relay.dbRepair.enabled" . -}}
+databaseGuard.repair is on and these logins are still wrong (a missing Secret must be created first, even empty): read why with kubectl -n {{ .Release.Namespace }} logs job/{{ printf "%s-db-guard" .Release.Name | trunc 52 | trimSuffix "-" }} (and job/{{ include "agent-relay.dbRepair.name" (dict "root" . "suffix" "db-repair" "max" 52) }} while it exists), or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
+{{- else -}}
+Fix: create any missing Secret (even empty), then run the same helm command again with --set databaseGuard.repair.enabled=true: the chart then creates one dedicated login per service with the master login these Secrets hold (or databaseGuard.repair.masterSecret) and rewrites only their database URL keys. Or run scripts/selfhost/configure-rds.sh, or see docs/self-hosted-rds-manual-setup.md §1.3 (https://agentrelay.com/docs/self-hosting/troubleshooting#database-logins).
+{{- end -}}
 {{- end }}
 
 {{- /*
@@ -148,6 +165,9 @@ Fails the render with every problem at once, before anything is applied.
 {{- $masters := list -}}
 {{- range ($g.masterLogins | default list) }}{{ $masters = append $masters (lower (toString .)) }}{{ end -}}
 {{- $problems := list -}}
+{{- /* databaseGuard.repair rewrites every URL below before the check hook
+runs: only what it cannot fix (a missing Secret) stops the render. */ -}}
+{{- $repair := include "agent-relay.dbRepair.enabled" . -}}
 {{- $byLogin := dict -}}
 {{- $cache := dict -}}
 {{- range $t := (include "agent-relay.dbGuard.targets" . | fromJsonArray) -}}
@@ -158,6 +178,7 @@ Fails the render with every problem at once, before anything is applied.
 {{- if not $t.external }}{{ $problems = append $problems (printf "%s: Secret %q does not exist in namespace %q (it must hold %s, the %s database URL)." $t.secret $t.secret $.Release.Namespace $t.key $t.role) }}{{ end -}}
 {{- continue -}}
 {{- end -}}
+{{- if $repair }}{{ continue }}{{ end -}}
 {{- $data := $s.data | default dict -}}
 {{- if not (hasKey $data $t.key) -}}
 {{- $problems = append $problems (printf "%s has no key %s (the %s database URL)." $t.secret $t.key $t.role) -}}
@@ -283,7 +304,7 @@ else relaycast.runtime.postgres.image. */ -}}
 {{- $managed := include "agent-relay.rdsCa" .root -}}
 {{- range $dir, $ca := include "agent-relay.dbGuard.caSources" .root | fromJson }}
 - name: {{ printf "ca-%s" $dir }}
-  {{- if and $managed (eq $ca.kind "configMap") (eq $ca.name (fromJson $managed).configMap) }}
+  {{- if and (ne (toString $.hook) "false") $managed (eq $ca.kind "configMap") (eq $ca.name (fromJson $managed).configMap) }}
   # The chart-managed RDS CA: rds-ca itself is created after this pre-install
   # hook, so the hook carries the same bundle in its own ConfigMap.
   configMap:
@@ -317,12 +338,20 @@ else relaycast.runtime.postgres.image. */ -}}
 {{- end }}
 {{- end }}
 
-{{- define "agent-relay.dbGuard.scriptData" -}}
+{{- /* The guard's scripts and target list (no CA): what `helm test` needs;
+by then the chart-managed rds-ca exists, so the status Pod mounts it. */ -}}
+{{- define "agent-relay.dbGuard.scripts" -}}
 {{- range $path, $_ := .Files.Glob "files/db-guard/*.mjs" }}
 {{ base $path }}: |
   {{- $.Files.Get $path | nindent 2 }}
 {{- end }}
 targets.json: {{ include "agent-relay.dbGuard.targets" . | quote }}
+{{- end }}
+
+{{- /* The pre-install hook's ConfigMap: the scripts plus its own copy of the
+chart-managed RDS CA (rds-ca does not exist yet before a first install). */ -}}
+{{- define "agent-relay.dbGuard.scriptData" -}}
+{{- include "agent-relay.dbGuard.scripts" . }}
 {{- with include "agent-relay.rdsCa" . }}
 rds-ca.crt: {{ $.Files.Get (printf "files/rds-ca/%s-bundle.pem" (fromJson .).bundle) | toJson }}
 {{- end }}

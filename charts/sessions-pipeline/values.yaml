@@ -357,6 +357,8 @@ supabaseActivation:
 # readApi key refuses to render, so two readers cannot run.
 sessionReadApi:
   enabled: false
+  sessionListFilters:
+    enabled: false
   coordinationOverlaps:
     enabled: true
 
@@ -365,6 +367,10 @@ sessionReadApi:
 # default. Run it with exactly one replica. Its ServiceAccount must carry the
 # Pod Identity association Terraform creates for the search indexer role.
 searchIndexer:
+  # Runtime consumer only; requires a qualified bounded-repair services image.
+  # This does not enable committed discovery or qualify native latency.
+  boundedRepair:
+    enabled: false
   # Requires a qualified services image that supports seconds cadence.
   # Null preserves its legacy five-minute default. Runtime only: no bootstrap
   # Job rotation. The unchanged 30-minute lookback must exceed this interval.
@@ -557,6 +563,35 @@ searchIndexer:
   resources:
     requests: { cpu: 50m, memory: 1Gi }
     limits: { memory: 3Gi }
+
+# Search preflight (templates/search-preflight.yaml): before install and every
+# upgrade, a short Job runs AS the search indexer's ServiceAccount (and one as
+# the read API's), so EKS Pod Identity injects the credentials the workload
+# would get, and checks in order: (a) Pod Identity credentials, (b)
+# sts:GetCallerIdentity (a warning when STS is unreachable), (c) TCP and TLS to
+# the OpenSearch endpoint (a timeout names the security group), (d) signed
+# cluster health, _mget and _bulk probes for the indexer, (e) a signed search
+# for the reader. Each failure prints one line with its cause and fix (the
+# create-pod-identity-association command, the FGAC role and mapping bodies).
+# Nothing is created in OpenSearch. Renders only for an OpenSearch backend
+# (SigV4, so AWS); Postgres search (GKE, AKS, kind) renders nothing.
+# Advisory: `helm template --no-hooks` drops it; `helm test` runs it again.
+searchPreflight:
+  enabled: true
+  # true: report failures but let the install continue.
+  warnOnly: false
+  # Also render the checks as `helm test` Pods (after an install run with --no-hooks).
+  helmTest: true
+  # Optional: fill the printed create-pod-identity-association lines.
+  eksClusterName: ""
+  # The EKS cluster's region, when it differs from the OpenSearch region.
+  eksRegion: ""
+  indexerRoleArn: ""
+  readerRoleArn: ""
+  activeDeadlineSeconds: 180
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 256Mi }
 
 # Per-session operator hard-delete composition. Every switch is off by default.
 # The chart renders only Secret references; create the Secrets separately and
@@ -764,6 +799,21 @@ ingestEdge:
   # (RELAYHISTORY_SELFHOST_HEARTBEAT_ACCEPT). Needs a services image from pipeline
   # #431 or later.
   heartbeatAccept: false
+  # Capture policy upload check on batch uploads
+  # (RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS). null (the default) renders
+  # nothing and the ingest edge uses report. report: log a violating upload
+  # (capture_policy_upload_violation) and accept it. enforce: refuse it, 409
+  # capture_policy_stale (missing or older policy revision header) or 422
+  # capture_policy_session_predates_policy (under sharing_mode new, a session
+  # whose first activity predates sharing_mode_since), even when a Desktop
+  # sends it. The 422 check needs the org owner to have SAVED sharing_mode new
+  # on the Policies page: a deployment default (relay-control
+  # sharing.defaultMode) has no sharing_mode_since. Set relay-control
+  # capturePolicyUploads to the same value to check the direct-upload
+  # credentials ask too. Anything else fails render. Needs a services image
+  # from pipeline #532 or later; an older image ignores the variable (README
+  # "Capture policy upload check").
+  capturePolicyUploads: null
   maxPerUser: 4
   maxPerOrg: 32
   serviceAccountName: ""
@@ -816,6 +866,10 @@ rearmSweeper:
   # field falls back to ingestEdge.image, so {} keeps the sweeper on the ingest image. Lets the
   # sweeper take a newer services image without rolling the ingest-edge Deployment.
   image: {}
+  # Optional pull secrets for the sweeper CronJob only. null (the default) inherits
+  # ingestEdge.imagePullSecrets; a list replaces it (e.g. a rearmSweeper.image.repository in another
+  # private registry); [] renders none, so the sweeper ServiceAccount's imagePullSecrets apply.
+  imagePullSecrets: null
   credentials:
     # secret: static keys from existingSecret (MinIO or AWS), mounted as files
     # (INGEST_REARM_CREDENTIALS=keys, INGEST_REARM_S3_*_FILE).

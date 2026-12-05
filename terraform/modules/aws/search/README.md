@@ -28,6 +28,8 @@ Leaving it unset adds nothing. Setting it creates one `sessions-read-<domain_nam
 
 IAM only opens the door: OpenSearch fine-grained access control still has to map each role. Both steps run once per domain, signed as `master_user_arn`. No other AWS change is needed, and pods pick up the IAM policy without a restart.
 
+`scripts/selfhost/opensearch-roles.sh` does both steps below (through the same relay pod), keeps any mapping entries the domain already has, and verifies the result; `--check` only verifies ([docs/self-hosted-eks.md](../../../../docs/self-hosted-eks.md#opensearch-roles)). The manual requests follow.
+
 **Index pattern.** The sessions-pipeline search indexer writes one index, `<indexPrefix>-transcript-events`, where `<indexPrefix>` is the chart's `sessions-pipeline.searchIndexer.search.opensearch.indexPrefix` (rendered as `SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX`). The chart defaults it to `relayhistory`, and the `aws-rds-native` profile sets `relayhistory` on both `searchIndexer` and `sessionReadApi` (an empty read API `indexPrefix` also means `relayhistory` in the pipeline), so the default pattern is `relayhistory-*`. If you override `indexPrefix`, set the same value on `searchIndexer` and `sessionReadApi` and use `<indexPrefix>-*` below. The `aws-environments` output `verification.search.index_prefix` (`<name_prefix>-<environment>-`, e.g. `agent-relay-dev-`) is different: it names only the data-path verifier's scratch indices (`<name>-proof-<run-id>`), and the verifier maps its own scoped roles. It does not cover the application index unless you deliberately set `indexPrefix` to match it.
 
 ```sh
@@ -71,7 +73,7 @@ Put the four `os PUT` requests from the steps below inside the subshell. An appr
 
    ```sh
    os PUT /_plugins/_security/api/roles/relayhistory_indexer \
-     -d '{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["'"$INDEX_PATTERN"'"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}]}'
+     -d '{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["'"$INDEX_PATTERN"'"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}'
    os PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer \
      -d "{\"backend_roles\":[\"$INDEXER_ROLE_ARN\"]}"
    ```
@@ -85,7 +87,7 @@ Put the four `os PUT` requests from the steps below inside the subshell. An appr
      -d "{\"backend_roles\":[\"$READER_ROLE_ARN\"]}"
    ```
 
-The indexer needs this whole list. OpenSearch checks `_bulk` and `_mget` at cluster level, so it needs the `indices:data/write/bulk` and `indices:data/read/mget` cluster permissions (the indexer sends `_mget` after a `_bulk` version conflict to tell a delete tombstone from a newer document, for example when an erased session is reconciled; without it that session's search-index stage fails with `http_403:security_exception`), and index bootstrap returns 403 without `create_index`, `indices:monitor/settings/get` and `indices:admin/mapping/put` on the pattern. The reader mapping is the minimum: a reader that sends `_msearch` or `_mget` also needs `cluster_composite_ops_ro`, because those are checked at cluster level too.
+The indexer needs this whole list. OpenSearch checks `_bulk` and `_mget` at cluster level, so it needs the `indices:data/write/bulk` and `indices:data/read/mget` cluster permissions (the indexer sends `_mget` after a `_bulk` version conflict to tell a delete tombstone from a newer document, for example when an erased session is reconciled; without it that session's search-index stage fails with `http_403:security_exception`), and index bootstrap returns 403 without `create_index`, `indices:monitor/settings/get`, `indices:admin/mapping/put` and `indices:admin/analyze` on the pattern. Transcript v2 schema creation calls `POST /<prefix>-transcript-events-v2/_analyze`. The reader mapping is the minimum: a reader that sends `_msearch` or `_mget` also needs `cluster_composite_ops_ro`, because those are checked at cluster level too.
 
 The mandatory pure classifier is `creation_mode.py`; it accepts only native saved-plan `show -json` objects for exact `module.search` addresses used by `examples/aws-environments` and `examples/aws-search-proof`. It accepts no caller mode, path override, skip flag or digest as authority. Both runner paths check before publishing the plan receipt and again before apply; existing exact-plan review, source/input seals and state locks remain required. Search-proof's closed AWS address/action contract remains unchanged apart from the new built-in marker.
 

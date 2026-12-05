@@ -1,6 +1,20 @@
 {{- define "sessions-pipeline-worker.validateNativeBrief" -}}
 {{- $n := .Values.nativeBrief -}}
 {{- $c := index .Values.components "session-brief" -}}
+{{- $first := $n.firstSummary -}}
+{{- if not (kindIs "map" $first) }}{{ fail "nativeBrief.firstSummary must be a map" }}{{ end -}}
+{{- if not (kindIs "bool" $first.enabled) }}{{ fail "nativeBrief.firstSummary.enabled must be a boolean" }}{{ end -}}
+{{- if and $first.enabled (not $n.enabled) }}{{ fail "nativeBrief.firstSummary requires nativeBrief.enabled" }}{{ end -}}
+{{- $reserve := $first.reservedDailyAttempts -}}
+{{- if not (or (kindIs "int" $reserve) (kindIs "int64" $reserve) (kindIs "float64" $reserve)) }}{{ fail "nativeBrief.firstSummary.reservedDailyAttempts must be an integer 0..9999999" }}{{ end -}}
+{{- if or (lt (int64 $reserve) 0) (gt (int64 $reserve) 9999999) (ne (float64 $reserve) (float64 (int64 $reserve))) }}{{ fail "nativeBrief.firstSummary.reservedDailyAttempts must be an integer 0..9999999" }}{{ end -}}
+{{- if and (gt (int64 $reserve) 0) (not $first.enabled) }}{{ fail "nativeBrief.firstSummary.reservedDailyAttempts requires firstSummary.enabled=true" }}{{ end -}}
+{{- range $field, $max := dict "windowSeconds" 3600 "freshReplicas" 10 -}}
+{{- $value := index $first $field -}}
+{{- if not (or (kindIs "int" $value) (kindIs "int64" $value) (kindIs "float64" $value)) }}{{ fail (printf "nativeBrief.firstSummary.%s must be an integer 1..%d" $field (int $max)) }}{{ end -}}
+{{- if or (lt (int64 $value) 1) (gt (int64 $value) (int64 $max)) (ne (float64 $value) (float64 (int64 $value))) }}{{ fail (printf "nativeBrief.firstSummary.%s must be an integer 1..%d" $field (int $max)) }}{{ end -}}
+{{- end -}}
+{{- if hasKey .Values.components "session-brief-fresh" }}{{ fail "session-brief-fresh is managed by nativeBrief.firstSummary; remove the component override" }}{{ end -}}
 {{- include "sessions-pipeline-worker.validateBriefAnalytics" . -}}
 {{- include "sessions-pipeline-worker.refuseUnmanagedBrief" (.Values.extraEnv | default list) -}}
 {{- range $component, $settings := .Values.components -}}
@@ -64,6 +78,7 @@
 {{- $value := index $n $field -}}
 {{- if or (not (regexMatch "^[0-9]+$" (toString $value))) (lt (int $value) 1) (gt (int $value) (int $max)) }}{{ fail (printf "nativeBrief.%s must be an integer 1..%d" $field (int $max)) }}{{ end -}}
 {{- end -}}
+{{- if and $first.enabled (ge (int64 $reserve) (int64 $n.globalDailyCap)) }}{{ fail "nativeBrief.firstSummary.reservedDailyAttempts must be less than globalDailyCap" }}{{ end -}}
 {{- range $field := list "name" "key" -}}
 {{- $value := index $n.openaiSecret $field | default "" -}}
 {{- if or (not (kindIs "string" $value)) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$" (toString $value))) }}{{ fail "nativeBrief.openaiSecret must name an existing Secret and key" }}{{ end -}}
@@ -76,6 +91,7 @@
 {{- $reserved := list "SERVICE" "READER_MAX_RULESET" "OTEL_SERVICE_NAME" "HOOPDB_URL" "LOCKER_ENDPOINT" "LOCKER_BUCKET" "LOCKER_REGION" "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" "NODE_EXTRA_CA_CERTS" "SSL_CERT_FILE" "SSL_CERT_DIR" "NODE_OPTIONS" "PGOPTIONS" "PGSSLCERT" "PGSSLKEY" "WORKER_HEALTH_PORT" "WORKER_UNHEALTHY_AFTER_FAILURES" "WORKER_MAX_TICK_AGE_MS" "SESSION_BRIEF_ENABLED" "SESSION_BRIEF_CANONICAL_INPUT" "SESSION_BRIEF_WORKSPACE_IDS" "SESSION_BRIEF_MODEL" "SESSION_BRIEF_SWEEP_SECONDS" "SESSION_BRIEF_BATCH" "SESSION_BRIEF_GLOBAL_DAILY_CAP" "SESSION_BRIEF_SESSION_DAILY_CAP" "SESSION_BRIEF_QUEUE_URL" "PIPELINE_ORG_FROM_PREFIX" "PIPELINE_KEY_PREFIX" "OPENAI_API_KEY" "OPENAI_BASE_URL" "NATIVE_BRIEF_CA_FILE" "NATIVE_BRIEF_CA_SOURCE" "NATIVE_BRIEF_CA_SHA256" "PGSSLMODE" "PGSSLROOTCERT" "NODE_TLS_REJECT_UNAUTHORIZED" -}}
 {{- /* With push on, the chart owns the push timing; with it off, operators keep setting it by hand (back-compatible). */ -}}
 {{- if $n.push.enabled }}{{ $reserved = concat $reserved (list "SESSION_BRIEF_MAX_DELAY_SECONDS" "SESSION_BRIEF_IDLE_SECONDS") }}{{ end -}}
+{{- if $first.enabled }}{{ $reserved = concat $reserved (list "SESSION_BRIEF_FIRST_SUMMARY_LANE" "SESSION_BRIEF_FIRST_SUMMARY_WINDOW_SECONDS") }}{{ end -}}
 {{- range $entry := concat (.Values.extraEnv | default list) ($c.env | default list) -}}
 {{- if has ($entry.name | default "") $reserved }}{{ fail (printf "nativeBrief manages %s; remove it from extraEnv/components.session-brief.env" $entry.name) }}{{ end -}}
 {{- end -}}
@@ -117,13 +133,19 @@
 {{- end -}}
 
 {{- define "sessions-pipeline-worker.nativeBriefEnv" -}}
+{{- $root := .root -}}
+{{- $cap := $root.Values.nativeBrief.globalDailyCap -}}
+{{- if and $root.Values.nativeBrief.firstSummary.enabled (eq .component "session-brief") (gt (int64 $root.Values.nativeBrief.firstSummary.reservedDailyAttempts) 0) -}}
+{{- $cap = sub (int64 $cap) (int64 $root.Values.nativeBrief.firstSummary.reservedDailyAttempts) -}}
+{{- end -}}
+{{- with $root -}}
 - { name: SESSION_BRIEF_ENABLED, value: "true" }
 - { name: SESSION_BRIEF_CANONICAL_INPUT, value: "true" }
 - { name: SESSION_BRIEF_WORKSPACE_IDS, value: {{ join "," .Values.nativeBrief.workspaceIds | quote }} }
 - { name: SESSION_BRIEF_MODEL, value: {{ .Values.nativeBrief.model | quote }} }
 - { name: SESSION_BRIEF_SWEEP_SECONDS, value: {{ .Values.nativeBrief.sweepSeconds | quote }} }
 - { name: SESSION_BRIEF_BATCH, value: {{ .Values.nativeBrief.batch | quote }} }
-- { name: SESSION_BRIEF_GLOBAL_DAILY_CAP, value: {{ .Values.nativeBrief.globalDailyCap | quote }} }
+- { name: SESSION_BRIEF_GLOBAL_DAILY_CAP, value: {{ $cap | quote }} }
 - { name: SESSION_BRIEF_SESSION_DAILY_CAP, value: {{ .Values.nativeBrief.sessionDailyCap | quote }} }
 {{- with .Values.nativeBrief.push }}{{ if .enabled }}
 - { name: SESSION_BRIEF_MAX_DELAY_SECONDS, value: {{ .maxDelaySeconds | quote }} }
@@ -143,6 +165,7 @@
       name: {{ .Values.nativeBrief.openaiSecret.name | quote }}
       key: {{ .Values.nativeBrief.openaiSecret.key | quote }}
 {{- include "sessions-pipeline-worker.briefAnalyticsEnv" . }}
+{{- end -}}
 {{- end -}}
 
 {{- define "sessions-pipeline-worker.nativeBriefPreflight" -}}

@@ -1,5 +1,85 @@
 # Sessions pipeline
 
+## Search preflight (OpenSearch)
+
+An OpenSearch problem used to surface as a search-indexer CrashLoopBackOff. Each
+cause the chart can see before rollout now fails the install with one line that
+names the cause and the fix (`searchPreflight` in `values.yaml`, on by default):
+
+- **URL.** A bare host (the VPC endpoint copied without `https://`, optionally
+  with a port or a trailing slash) is corrected to `https://<host>` in
+  `searchIndexer.search.opensearch.url`, `sessionReadApi.search.opensearch.url`
+  and the umbrella's `site.opensearchUrl`. `http://`, a path, credentials or a
+  query still fail the render with the existing message.
+- **Hook.** A `pre-install,pre-upgrade` Job per OpenSearch workload,
+  `<release>-search-preflight-indexer` and `<release>-search-preflight-reader`,
+  runs **as that workload's ServiceAccount** with its own image (Bun) and
+  scheduling, so EKS Pod Identity injects the credentials the workload would get.
+  It checks, in order:
+
+| Check | PASS | FAIL prints |
+| --- | --- | --- |
+| `credentials` | Pod Identity credentials from the agent | no association: `aws eks create-pod-identity-association --cluster-name <c> --region <r> --namespace <ns> --service-account <sa> --role-arn <ROLE>`; IRSA only (the services sign only with Pod Identity); the agent refused (role trust policy must allow `pods.eks.amazonaws.com` `sts:AssumeRole` + `sts:TagSession`); agent not running |
+| `identity` | `sts:GetCallerIdentity`, the role ARN | invalid credentials. STS unreachable is a WARN (the workloads never call STS) |
+| `network`, `tls` | TCP and verified TLS to the endpoint's port (443 unless the URL names one) | timeout: the domain's security group (or a NetworkPolicy) drops that port from the pods; DNS (a VPC endpoint resolves only in its VPC); refused; certificate does not name the host |
+| `health`, `mget`, `bulk` (indexer) | signed cluster health, `_mget` and a `_bulk` probe on `<prefix>-transcript-events` | FGAC 403: the `relayhistory_indexer` role body and `rolesmapping` (role ARN with and without its IAM path) to `PUT`, naming the missing permission (`indices:data/read/mget`, #572); domain access policy 403; SigV4 scope/region |
+| `search` (reader) | signed read-only search on `<prefix>-*` | FGAC 403 with the `relayhistory_reader` body and mapping; the same policy/region cases. Before any index exists the search covers no shard, so it is a `WARN index` (not proven) |
+
+The probe creates nothing in OpenSearch: `_mget` and `_search` are reads, and
+the `_bulk` probe, sent only right after `_mget` answered for the existing index,
+is an update without upsert of an id that does not exist. (Only an index deleted
+in the instant between those two requests could be auto-created by that update,
+if the domain allows `action.auto_create_index`.) On a
+fresh install the bootstrap Job has not created the index yet, and OpenSearch
+lets `_mget`/`_bulk` on a missing index through unchecked, so the preflight
+prints `WARN indexer index: ... not proven yet` and passes; the same checks run
+as `helm test` Pods (`searchPreflight.helmTest`) once the index exists, and on
+every `helm upgrade`. The role bodies and messages match
+`scripts/support/diagnose-install.py --only search` / `--only pod-identity` and
+`terraform/modules/aws/search/README.md`
+(ci/sessions-pipeline-search-preflight keeps them equal).
+
+When the chart creates the ServiceAccount (`serviceAccount.create`,
+`serviceAccountCreate`) and none of that name exists yet (a fresh install, or the
+`helm upgrade --install` that retries a failed first install, which never
+created it), a hook creates one of the same name for the Job (`lookup` decides;
+a live ServiceAccount is never shadowed or deleted). Helm deletes it when the
+hook phase ends, before it creates the release's own (Pod Identity associations
+name the ServiceAccount, not its UID). So after a failed install, fix the cause
+and run the same command again as `helm upgrade` (or `helm upgrade --install`):
+the failed release is kept, and no uninstall is needed.
+
+Installs and upgrades run the hooks themselves; there is no separate command.
+Read their result (both workloads; the Job names are
+`<release>-search-preflight-indexer` and `-reader`, with `<release>-search-preflight`
+cut to 45 characters for long release names, so select them by label):
+
+```sh
+kubectl -n <namespace> logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1   # after a failed install/upgrade
+helm test <release> -n <namespace> --logs                                                # again, after the index exists
+```
+
+A failed Job and the test Pods are kept for their logs (Helm does not manage hook
+objects); after turning the preflight off, delete them with
+`kubectl -n <namespace> delete job,pod,configmap -l app.kubernetes.io/name=search-preflight,app.kubernetes.io/instance=<release>`.
+
+| Value | Default | |
+| --- | --- | --- |
+| `searchPreflight.enabled` | `true` | Renders only for an OpenSearch backend (SigV4, so AWS); Postgres search (GKE, AKS, kind) renders nothing. |
+| `searchPreflight.warnOnly` | `false` | Report failures without blocking the install. |
+| `searchPreflight.helmTest` | `true` | The same checks as `helm test` Pods. |
+| `searchPreflight.eksClusterName`, `eksRegion`, `indexerRoleArn`, `readerRoleArn` | empty | Fill the printed `create-pod-identity-association` lines (`eksRegion`: the cluster's region when OpenSearch is in another; empty uses the OpenSearch region and says so). |
+
+The hooks run the workload's runtime: Bun for the indexer (services image), and
+`sessionReadApi.probeRuntime` for the reader (`node` for a Node-only image).
+
+Like agent-relay's `databaseGuard`, the hooks carry
+`agentworkforce.dev/preflight: "true"`: `--no-hooks` drops them.
+`agent-relay-upgrade.sh --first-install` (`helm install --no-hooks`) still creates a
+Helm release, so run `helm test` after it. `helm template` + apply (Alchemy) creates
+no release and no test Pods: check OpenSearch there with
+`scripts/support/diagnose-install.py --only search` and `--only pod-identity` after the apply.
+
 ## AWS RDS native customer profile
 
 `profiles/aws-rds-native.yaml` composes the release shape used on EKS with
@@ -23,8 +103,13 @@ The chart rejects a missing or mismatched services digest before rendering.
 Database credentials remain in existing Secrets created from the managed-RDS
 bootstrap output. No customer credential belongs in either values file.
 
-The search-indexer bootstrap is serialized with the Sessions migration Job by
-the migrator's existing PostgreSQL advisory lock. This is deliberately not a
+Before starting its child, the search-indexer bootstrap waits for the image's
+complete migration ledger checksums and PASS generation. It tries the Sessions
+migrator's existing PostgreSQL advisory lock for each read-only probe and releases
+it before sleeping, so a bootstrap that starts first cannot block the migrator.
+The prerequisite wait shares `searchIndexer.bootstrap.roleWaitSeconds` and
+`rolePollSeconds` with the runtime-role activation wait; the Job deadline remains
+the outer bound. After readiness, the bootstrap retains the lock across its child. This is deliberately not a
 Helm hook: hookless installers render and apply the same resources. The Job has
 `backoffLimit: 0`; its guard retries only PostgreSQL `XX000` catalog races
 (`tuple concurrently updated` / `concurrent catalog update`) in the same Pod,
@@ -34,6 +119,15 @@ On the RDS-native profile the guard first waits, within the Job's deadline, for
 `rds-setup.sh post` to activate `search_consumer_runtime`; it does not hold the
 migrator lock while waiting. Thus the documented `pre` → Helm/migrate → `post`
 sequence converges without deleting and recreating a pre-post failed Job.
+
+The guard has source-only orchestration tests in
+`ci/sessions-pipeline-profiles/search-indexer-bootstrap-guard.test.mjs`. Its
+optional `.postgres.test.mjs` companion checks both real advisory-lock acquisition
+orders and bounded failure against a disposable local Unix-socket PostgreSQL
+fixture owned by the test runner (TCP disabled, `bootstrap_guard_test` user).
+Set `SEARCH_BOOTSTRAP_PG_TEST_SOCKET` for that fixture and, when pg is not in the
+normal module search path, `SEARCH_BOOTSTRAP_PG_TEST_MODULE`. Never point it at an
+installation database; the tests replace only their fixture schema.
 
 That artifact must be qualified as one unit. It must include the schema through
 migration `046010`, the fresh-install read grants on `search_index`, and the
@@ -214,6 +308,30 @@ The edge returns `401 refresh_not_supported`; Desktop then renews its upload
 credential from its current Control sign-in. Sending this POST to the reader
 returns `405` and leaves expired uploads retrying as an outage. Descendant paths
 continue to use the reader; this adds no public internal issuer route.
+
+## Capture policy upload check
+
+`ingestEdge.capturePolicyUploads` sets the ingest edge's capture policy check on
+batch uploads (`RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS`, pipeline
+`selfhost-config.ts`):
+
+- `null` (the default): renders nothing; the ingest edge uses `report`.
+- `report`: a violating upload is logged (`capture_policy_upload_violation`)
+  and accepted.
+- `enforce`: it is refused, 409 `capture_policy_stale` (no or an older
+  `X-Agent-Relay-Capture-Policy-Revision`) or 422
+  `capture_policy_session_predates_policy` (under `sharing_mode: new`, a
+  session whose first activity predates the organization's
+  `sharing_mode_since`). Older sessions are refused on the server even when a
+  Desktop sends them.
+- Any other value fails the render. `ingestEdge.extraEnv` stays refused.
+
+Only identities whose organization policy sets a key are checked. The 422 check
+needs the organization owner to have SAVED `sharing_mode: new` on the Policies
+page: a deployment default (relay-control `sharing.defaultMode`) has no
+`sharing_mode_since`. Set relay-control `capturePolicyUploads` to the same value
+so the direct-upload credentials ask is checked too. Needs a services image from
+pipeline #532 or later; an older image ignores the variable.
 
 ## S3 upload ledger (decision 0005, default off)
 
@@ -439,3 +557,112 @@ idle default of 600 seconds as its first-summary delay. Fresh-work fairness, mod
 and the live creation-to-read/summary proof remain separate requirements.
 The nativeBrief image must match the migration image and active sibling worker
 images; the chart deliberately refuses an independent brief image override.
+
+## Bounded consumer repair
+
+`searchIndexer.boundedRepair.enabled=true` renders
+`CONSUMER_BOUNDED_REPAIR_ENABLED=true` only on the runtime search indexer.
+It requires `searchIndexer.enabled=true` and a qualified services image with the
+bounded repair contract. Default false renders no flag. Bootstrap environments,
+Job identities, credentials, IAM and the existing processing guards are unchanged.
+Changing the services image remains a separate bootstrap/rollout review.
+
+The source contract bounds each discovery/repair turn's work counts while
+retaining durable progress and ordinary retries. It does not enable committed
+discovery, reserve fresh execution capacity, repair the unmanaged mutable-manifest
+commit-authority gap or guarantee native read/summary latency. Qualify the selected
+image and backend separately; do not run a legacy consumer against the same
+backend while opting into bounded repair. Roll back by disabling the flag;
+retain existing retry/dead-letter state.
+
+## Reserved first-summary capacity
+
+`worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
+(backfill lane) with a dedicated fresh Deployment. Both use the same qualified
+nativeBrief image, workspace list, database/CA/model credentials and model.
+Existing migration and active-sibling image equality remains required.
+`windowSeconds` defaults to 120 (1..3600) and `freshReplicas` to 1 (1..10); each fresh
+replica reserves one active model call. Use the existing `sweepSeconds` setting
+(e.g. 5), then validate capacity and creation-to-recorded-summary time under load.
+
+The pair needs a services image implementing FIRST_SUMMARY_LANE and WINDOW_SECONDS.
+The deployed 892 image does not implement them. Provider historical creation time,
+not upload time, determines freshness. No privacy/revision/lease/quota guard is
+weakened; source scheduler proof is not a live latency guarantee. A continuously
+changing source can still refuse stale model output. Roll back both lanes together
+by disabling firstSummary; the existing worker resumes the all-work lane.
+
+The old Deployment selector stays unchanged. The new Deployment has a distinct
+component selector and, when configured, its own equally scoped model/analytics
+egress policies. Defaults add no Deployment, lane env, secret or policy.
+
+Shared caps retain their documented concurrent-worker softness; adding fresh
+replicas increases that existing concurrency bound. Provision and validate the
+model budget for the selected replica count.
+
+`worker.nativeBrief.firstSummary.reservedDailyAttempts` defaults to `0`, preserving
+equal caps. A positive reserve requires the pair and must be a strict integer
+smaller than the configured positive `globalDailyCap`. The backfill lane receives
+`globalDailyCap - reservedDailyAttempts`; the fresh lane keeps the existing global
+cap (default 2000), and both retain the existing per-session cap (default 10).
+This partitions headroom inside the existing spend ceiling; it never adds model
+attempts. Both workers still count the same install-wide attempt total, so fresh
+attempts can make backfill stop sooner. Existing concurrent-admission softness
+remains; this is not an atomic budget reservation. The source treats zero cap as
+deny-all, not unlimited; the chart keeps its existing positive-cap validation and
+refuses a reserve that would leave backfill with zero attempts. Disable the pair
+only after resetting the reserve to zero. All other model/lease/privacy guards
+and selectors remain unchanged.
+
+## Bounded partial-search policy
+
+`sessionReadApi.search.partialSessions` keeps its existing unset, `refuse` and
+`skip` behavior. The explicit `skip-bounded` mode requires a separately qualified
+new service image; the hosted Lambda does not support it. That source mode
+recomputes a bounded partial-session exclusion set on every page and rechecks
+before returning. Overflow, an undecided check or newly partial IDs outside the
+excluded set refuse with 503 rather than return unexcluded rows. Incomplete
+metadata carries only `reason: session_partial`, not session IDs or counts.
+This is not an atomic cross-store or per-hit epoch/ABA guarantee. The chart
+only selects the enum; it does not change defaults, images or backend guards.
+
+### Azure SAS socket stage-worker key root
+
+For a qualified services image with Node Locker custom-stage handlers,
+`worker.locker.azure.auth: sas-socket` renders `PIPELINE_KEY_PREFIX` once on
+Bob Costas, Referee and the metadata indexer. `worker.locker.azure.keyPrefix`
+defaults to `96bulls` and must equal `ingestEdge.keyRoot`, the bare root without
+an org suffix. A different root is supported only by the stage-worker subset:
+set both values and leave the canonical session read API disabled. An enabled
+canonical reader (`sessionReadApi.extraEnv` with `LOCKER_BUCKET`) still requires
+the literal `PIPELINE_KEY_PREFIX=96bulls`; the writer and stage root must also
+be `96bulls`. The chart refuses custom-root stage compositions with that reader,
+including a reader left on the default root while the writer uses a custom one.
+The custom-root stage fixture does not qualify a complete canonical-reader install.
+Remove manual
+`PIPELINE_KEY_PREFIX` entries from `worker.extraEnv` or those components' `env`;
+the chart refuses duplicates and indirect values. In SAS socket mode,
+`worker.secretKeys.lockerAzureAccountKey` must be empty, and
+`worker.sessionAnalysis.enabled`, `worker.components.coordination-advisor.enabled`
+and `worker.components.session-brief.enabled` must be false. The three stage
+workers can be enabled. Image defaults are unchanged.
+This does not add Azure support to brief, analysis, advisor or erase paths.
+
+### Exact session-list filters (default off)
+
+`sessionReadApi.sessionListFilters.enabled: true` renders
+`READ_API_SESSION_LIST_FILTERS=true` only on the runtime Read API. The leaf
+`session-read-api` chart uses `sessionListFilters.enabled`. False (the default)
+omits the variable and preserves the image's existing list-filter refusals.
+The value must be a boolean; the managed variable cannot be set through
+`extraEnv`. Jobs, bootstrap identity, consumers and other reader flags are
+unchanged by this option.
+
+Enable only after adopting a qualified services image that supports the exact
+list-filter contract and verifying migration
+`20261105062400_session_directory_exact_filters.sql` and its required RPCs/role
+grants through that image's normal migration and verification path. The image
+must implement exact full project identity and inclusive `since`/`until` filters
+before pagination on `GET /v1/sessions`. This chart does not install that schema,
+select a new image, enable the option in any profile, or qualify native latency.
+Do not infer compatibility from rendering this opt-in against an older image.

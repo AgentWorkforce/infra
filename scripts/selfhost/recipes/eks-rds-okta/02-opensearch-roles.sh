@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# 02  CHANGES OPENSEARCH SECURITY (two roles + two mappings). Only when FGAC is on.
+# Creates/updates relayhistory_indexer (write, incl. the _mget permission that
+# releases before 2026.11.24 lacked) and relayhistory_reader (read-only), ADDS the two IAM
+# roles to their mappings (existing backend roles, users and hosts are kept),
+# then reads everything back and fails unless both roles and both mappings
+# are exactly right.
+#
+# Who signs in to OpenSearch (their FGAC admin):
+#   OS_AUTH=sigv4 (default)  the AWS credentials on this laptop are the FGAC master role
+#   OS_AUTH=basic            the FGAC internal master user (asks for the password, hidden;
+#                            OS_ADMIN_USER, default admin; or OS_ADMIN_PASSWORD_CMD prints it)
+# Works without VPC access: a temporary socat pod in the cluster relays to the
+# domain (alpine/socat:1.8.0.3 from Docker Hub; set RELAY_IMAGE to a mirrored
+# copy if Docker Hub is blocked). The pod is deleted on exit.
+#   bash 02-opensearch-roles.sh            # apply + verify
+#   bash 02-opensearch-roles.sh --check    # verify only (no changes); exit 1 if not right
+source "$(dirname "$0")/lib.sh"
+need aws kubectl curl jq
+CHECK=0; [[ "${1:-}" == --check ]] && CHECK=1
+OS_AUTH="${OS_AUTH:-sigv4}"
+[[ "$OS_AUTH" == sigv4 || "$OS_AUTH" == basic ]] || die "OS_AUTH must be sigv4 or basic"
+mkdir -p "$EVID"
+EP="$(aws opensearch describe-domain --region "$AWS_REGION" --domain-name "$OPENSEARCH_DOMAIN" \
+  --query 'DomainStatus.[Endpoints.vpc, Endpoint]' --output text 2>/dev/null | tr '\t' '\n' | grep -v None | head -n1 || true)"
+[[ -n "$EP" ]] || EP="${OPENSEARCH_ENDPOINT:-}"
+[[ -n "$EP" ]] || die "no endpoint for $OPENSEARCH_DOMAIN (no es:DescribeDomain? set OPENSEARCH_ENDPOINT=vpc-....es.amazonaws.com)"
+EP="${EP#https://}"; EP="${EP%/}"
+
+# Credentials go into a private curl config file, removed on any exit.
+CFG="$(private_tmp)"
+if [[ "$OS_AUTH" == basic ]]; then
+  if [[ -n "${OS_ADMIN_PASSWORD_CMD:-}" ]]; then OSPW="$(eval "$OS_ADMIN_PASSWORD_CMD")"
+  else read -rs -p "    OpenSearch password for ${OS_ADMIN_USER:-admin} (hidden): " OSPW; echo; fi
+  [[ -n "$OSPW" ]] || die "empty OpenSearch password"
+  printf 'user = "%s:%s"\n' "${OS_ADMIN_USER:-admin}" "$OSPW" > "$CFG"; unset OSPW
+else
+  # Signing keys go straight from the AWS CLI into the private curl config: never
+  # exported, so later kubectl calls (aws eks get-token) keep the operator's own
+  # credential chain untouched.
+  aws configure export-credentials --format process 2>/dev/null \
+    | jq -er '"user = \"\(.AccessKeyId):\(.SecretAccessKey)\"", (if .SessionToken then "header = \"x-amz-security-token: \(.SessionToken)\"" else empty end)' \
+    > "$CFG" || die "no AWS credentials to sign with"
+fi
+
+log "OpenSearch $EP via an in-cluster relay ($OS_AUTH)"
+RELAY_IMAGE="${RELAY_IMAGE:-alpine/socat:1.8.0.3}"
+POD="os-relay-$RANDOM"; PORT="${OS_RELAY_PORT:-19443}"
+on_exit "kubectl --context '$KUBE_CONTEXT' -n '$NAMESPACE' delete pod '$POD' --ignore-not-found --wait=false"
+k run "$POD" --image="$RELAY_IMAGE" --restart=Never -- TCP-LISTEN:9443,fork,reuseaddr "TCP:$EP:443" >/dev/null
+k wait --for=condition=Ready "pod/$POD" --timeout=3m >/dev/null || die "relay pod didn't start (image pull? k describe pod $POD)"
+k port-forward "pod/$POD" "$PORT:9443" >/dev/null 2>&1 & track_pid $!
+for _ in $(seq 20); do curl -sk -o /dev/null --max-time 2 "https://127.0.0.1:$PORT/" && break; sleep 1; done
+
+# os METHOD PATH [JSON]: prints the body; returns nonzero on any non-2xx.
+OSOUT="$(private_tmp)"   # created here: temp files made inside $(...) would escape the cleanup
+os() {
+  local auth=() out="$OSOUT" code
+  [[ "$OS_AUTH" == sigv4 ]] && auth=(--aws-sigv4 "aws:amz:$AWS_REGION:es")
+  : > "$out"
+  code="$(curl -sS -o "$out" -w '%{http_code}' ${auth[@]+"${auth[@]}"} -K "$CFG" \
+    --connect-to "$EP:443:127.0.0.1:$PORT" -H 'Content-Type: application/json' \
+    -X "$1" "https://$EP$2" ${3:+--data-binary "$3"} 2>/dev/null)" || code="ERR"
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code="ERR"
+  printf '%s' "$code" > "$OSOUT.code"   # status for callers running os inside $(...)
+  cat "$out"
+  [[ "$code" =~ ^2 ]] || { echo "HTTP $code" >&2; return 1; }
+}
+# The ARN as given and, for roles with a path, the path-less form STS reports.
+arns() { local a="$1" b; b="$(sed -E 's#:role/.*/([^/]+)$#:role/\1#' <<<"$a")"; jq -cn --arg a "$a" --arg b "$b" '[$a,$b]|unique'; }
+
+who="$(os GET /_plugins/_security/authinfo 2>/dev/null || true)"
+[[ -n "$who" ]] || die "OpenSearch refused this login (not an FGAC admin, or the domain policy denies it)"
+info "signed in as $(jq -r '.user_name' <<<"$who" 2>/dev/null) (backend roles: $(jq -c '.backend_roles' <<<"$who" 2>/dev/null))"
+
+IDX_ROLE='{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}'
+RD_ROLE='{"cluster_permissions":["cluster_composite_ops_ro"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"]}]}'
+
+# Merge the wanted backend roles into an existing mapping (keeps everything else).
+# Merge the wanted backend roles into an existing mapping (keeps everything else).
+# Only a real 404 means "no mapping yet"; any other failed or malformed read
+# aborts, so a transient error can never wipe existing grants.
+merged_mapping() { # role arnsJSON -> prints the merged mapping, or returns 1
+  local cur code
+  cur="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null)" || true
+  code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
+  if [[ "$code" == 404 ]]; then cur='{}'
+  elif [[ "$code" == 200 ]] && jq -e --arg r "$1" '.[$r] | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
+  else echo "reading mapping $1 failed (HTTP $code); not replacing it" >&2; return 1; fi
+  jq -c --arg r "$1" --argjson want "$2" '(.[$r] // {}) as $m
+    | {backend_roles: ((($m.backend_roles // []) + $want) | unique),
+       users: ($m.users // []), hosts: ($m.hosts // [])}' <<<"$cur"
+}
+
+if (( CHECK == 0 )); then
+  log "Writing roles and mappings"
+  # Read both existing mappings first: any unsafe read stops before ANY write.
+  MI="$(merged_mapping relayhistory_indexer "$(arns "$INDEXER_ROLE_ARN")")" || die "could not read mapping relayhistory_indexer safely; nothing written"
+  MR="$(merged_mapping relayhistory_reader "$(arns "$READER_ROLE_ARN")")" || die "could not read mapping relayhistory_reader safely; nothing written"
+  os PUT /_plugins/_security/api/roles/relayhistory_indexer "$IDX_ROLE" >/dev/null || die "PUT role relayhistory_indexer failed"
+  ok "role relayhistory_indexer"
+  os PUT /_plugins/_security/api/roles/relayhistory_reader "$RD_ROLE" >/dev/null || die "PUT role relayhistory_reader failed"
+  ok "role relayhistory_reader"
+  os PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "$MI" >/dev/null \
+    || die "PUT mapping relayhistory_indexer failed"
+  ok "mapping relayhistory_indexer"
+  os PUT /_plugins/_security/api/rolesmapping/relayhistory_reader "$MR" >/dev/null \
+    || die "PUT mapping relayhistory_reader failed"
+  ok "mapping relayhistory_reader"
+fi
+
+log "Reading back"
+check_role() { # role wantJSON
+  local r; r="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null || true)"
+  [[ -n "$r" ]] || { bad "role $1 missing or unreadable"; return; }
+  if jq -e --arg n "$1" --argjson w "$2" '
+      .[$n] as $h
+      | (($w.cluster_permissions - ($h.cluster_permissions // [])) | length == 0)
+        and ([$w.index_permissions[] as $wp
+              | [($h.index_permissions // [])[] | select(.index_patterns == $wp.index_patterns
+                    and ((.dls // "") == "") and ((.fls // []) == []) and ((.masked_fields // []) == []))
+                 | (.allowed_actions // [])[]] as $have
+              | ($wp.allowed_actions - $have) | length == 0] | all)' <<<"$r" >/dev/null 2>&1
+  then ok "role $1 has every required permission"
+  else bad "role $1 lacks required permissions: $(jq -c --arg n "$1" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null)"; fi
+}
+check_map() { # role arn
+  local m want; m="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null || true)"
+  want="$(arns "$2")"
+  [[ -n "$m" ]] || { bad "mapping $1 missing or unreadable"; return; }
+  if jq -e --arg n "$1" --argjson w "$want" '(.[$n].backend_roles // []) as $b | any($w[]; . as $x | $b | index($x))' <<<"$m" >/dev/null 2>&1
+  then ok "mapping $1 includes $2"
+  else bad "mapping $1 does not include $2 (has $(jq -c --arg n "$1" '.[$n].backend_roles' <<<"$m" 2>/dev/null))"; fi
+}
+check_role relayhistory_indexer "$IDX_ROLE"
+check_role relayhistory_reader "$RD_ROLE"
+check_map relayhistory_indexer "$INDEXER_ROLE_ARN"
+check_map relayhistory_reader "$READER_ROLE_ARN"
+(( FAILS == 0 )) && info "Next: bash 03-install.sh (or, if 03 already ran: kubectl rollout restart the search indexer)"
+finish

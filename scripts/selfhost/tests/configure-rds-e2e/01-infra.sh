@@ -29,8 +29,8 @@ SQL
 RDS
 chmod 755 "$W/pg/00-rds.sh"
 docker network inspect kind >/dev/null 2>&1 || docker network create kind >/dev/null
-if ! docker inspect cfgrds-pg >/dev/null 2>&1; then
-  docker run -d --name cfgrds-pg --network kind -e POSTGRES_USER=rdsadmin -e POSTGRES_PASSWORD="$(openssl rand -hex 12)" \
+if ! docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+  docker run -d --name "$PG_CONTAINER" --network kind -e POSTGRES_USER=rdsadmin -e POSTGRES_PASSWORD="$(openssl rand -hex 12)" \
     -v "$W/certs:/certs:ro" -v "$W/pg:/pgconf:ro" -v "$W/pg/00-rds.sh:/docker-entrypoint-initdb.d/00-rds.sh:ro" \
     --memory 768m --entrypoint bash pgvector/pgvector:pg${PG_MAJOR} -c '
       mkdir -p /var/lib/postgresql/ssl && cp /certs/server.crt /certs/server.key /pgconf/hba.conf /var/lib/postgresql/ssl/ &&
@@ -39,13 +39,13 @@ if ! docker inspect cfgrds-pg >/dev/null 2>&1; then
         -c ssl_key_file=/var/lib/postgresql/ssl/server.key -c hba_file=/var/lib/postgresql/ssl/hba.conf \
         -c password_encryption=scram-sha-256 -c max_connections=300' >/dev/null
 fi
-for i in $(seq 1 60); do docker exec cfgrds-pg pg_isready -U rdsadmin -d postgres >/dev/null 2>&1 && break; sleep 2; done
+for i in $(seq 1 60); do docker exec "$PG_CONTAINER" pg_isready -U rdsadmin -d postgres >/dev/null 2>&1 && break; sleep 2; done
 # RDS lets rds_superuser create vector; vanilla pgvector needs a superuser unless trusted.
-docker exec -u root cfgrds-pg sh -c 'f=$(ls /usr/share/postgresql/*/extension/vector.control); grep -q "^trusted" "$f" || echo "trusted = true" >> "$f"' 
+docker exec -u root "$PG_CONTAINER" sh -c 'f=$(ls /usr/share/postgresql/*/extension/vector.control); grep -q "^trusted" "$f" || echo "trusted = true" >> "$f"' 
 sleep 3
-docker exec cfgrds-pg psql -U rdsadmin -d postgres -Atc "select 'master: '||rolname||' super='||rolsuper||' createrole='||rolcreaterole||' createdb='||rolcreatedb from pg_roles where rolname='postgres'"
-docker exec cfgrds-pg psql -U rdsadmin -d postgres -Atc "select 'ext '||name||' trusted='||trusted from pg_available_extension_versions where name in ('vector','pg_trgm','btree_gin') and installed is false order by name, version desc" | sort -u
-PG_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' cfgrds-pg)"
+docker exec "$PG_CONTAINER" psql -U rdsadmin -d postgres -Atc "select 'master: '||rolname||' super='||rolsuper||' createrole='||rolcreaterole||' createdb='||rolcreatedb from pg_roles where rolname='postgres'"
+docker exec "$PG_CONTAINER" psql -U rdsadmin -d postgres -Atc "select 'ext '||name||' trusted='||trusted from pg_available_extension_versions where name in ('vector','pg_trgm','btree_gin') and installed is false order by name, version desc" | sort -u
+PG_IP="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$PG_CONTAINER")"
 echo "pg ip: $PG_IP"
 
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
@@ -53,12 +53,16 @@ if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
 fi
 # Resolve the fake RDS hostname inside the cluster.
 kubectl --context "$KCTX" -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' > "$W/Corefile"
-if ! grep -q "$RDS_HOST" "$W/Corefile"; then
+if ! grep -q "$PG_IP $RDS_HOST" "$W/Corefile"; then
+  # A new database container may have a new IP: replace the entry, or add it.
   python3 - "$W/Corefile" "$PG_IP" "$RDS_HOST" <<'PY'
-import sys
+import re, sys
 p, ip, host = sys.argv[1:]
 s = open(p).read()
-s = s.replace("    ready\n", f"    ready\n    hosts {{\n       {ip} {host}\n       fallthrough\n    }}\n", 1)
+if host in s:
+    s = re.sub(r"\S+ " + re.escape(host), f"{ip} {host}", s)
+else:
+    s = s.replace("    ready\n", f"    ready\n    hosts {{\n       {ip} {host}\n       fallthrough\n    }}\n", 1)
 open(p, "w").write(s)
 PY
   kubectl --context "$KCTX" -n kube-system create configmap coredns --from-file=Corefile="$W/Corefile" --dry-run=client -o yaml \

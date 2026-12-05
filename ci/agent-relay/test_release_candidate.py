@@ -587,6 +587,40 @@ class FastPathWorkflowTest(unittest.TestCase):
             "fast-path.yml is stale: run python3 scripts/ci/render-fast-path.py",
         )
 
+    @staticmethod
+    def assert_operator_dependency_order(steps):
+        """An interpreter switch invalidates setup; every offline call needs it."""
+        installed = False
+        calls = 0
+        for step in steps:
+            if str(step.get("uses", "")).startswith("actions/setup-python@"):
+                installed = False
+            for command in step.get("run", "").splitlines():
+                if command.strip() == "python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt":
+                    installed = True
+                if "scripts/selfhost/tests/run-tests.sh" in command:
+                    if not installed:
+                        raise AssertionError("offline operator tests precede pinned dependency setup")
+                    calls += 1
+        return calls
+
+    def test_all_operator_test_workflow_callers_prepare_pinned_dependencies_first(self):
+        callers = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            workflow = yaml.safe_load(path.read_text())
+            for job_name, job in workflow.get("jobs", {}).items():
+                if self.assert_operator_dependency_order(job.get("steps", [])):
+                    callers.add((path.name, job_name))
+        self.assertEqual(callers, {("lint.yml", "static"), ("fast-path.yml", "lint-static")})
+
+    def test_operator_dependency_order_rejects_missing_late_or_reset_setup(self):
+        install = {"run": "python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt"}
+        run = {"run": "scripts/selfhost/tests/run-tests.sh"}
+        self.assertEqual(self.assert_operator_dependency_order([install, run]), 1)
+        for steps in ([run], [run, install], [install, {"uses": "actions/setup-python@v5"}, run]):
+            with self.subTest(steps=steps), self.assertRaisesRegex(AssertionError, "precede pinned"):
+                self.assert_operator_dependency_order(steps)
+
     def test_fast_path_keeps_the_source_guards_and_gate(self):
         renderer = self.load_renderer()
         workflow = yaml.safe_load(renderer.render())

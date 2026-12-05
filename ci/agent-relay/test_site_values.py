@@ -258,7 +258,8 @@ class Failures(unittest.TestCase):
         # The by-hand rehearsal's partial edits, all in one long-form file.
         text = LONG.read_text()
         text = text.replace('origin: https://history.ar.selfhost-example.agentrelay.com', 'origin: https://history.ar.example.com', 1)
-        text = text.replace('url: https://vpc-agent-relay-example', 'url: vpc-agent-relay-example')
+        # (A bare host would be corrected to https://; http:// is still a mistake.)
+        text = text.replace('url: https://vpc-agent-relay-example', 'url: http://vpc-agent-relay-example')
         text = re.sub(r'(ingestEdge:.*?bucket: )example-agent-relay-sessions', r'\1aa-relay-sessions', text, count=1, flags=re.S)
         err = fails(files=EKS, values=yaml.safe_load(text))
         self.assertIn(SITE_TEMPLATE, err)
@@ -271,14 +272,24 @@ class Failures(unittest.TestCase):
             self.assertIn(where, err)
 
     def test_one_bad_site_value_is_one_problem(self):
-        values = short_with({'domain': 'relay.aa.internal', 'opensearchUrl': 'vpc-x.us-east-1.es.amazonaws.com'})
+        values = short_with({'domain': 'relay.corp.internal', 'opensearchUrl': 'http://vpc-x.us-east-1.es.amazonaws.com'})
         values['site']['orgID'] = 'typo'
         err = fails(files=EKS, values=values)
         self.assertIn('agent-relay: 3 values problems', err)
-        self.assertIn('site.domain = "relay.aa.internal"', err)
+        self.assertIn('site.domain = "relay.corp.internal"', err)
         self.assertIn('is a private or reserved name', err)
-        self.assertIn('set it to "https://vpc-x.us-east-1.es.amazonaws.com"', err)
+        self.assertIn('site.opensearchUrl = "http://vpc-x.us-east-1.es.amazonaws.com"', err)
+        self.assertIn('must be a base HTTPS origin', err)
         self.assertIn('site.orgID', err)
+
+    def test_bare_opensearch_host_becomes_https(self):
+        # A VPC endpoint pasted without its scheme is corrected, not refused.
+        for raw in ('vpc-x.us-east-1.es.amazonaws.com', 'vpc-x.us-east-1.es.amazonaws.com/'):
+            objs = docs(render(files=EKS, values=short_with({'opensearchUrl': raw})))
+            urls = {e['value'] for o in objs if o['kind'] in ('Deployment', 'Job')
+                    for c in o['spec']['template']['spec']['containers'] for e in c.get('env', [])
+                    if e['name'] == 'SEARCH_INDEX_OPENSEARCH_URL'}
+            self.assertEqual(urls, {'https://vpc-x.us-east-1.es.amazonaws.com'}, raw)
 
     def test_wrong_type_is_one_problem(self):
         err = fails('--set', 'site.region=123', '--set', 'site.orgID=x', files=EKS, values=short_with())
@@ -349,7 +360,7 @@ class CheckValues(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
     def test_chart_problems_are_listed(self):
-        values = short_with({'opensearchUrl': 'vpc-x.us-east-1.es.amazonaws.com', 'region': 'Mars'})
+        values = short_with({'opensearchUrl': 'http://vpc-x.us-east-1.es.amazonaws.com', 'region': 'Mars'})
         p = ROOT / 'ci/agent-relay/fixtures/.check-values-test.yaml'
         p.write_text(yaml.safe_dump(values))
         try:

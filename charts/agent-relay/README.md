@@ -49,7 +49,7 @@ site:
 | `domain` (or `hosts.dashboard/api/cast/history`) | `relaycast.baseUrl`; `relay-control` `publicUrl`, `dashboardUrl`, `services.relaycastPublicUrl`, `services.sessionReadApiPublicUrl`, `introspection.audiences`; `relay-webapp.runtime.publicUrl`; in `sessions-pipeline`: `sessionReadApi.origin`, `sessionReadApi.cors.allowedOrigins`, `ingestEdge.origin`, `alleyoop.auth.historyOrigin` (and `nativeRouting.origin` when enabled); `eksIngress.domain`/`hosts`, `gkeIngress.hosts`, `traefikIngress.hosts` when that edge is enabled |
 | `region` | every `locker.region` (`worker`, `alleyoop`, `ingestEdge`, `searchIndexer`, `nativeConsumer`), the read API's `LOCKER_REGION`, and both `search.opensearch.region` values when `opensearchUrl` is set |
 | `sessionsBucket` | every `locker.bucket` and the read API's `LOCKER_BUCKET` |
-| `opensearchUrl` | `sessionReadApi.search.opensearch.url` and `searchIndexer.search.opensearch.url` |
+| `opensearchUrl` | `sessionReadApi.search.opensearch.url` and `searchIndexer.search.opensearch.url`. A bare host (the VPC endpoint without `https://`) is corrected to `https://<host>`; `http://` or a path is refused. Install and upgrade then run the sessions-pipeline search preflight (Pod Identity, network, FGAC; see its README) |
 | `orgId` | `global.tenant.orgId`, in every chart |
 | `orgName`, `adminEmail` | `relay-control.bootstrap.orgName` and `.adminEmail` |
 | `rds: true` (with `region`) | `global.rdsCa.bundle` in every chart: the chart-managed RDS CA for that region ([Chart-managed RDS CA](#chart-managed-rds-ca)). An explicit `global.rdsCa.bundle` (another region, or `global`) wins |
@@ -540,6 +540,62 @@ read paths to `agent-relay-read-api`, and refuses all other History-host paths
 at the ALB. Set the script's Service overrides only when the private overlay
 renames those Services.
 
+### Database login repair (`databaseGuard.repair`)
+
+`databaseGuard` refuses an install whose Secrets log in as the database
+master (a hand-built install where every URL uses `postgres`). With
+`databaseGuard.repair.enabled=true` the same `helm upgrade` fixes that state
+in-cluster, with no script:
+
+```bash
+helm upgrade --install agent-relay charts/agent-relay -n agent-relay \
+  -f <your values files> --set databaseGuard.repair.enabled=true --timeout 20m
+```
+
+Helm returns once the hooks and objects are applied; the activation Job then
+finishes within minutes (`kubectl -n agent-relay get jobs -l
+app.kubernetes.io/component=db-activate`). Add `--wait --wait-for-jobs
+--timeout 30m` to have Helm wait for it too.
+
+- A pre-install/pre-upgrade hook (`<release>-db-repair`, before the db-guard
+  check) does what `scripts/selfhost/rds-setup.sh pre` does, with the dedicated
+  `hoopdb_owner` layout only: the master login from
+  `databaseGuard.repair.masterSecret`, else from the URLs that log in as it;
+  the databases; one owner and one runtime login per service with generated
+  passwords; then a merge patch of only the database-URL keys of the existing
+  Secrets, in the shape each service reads. Every other key is kept. A login
+  whose Secret already holds a working password keeps it, so a re-run and a
+  correctly configured install change nothing. The passwords are saved in the
+  Secret key `db-repair-plan` before any login changes, so an interrupted run
+  is finished by the next one; the key is removed when the run completes.
+- An ordinary Job (`<release>-db-activate-r<revision>`) waits for this
+  revision's HoopDb migrate Job, then does what `rds-setup.sh post` does and
+  restarts the read API and ingest edge if they are not ready. It is not a
+  Helm hook, so `--wait` and `--atomic` work.
+- When on, the chart sets the HoopDb layout values `configure-rds.sh` writes,
+  if unset (`worker.migrations.rdsLayout: separate-database`,
+  `worker.migrations.hoopdb`, `searchIndexer.bootstrap.existingSecret:
+  search-indexer-owner`). It refuses `rdsLayout: master-owner`.
+- Refused, before anything changes: PostgreSQL older than 16 ("PostgreSQL 15
+  found; HoopDb needs 16+; create a PostgreSQL 16/17 instance and point the
+  Secrets at it"), a HoopDb already migrated by the master, Control or
+  Relaycast tables another login owns, a missing Secret, and Secrets managed by
+  `externalSecrets`. It never drops anything. Tables the master login owns in
+  Control or Relaycast are refused unless `reownMasterObjects=true`, which hands
+  them to the dedicated owner (one transaction per database; HoopDb never).
+- The repair hook's RBAC exists only while the hooks run (the activation
+  Job's ServiceAccount and Role are ordinary release objects, kept while the
+  flag is on), and every rule that writes names its objects: the exact
+  Secrets (`get`, `patch`), this release's Deployments (`patch`) and Jobs
+  (`delete`, for a failed migrate Job Helm must run again). The activation Job
+  may read only this revision's Helm release record and patch only the read
+  API and ingest edge. With `masterSecret`, the master password is sent only to
+  its own host (its `host` key or `databaseGuard.repair.host`). The repair pods
+  use the relaycast and worker pull Secrets. It needs Helm (hooks do not run
+  under `--no-hooks`).
+
+`docs/self-hosted-rds-manual-setup.md` §1.13 has the details.
+
 ### EKS ALB Ingress
 
 The script stays the documented way to publish the EKS edge. The alternative is
@@ -562,6 +618,8 @@ eksIngress:
 | --- | --- | --- |
 | `eksIngress.name` | `EKS_ALB_INGRESS_NAME` | `agent-relay` |
 | `eksIngress.className` | `EKS_INGRESS_CLASS` | `alb` |
+| `eksIngress.scheme` | `EKS_ALB_SCHEME` | `internet-facing` (or `internal`; every edge) |
+| `eksIngress.inboundCidrs` | `EKS_ALB_INBOUND_CIDRS` | empty: the controller's default; comma-separated CIDRs, every edge |
 | `eksIngress.domain` | `EKS_ALB_DOMAIN` | required, unless `hosts` is set |
 | `eksIngress.hosts` | none (chart only) | `{}` |
 | `eksIngress.certificateArn` | `EKS_ALB_CERT_ARN` | required |

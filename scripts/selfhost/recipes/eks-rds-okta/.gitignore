@@ -1,0 +1,7 @@
+env.sh
+evidence/
+__pycache__/
+*.pyc
+vendor/scripts/
+*.part
+.go-*

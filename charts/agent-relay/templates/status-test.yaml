@@ -2,7 +2,8 @@
 Install status: helm test <release> -n <namespace> --logs
 One table of healthy/unhealthy rows (files/db-guard/status.mjs): migration
 Jobs, Deployments, database logins (the databaseGuard check), the CA, Pod
-Identity injection, S3 and OpenSearch reachability. Test hooks run only on
+Identity injection, S3 and OpenSearch reachability, and the search indexer,
+the read API and the search preflight test Pods (area search). Test hooks run only on
 `helm test`. Its ServiceAccount and script ConfigMap are ordinary release
 objects, so the test Pod is the only test suite. With
 databaseGuard.statusTest.rbac.create, a read-only Role lets it list the
@@ -32,7 +33,23 @@ rights the documented namespace-scoped operator Role does not have.
 {{- if dig "ingestEdge" "enabled" false $sp }}{{ $lockers = append $lockers (dig "ingestEdge" dict $sp) }}{{ end -}}
 {{- $lockers = append $lockers (dig "worker" dict $sp) -}}
 {{- range $c := $lockers }}{{ if and (not $s3) (dig "locker" "bucket" "" $c) }}{{ $s3 = dict "bucket" (dig "locker" "bucket" "" $c) "region" (dig "locker" "region" "us-east-1" $c) "provider" (dig "locker" "provider" "s3" $c | toString) "endpoint" (dig "locker" "endpoint" "" $c | toString) }}{{ end }}{{ end -}}
-{{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "caSha256" $sha "search" ($search | uniq) "s3" $s3 -}}
+{{- /* The search workloads the values turn on, by Deployment name (area search
+rows), and the roles whose search preflight test Pod this release renders
+(the conditions of sessions-pipeline templates/search-preflight.yaml): a Pod
+Helm kept from a run before the preflight or a role was turned off is not read. */ -}}
+{{- $searchWorkloads := list -}}
+{{- $preflight := list -}}
+{{- if dig "sessionsPipeline" true (.Values.components | default dict) }}
+{{- $si := dig "searchIndexer" dict $sp -}}
+{{- if dig "enabled" false $si }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "indexer" "deployment" (default (printf "%s-search-indexer" .Release.Name) (dig "fullnameOverride" "" $si))) }}{{ end -}}
+{{- $ra := dig "sessionReadApi" dict $sp -}}
+{{- if dig "enabled" false $ra }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "reader" "deployment" (default (printf "%s-read-api" .Release.Name) (dig "fullnameOverride" "" $ra))) }}{{ end -}}
+{{- if and (dig "searchPreflight" "enabled" true $sp) (dig "searchPreflight" "helmTest" true $sp) }}
+{{- if and (dig "enabled" false $si) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) }}{{ $preflight = append $preflight "indexer" }}{{ end -}}
+{{- if and (dig "enabled" false $ra) (eq (trim (toString (dig "search" "backend" "" $ra))) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) }}{{ $preflight = append $preflight "reader" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "caSha256" $sha "search" ($search | uniq) "s3" $s3 "searchWorkloads" $searchWorkloads "searchPreflight" $preflight -}}
 {{- $labels := dict "app.kubernetes.io/name" "agent-relay-status" "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 apiVersion: v1
 kind: ServiceAccount
@@ -71,7 +88,7 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels: {{- toYaml $labels | nindent 4 }}
 data:
-  {{- include "agent-relay.dbGuard.scriptData" . | nindent 2 }}
+  {{- include "agent-relay.dbGuard.scripts" . | nindent 2 }}
 ---
 apiVersion: v1
 kind: Pod
@@ -81,6 +98,10 @@ metadata:
   labels: {{- toYaml $labels | nindent 4 }}
   annotations:
     helm.sh/hook: test
+    # After the sessions-pipeline search preflight test Pods (weight 0), whose
+    # results this table reads. Helm stops at the first failed test Pod, so a
+    # failed preflight still fails helm test on its own.
+    helm.sh/hook-weight: "10"
     # Kept after the run so `kubectl logs <release>-status` shows the table again.
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
@@ -110,5 +131,6 @@ spec:
       volumeMounts:
         {{- include "agent-relay.dbGuard.volumeMounts" . | nindent 8 }}
   volumes:
-    {{- include "agent-relay.dbGuard.volumes" (dict "root" . "configMap" $name) | nindent 4 }}
+    {{- /* helm test runs after the install: it mounts the chart-managed rds-ca itself. */}}
+    {{- include "agent-relay.dbGuard.volumes" (dict "root" . "configMap" $name "hook" false) | nindent 4 }}
 {{- end }}

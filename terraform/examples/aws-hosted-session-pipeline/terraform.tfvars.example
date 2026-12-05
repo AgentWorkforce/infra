@@ -28,3 +28,21 @@ import_ids = {
   secret_arn                = "<live secret ARN>"
   permission_statement_ids  = { reconcile = "<sid>", reconcile_continue = "<sid>", brief = "<sid>" }
 }
+
+# Staged push-summary setup, only after its separate approvals:
+# briefs_queue.create does not wire SESSION_BRIEF_QUEUE_URL automatically.
+# After queue creation, an operator with approved access reads the resolved
+# briefs_queue_url output from applied Terraform state (not an unknown plan output).
+# First adopt the full live environment unchanged. Then propose a separately
+# approved environment change with the output URL in the private map:
+# function_environment = {
+#   # ...every other live variable except SEARCH_INDEX_SKIP_CURRENT_ENABLED...
+#   SESSION_BRIEF_QUEUE_URL = "<briefs_queue_url output>"
+# }
+# Represent the live SEARCH_INDEX_SKIP_CURRENT_ENABLED value with the dedicated
+# search_index_skip_current_enabled input; the free map rejects that key.
+# true renders "true"; false omits the variable. If live explicitly stores "false"
+# or another value, keep environment management off until a separately reviewed
+# compatibility change can preserve it unchanged for adoption.
+# Keep manage_function_environment false until the code-only writer handoff,
+# and briefs_queue.esm_enabled false until consumption is separately approved.

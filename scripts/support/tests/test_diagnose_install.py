@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -534,9 +535,12 @@ ROLE = 'arn:aws:iam::123456789012:role/'
 class FakeAws:
     """subprocess.run stand-in for aws and kubectl config view; records every argv."""
     def __init__(self, associations, simulate='allowed', list_error=None, context_cluster='arn:aws:eks:us-west-2:123456789012:cluster/demo',
-                 describe_error=None, users=()):
+                 describe_error=None, users=(), cluster={'computeConfig': {'enabled': True}}, addon=None, daemonset=None, standard_nodes=0):
         self.associations, self.simulate, self.list_error, self.context_cluster = associations, simulate, list_error, context_cluster
         self.describe_error, self.users = describe_error, list(users)
+        # describe-cluster / describe-addon / the kube-system DaemonSet: a dict answers,
+        # a string is the CLI's stderr (an error), None is NotFound.
+        self.cluster, self.addon, self.daemonset, self.standard_nodes = cluster, addon, daemonset, standard_nodes
         self.create_error, self.created = None, []
         self.calls, self.envs = [], []
 
@@ -546,6 +550,26 @@ class FakeAws:
         ok = lambda data: SimpleNamespace(returncode=0, stdout=json.dumps(data), stderr='')
         if argv[:3] == ['kubectl', 'config', 'view']:
             return ok({'clusters': [{'name': self.context_cluster}], 'users': self.users})
+        if argv[:3] == ['aws', 'eks', 'describe-cluster']:
+            if isinstance(self.cluster, str):
+                return SimpleNamespace(returncode=254, stdout='', stderr=self.cluster)
+            return ok({'cluster': self.cluster})
+        if argv[:3] == ['aws', 'eks', 'describe-addon']:
+            if self.addon is None:
+                return SimpleNamespace(returncode=254, stdout='', stderr='An error occurred (ResourceNotFoundException) when calling DescribeAddon')
+            if isinstance(self.addon, str):
+                return SimpleNamespace(returncode=254, stdout='', stderr=self.addon)
+            return ok({'addon': self.addon})
+        if argv[0] == 'kubectl' and 'nodes' in argv:
+            if isinstance(self.standard_nodes, str):
+                return SimpleNamespace(returncode=1, stdout='', stderr=self.standard_nodes)
+            return ok({'items': [{'metadata': {'name': 'n'+str(i)}} for i in range(self.standard_nodes)]})
+        if argv[0] == 'kubectl' and 'daemonset' in argv:
+            if self.daemonset is None:
+                return SimpleNamespace(returncode=1, stdout='', stderr='Error from server (NotFound): daemonsets.apps "eks-pod-identity-agent" not found')
+            if isinstance(self.daemonset, str):
+                return SimpleNamespace(returncode=1, stdout='', stderr=self.daemonset)
+            return ok(self.daemonset)
         if argv[:3] == ['aws', 'eks', 'list-pod-identity-associations']:
             if self.list_error:
                 return SimpleNamespace(returncode=255, stdout='', stderr=self.list_error)
@@ -622,6 +646,23 @@ class PodIdentityTests(unittest.TestCase):
         self.assertEqual(fake.created, [('agent-relay-worker', ROLE+'sessions')])
         self.assertEqual(o.created_associations[0]['deployments'], ['agent-relay-worker-session-summary-worker'])
 
+    def test_opt_in_creates_associations_before_any_workload_exists(self):
+        # A fresh install: Helm has created nothing yet, but the chart's search
+        # preflight runs as the indexer ServiceAccount, so it needs the association first.
+        fake = FakeAws({})
+        report = diag.Report()
+        o = options(no_iam_simulate=True)
+        o.create_pod_identity = {'agent-relay-search-indexer': ROLE+'indexer', 'agent-relay-session-read': ROLE+'reader'}
+        o.created_associations = []
+        empty = {k: [] for k in RELEASE}
+        with mock.patch.object(diag, 'kube', side_effect=lambda opt, res, name=None, selector=False, probe=False: {'items': empty[res]}), \
+             mock.patch.object(diag.subprocess, 'run', side_effect=fake):
+            diag.pod_identity_checks(o, report)
+        self.assertEqual(sorted(fake.created), [('agent-relay-search-indexer', ROLE+'indexer'), ('agent-relay-session-read', ROLE+'reader')])
+        checks = {c['check']: c for c in report.checks}
+        self.assertEqual(checks['podidentity.agent-relay-search-indexer']['status'], 'PASS')
+        self.assertEqual(o.created_associations[0]['deployments'], [])
+
     def test_a_failed_create_is_a_fail_with_the_manual_line(self):
         fake = FakeAws(self.REHEARSAL)
         fake.create_error = 'An error occurred (AccessDeniedException) when calling CreatePodIdentityAssociation'
@@ -665,7 +706,11 @@ class PodIdentityTests(unittest.TestCase):
         self.assertFalse([k for k in checks if k.endswith(('.s3-r', '.s3-rw', '.os-r', '.os-w'))])
 
     def test_no_credentials_is_unknown_with_the_command_to_run(self):
-        checks = self.run_checks(FakeAws({}, list_error='Unable to locate credentials. You can configure credentials by running "aws configure".'))
+        no_creds = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
+        checks = self.run_checks(FakeAws({}, list_error=no_creds, cluster=no_creds, addon=no_creds))
+        agent = checks.pop('podidentity-agent')
+        self.assertEqual(agent['status'], 'UNKNOWN')
+        self.assertIn('no-valid-aws-credentials', agent['detail'])
         sas = sorted(k for k in checks)
         self.assertEqual(sas, ['podidentity.agent-relay-search-indexer', 'podidentity.agent-relay-session-ingest-api',
                                'podidentity.agent-relay-session-read', 'podidentity.agent-relay-worker'])
@@ -677,6 +722,7 @@ class PodIdentityTests(unittest.TestCase):
 
     def test_no_associations_suggests_a_placeholder_role(self):
         checks = self.run_checks(FakeAws({}))
+        self.assertEqual(checks.pop('podidentity-agent')['status'], 'PASS')
         self.assertIn('--role-arn <ARN of a role with S3 read, OpenSearch write>', checks['podidentity.agent-relay-search-indexer']['action'])
         self.assertTrue(all(c['status'] == 'FAIL' for c in checks.values()))
 
@@ -1353,6 +1399,362 @@ RESET ROLE;
         self.assertTrue(identity['restricted'])
         self.assertFalse(identity['admin_membership'])
         self.assertIn('relaycast_owner',identity['roles'])
+
+
+class PodIdentityAgentTests(unittest.TestCase):
+    """EKS Auto Mode runs the Pod Identity Agent with no add-on: that must not FAIL."""
+    STANDARD = {'computeConfig': {'enabled': False}}
+    READY_DS = {'status': {'numberReady': 3, 'desiredNumberScheduled': 3}}
+
+    def test_status_predicate(self):
+        status = lambda *a: diag.pod_identity_agent_status(*a)[0]
+        auto = {'computeConfig': {'enabled': True}}
+        # Auto Mode with only Auto Mode nodes: no add-on, no DaemonSet, still a PASS.
+        self.assertEqual(status(auto, 'not-read', 'not-read', 0), 'PASS')
+        self.assertIn('Auto Mode', diag.pod_identity_agent_status(auto, 'not-read', 'not-read', 0)[1])
+        # Auto Mode plus standard node groups: those nodes need the add-on.
+        mixed = diag.pod_identity_agent_status(auto, 'not-found', 'not-found', 2)
+        self.assertEqual(mixed[0], 'FAIL')
+        self.assertIn('2 node(s) are not Auto Mode nodes', mixed[1])
+        self.assertEqual(status(auto, {'status': 'ACTIVE'}, 'not-read', 2), 'PASS')
+        # Auto Mode, nodes unreadable: not confirmed.
+        self.assertEqual(status(auto, 'not-found', 'not-found', 'permissions'), 'UNKNOWN')
+        self.assertEqual(status(auto, 'not-read', 'not-read', 'not-read'), 'UNKNOWN')
+        self.assertEqual(status(self.STANDARD, {'status': 'ACTIVE'}, 'not-read'), 'PASS')
+        self.assertEqual(status(self.STANDARD, 'not-found', self.READY_DS), 'PASS')
+        # Neither Auto Mode nor an agent: FAIL with the install line.
+        result = diag.pod_identity_agent_status(self.STANDARD, 'not-found', 'not-found', 'not-read', ('demo', 'eu-west-1', ' --profile ops'))
+        self.assertEqual(result[0], 'FAIL')
+        self.assertIn('aws eks --profile ops create-addon --cluster-name demo --region eu-west-1 --addon-name eks-pod-identity-agent', result[2])
+        # An add-on that exists but is not ACTIVE is repaired, never created again.
+        degraded = diag.pod_identity_agent_status(self.STANDARD, {'status': 'DEGRADED'}, 'not-found', 'not-read', ('demo', 'eu-west-1', ''))
+        self.assertNotIn('create-addon', degraded[2])
+        self.assertIn('update-addon --cluster-name demo --region eu-west-1', degraded[2])
+        unknown = diag.pod_identity_agent_status('aws-access-denied', 'not-found', 'not-found', 'not-read', ('demo', 'eu-west-1', ''))
+        self.assertIn('describe-cluster --name demo --region eu-west-1', unknown[2])
+        self.assertEqual(status({}, 'not-found', 'not-found'), 'FAIL')   # no computeConfig: an older standard cluster
+        self.assertEqual(status(self.STANDARD, {'status': 'DEGRADED'}, 'not-found'), 'FAIL')
+        self.assertEqual(status(self.STANDARD, 'not-found', {'status': {'numberReady': 1, 'desiredNumberScheduled': 3}}), 'FAIL')
+        self.assertEqual(status(self.STANDARD, 'not-found', {'status': {'numberReady': 0, 'desiredNumberScheduled': 0}}), 'FAIL')
+        # describe-cluster unreadable: never a PASS (and never a guessed FAIL either).
+        for cluster in ('aws-access-denied', 'no-valid-aws-credentials', 'timeout'):
+            self.assertEqual(status(cluster, 'not-found', 'not-found'), 'UNKNOWN', cluster)
+        self.assertIn('aws-access-denied', diag.pod_identity_agent_status('aws-access-denied', 'not-found', 'not-found')[1])
+        self.assertEqual(status(self.STANDARD, 'aws-access-denied', 'not-found'), 'UNKNOWN')
+        self.assertEqual(status(self.STANDARD, 'not-found', 'permissions'), 'UNKNOWN')
+        # computeConfig.enabled must be exactly true.
+        self.assertEqual(status({'computeConfig': {'enabled': 'true'}}, 'not-found', 'not-found'), 'FAIL')
+
+    def run_checks(self, fake):
+        report = diag.Report()
+        with mock.patch.object(diag, 'kube', side_effect=lambda opt, res, name=None, selector=False, probe=False: {'items': RELEASE[res]}), \
+             mock.patch.object(diag.subprocess, 'run', side_effect=fake):
+            diag.pod_identity_checks(options(no_iam_simulate=True), report)
+        return {c['check']: c for c in report.checks}
+
+    def test_auto_mode_cluster_passes_without_reading_the_addon(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster={'computeConfig': {'enabled': True}})
+        agent = self.run_checks(fake)['podidentity-agent']
+        self.assertEqual(agent['status'], 'PASS')
+        self.assertIn('Auto Mode', agent['detail'])
+        self.assertIn(['aws', 'eks', 'describe-cluster', '--name', 'demo', '--region', 'us-west-2', '--output', 'json'], fake.calls)
+        self.assertFalse([c for c in fake.calls if c[:3] == ['aws', 'eks', 'describe-addon']])
+        self.assertFalse([c for c in fake.calls if 'daemonset' in c])
+
+    def test_mixed_auto_mode_cluster_checks_the_addon(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster={'computeConfig': {'enabled': True}}, standard_nodes=1)
+        agent = self.run_checks(fake)['podidentity-agent']
+        self.assertEqual(agent['status'], 'FAIL')
+        self.assertIn('not Auto Mode nodes', agent['detail'])
+        nodes = [c for c in fake.calls if 'nodes' in c][0]
+        self.assertIn('eks.amazonaws.com/compute-type!=auto', nodes)
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster={'computeConfig': {'enabled': True}}, standard_nodes=1, addon={'status': 'ACTIVE'})
+        self.assertEqual(self.run_checks(fake)['podidentity-agent']['status'], 'PASS')
+
+    def test_standard_cluster_with_the_addon_passes(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster=self.STANDARD, addon={'status': 'ACTIVE'})
+        self.assertEqual(self.run_checks(fake)['podidentity-agent']['status'], 'PASS')
+        self.assertFalse([c for c in fake.calls if 'daemonset' in c])
+
+    def test_standard_cluster_with_a_self_managed_daemonset_passes(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster=self.STANDARD, daemonset=self.READY_DS)
+        self.assertEqual(self.run_checks(fake)['podidentity-agent']['status'], 'PASS')
+        ds = [c for c in fake.calls if 'daemonset' in c][0]
+        self.assertEqual(ds[ds.index('--namespace')+1], 'kube-system')
+
+    def test_standard_cluster_without_an_agent_fails(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster=self.STANDARD)
+        agent = self.run_checks(fake)['podidentity-agent']
+        self.assertEqual(agent['status'], 'FAIL')
+        self.assertIn('eks-pod-identity-agent', agent['action'])
+
+    def test_unreadable_cluster_is_unknown_not_pass(self):
+        fake = FakeAws(PodIdentityTests.REHEARSAL, cluster='An error occurred (AccessDeniedException) when calling DescribeCluster')
+        agent = self.run_checks(fake)['podidentity-agent']
+        self.assertEqual(agent['status'], 'UNKNOWN')
+        self.assertIn('aws-access-denied', agent['detail'])
+        self.assertNotIn('AccessDeniedException', json.dumps(agent))
+
+
+# Synthetic values only: the redactor cases from a customer onsite rehearsal kit.
+REDACT_INPUT = """SUMMARY_MASTER_KEYS: SYNTHETIC-ENCRYPTION-KEY
+SELFHOST_ENCRYPTION_KEY: SYNTHETIC-ENCRYPTION-KEY2
+Authorization: Bearer SYNTHETICBEARERTOKEN123
+AWS_SECRET_ACCESS_KEY=SYNTHETIC-AWS-SECRET
+aws_secret_access_key: SYNTHETIC-AWS-SECRET-YAML
+"selfhost-setup-key": "c2V0dXAta2V5LXN5bnRoZXRpYw=="
+url: postgresql://control_api_runtime:SYNTHPW@db.example.org:5432/relaycontrol
+header = "Authorization: SSWS 00SYNTHETICOKTATOKENVALUE"
+curl -H 'Authorization: Basic U1lOVEhFVElDQkFTSUM='
+    Setup key (single use, expires 2026-12-04T00:00:00Z):
+      a3f9c2e1d4b5a6978877665544332211aabbccddeeff00112233445566778899
+client_secret: SYNTHSECRETVALUE
+AKIAABCDEFGHIJKLMNOP
+ASIAQRSTUVWXYZ234567 in a sentence
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAsynthetic
+-----END RSA PRIVATE KEY-----
+digest: sha256:0e50e62e64880c0798411f792003568be17407959403d9a07f055bf96790b260
+      sha256: 733b52e4b589586377e3e00f7c4625b61e14cbf0b5e08cace28b4f8aecc27c66
+commit 372186c3d6a0b2c4e5f60718293a4b5c6d7e8f90 tag
+url: https://vpc-search.us-west-2.es.amazonaws.com
+FAIL search.bootstrap [agent-relay-search-indexer-bootstrap-4f34658d-x9k2l]
+"""
+
+REDACT_MULTILINE = """password: "SYNTH_FIRST SYNTH_SECOND"
+api_token: |
+  SYNTH_BLOCK_VALUE
+  SYNTH_BLOCK_VALUE_TWO
+Error: password=SYNTH_RENDER_CREDENTIAL
+client_secret=SYNTH_UPGRADE_CREDENTIAL
+api_token: | # operator note
+  SYNTH_COMMENTED_BLOCK
+password: >-2
+    SYNTH_CHOMP_BLOCK
+secret: |+2
+    SYNTH_KEEP_BLOCK
+password: "SYNTH_ML_ONE
+  SYNTH_ML_TWO" # tail
+secret: 'a''b
+  SYNTH_SQ_TWO'
+after: KEPT_PLAIN
+"""
+
+
+class RedactionTests(unittest.TestCase):
+    def test_credentials_are_removed(self):
+        out = diag.redact_text(REDACT_INPUT)
+        for secret in ('SYNTHETIC-ENCRYPTION-KEY', 'SYNTHETIC-ENCRYPTION-KEY2', 'SYNTHETICBEARERTOKEN123', 'SYNTHETIC-AWS-SECRET',
+                       'SYNTHETIC-AWS-SECRET-YAML', 'c2V0dXAta2V5', 'SYNTHPW', '00SYNTHETICOKTATOKENVALUE', 'U1lOVEhFVElDQkFTSUM',
+                       'a3f9c2e1d4b5a69788776655', 'SYNTHSECRETVALUE', 'AKIAABCDEFGHIJKLMNOP', 'ASIAQRSTUVWXYZ234567',
+                       'MIIEowIBAAKCAQEAsynthetic'):
+            self.assertNotIn(secret, out, secret)
+
+    def test_digests_commits_hosts_and_names_are_kept(self):
+        out = diag.redact_text(REDACT_INPUT)
+        for kept in ('sha256:0e50e62e64880c0798411f792003568be17407959403d9a07f055bf96790b260',
+                     '733b52e4b589586377e3e00f7c4625b61e14cbf0b5e08cace28b4f8aecc27c66',
+                     '372186c3d6a0b2c4e5f60718293a4b5c6d7e8f90', 'https://vpc-search.us-west-2.es.amazonaws.com',
+                     'control_api_runtime', 'db.example.org', 'agent-relay-search-indexer-bootstrap-4f34658d-x9k2l',
+                     'in a sentence', 'Setup key (single use'):
+            self.assertIn(kept, out, kept)
+        self.assertEqual(len(out.split('\n')), len(REDACT_INPUT.split('\n')))
+
+    def test_quoted_block_and_multiline_values(self):
+        out = diag.redact_text(REDACT_MULTILINE)
+        for secret in ('SYNTH_FIRST', 'SYNTH_SECOND', 'SYNTH_BLOCK_VALUE', 'SYNTH_BLOCK_VALUE_TWO', 'SYNTH_RENDER_CREDENTIAL',
+                       'SYNTH_UPGRADE_CREDENTIAL', 'SYNTH_COMMENTED_BLOCK', 'SYNTH_CHOMP_BLOCK', 'SYNTH_KEEP_BLOCK',
+                       'SYNTH_ML_ONE', 'SYNTH_ML_TWO', 'SYNTH_SQ_TWO'):
+            self.assertNotIn(secret, out, secret)
+        # Redaction resumes after a multi-line quoted value and after a block.
+        self.assertIn('after: KEPT_PLAIN', out)
+        self.assertIn('# operator note', out)
+        self.assertIn('" # tail', out)
+
+    def test_block_ends_at_the_next_key(self):
+        out = diag.redact_text('password: |\n  SYNTH_IN_BLOCK\n\n  SYNTH_AFTER_BLANK\nnext: visible\n')
+        self.assertNotIn('SYNTH_IN_BLOCK', out)
+        self.assertNotIn('SYNTH_AFTER_BLANK', out)
+        self.assertIn('next: visible', out)
+
+    def test_values_diff_prefixes(self):
+        diff = '\n'.join([
+            '--- a/values.yaml', '+++ b/values.yaml', '@@ -1,6 +1,8 @@',
+            '+api_token: |', '+  short-one', '-password: |-', '-  short-two',
+            ' secret: |', '+  short-three', '   short-four',
+            '+-----BEGIN PRIVATE KEY-----', '+MIIsyntheticdiffpem', '+-----END PRIVATE KEY-----',
+            '- password: "short-five"', '+client_secret=short-six', ' next: visible', '+other: kept'])
+        out = diag.redact_text(diff)
+        for secret in ('short-one', 'short-two', 'short-three', 'short-four', 'MIIsyntheticdiffpem', 'short-five', 'short-six'):
+            self.assertNotIn(secret, out, secret)
+        for kept in ('--- a/values.yaml', '+++ b/values.yaml', '+api_token: |', '-password: |-', ' next: visible', '+other: kept'):
+            self.assertIn(kept, out.split('\n'), kept)
+
+    def test_review_edge_cases(self):
+        out = diag.redact_text('\n'.join([
+            'PASSWORD=abc,def}ghi', 'url: postgresql://u:p@ss@SYNTHAT@db.example.org/x',
+            'token: abcdefghijklmnopqrstuvwxyzABCDEFGH', 'value 0123456789abcdef0123456789abcdef01234567 here',
+            'secretName: agent-relay-secrets', 'tokenFile: /var/run/token', 'SELFHOST_OIDC_CLIENT_SECRET_FILE=/etc/oidc/secret',
+            'see commit 0123456789abcdef0123456789abcdef01234567']))
+        lines = out.split('\n')
+        self.assertEqual(lines[0], 'PASSWORD=REDACTED')
+        self.assertNotIn('SYNTHAT', lines[1])
+        self.assertIn('@db.example.org/x', lines[1])
+        self.assertNotIn('abcdefghijklmnopqrstuvwxyz', lines[2])
+        self.assertNotIn('0123456789abcdef', lines[3])          # 40 hex with no commit context
+        self.assertEqual(lines[4:7], ['secretName: agent-relay-secrets', 'tokenFile: /var/run/token',
+                                      'SELFHOST_OIDC_CLIENT_SECRET_FILE=/etc/oidc/secret'])
+        self.assertIn('0123456789abcdef0123456789abcdef01234567', lines[7])
+        # A long run of letters alone is not a word to keep.
+        self.assertNotIn('QWERTYUIOPASDFGHJKLZXCVBNMqwertyuiop', diag.redact_text('x QWERTYUIOPASDFGHJKLZXCVBNMqwertyuiop y'))
+
+    def test_escaped_newline_and_block_header_comment(self):
+        out = diag.redact_text('password: "short\\\n  SYNTH_ESCAPED_TAIL"\napi_token: | # was postgres://u:SYNTHCOMMENTPW@db/x\n  v\nnext: shown')
+        self.assertNotIn('short', out)
+        self.assertNotIn('SYNTH_ESCAPED_TAIL', out)
+        self.assertNotIn('SYNTHCOMMENTPW', out)
+        self.assertIn('next: shown', out)
+
+    def test_diff_sides_keep_their_own_state(self):
+        # The opening quote is on a context line; the old and new tails each close it.
+        out = diag.redact_text('@@ -1,3 +1,3 @@\n password: "first\n-  oldtail"\n+  newtail"\n next: shown')
+        for secret in ('first', 'oldtail', 'newtail'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn(' next: shown', out.split('\n'))
+
+    def test_adjacent_multiline_values(self):
+        out = diag.redact_text('{"password": "first\nsecond", "token": "third\nfourth"}, "user": "kept"')
+        for secret in ('first', 'second', 'third', 'fourth'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('"user": "kept"', out)
+
+    def test_plain_yaml_values_with_commas_and_brackets(self):
+        out = diag.redact_text('password: abc,def}ghi]jkl # comment\nclient_secret: x]y\nother: a,b')
+        for secret in ('def', 'ghi', 'jkl', 'x]y'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('# comment', out)
+        self.assertIn('other: a,b', out)
+
+    def test_short_auth_credentials_and_crlf(self):
+        out = diag.redact_text('Authorization: Bearer abc\nx-auth: Basic dXM6cA== tail\nSSWS 0a1')
+        for secret in ('abc', 'dXM6cA', '0a1'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn('tail', out)
+        crlf = diag.redact_text('api_token: |\r\n  SYNTH_CRLF_BLOCK\r\npassword: "SYNTH_CRLF_ONE\r\n  SYNTH_CRLF_TWO"\r\nnext: shown\r\n')
+        for secret in ('SYNTH_CRLF_BLOCK', 'SYNTH_CRLF_ONE', 'SYNTH_CRLF_TWO'):
+            self.assertNotIn(secret, crlf, secret)
+        self.assertIn('next: shown\r\n', crlf)
+        result = subprocess.run([sys.executable, str(Path(__file__).parents[1]/'diagnose-install.py'), '--redact'],
+                                input=b'secret: |\r\n  SYNTH_CRLF_STDIN\r\nok: 1\r\n', capture_output=True, timeout=30)
+        self.assertNotIn(b'SYNTH_CRLF_STDIN', result.stdout)
+        self.assertIn(b'ok: 1\r\n', result.stdout)
+
+    def test_harmless_key_does_not_shield_the_next_key(self):
+        for text in ('{secretName: demo, password: short-secret}', 'secretName=demo password=short-secret',
+                     '{"secretName": "demo", "password": "short-secret"}', 'tokenFile: /x, client_secret: short-secret'):
+            out = diag.redact_text(text)
+            self.assertNotIn('short-secret', out, text)
+            self.assertIn('demo' if 'demo' in text else '/x', out, text)
+
+    def test_quoted_parts_inside_an_assignment(self):
+        cases = ('credentials={"password":"short secret"}', 'password= token="SYNTH_FIRST SYNTH_SECOND"',
+                 "PASSWORD=pre'mid dle'post", 'secret=x"unclosed tail SYNTH_TAIL', 'PASSWORD=foo\\ SYNTH_SECOND\\')
+        for text in cases:
+            out = diag.redact_text(text+' after')
+            for secret in ('short', 'secret"', 'SYNTH_FIRST', 'SYNTH_SECOND', 'mid', 'dle', 'SYNTH_TAIL'):
+                self.assertNotIn(secret, out.replace('credentials=', '').replace('secret=', ''), text)
+        self.assertTrue(diag.redact_text('credentials={"password":"short secret"} after').endswith(' after'))
+
+    def test_quote_leading_assignment_masks_the_whole_shell_word(self):
+        # The shell joins quoted and unquoted pieces into one value: the whole of it is masked.
+        cases = ("CLIENT_SECRET=''SYNTH_CREDENTIAL_123",           # empty quoted prefix
+                 'CLIENT_SECRET=""SYNTH_CREDENTIAL_123',
+                 "PASSWORD='first piece'SYNTH_LAST_PIECE",         # quote-leading concatenation
+                 'TOKEN="a"SYNTH_B',
+                 "TOKEN='a'\"SYNTH_B\"",
+                 "TOKEN=\"a\"'SYNTH_B'tail",
+                 "PASSWORD='it'\\''s SYNTH_ESCAPED'",               # shell-escaped apostrophe
+                 "TOKEN=$'a\\'SYNTH_ANSI b'",                       # ANSI-C quoting, escaped quote
+                 "TOKEN=$'SYNTH_ANSI'SYNTH_TAIL",
+                 "export API_TOKEN=\"\"''SYNTH_TAIL")
+        for text in cases:
+            out = diag.redact_text(text+' after')
+            self.assertNotIn('SYNTH', out, text)
+            self.assertNotIn('first', out, text)
+            self.assertTrue(out.endswith(' after'), (text, out))
+        # One plain quoted segment keeps its quotes; the next word is untouched.
+        self.assertEqual(diag.redact_text("PASSWORD='SYNTH_PLAIN' next"), "PASSWORD='REDACTED' next")
+        self.assertEqual(diag.redact_text('PASSWORD="SYNTH A B" next'), 'PASSWORD="REDACTED" next')
+        # A quote left open on the line still masks to the end.
+        self.assertNotIn('SYNTH', diag.redact_text("TOKEN='a'\"SYNTH_OPEN tail"))
+
+    def test_shell_quote_open_across_lines(self):
+        # An open quote in a key=value word ($'...', '...', "...", leading or mid-word) carries
+        # to the next lines: the value is masked through its closing quote and joined pieces.
+        cases = ("TOKEN=$'SYNTH_ONE\nSYNTH_TWO' after",
+                 "TOKEN=$'a\\'SYNTH_ONE\nSYNTH_TWO\\'still SYNTH_THREE' after",   # escaped quotes stay inside
+                 "PASSWORD=pre'SYNTH_ONE\nSYNTH_TWO'SYNTH_TAIL after",
+                 "CLIENT_SECRET=''\"SYNTH_ONE\nSYNTH_TWO\"$'SYNTH_THREE\nSYNTH_FOUR' after",
+                 "export API_TOKEN=\"SYNTH_ONE\n\nSYNTH_TWO\" after")
+        for text in cases:
+            out = diag.redact_text(text+'\nnext: shown')
+            self.assertNotIn('SYNTH', out, text)
+            self.assertIn(' after\nnext: shown', out, (text, out))
+        # The same inside a unified diff, each side on its own.
+        out = diag.redact_text("@@ -1,3 +1,3 @@\n-TOKEN=$'SYNTH_REMOVED\n-SYNTH_REMOVED_TWO'\n"
+                               "+TOKEN=$'SYNTH_ADDED\n+SYNTH_ADDED_TWO'\n next: shown")
+        self.assertNotIn('SYNTH', out)
+        self.assertIn('next: shown', out)
+        # An assignment inside an open YAML quote belongs to that quoted value: the outer
+        # quote, not the inner one, ends it.
+        out = diag.redact_text("password: \"token='SYNTH_FIRST\nSYNTH_SECOND' SYNTH_PRIVATE_TAIL\"\nnext: shown")
+        self.assertNotIn('SYNTH', out)
+        self.assertIn('next: shown', out)
+
+    def test_shell_assignment_scan_is_linear(self):
+        import time
+        for n in (20000, 40000):
+            line = 'TOKEN='*n+'short'
+            start = time.monotonic()
+            out = diag.redact_text(line)
+            elapsed = time.monotonic() - start
+            self.assertNotIn('short', out)
+            self.assertLess(elapsed, 2, n)
+
+    def test_long_line_of_harmless_keys(self):
+        line = '['+', '.join(['{secretName: demo}']*5000)+', {password: short-secret}]'
+        out = diag.redact_text(line)
+        self.assertNotIn('short-secret', out)
+        self.assertEqual(out.count('secretName: demo'), 5000)
+        # Linear, not quadratic: four times the input stays well inside a few seconds.
+        started = time.monotonic()
+        diag.redact_text('['+', '.join(['{secretName: demo}']*20000)+']')
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_diff_context_line_inside_one_sides_value(self):
+        out = diag.redact_text('@@ -1,2 +1,2 @@\n-message: |\n+password: |\n   short-private-value token=abc password=def\n next: shown')
+        for secret in ('short-private-value', 'abc', 'def'):
+            self.assertNotIn(secret, out, secret)
+        self.assertIn(' next: shown', out.split('\n'))
+        # And the other way round: the old side's value is the secret one.
+        out = diag.redact_text('@@ -1,2 +1,2 @@\n-password: |\n+message: |\n   short-private-old\n')
+        self.assertNotIn('short-private-old', out)
+
+    def test_report_rows_are_redacted(self):
+        report = diag.Report()
+        report.add('search.bootstrap', 'FAIL', 'search bootstrap failed: Authorization: Bearer SYNTHETICROWTOKEN1',
+                   'retry with password=SYNTH_ACTION_PW')
+        row = report.checks[0]
+        self.assertNotIn('SYNTHETICROWTOKEN1', row['detail'])
+        self.assertNotIn('SYNTH_ACTION_PW', row['action'])
+        self.assertIn('search bootstrap failed', row['detail'])
+
+    def test_redact_flag_filters_stdin(self):
+        result = subprocess.run([sys.executable, str(Path(__file__).parents[1]/'diagnose-install.py'), '--redact'],
+                                input=REDACT_MULTILINE, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('SYNTH_ML_TWO', result.stdout)
+        self.assertIn('after: KEPT_PLAIN', result.stdout)
 
 
 if __name__=='__main__':

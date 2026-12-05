@@ -34,6 +34,7 @@ locals {
     analysisJob           = [{ key = "analysis_job", name = "${var.name_prefix}-session-analysis-jobs", description = "96bulls session analysis jobs (relayhistory engine port)", rate = "rate(1 minute)", input = jsonencode({ sessionAnalysis = true }) }]
     bufferedSearchFeed    = [{ key = "buffered_search_feed", name = "${var.name_prefix}-session-buffered-search-feed", description = "96bulls bounded buffered-stage search feed", rate = "rate(1 minute)", input = jsonencode({ bufferedSearchFeed = true }) }]
     bufferedErasureDelete = [{ key = "buffered_erasure_delete", name = "${var.name_prefix}-session-buffered-erasure-delete", description = "96bulls bounded buffered-row later-erasure delete", rate = "rate(1 minute)", input = jsonencode({ bufferedErasureDelete = true }) }]
+    overlapAlerts         = [{ key = "overlap_alerts", name = "${var.name_prefix}-session-overlap-alerts", description = "96bulls pull-request overlap alerts (GitHub poll)", rate = "rate(1 minute)", input = jsonencode({ overlapAlerts = true }) }]
   }
 
   # The reconcile and brief rules belong to the module; the root adds only the declared optional groups.
@@ -160,6 +161,12 @@ resource "aws_lambda_permission" "pipeline" {
     precondition {
       condition     = contains(keys(var.import_ids.permission_statement_ids), each.key)
       error_message = "import_ids.permission_statement_ids needs the live statement id for every permission."
+    }
+    precondition {
+      condition = length(distinct([
+        for key in keys(local.permissions) : lookup(var.import_ids.permission_statement_ids, key, null)
+      ])) == length(local.permissions)
+      error_message = "Active Lambda invoke permissions must have unique live statement ids."
     }
   }
 }
@@ -439,7 +446,8 @@ resource "aws_s3_bucket_notification" "transcripts" {
 }
 
 locals {
-  analysis_glob = "${local.key_prefix}/*/${var.layout_version}/*/normalized/session-analysis-v2/*"
+  analysis_glob       = "${local.key_prefix}/*/${var.layout_version}/*/normalized/session-analysis-v2/*"
+  overlap_alerts_glob = "overlap-alerts/v1/*"
 
   pipeline_bucket_statements = concat(
     # Through JSON, so both branches have one type (the statements differ in shape).
@@ -447,6 +455,13 @@ locals {
       { Sid = "SessionPipelineWritesAnalysisResults", Effect = "Allow", Principal = { AWS = local.role_arn }, Action = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = ["${local.bucket_arn}/${local.analysis_glob}"] },
       { Sid = "SessionPipelineListsAnalysisResultVersions", Effect = "Allow", Principal = { AWS = local.role_arn }, Action = ["s3:ListBucketVersions"], Resource = [local.bucket_arn], Condition = { StringLike = { "s3:prefix" = [local.analysis_glob] } } },
     ]) : "[]"),
+    jsondecode(var.overlap_alerts ? jsonencode([{
+      Sid       = "SessionPipelineOverlapAlertsObjects"
+      Effect    = "Allow"
+      Principal = { AWS = local.role_arn }
+      Action    = ["s3:GetObject", "s3:PutObject"]
+      Resource  = ["${local.bucket_arn}/${local.overlap_alerts_glob}"]
+    }]) : "[]"),
     [
       { Sid = "SessionPipelineLists", Effect = "Allow", Principal = { AWS = local.role_arn }, Action = ["s3:ListBucket"], Resource = [local.bucket_arn] },
       { Sid = "SessionPipelineReads", Effect = "Allow", Principal = { AWS = local.role_arn }, Action = ["s3:GetObject"], Resource = ["${local.bucket_arn}/${local.key_prefix}/*/${var.layout_version}/*"] },
@@ -474,6 +489,17 @@ locals {
       Condition = {
         StringEquals = { "kms:ViaService" = "s3.${local.region}.amazonaws.com", "kms:CallerAccount" = local.account_id }
         StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:${local.partition}:s3:::${var.bucket_name}/${local.analysis_glob}" }
+      }
+    }]) : "[]"),
+    jsondecode(var.overlap_alerts ? jsonencode([{
+      Sid       = "SessionPipelineOverlapAlertsKeysViaS3"
+      Effect    = "Allow"
+      Principal = { AWS = local.role_arn }
+      Action    = ["kms:GenerateDataKey", "kms:Decrypt"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.${local.region}.amazonaws.com", "kms:CallerAccount" = local.account_id }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "${local.bucket_arn}/${local.overlap_alerts_glob}" }
       }
     }]) : "[]")
   )

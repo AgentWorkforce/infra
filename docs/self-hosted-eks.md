@@ -35,7 +35,7 @@ Files:
 | --- | --- |
 | [`charts/agent-relay/values-eks.yaml`](../charts/agent-relay/values-eks.yaml) | Customer-neutral EKS values. Your `site:` block ([Site values](../charts/agent-relay/README.md#site-values)) fills the domain, bucket, region, OpenSearch and org copies; set any other `REQUIRED OVERRIDE` yourself. |
 | [`scripts/selfhost/check-values.sh`](../scripts/selfhost/check-values.sh) | Lists every values problem at once, with no cluster: example values left in, then the chart's own checks, each with the value's path and the fix. |
-| [`scripts/selfhost/eks-alb-ingress.sh`](../scripts/selfhost/eks-alb-ingress.sh) | Prints the ALB Ingress (one ALB, four hosts, ACM TLS, edge denials). The documented way; the chart's opt-in `eksIngress` renders the same Ingress from the release ([EKS ALB Ingress](../charts/agent-relay/README.md#eks-alb-ingress)). The script has no relaygate mode: with the built-in relaygate (`values-eks-relaygate.yaml`, [sessions-only](self-hosted-relaygate.md#built-in-sessions-only)) render the edge from the release. |
+| [`scripts/selfhost/eks-alb-ingress.sh`](../scripts/selfhost/eks-alb-ingress.sh) | Prints the ALB Ingress (one ALB, four hosts, ACM TLS, edge denials; internet-facing or `EKS_ALB_SCHEME=internal`). With `--apply` it checks every backend Service first, applies, and waits until every target group is healthy ([Apply the edge](#apply-the-edge-and-wait-for-healthy-targets)). The documented way; the chart's opt-in `eksIngress` renders the same Ingress from the release ([EKS ALB Ingress](../charts/agent-relay/README.md#eks-alb-ingress)). The script has no relaygate mode: with the built-in relaygate (`values-eks-relaygate.yaml`, [sessions-only](self-hosted-relaygate.md#built-in-sessions-only)) render the edge from the release. |
 | [`scripts/selfhost/eks-proof-dns.sh`](../scripts/selfhost/eks-proof-dns.sh) | ACM certificate (request, wait, delete) and the DNS records (validation CNAMEs, host CNAMEs to the ALB) in the parent Cloudflare zone, removed by recorded id. |
 | [`scripts/selfhost/eks-proof-sandbox.sh`](../scripts/selfhost/eks-proof-sandbox.sh) | The proof substrate: VPC, EKS Auto Mode cluster, IAM roles, S3 bucket, Pod Identity, StorageClass/IngressClass. Pippen conventions. |
 | `scripts/selfhost/eks-proof-install.sh` (removed in agent-relay 0.7.0; see git history) | The 0.3.x/0.4.x proof installer: CNPG operator, the control-API and RelayHistory Postgres, generated Secret, Helm install, Ingress, installation org, HoopDb role bootstrap, uninstall. It only installed published charts that shipped the standalone RelayHistory, so it was removed with that component. |
@@ -59,7 +59,8 @@ namespace with AWS access, through EKS Pod Identity. Each needs an association:
 S3 is the sessions bucket (read/write: `s3:ListBucket` on the bucket and
 `s3:GetObject`/`PutObject`/`DeleteObject` on its objects; read: `s3:ListBucket`,
 `s3:GetObject`). OpenSearch is `es:ESHttp*` on the domain, plus the
-fine-grained-access role mapping for the indexer and reader roles. With a KMS
+fine-grained-access role mapping for the indexer and reader roles
+([OpenSearch roles](#opensearch-roles)). With a KMS
 key on the bucket, add `kms:Decrypt` (and `kms:GenerateDataKey` for read/write).
 
 [`terraform/examples/aws-existing-cluster`](../terraform/examples/aws-existing-cluster/main.tf)
@@ -85,6 +86,62 @@ against the ServiceAccounts the release actually renders, prints the exact
 `aws eks create-pod-identity-association` line for each missing one, and asks
 IAM whether each role allows its access
 ([EKS Pod Identity](support/diagnose-install.md#eks-pod-identity)).
+
+## OpenSearch roles
+
+With an OpenSearch domain that has fine-grained access control (FGAC), IAM
+only opens the door: OpenSearch must also map the indexer and reader roles.
+Without the mapping, the search preflight fails with `403 from fine-grained
+access control`, and an install that skipped it has a crash-looping search
+indexer. [`scripts/selfhost/opensearch-roles.sh`](../scripts/selfhost/opensearch-roles.sh)
+does it once per domain, as the domain's FGAC admin:
+
+```bash
+export INDEXER_ROLE_ARN=<indexer role ARN> READER_ROLE_ARN=<reader role ARN> \
+  OPENSEARCH_DOMAIN=<domain> AWS_REGION=<region> KUBE_CONTEXT=<cluster context>
+scripts/selfhost/opensearch-roles.sh            # apply, then verify
+scripts/selfhost/opensearch-roles.sh --check    # verify only; writes nothing
+```
+
+- **Roles.** It creates or updates `relayhistory_indexer` (write and index
+  bootstrap on `relayhistory-*`, with the cluster permissions
+  `cluster_monitor`, `indices:data/write/bulk` and `indices:data/read/mget`;
+  without `_mget` the indexer's version-conflict path fails with 403, #572) and
+  `relayhistory_reader` (read on `relayhistory-*`). These are the bodies the
+  search preflight prints. An existing role keeps every permission it already
+  has; only the missing ones are added. Set `INDEX_PREFIX` when the chart's
+  `indexPrefix` is not `relayhistory`.
+- **Mappings.** Each ARN is added with and without its IAM path (STS reports
+  the path-less form). Existing backend roles, users and hosts are kept: an
+  existing role or mapping changes only through additive JSON Patch, so a
+  grant another admin adds meanwhile is not overwritten. Only the security
+  API's own 404 `NOT_FOUND` means "not there yet": any other failed or
+  malformed read stops the script before it writes anything. A role with any
+  document- or field-level restricted entry overlapping the pattern (DLS does
+  not stop writes) is refused, and the run stops if a role or mapping changed
+  between its read and its write;
+  grants beyond what the workload needs are kept and shown as a WARN.
+- **Verify.** It reads back both roles and both mappings and exits 1 unless
+  every required permission and both ARN forms are there and nothing that was
+  mapped before was dropped. `--check` runs only this part.
+- **Sign-in.** `OS_AUTH=sigv4` (default) signs with this shell's AWS
+  credentials, which must be the FGAC master role; the keys go from
+  `aws configure export-credentials` into a private 0600 curl config and are
+  never exported. `OS_AUTH=basic` uses the FGAC internal master user
+  (`OS_ADMIN_USER`, default `admin`; the password from `OS_ADMIN_PASSWORD_FILE`,
+  `OS_ADMIN_PASSWORD_CMD` or a hidden prompt).
+- **Reaching a VPC domain.** By default a temporary non-root relay pod
+  (`RELAY_IMAGE`, default `alpine/socat:1.8.0.3`; use a mirrored copy if Docker
+  Hub is blocked) in `RELAY_NAMESPACE` (default `default`) forwards to the
+  domain through a port-forward, and is deleted on exit. TLS and the SigV4 host
+  stay the real endpoint. From a machine inside the VPC, `--direct` skips the
+  pod (and so does setting `OPENSEARCH_URL`). Without `es:DescribeDomain`, set
+  `OPENSEARCH_ENDPOINT` to the VPC endpoint host.
+
+The search indexer picks the mapping up without a restart. Afterwards
+`helm test` repeats the search preflight against the real index
+([Check the install](#check-the-install-helm-test)). The manual requests are in
+the [search module README](../terraform/modules/aws/search/README.md#after-apply).
 
 ## Mapping from the GKE profile
 
@@ -125,11 +182,33 @@ Steps (any DNS provider; with Route 53 create the same records there):
 2. Create the validation CNAMEs (`eks-proof-dns.sh cf-validation`) and wait
    for `ISSUED` (`cert-wait`; about 2 minutes in the proof).
 3. Install, then apply the Ingress with `EKS_ALB_DOMAIN` and
-   `EKS_ALB_CERT_ARN` (`eks-proof-install.sh install` did both). Alternatively
+   `EKS_ALB_CERT_ARN` (`eks-proof-install.sh install` did both; today
+   `eks-alb-ingress.sh --apply`, below). Alternatively
    set `eksIngress.enabled`, `eksIngress.domain` and
    `eksIngress.certificateArn` and the release renders the Ingress.
 4. Point the four names at the ALB's DNS name (CNAMEs, unproxied, or Route 53
    alias records): `eks-proof-dns.sh alb`, then `cf-hosts`.
+
+**An existing wildcard usually doesn't cover the install.** A wildcard covers
+exactly one label. When `<domain>` is itself a subdomain (`ar.example.com`), a
+certificate for the parent zone (`*.example.com`) covers the dashboard but not
+`api.ar.example.com`, `cast.ar.example.com` or `history.ar.example.com`. The
+dashboard then loads, but the desktop app reports the server can't be reached,
+uploads stay on "Waiting to retry", and web sign-in fails with "That request
+failed". Request `<domain>` plus `*.<domain>` (or the four exact names). Check
+each host without `-k`. A hostname-mismatch error ("no alternative certificate
+subject name matches") means the name isn't covered; other TLS errors (an
+untrusted chain, an expired certificate) need their own fix:
+
+```sh
+for h in <domain> api.<domain> cast.<domain> history.<domain>; do
+  curl -sS -o /dev/null -w "$h %{http_code}\n" "https://$h/"
+done
+```
+
+The EKS recipe's `01-preflight.sh` reports each uncovered host, and
+`05-ingress.sh` refuses to apply the Ingress until the certificate covers all
+four.
 
 Why the proof's records are in Cloudflare and not in a delegated Route 53
 zone: the Pippen sandbox's agent-session policy grants ACM (tagged
@@ -139,6 +218,54 @@ unproxied, commented, and recorded by id in `.eks-proof/cloudflare-records.txt`;
 `cf-remove` deletes exactly those and checks that nothing is left under the
 proof domain. The 96bulls `aws-proof-sandbox` stage validates ACM through
 Cloudflare DNS the same way.
+
+## Apply the edge and wait for healthy targets
+
+`eks-alb-ingress.sh` prints the Ingress by default. Options:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `EKS_ALB_SCHEME` | `internet-facing` | `internal` puts the ALB on the VPC's private subnets only (reach it over a VPN, Direct Connect or peering; DNS still points at the ALB's name, which resolves to private addresses). Chart: `eksIngress.scheme`. |
+| `EKS_ALB_INBOUND_CIDRS` | empty (the controller's `0.0.0.0/0`) | Comma-separated source CIDRs allowed to reach the ALB, e.g. the corporate VPN ranges. Chart: `eksIngress.inboundCidrs`. |
+
+Both apply to every edge of the release. AWS cannot change a load
+balancer's scheme in place: changing it on a live Ingress gives it a new ALB
+with a new DNS name, so repoint the records afterwards.
+
+Instead of `| kubectl apply -f -`, the script can apply and check the edge
+itself:
+
+```sh
+EKS_ALB_DOMAIN=relay.example.com EKS_ALB_CERT_ARN=arn:aws:acm:... \
+EKS_ALB_SCHEME=internal \
+  scripts/selfhost/eks-alb-ingress.sh --apply agent-relay
+```
+
+| Mode | What it does |
+| --- | --- |
+| `--check-backends` | Read-only. Every backend Service and port the Ingress routes to must exist in the namespace (otherwise that route has no working targets, or the controller refuses to reconcile the Ingress). If the IngressClass has IngressClassParams that set another `scheme` or other `inboundCIDRs`, which override the Ingress's annotations, it fails; if they cannot be read (cluster-scope `get`), it warns. |
+| `--apply` | `--check-backends` (nothing is applied if it fails, or if the AWS CLI is missing), then `kubectl apply`, then `--verify`. |
+| `--verify` | Read-only. Waits until the Ingress's ALB has the requested scheme (after a scheme change the old ALB stays in the Ingress status until the controller replaces it; the address is re-read on every pass), every backend has a target group and every target in every group is exactly `healthy`. No target group, or a group with no targets, is not healthy; `initial`, `unhealthy`, `draining`, `unused` and `unavailable` are not either. After `EKS_ALB_WAIT_SECONDS` (default 600; polled every `EKS_ALB_POLL_SECONDS`, default 15) it prints the state of each group and exits 1. |
+
+`--apply` and `--verify` need `kubectl`, `jq` and the AWS CLI with
+`elasticloadbalancing:DescribeLoadBalancers`, `DescribeTargetGroups`,
+`DescribeTags` and `DescribeTargetHealth`; `EKS_ALB_KUBE_CONTEXT` selects the kubectl context and
+`AWS_REGION` the region (default: the one in the ALB's DNS name). Each
+backend needs a target group bound to exactly that Service and port: the
+controller's tag
+`ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port>` (read with
+`elasticloadbalancing:DescribeTags`), or a TargetGroupBinding in the namespace
+(`elbv2.k8s.aws`, or `eks.amazonaws.com` on EKS Auto Mode; read with
+`get targetgroupbindings`) whose `serviceRef` is that Service and port and
+whose `targetGroupARN` is the group. Group names, shared name prefixes and
+group counts are never taken as proof, so an old Service's or port's healthy
+group never stands in for a new one; with no binding, `--verify` fails. Every
+AWS and kubectl call inside the wait gets only the time left (TERM, then KILL
+to the call's whole process group 2 s later), so a stalled call or credential
+helper cannot outlast it. A
+failed call is a failure, never a pass. `--verify` does not read the ALB's
+security group, so the inbound CIDRs are checked only against the
+IngressClassParams, before apply.
 
 ## Images used
 
@@ -312,12 +439,19 @@ again later.
 | Area | What it checks |
 | --- | --- |
 | migrations | the newest Job of each kind completed (needs the Role below) |
-| workloads | each Deployment has its ready replicas (needs the Role below) |
+| workloads | each Deployment has its ready replicas on the current revision and no pod crash-looping or stuck (`CrashLoopBackOff`, image pull, config error, or 3+ restarts with a crash in the last 2 minutes, even while it shows Ready), with the cause line the container left (needs the Role below) |
 | database | each Secret's URL connects over verify-full TLS and passes relaycast's identity rules: the same check as the install-time `databaseGuard` (docs/self-hosted-rds-manual-setup.md §1.13) |
 | ca | each CA bundle parses and matches the `caSha256`/`sha256` values pin |
 | pod identity | every running pod that uses the S3 bucket got AWS credentials (EKS Pod Identity or IRSA) injected (needs the Role below) |
 | s3 | `s3.<region>.amazonaws.com/<bucket>` answers and the bucket exists in that region (network only, unauthenticated) |
-| search | the OpenSearch endpoint answers over HTTPS (network only) |
+| search | the OpenSearch endpoint answers over HTTPS (network only). `indexer` and `reader`: the search indexer and read API Deployments the values enable exist, are fully ready and have no crash-looping pod, with its cause (for example `error: pipeline consumer secret is not JSON`) and the `kubectl logs --previous` command (needs the Role below). `preflight indexer`/`preflight reader`: the result of the search preflight test Pods below that this release renders (a Pod kept from before a role or the preflight was turned off is ignored), which run first; a failed one is `FAIL` with its cause (needs the Role below; without it, one `preflight` row says `skip`). If the Pod list cannot be read, a Deployment that looks ready is `skip`, never `ok`, because the crash-loop check did not run. Causes are redacted (URLs, credential-named values, Authorization headers, AWS key ids, long opaque tokens) |
+| search preflight | separate test Pods (`<release>-search-preflight-indexer-test`, `-reader-test`), run as the indexer's and read API's ServiceAccounts: Pod Identity credentials, STS identity, TCP/TLS to OpenSearch (a timeout names the security group) and signed FGAC probes, with the fix for each failure. The same checks run as pre-install/pre-upgrade hooks ([sessions-pipeline README](../charts/sessions-pipeline/README.md#search-preflight-opensearch)) |
+
+`helm test` stops at the first test Pod that fails. The preflight test Pods run
+before the status Pod (hook weight), so a failed preflight fails `helm test` and
+the table is not printed; `kubectl -n agent-relay logs <release>-search-preflight-indexer-test`
+shows the fix lines. With `helm test --filter name=<release>-status` the table
+reads the preflight Pods of the last full run.
 
 The rows that read the Kubernetes API need a read-only Role (list Jobs,
 Deployments and Pods; no Secrets). Creating it needs RBAC rights that the
@@ -338,6 +472,86 @@ namespace, so it is a deliberate choice, not a default.
 
 For a deeper report from your own machine (Secret manifests, values lint,
 ingest pointers, S3 objects), use `scripts/support/diagnose-install.py`.
+
+## Deleting sessions (operator session erase)
+
+Operator session erase (hard delete of a session) is off by default and is
+not turned on by any install path. On an existing EKS install it is enabled in
+the three stages of
+[operator-session-erase-upgrade.md](operator-session-erase-upgrade.md): the
+fence, then byte and search deletion, then the ingest erase API with the
+Control handoff. The EKS recipe runs them, one stage per run:
+
+```bash
+cd scripts/selfhost/recipes/eks-rds-okta
+bash 08-session-erase.sh --check          # read-only: what is on, missing or half-configured
+bash 08-session-erase.sh --stage fence
+bash 08-session-erase.sh --stage bytes
+bash 08-session-erase.sh --stage api
+```
+
+Each stage refuses on unmet prerequisites, renders the chart first, and
+applies only its own keys with `helm upgrade --reuse-values`; the recipe
+README ("Optional: deleting sessions") lists what each stage changes and
+needs. What EKS installs specifically need:
+
+- **The fence refuses a stock install.** The default legacy worker components
+  (`hoopdb-indexer`, `referee`, `bob-costas`) must be scaled to zero first;
+  agree that with Agent Relay support.
+- **The eraser's S3 key is static.** EKS Pod Identity covers the ingest
+  writer, but the eraser runtime reads only
+  `SESSION_ERASE_S3_ACCESS_KEY_ID`/`SESSION_ERASE_S3_SECRET_ACCESS_KEY` from a
+  Secret. The AWS admin creates a dedicated IAM user with only
+  `s3:ListBucketVersions` (bucket, key root prefix) and
+  `s3:DeleteObjectVersion` (`<bucket>/<keyRoot>/*`);
+  `08-session-erase.sh --print-s3-policy` prints the exact policy. The bucket
+  must be versioned.
+- **Search.** OpenSearch needs fine-grained access control with the internal
+  user database and a dedicated basic-auth eraser user. An IAM/SigV4-only
+  domain cannot provide one, so byte deletion (and with it the API stage)
+  stays off there. PostgreSQL search needs the `bulls96_session_erase_search`
+  login from `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`, which
+  the dedicated-owner RDS layout cannot activate yet.
+- **Rollback** is `--stage api-off`, then `--stage bytes-off`. The fence is
+  never removed once an erase may exist.
+
+## Enforcing the capture policy on uploads
+
+The server checks every upload against the organization's capture policy.
+By default both checks are `report`: they log a violating upload
+(`capture_policy_upload_violation`) and accept it. To refuse such uploads, set
+both values to `enforce` (umbrella keys shown; `null`, the default, renders
+nothing and leaves the service on `report`; any other value fails the render):
+
+```yaml
+sessions-pipeline:
+  ingestEdge:
+    capturePolicyUploads: enforce   # RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS
+relay-control:
+  capturePolicyUploads: enforce     # SELFHOST_CAPTURE_POLICY_UPLOADS
+```
+
+- The ingest edge checks batch uploads, so the first value only takes effect
+  where `sessions-pipeline.ingestEdge.enabled: true` (the RDS-native layering,
+  `values-eks-rds-native.yaml`, enables it). Without the ingest edge nothing
+  renders and batch uploads stay unchecked. It refuses 409
+  `capture_policy_stale` when the request names no policy revision or an older
+  one (Desktop reads the policy again and retries), and 422
+  `capture_policy_session_predates_policy` when, under `sharing_mode: new`, a
+  session's first activity predates the organization's `sharing_mode_since`.
+  It refuses these sessions on the server even when a Desktop sends them.
+- Control checks the direct-upload credentials ask and refuses a stale
+  revision 409 `capture_policy_stale`.
+- **The 422 check needs a saved policy.** `sharing_mode_since` exists only
+  after an organization owner SAVES `sharing_mode: new` on the Policies page.
+  A deployment default (`relay-control.sharing.defaultMode: new`) has no
+  `sharing_mode_since`, so that check does not apply to it.
+- Both checks apply only when the organization's policy sets a key. An image
+  without the check ignores the variable; the ingest edge needs a services
+  image from pipeline #532 or later.
+- Turn on `report` first and watch for `capture_policy_upload_violation`
+  log lines before you switch to `enforce`. To roll back, set the values
+  to `null` or `report`.
 
 ## Gaps and follow-ups
 

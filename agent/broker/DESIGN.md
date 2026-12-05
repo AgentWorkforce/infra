@@ -531,6 +531,33 @@ hot update):
 A failed fetch keeps the installed version. To ship a broker change, merge
 it, then set `broker.ref` to that merge commit in a second PR.
 
+### Seven-day owner authorizations
+
+The legacy installer records the activation time for each reviewed owner
+decision in a root-owned file under `/opt/aws-cred-broker/temporary-grants`
+when it first deploys the pinned allowlist over an existing broker. A reboot,
+hot update, or rollback on the same host preserves the original timestamp.
+A fresh host starts these grants inactive. A further grant requires a new
+decision from Khaliq and a reviewed allowlist change.
+
+- `runTagRenewal` accepts fresh, verified Relay DMs for the sessions latency
+  watcher. It requires the same requester ID, role, run tag, actions,
+  resources and region as the specified owner-approved issuance in local
+  broker state. The allowlist identifies the receipt by its SHA-256 digest.
+  The new credential is sealed to the request's key for 60
+  minutes. The STS session policy denies all actions at the seven-day cutoff.
+  Requests that miss this rule follow the normal approval flow.
+- `fullOwnerDelegate` pins an owner-equivalent approval grant to the SHA-256
+  digest of one verified Relay agent ID. The filing requester declares other agents
+  that built or coordinated the request in `involvedAgentIds` (use an empty
+  list if there were none). The digest covers the declaration. The broker
+  compares the delegate ID to the filing requester and declared participants
+  and rejects an approval if it finds a match or lacks a declaration.
+  The declaration comes from the verified filer and covers work outside the
+  broker. A direct owner decision follows the usual approval path. Every
+  approval under the temporary grant records the delegate ID and authorization
+  expiry in the audit log.
+
 ```bash
 # as the agent user on the host:
 aws-cred-broker request --from-name <sender> --from-address <sender address> --from-kind agent --message-id <id> < request.json

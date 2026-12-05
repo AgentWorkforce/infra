@@ -462,7 +462,17 @@ calls, `nativeBrief.keyPrefix` to the writer/reader's **bare** root (for example
 Only the brief process receives that key. The managed defaults are one claimed
 wakeup per tick, 2000 model calls globally per UTC day and ten per session
 per UTC day (`batch`, `globalDailyCap`, `sessionDailyCap`); these positive bounded
-values are configurable. The worker keeps the existing leases,
+values are configurable.
+
+With the optional first-summary pair, `nativeBrief.firstSummary.reservedDailyAttempts`
+defaults to zero. A positive integer below `globalDailyCap` lowers only the
+backfill lane's cap by that amount; fresh retains the existing cap and neither
+worker gets additional attempts. Both count the same global total, with the
+existing concurrent-admission softness. A positive reserve without the pair,
+or one leaving zero backfill attempts, is refused. The source's zero global cap
+means deny-all; this chart retains its positive-cap validation.
+
+The worker keeps the existing leases,
 provider transport, prompt/input bounds, scrubbing and model-call budgets. It
 serves one physical source or one consistent physical-to-canonical alias;
 multi-source canonical groups remain unsupported. Generating descriptions is a

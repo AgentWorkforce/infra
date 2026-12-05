@@ -477,3 +477,169 @@ run "briefs_max_receive_count_accepts_1000" {
     error_message = "max_receive_count 1000 is accepted and reaches the redrive policy."
   }
 }
+
+run "overlap_group_declared_disabled" {
+  command = apply
+  variables {
+    optional_schedules = { overlapAlerts = false }
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "o1" }
+    }
+  }
+  assert {
+    condition = (
+      toset(keys(aws_cloudwatch_event_rule.schedule)) == toset(["overlap_alerts"]) &&
+      toset(keys(aws_cloudwatch_event_target.schedule)) == toset(["overlap_alerts"]) &&
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].state == "DISABLED" &&
+      length(aws_lambda_permission.pipeline) == 4 &&
+      length(jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement) == 4 &&
+      length(jsondecode(aws_kms_key_policy.transcripts.policy).Statement) == 2 &&
+      !contains([for st in jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement : st.Sid], "SessionPipelineOverlapAlertsObjects") &&
+      !contains([for st in jsondecode(aws_kms_key_policy.transcripts.policy).Statement : st.Sid], "SessionPipelineOverlapAlertsKeysViaS3")
+    )
+    error_message = "A declared disabled overlap group adds only its schedule, target and invoke permission; no object grants."
+  }
+}
+
+run "overlap_enabled_matches_source_contract" {
+  command = apply
+  variables {
+    overlap_alerts     = true
+    optional_schedules = { overlapAlerts = true }
+    tags               = { "stack" = "test" }
+    resource_tags      = { schedule_overlap_alerts = { "old:id" = "session-overlap-alerts-schedule" } }
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "o1" }
+    }
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].name == "96bulls-test-session-overlap-alerts" &&
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].description == "96bulls pull-request overlap alerts (GitHub poll)" &&
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].schedule_expression == "rate(1 minute)" &&
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].state == "ENABLED" &&
+      aws_cloudwatch_event_rule.schedule["overlap_alerts"].tags == tomap({ stack = "test", "old:id" = "session-overlap-alerts-schedule" }) &&
+      aws_cloudwatch_event_target.schedule["overlap_alerts"].target_id == "session-pipeline" &&
+      aws_cloudwatch_event_target.schedule["overlap_alerts"].arn == "arn:aws:lambda:us-east-1:111111111111:function:96bulls-test-session-pipeline" &&
+      aws_cloudwatch_event_target.schedule["overlap_alerts"].input == jsonencode({ overlapAlerts = true })
+    )
+    error_message = "The overlap minute rule, target, tick and resource tags must match the Alchemy source."
+  }
+  assert {
+    condition = (
+      aws_lambda_permission.pipeline["overlap_alerts"].statement_id == "o1" &&
+      aws_lambda_permission.pipeline["overlap_alerts"].action == "lambda:InvokeFunction" &&
+      aws_lambda_permission.pipeline["overlap_alerts"].function_name == "96bulls-test-session-pipeline" &&
+      aws_lambda_permission.pipeline["overlap_alerts"].principal == "events.amazonaws.com" &&
+      aws_lambda_permission.pipeline["overlap_alerts"].source_account == "111111111111" &&
+      aws_lambda_permission.pipeline["overlap_alerts"].source_arn == aws_cloudwatch_event_rule.schedule["overlap_alerts"].arn
+    )
+    error_message = "Only the stage's rule may invoke the existing pipeline function through this permission."
+  }
+  assert {
+    condition = one([for st in jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement : st if st.Sid == "SessionPipelineOverlapAlertsObjects"]) == {
+      Sid       = "SessionPipelineOverlapAlertsObjects"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline" }
+      Action    = ["s3:GetObject", "s3:PutObject"]
+      Resource  = ["arn:aws:s3:::test-transcripts/overlap-alerts/v1/*"]
+    }
+    error_message = "Overlap object access is Get/Put only, for the pipeline role at its own non-tenant object root."
+  }
+  assert {
+    condition = one([for st in jsondecode(aws_kms_key_policy.transcripts.policy).Statement : st if st.Sid == "SessionPipelineOverlapAlertsKeysViaS3"]) == {
+      Sid       = "SessionPipelineOverlapAlertsKeysViaS3"
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::111111111111:role/96bulls-test-session-pipeline" }
+      Action    = ["kms:GenerateDataKey", "kms:Decrypt"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.us-east-1.amazonaws.com", "kms:CallerAccount" = "111111111111" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::test-transcripts/overlap-alerts/v1/*" }
+      }
+    }
+    error_message = "Overlap KMS access is constrained by object-root encryption context, regional S3 and account."
+  }
+  assert {
+    condition = (
+      length(jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement) == 5 &&
+      length(jsondecode(aws_kms_key_policy.transcripts.policy).Statement) == 3 &&
+      contains([for st in jsondecode(aws_s3_bucket_policy.transcripts.policy).Statement : st.Sid], "IngestEdgeWrites") &&
+      contains([for st in jsondecode(aws_kms_key_policy.transcripts.policy).Statement : st.Sid], "KeyAdmin")
+    )
+    error_message = "The two optional statements supplement, and never drop, private ingest and key-admin grants."
+  }
+}
+
+run "overlap_grants_need_enabled_group" {
+  command = plan
+  variables { overlap_alerts = true }
+  expect_failures = [var.overlap_alerts]
+}
+
+run "overlap_enabled_group_needs_grants" {
+  command = plan
+  variables {
+    optional_schedules = { overlapAlerts = true }
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "o1" }
+    }
+  }
+  expect_failures = [var.overlap_alerts]
+}
+
+run "overlap_permission_needs_live_statement_id" {
+  command = plan
+  variables { optional_schedules = { overlapAlerts = false } }
+  expect_failures = [aws_lambda_permission.pipeline]
+}
+
+run "overlap_duplicate_private_grants_refused" {
+  command = plan
+  variables {
+    overlap_alerts                 = true
+    optional_schedules             = { overlapAlerts = true }
+    bucket_policy_other_statements = "[{\"Sid\":\"SessionPipelineOverlapAlertsObjects\"}]"
+    kms_policy_other_statements    = "[{\"Sid\":\"SessionPipelineOverlapAlertsKeysViaS3\"}]"
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "o1" }
+    }
+  }
+  expect_failures = [aws_s3_bucket_policy.transcripts, aws_kms_key_policy.transcripts]
+}
+
+run "overlap_duplicate_invoke_statement_id_refused" {
+  command = plan
+  variables {
+    optional_schedules = { overlapAlerts = false }
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "r1" }
+    }
+  }
+  expect_failures = [aws_lambda_permission.pipeline]
+}
+
+run "inactive_invoke_statement_ids_do_not_collide" {
+  command = plan
+  variables {
+    import_ids = {
+      event_source_mapping_uuid = "00000000-0000-0000-0000-000000000001"
+      secret_arn                = "arn:aws:secretsmanager:us-east-1:111111111111:secret:96bulls/test/session-pipeline-abcdef"
+      permission_statement_ids  = { reconcile = "r1", reconcile_continue = "c1", brief = "b1", overlap_alerts = "r1" }
+    }
+  }
+  assert {
+    condition     = !contains(keys(aws_lambda_permission.pipeline), "overlap_alerts")
+    error_message = "An unused overlap identifier must not affect the existing active permissions."
+  }
+}

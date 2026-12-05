@@ -1,0 +1,255 @@
+# Recipe: Agent Relay on an existing EKS cluster with RDS, OpenSearch and Okta
+
+Install, or repair in place, Agent Relay release **2026.11.24** (chart 0.7.91)
+on an EKS cluster you already run, with:
+
+- RDS PostgreSQL 16 or later, using a dedicated owner and runtime login per
+  service (this recipe creates them, as the RDS master user)
+- Amazon OpenSearch, with or without fine-grained access control (FGAC)
+- EKS Pod Identity
+- an internal or internet-facing ALB with an ACM certificate
+- Okta (OIDC) sign-in
+
+The numbered scripts wrap the release's own `configure-rds.sh`,
+`eks-alb-ingress.sh` and `diagnose-install.py`. They are fetched from the
+`agent-relay-2026.11.24` tag on first use and checksum-verified against
+`vendor/SHA256SUMS` before anything runs, so the recipe runs the same files
+whatever branch you have checked out. Every script writes what it saw to
+`evidence/` with credentials redacted on a best-effort basis (`redact.py`);
+treat `evidence/` as confidential (it holds hostnames).
+
+## Check Pod Identity first (read-only, AWS CLI only)
+
+Before install day, the AWS admin can run this without the rest of the recipe:
+
+```sh
+bash pod-identity-check.sh <eks-cluster-name> [region] [namespace] [release]
+```
+
+It shows whether the Pod Identity agent is available and, for each of the four
+ServiceAccounts that need AWS access (`<release>-worker`,
+`<release>-session-ingest-api`, `<release>-search-indexer`,
+`<release>-session-read`), the IAM role linked to it or MISSING, with the
+command to create each missing link. Exit 0 = all linked, 1 = something
+missing, 2 = could not list associations. It does not check the roles' S3 and
+OpenSearch permissions; `03-install.sh` proves those from inside the cluster.
+
+## People and access
+
+| Who | Why |
+|---|---|
+| Kubernetes operator (on the cluster's network/VPN) | runs the scripts |
+| AWS admin | Pod Identity associations, ACM certificate, maybe a new RDS instance |
+| OpenSearch FGAC admin (master role or user) | `02-opensearch-roles.sh` |
+| Okta admin | creates the app and assigns the group |
+| DNS admin for the app domain | four records to the ALB |
+
+Laptop: `aws` v2, `kubectl`, `helm` 3, `jq`, `openssl`, `curl`, `python3`
+3.10+, and outbound access to `ghcr.io` and `raw.githubusercontent.com`
+(`01-preflight` checks all of it). Run every script as `bash <script>.sh`
+(macOS `/bin/bash` 3.2 works; `sh` and `zsh` don't).
+
+You do not create Postgres roles yourself. `03` asks for the RDS master
+password at a hidden prompt, stores it in Secrets Manager
+(`agent-relay/rds-admin`), and creates every login.
+
+## Steps
+
+1. **Settings.** `cp env.example.sh env.sh` and fill it in. `VALUES` is your
+   filled-in values file. No passwords go in `env.sh`.
+2. **Look first (read-only).**
+   `bash 00-collect.sh`, `bash 01-preflight.sh`, and if the search indexer is
+   failing, `bash 04-indexer-triage.sh`.
+3. **OpenSearch roles** (only if FGAC is on): `bash 02-opensearch-roles.sh`
+   with the OpenSearch admin (`OS_AUTH=basic` for an internal master user).
+4. **Install or repair:** `bash 03-install.sh` (about 15 minutes). It backs up
+   every install Secret first, creates the database logins, writes the
+   Secrets, upgrades the chart and waits for migrations. Rerun after a failure
+   with `RDS_ADMIN_SECRET_ARN=<arn> bash 03-install.sh`.
+5. **Ingress:** `bash 05-ingress.sh`. Give the four DNS records it prints to
+   the DNS admin.
+6. **Verify:** `bash 07-verify.sh` until green.
+7. **First admin.** Read the one-time setup key, then open
+   `https://<DOMAIN>/login`, choose **First-time setup: enter setup key**, and
+   set a password (12+ characters). Do this before anyone opens the desktop
+   app as that admin.
+   ```sh
+   kubectl --context "$KUBE_CONTEXT" -n agent-relay get secret agent-relay-secrets \
+     -o jsonpath='{.data.selfhost-setup-key}' | base64 -d; echo
+   ```
+8. **Okta.** The Okta admin creates an OIDC **Web Application** (Authorization
+   Code; sign-in redirect `https://<DOMAIN>/login/oidc/callback`; assigned to
+   `OKTA_GROUP`). Then `OKTA_MODE=console bash 06-okta.sh` and paste the
+   client ID and secret. Then `bash 07-verify.sh --final` and
+   `bash 01-preflight.sh --final`.
+9. **Okta acceptance (people, in a browser):** "Continue with Okta" appears; a
+   group member signs in; someone outside the group is refused.
+10. **Users.** With Okta, add people to `OKTA_GROUP`; anyone with an
+    `ALLOWED_DOMAIN` email joins as a member. Without Okta, the owner runs
+    [`docs/gcp-install/add-user.sh`](../../../../docs/gcp-install/add-user.sh)
+    `<DOMAIN> member`, which prints a temporary password.
+11. **Desktop.** Install the customer-profile build, click **Continue in
+    browser**, sign in. Google/Microsoft buttons instead mean the app can't
+    reach the site (VPN, DNS); fix that and reopen it.
+12. **Prove it.** Send a message in a desktop session; it shows on the
+    dashboard's Sessions page; search finds it within about a minute.
+13. **Back up.** Move `$STATE_DIR/backups/<time>-after-03/secrets.json` into
+    your secret store and delete the laptop copy. Back up keys from the
+    cluster, never from `~/.agent-relay-install`.
+
+Every script exits non-zero when a required check fails. Don't read a green
+summary line over a red exit code.
+
+## Decision points (01 prints each)
+
+- **Master-owned tables.** If an older release migrated as the master user,
+  01 prints one of: `in-place OK` (carry on), `reset needed` (only after
+  confirming nobody has signed in or stored anything:
+  `bash 03-install.sh --reset-databases`), or `data present: STOP` (new
+  PostgreSQL 16+ instance; never reset over data).
+- **PostgreSQL 15:** stop. Create RDS PostgreSQL 17 in the same VPC and subnet
+  group, allow 5432 from the cluster, set `RDS_HOST`, run 03.
+- **Pod Identity MISSING:** agree the role with the AWS admin, set
+  `POD_IDENTITY_ROLES="sa=roleArn,..."`, and 03 creates the associations.
+- **FGAC off:** the domain access policy must allow both roles `es:ESHttp*`.
+- **Saved passwords missing** (`dedicated-owner HoopDb exists but STATE_DIR
+  lacked saved passwords`): an earlier `configure-rds.sh` ran on another
+  machine. Run 03 there, copy its `~/.agent-relay-install/passwords/`, or run
+  `bash 03b-rekey-logins.sh` and then 03.
+
+## Known failures
+
+| Symptom | Fix |
+|---|---|
+| indexer `pipeline consumer secret is not JSON` / `malformed-url-or-json` | 03 rewrites the Secret; never re-apply hand-written Secret YAMLs |
+| indexer `security_exception` / 403 | 02, then `kubectl rollout restart` the indexer |
+| indexer `Unable to locate credentials` / `AccessDenied` | Pod Identity: `POD_IDENTITY_ROLES`, rerun 03 |
+| indexer `ETIMEDOUT` to OpenSearch | domain security group must allow 443 from the cluster |
+| helm `search.opensearch.url must be a base https origin` | add `https://` to the URL in `VALUES` |
+| helm `origin must be a public HTTPS origin` | a leftover `example.com` in `VALUES` |
+| relaycast stuck in `Init`, `_engine_migrations does not exist` | `kubectl delete job relaycast-migrate-<hash>`, rerun 03 |
+| reset refused: `NOT_OWNER` | rerun 03 without `--reset-databases` |
+| dashboard loads, but the desktop app can't reach the server, uploads stay on "Waiting to retry" and web sign-in says "That request failed" | the certificate misses `api.`/`cast.`/`history.`: a parent-zone wildcard (`*.example.com`) does not cover `api.ar.example.com`. Request `DOMAIN` + `*.DOMAIN`, set `CERT_ARN`, rerun 05 (it refuses an uncovered certificate) |
+| Okta `no_matching_policy` | leave `OKTA_ISSUER` empty (org issuer) |
+| Okta `User is not assigned` | add the person to the group |
+| Okta callback error or spinner | relay-control can't reach `*.okta.com` (06 checks this first) |
+
+## Never
+
+- `kubectl apply` of old hand-filled Secret YAMLs.
+- The RDS master password in chat, email or `env.sh`; 03 asks for it.
+- `--reset-databases` without the data owner's explicit OK.
+- Rebuilding `agent-relay-secrets` from `~/.agent-relay-install` to add the
+  Okta secret: that folder may not hold the encryption key. 06 patches one key.
+
+## Okta acceptance, secret rotation and turning Okta off
+
+Rerun 06 with the new secret (it stores it and restarts relay-control), have a
+real person sign in, then deactivate, test and delete the old secret in the
+Okta console. `bash 06-okta.sh --off` removes the whole OIDC block and proves
+login-config has no OIDC.
+
+## Optional: deleting sessions (operator session erase)
+
+Off by default. A workspace owner can hard-delete a session only once all
+three stages of
+[`docs/operator-session-erase-upgrade.md`](../../../../docs/operator-session-erase-upgrade.md)
+are on. `08-session-erase.sh` runs them on an existing install, one stage per
+run, in order.
+
+**Start with the read-only check.** It changes nothing and is what to send
+when asking for help with a half-configured install:
+
+```sh
+bash 08-session-erase.sh --check
+```
+
+It always reports the three switches, the erase env each runtime Deployment
+really carries (read API, search consumer, ingest edge, relay-control) and
+unfinished rollouts, Jobs that wrongly carry the fence, the erase Secrets
+(names and keys only), the search backend (and OpenSearch FGAC), bucket
+versioning, whether `VALUES` carries every erase key that is on, and an
+unauthenticated probe of the erase route from Control when the API is on.
+Then it names the next stage and lists only that stage's unmet requirements
+with their fixes: the admission, direct-upload and Control grant modes and the
+legacy ingest/worker Deployments appear while the fence is the next stage;
+the S3 key, search identity and pool size while bytes is; the NetworkPolicy
+and API Secret while the API is. FAIL = half-configured or drifted; TODO = not
+done yet.
+
+| Stage | Changes | Needs first |
+|---|---|---|
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer |
+| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket; `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
+| `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
+
+Each stage runs a read-only preflight and refuses on anything unmet, renders
+the chart with the cluster's Kubernetes and API versions and the deployed
+values + only its keys (and with `VALUES` + every erase key that is on after
+the stage, the fence included, so a later `03`/`06` keeps them), asks for
+confirmation (`ERASE_CONFIRM=yes` to skip), backs up the install Secrets and
+records the Helm revision and image digests, then runs one
+`helm upgrade --reuse-values -f <the stage's keys>` at the deployed chart
+version and verifies in the documented order (read API, consumer, ingest,
+Control). The keys are also written into `VALUES` (backup kept). A stage that
+is already on in every serving pod changes nothing in the cluster but still
+writes any erase key `VALUES` lacks (an install enabled by hand, an older
+`VALUES`); `--check` fails while `VALUES` lacks one. A stage counts a switch
+as on or off only once its rollout has finished (no old pod still serving).
+
+`STATE_DIR` holds the Secret backups and credential files: every stage
+refuses unless the whole tree belongs to you with no group/other access and
+no symlinks (`chmod -R go-rwx "$STATE_DIR"`). Keep it on the dedicated,
+encrypted runner the install uses, and wipe it (after moving the backups to
+your secret store) when the runner is retired.
+
+**Default installs stop at the fence.** The chart's default legacy worker
+components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
+install, and the fence refuses them. Scaling them to zero stops those
+workers; agree it with the install owner and Agent Relay support, set
+`sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
+`03-install.sh` before `--stage fence`.
+
+**S3 key.** The eraser runtime only reads a static key
+(`SESSION_ERASE_S3_ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`); it has no Pod Identity
+or IRSA path, and the ingest writer's identity must not be reused. The AWS
+admin creates an IAM user with only the policy from
+`bash 08-session-erase.sh --print-s3-policy` (`s3:ListBucketVersions` on the
+bucket for the key root prefix, `s3:DeleteObjectVersion` on
+`<bucket>/<keyRoot>/*`) and one access key. The script never creates IAM.
+Give the key to `--stage bytes` at its hidden prompt, as two lines on stdin
+with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+
+**Search identity.**
+- OpenSearch with fine-grained access control and the internal user database:
+  the OpenSearch admin creates a dedicated internal user that may only delete
+  session documents under the index prefix; put it in a Secret (keys
+  `SESSION_ERASE_OPENSEARCH_USERNAME`, `SESSION_ERASE_OPENSEARCH_PASSWORD`)
+  and set `ERASE_OPENSEARCH_SECRET`.
+- OpenSearch with IAM/SigV4 only (no FGAC, or no internal user database):
+  `--stage bytes` refuses. The runtime needs a username/password; there is no
+  reviewed SigV4 eraser. Byte deletion, and so the API stage, stays off.
+- PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
+  writes the `bulls96_session_erase_search` URL to
+  `$STATE_DIR/secret-files/session-erase-search-runtime/`; `--stage bytes`
+  turns that file into Secret `ERASE_PG_SECRET`. The dedicated-owner RDS layout
+  this recipe installs leaves that login NOLOGIN with no reviewed activation
+  path, so on those installs `--stage bytes` refuses.
+
+**Roll back** in reverse: `--stage api-off` (ingest API and Control handoff
+off together; fence and bytes stay), then `--stage bytes-off`. There is no
+fence-off: once any erase exists, removing the fence can bring erased bytes
+or search rows back. Before the first erase, a failed upgrade may go back to
+the Helm revision and images the stage recorded (`$STATE_DIR/session-erase/`:
+configured image references and the running image IDs), plus the RDS snapshot
+you took before confirming its prompt. The stage only asks about that snapshot
+and records nothing about it: write its identifier down next to that record
+before you confirm. After the first erase, keep the erase records and recover
+only with fence-capable images and values.
+
+## Tests
+
+`bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
+`helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
+for `08-session-erase.sh` under `/bin/bash`. CI runs it in `lint.yml`. Run it
+after any edit.

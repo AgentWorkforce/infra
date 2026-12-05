@@ -741,6 +741,9 @@ if [[ -n "${HELM_CHART:-}" ]]; then
     info "An AR_DB_LOGIN message above names each Secret key whose login is wrong. If it says"
     info "a pre-install/pre-upgrade hook failed, read why with:"
     info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs job/$RELEASE-db-guard"
+    info "and, for OpenSearch (Pod Identity, security group, FGAC), the search preflight:"
+    info "  kubectl --context $KUBE_CONTEXT -n $NAMESPACE logs -l app.kubernetes.io/name=search-preflight --prefix --tail=-1"
+    info "  (POD_IDENTITY_ROLES=\"<sa>=<role ARN>,...\" creates missing associations before Helm, also on a fresh install)"
     die "helm upgrade did not complete; nothing after it ran"
   fi
 else
@@ -819,10 +822,17 @@ log "8/8 Install status (helm test)"
 # Crash-looping Deployments never finish rolling out; helm test says why.
 k_long rollout status deployment -l "app.kubernetes.io/instance=$RELEASE" --timeout=300s >/dev/null 2>&1 || true
 STATUS_VERDICT=""
-command helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --logs --timeout 5m >"$WORK/status.txt" 2>&1 || true
+# Its exit status is part of the verdict: a failed test Pod (the search preflight's
+# reader or indexer check) fails the run even when the status table says HEALTHY.
+HELM_TEST_RC=0
+command helm --kube-context "$KUBE_CONTEXT" test "$RELEASE" -n "$NAMESPACE" --logs --timeout 5m >"$WORK/status.txt" 2>&1 || HELM_TEST_RC=$?
 sed -n '/^Agent Relay install status/,/^\(HEALTHY\|UNHEALTHY\)/p' "$WORK/status.txt"
 STATUS_VERDICT="$(grep -oE '^(HEALTHY|UNHEALTHY)' "$WORK/status.txt" | tail -n1 || true)"
 [[ -n "$STATUS_VERDICT" ]] || { info "helm test printed no status table:"; tail -n 5 "$WORK/status.txt" | sed 's/^/      /'; }
+# The sessions-pipeline search preflight's test Pods (searchPreflight.helmTest):
+# one line per OpenSearch problem, with its fix.
+grep -E '^(FAIL|WARN|RESULT) (indexer|reader)' "$WORK/status.txt" >"$WORK/preflight.txt" || true
+sed 's/^/    search preflight: /' "$WORK/preflight.txt"
 # The full diagnostic, after the rollouts: migrations, Secrets, database logins
 # and CA, Pod Identity, the search bootstrap and a signed OpenSearch request
 # from inside the cluster, S3, and every Deployment. Its JSON feeds the table.
@@ -890,7 +900,8 @@ fi
 # every row is PASS: never a clean result unless the checks ran and passed.
 log "Result"
 FINAL_RC=0
-STATUS_VERDICT="$STATUS_VERDICT" DIAG_RC="${DIAG_RC:-none}" PENDING_RESTARTS="$RESTART_DEPLOYMENTS" python3 - "$WORK/diagnostic.json" <<'PYTABLE' || FINAL_RC=$?
+STATUS_VERDICT="$STATUS_VERDICT" HELM_TEST_RC="$HELM_TEST_RC" PREFLIGHT_LINES="$WORK/preflight.txt" \
+  DIAG_RC="${DIAG_RC:-none}" PENDING_RESTARTS="$RESTART_DEPLOYMENTS" python3 - "$WORK/diagnostic.json" <<'PYTABLE' || FINAL_RC=$?
 import json, os, sys
 AREAS = [('migrations', ('jobs.',)), ('Secrets', ('credential',)),
          ('database logins + CA', ('database', 'cast.', 'control.', 'hoop.')),
@@ -901,6 +912,18 @@ try:
     checks = json.load(open(sys.argv[1])).get('checks', [])
 except (OSError, ValueError):
     checks = []
+
+def benign(c):
+    """Known-benign UNKNOWNs on a healthy fresh install: nothing ingested yet, and an
+    installer identity that may not call iam:SimulatePrincipalPolicy (the association
+    itself was read). Any other cause (an unreadable association or role, a timeout)
+    stays UNKNOWN."""
+    return c['status'] == 'UNKNOWN' and (
+        (c['check'] == 'ingest.pointers' and 'No sessions ingested yet' in c.get('detail', ''))
+        or (c['check'].startswith('podidentity.') and c.get('detail', '').endswith(': not simulated (aws-access-denied).')))
+for c in checks:
+    if benign(c):
+        c['status'], c['detail'] = 'PASS', c['detail'] + ' (expected; not a failure)'
 rows = []
 for area, prefixes in AREAS:
     mine = [c for c in checks if c['check'].startswith(prefixes)]
@@ -920,10 +943,32 @@ verdict, diag_rc = os.environ.get('STATUS_VERDICT', ''), os.environ.get('DIAG_RC
 pending = os.environ.get('PENDING_RESTARTS', '').split()
 if pending:
     rows.append(('pod restarts', 'FAIL', 'not restarted after their Pod Identity association: ' + ', '.join(pending)))
-rows.append(('helm test', {'HEALTHY': 'PASS', 'UNHEALTHY': 'FAIL'}.get(verdict, 'UNKNOWN'),
-             verdict or 'no status table (see above)'))
+helm_rc = os.environ.get('HELM_TEST_RC', '0')
+status = {'HEALTHY': 'PASS', 'UNHEALTHY': 'FAIL'}.get(verdict, 'UNKNOWN')
+detail = verdict or 'no status table (see above)'
+if helm_rc != '0' and status != 'FAIL':
+    # The status table passed but another test Pod failed (or none could run).
+    status, detail = 'FAIL', (verdict + ' table, ' if verdict else '') + 'but helm test exited ' + helm_rc + ' (a test Pod failed; see above)'
+rows.append(('helm test', status, detail))
+# The search preflight's test Pods: any FAIL line fails the run, with its fix.
+try:
+    pre = [l.rstrip('\n') for l in open(os.environ.get('PREFLIGHT_LINES', '')) if l.strip()]
+except OSError:
+    pre = []
+# searchPreflight.warnOnly: that role's Pod passed and its RESULT line says so; its
+# FAIL lines are reported, not blocking.
+warn_only = {l.split()[1].rstrip(':') for l in pre if l.startswith('RESULT ') and '(warnOnly: not blocking)' in l}
+pre_fail = [l for l in pre if l.startswith('FAIL ') and l.split()[1] not in warn_only]
+pre_reported = [l for l in pre if l.startswith('FAIL ') and l.split()[1] in warn_only]
+if pre_fail:
+    rows.append(('search preflight', 'FAIL', '; '.join(l.split(' | fix:')[0][5:] for l in pre_fail[:2])[:220]))
+elif pre:
+    warns = pre_reported + [l for l in pre if l.startswith('WARN ')]
+    rows.append(('search preflight', 'PASS', (str(len(warns)) + ' warning(s): ' + warns[0][5:].split(' | fix:')[0] if warns else 'every check passed')[:220]))
 if diag_rc in ('none', '3') or not checks:
     rows.append(('diagnostic', 'UNKNOWN', 'skipped or could not reach the cluster: workload checks did not run'))
+elif diag_rc == '2' and all(c['status'] == 'PASS' for c in checks) and all(r[1] == 'PASS' for r in rows):
+    pass  # exit 2 came only from the known-benign UNKNOWNs above
 elif diag_rc not in ('0',) and all(r[1] == 'PASS' for r in rows):
     # A failed or partial diagnostic never becomes a healthy result.
     rows.append(('diagnostic', 'FAIL' if diag_rc == '1' else 'UNKNOWN', 'exited '+diag_rc+' (see its output above)'))
@@ -937,6 +982,8 @@ if not failed:
     sys.exit(0)
 print('    ' + ('UNHEALTHY' if any(r[1] == 'FAIL' for r in failed) else 'INCOMPLETE') + ': ' + ', '.join(r[0] for r in failed)
       + ' (details: the diagnostic and helm test output above).')
+for l in pre_fail:
+    print('    search preflight: ' + l)
 sys.exit(1)
 PYTABLE
 cp "$WORK/diagnostic.json" "$STATE_DIR/last-install-diagnostic.json" 2>/dev/null && info "report kept: $STATE_DIR/last-install-diagnostic.json"

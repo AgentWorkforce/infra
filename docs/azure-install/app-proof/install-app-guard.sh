@@ -13,7 +13,7 @@ unit="azure-app-proof-$run"
 umask 077
 install -d -m 0700 /usr/local/libexec/azure-app-proof
 mkdir -m 0700 "$dest"
-for file in app_cleanup.py guard.py create_app.py bind_template.py cluster.json; do
+for file in app_cleanup.py guard.py create_app.py bind_template.py cluster.json static_storage.py static_site.py; do
   git -C "$repo" show "$sha:$rel/$file" > "$dest/$file"
 done
 /usr/bin/python3 -I -B "$dest/app_cleanup.py" intent "$run"
