@@ -31,7 +31,11 @@
 # at the deployed chart version, then verification in the documented order
 # (read API, consumer, ingest, then Control). The same keys are written into
 # VALUES (backup kept) so a later 03/06 run keeps them: a 03 rerun that dropped
-# the fence after an erase would be the unsupported rollback above.
+# the fence after an erase would be the unsupported rollback above. VALUES gets
+# every erase key that is on after the stage (the fence always), and a stage
+# that is already on in every serving pod still writes any key VALUES lacks.
+# Renders use the cluster's Kubernetes and API versions. STATE_DIR must be
+# private (this user's, no group/other access, no symlinks) or a stage refuses.
 #
 # Secrets (names in env.sh; none of their values ever go in argv, env.sh,
 # values, logs or evidence):
@@ -88,8 +92,12 @@ VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JS
 REV=""; RSTATUS=""; RCHART=""
 load_release() {
   local l err; err="$(private_tmp)"
-  l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" list -a -o json --filter "^${RELEASE}\$" 2>"$err")" \
-    || die "helm can't list releases in $NAMESPACE ($(head -c 200 "$err"))"
+  # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
+  # latest revision, whatever its status, the same way on Helm 3 and 4.
+  if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json 2>"$err")"; then
+    grep -qi 'not found' "$err" && die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
+    die "helm can't read release $RELEASE in $NAMESPACE ($(head -c 200 "$err"))"
+  fi
   [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
   REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
   RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
@@ -101,10 +109,13 @@ load_release() {
   [[ "$(jq -r 'type' "$VALS_USER")" == object ]] || echo '{}' > "$VALS_USER"
   redact < "$VALS_USER" > "$EVID/values-user.json" || true
 }
-# One line of JSON per Deployment: role, replicas and which erase settings it carries.
+# One line of JSON per Deployment of THIS release (another install may share the
+# namespace): role, replicas, whether its rollout finished, its pod labels and
+# which erase settings its template carries.
+REL_LABEL="app.kubernetes.io/instance=$RELEASE"
 load_live() {
   local raw err; raw="$(private_tmp)"; err="$(private_tmp)"
-  k get deploy -o json > "$raw" 2>"$err" || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
+  k get deploy -l "$REL_LABEL" -o json > "$raw" 2>"$err" || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
   jq '[.items[] | . as $d
       | ([$d.spec.template.spec.containers[]?.env[]?]) as $e
       | def val(n): ([$e[] | select(.name == n) | (.value // "secretRef")] | first) // "";
@@ -113,6 +124,14 @@ load_live() {
       | ($l["app.kubernetes.io/component"] // "") as $c | $d.metadata.name as $n
       | { name: $n, component: $c, app: ($l["app.kubernetes.io/name"] // ""),
           replicas: ($d.spec.replicas // 1), ready: ($d.status.readyReplicas // 0),
+          updated: ($d.status.updatedReplicas // 0), available: ($d.status.availableReplicas // 0),
+          # finished rollout, as kubectl rollout status decides it: the controller saw
+          # this template, and every pod is on it and available (no old pod still serves)
+          rolled: ((($d.status.observedGeneration // 0) >= ($d.metadata.generation // 0))
+                   and (($d.status.updatedReplicas // 0) == ($d.spec.replicas // 1))
+                   and (($d.status.replicas // 0) == ($d.status.updatedReplicas // 0))
+                   and (($d.status.availableReplicas // 0) == ($d.status.updatedReplicas // 0))),
+          podLabels: ($d.spec.template.metadata.labels // {}),
           role: (if ($c == "read-api" or ($n | test("read-api$"))) then "reader"
                  elif ($c == "search-indexer" or $c == "native-consumer" or ($n | test("(search-indexer|native-consumer)$"))) then "consumer"
                  elif ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
@@ -125,7 +144,7 @@ load_live() {
           pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME") }]' \
     "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
-  if k get jobs -o json > "$raw" 2>/dev/null; then
+  if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
     jq '[.items[] | select([.spec.template.spec.containers[]?.env[]? | .name] | index("SESSION_ERASE_FENCE_ENFORCED")) | .metadata.name]' "$raw" > "$JSUM" || echo '[]' > "$JSUM"
   else echo '[]' > "$JSUM"; fi
   cp "$DSUM" "$EVID/deployments.json"
@@ -137,6 +156,9 @@ role_names() { live "[.[] | select(.role == \"$1\") | .name] | join(\" \")"; }
 # every Deployment of a role carries setting $2 = "1" (and at least one exists)
 role_all() { [[ "$(live "[.[] | select(.role == \"$1\")] | (length > 0 and all(.$2 == \"1\"))")" == true ]]; }
 role_none() { [[ "$(live "[.[] | select(.role == \"$1\") | .$2 | select(. != \"\")] | length")" == 0 ]]; }
+# every Deployment of a role finished its rollout (old pods gone)
+role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | all(.rolled)")" == true ]]; }
+role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
 
 # Effective settings from the computed values.
 derive() {
@@ -196,6 +218,19 @@ api_secret_ok() {
   : > "$raw"; n="$(wc -c < "$dec" | tr -d ' ')"
   if (( n < 32 )) || LC_ALL=C grep -q '[[:space:]]' "$dec"; then : > "$dec"; return 1; fi
   : > "$dec"; return 0
+}
+# The access key ID in the S3 eraser Secret, judged like the prompt judges a typed
+# one: long-lived | temporary (ASIA..., no session token to go with it) | invalid.
+# The ID only passes through private 0600 files, never argv or the terminal.
+s3_key_kind() {
+  local raw dec; raw="$(private_tmp)"; dec="$(private_tmp)"
+  k get secret "$ERASE_S3_SECRET" -o "go-template={{index .data \"$S3_ID_KEY\"}}" > "$raw" 2>/dev/null || { echo invalid; return; }
+  { base64 -d < "$raw" > "$dec" || base64 -D < "$raw" > "$dec"; } 2>/dev/null || { : > "$raw"; echo invalid; return; }
+  : > "$raw"
+  if LC_ALL=C grep -q '^ASIA' "$dec"; then echo temporary
+  elif [[ "$(LC_ALL=C grep -c '' "$dec")" -le 1 ]] && LC_ALL=C grep -qE '^[A-Z0-9]{16,128}$' "$dec"; then echo long-lived
+  else echo invalid; fi
+  : > "$dec"
 }
 
 # --- AWS facts (read-only, best effort) ----------------------------------------------
@@ -274,7 +309,18 @@ fence_prereqs() {
   [[ -z "$legacy" ]] && echo "OK no legacy writer Deployment running in the cluster" \
     || echo "NO legacy Deployments still running: $legacy :: they must be scaled to zero through the values above (helm), not by hand"
 }
-fence_live_ok() { role_all reader fence && role_all consumer fence && role_all ingest fence; }
+# The fence counts only once every reader, consumer and ingest pod runs it: a
+# template with the fence while old pods still serve is not a fence.
+fence_live_ok() {
+  local r
+  for r in reader consumer ingest; do role_all "$r" fence && role_rolled "$r" || return 1; done
+}
+# The erase API is off in what is SERVING: no ingest template with it, no Control
+# template with the URL, and both rollouts finished (old API pods gone).
+api_live_off() {
+  role_none ingest api && [[ -z "$(live '[.[] | select(.role == "control") | .apiUrl | select(. != "")] | first // ""')" ]] \
+    && role_rolled ingest && role_rolled control
+}
 bytes_prereqs() {
   local st pool
   (( FENCE )) && fence_live_ok && echo "OK fence enforced on every read API, consumer and ingest replica" \
@@ -283,12 +329,18 @@ bytes_prereqs() {
   (( pool >= 2 )) && echo "OK ingest Postgres poolMax $pool (>= 2)" \
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
   if [[ "$VERSIONING" == Enabled ]]; then echo "OK Locker bucket $BUCKET is versioned"
-  elif [[ "${ERASE_BUCKET_VERSIONED:-}" == yes ]]; then echo "OK Locker bucket versioning confirmed by the operator (ERASE_BUCKET_VERSIONED=yes; this login could not read it)"
+  # ERASE_BUCKET_VERSIONED=yes stands in only for an answer this login could not get,
+  # never against a Disabled/Suspended answer AWS did give.
+  elif [[ "$VERSIONING" == unknown && "${ERASE_BUCKET_VERSIONED:-}" == yes ]]; then echo "OK Locker bucket versioning confirmed by the operator (ERASE_BUCKET_VERSIONED=yes; this login could not read it)"
   elif [[ "$VERSIONING" == unknown ]]; then echo "NO can't read versioning of bucket ${BUCKET:-?} with this login :: confirm with the AWS admin, then rerun with ERASE_BUCKET_VERSIONED=yes"
   else echo "NO Locker bucket $BUCKET versioning is $VERSIONING :: the eraser supports versioned buckets only; the AWS admin enables versioning"; fi
   st="$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")"
   case "$st" in
-    present) echo "OK S3 eraser Secret $ERASE_S3_SECRET has $S3_ID_KEY and $S3_SK_KEY" ;;
+    present) case "$(s3_key_kind)" in
+               long-lived) echo "OK S3 eraser Secret $ERASE_S3_SECRET has $S3_ID_KEY (a long-lived key) and $S3_SK_KEY" ;;
+               temporary) echo "NO S3 eraser Secret $ERASE_S3_SECRET holds a temporary (ASIA...) key :: it expires and the eraser has no session token; put the eraser user's long-lived key in it, or set ERASE_S3_SECRET to a new name" ;;
+               *) echo "NO S3 eraser Secret $ERASE_S3_SECRET: $S3_ID_KEY is not an access key ID :: put the eraser user's access key ID in it, or set ERASE_S3_SECRET to a new name" ;;
+             esac ;;
     missing) if [[ -t 0 || "${ERASE_S3_FROM_STDIN:-}" == 1 ]]; then echo "OK S3 eraser Secret $ERASE_S3_SECRET will be created from the key you type (hidden)"
              else echo "NO S3 eraser Secret $ERASE_S3_SECRET does not exist :: see the IAM policy below; run in a terminal or with ERASE_S3_FROM_STDIN=1"; fi ;;
     *) echo "NO S3 eraser Secret $ERASE_S3_SECRET is $st :: it needs non-empty $S3_ID_KEY and $S3_SK_KEY (fix it, or set ERASE_S3_SECRET to a new name)" ;;
@@ -325,10 +377,13 @@ api_prereqs() {
     || echo "NO byte deletion is not on :: --stage bytes first (the documented order is fence, bytes, then API)"
   if vt "$SP.ingestEdge.networkPolicy.enabled"; then
     local from='.ingressFrom'; vt '.global.relaygate.gateOnly.enabled' && from='.gateOnlyFrom'
-    if [[ "$(v "[($SP.ingestEdge.networkPolicy$from // [])[] | select((.podSelector == {}) or ((.podSelector.matchLabels // {}) | to_entries | any(.value == \"relay-control\")))] | length > 0")" == true ]]; then
-      echo "OK the ingest NetworkPolicy admits the relay-control pods"
+    local pl; pl="$(live '[.[] | select(.role == "control") | .podLabels] | first // empty')"
+    if [[ -z "$pl" ]]; then
+      echo "NO no relay-control Deployment of release $RELEASE to check the ingest NetworkPolicy against :: Control must run before the API stage"
+    elif [[ "$(netpol_admits "$from" "$pl" "$(ns_labels)")" == true ]]; then
+      echo "OK the ingest NetworkPolicy (${from#.}) admits the relay-control pods (their labels, namespace $NAMESPACE)"
     else
-      echo "NO ingestEdge.networkPolicy is on and ${from#.} has no peer for relay-control :: add to sessions-pipeline.ingestEdge.networkPolicy${from}: - podSelector: { matchLabels: { app.kubernetes.io/name: relay-control } }"
+      echo "NO ingestEdge.networkPolicy is on and no ${from#.} peer selects the relay-control pods (labels $(jq -c . <<<"$pl"), namespace $NAMESPACE) :: add to sessions-pipeline.ingestEdge.networkPolicy${from}: - podSelector: { matchLabels: { app.kubernetes.io/name: relay-control } }"
     fi
   else echo "OK no ingest NetworkPolicy to open"; fi
   st="$(secret_state "$ERASE_API_SECRET" "$API_KEY")"
@@ -338,6 +393,34 @@ api_prereqs() {
     missing) echo "OK API Secret $ERASE_API_SECRET will be created (64 random hex characters)" ;;
     *) echo "NO API Secret $ERASE_API_SECRET is $st :: it needs a non-empty $API_KEY, or choose another ERASE_API_SECRET" ;;
   esac
+}
+# Labels of the release namespace. Kubernetes sets kubernetes.io/metadata.name on
+# every namespace, so that one is known even when this login can't read the object.
+ns_labels() {
+  local j; j="$(kc get namespace "$NAMESPACE" -o json 2>/dev/null)" || j='{}'
+  jq -c --arg n "$NAMESPACE" '(.metadata.labels // {}) + {"kubernetes.io/metadata.name": $n}' <<<"$j" 2>/dev/null \
+    || jq -nc --arg n "$NAMESPACE" '{"kubernetes.io/metadata.name": $n}'
+}
+# netpol_admits FROM PODLABELS NSLABELS: true when a peer of the ingest
+# NetworkPolicy's FROM list (.ingressFrom / .gateOnlyFrom; the policy lives in the
+# release namespace) selects a pod with PODLABELS in a namespace with NSLABELS, by
+# Kubernetes selector rules: matchLabels and matchExpressions (In, NotIn, Exists,
+# DoesNotExist) all hold; an absent podSelector means every pod, an absent
+# namespaceSelector the policy's own namespace, both present means both must
+# match; an ipBlock peer never selects pods.
+netpol_admits() {
+  jq -r --argjson pl "$2" --argjson nl "$3" '
+    def holds($l): ((.matchLabels // {}) | to_entries | all(. as $e | ($l | has($e.key)) and $l[$e.key] == $e.value))
+      and ((.matchExpressions // []) | all(. as $x
+        | if $x.operator == "In" then ($l | has($x.key)) and any(($x.values // [])[]; . == $l[$x.key])
+          elif $x.operator == "NotIn" then (($l | has($x.key)) | not) or all(($x.values // [])[]; . != $l[$x.key])
+          elif $x.operator == "Exists" then $l | has($x.key)
+          elif $x.operator == "DoesNotExist" then $l | has($x.key) | not
+          else false end));
+    def selects: if type != "object" or .ipBlock != null or (.podSelector == null and .namespaceSelector == null) then false
+      else (if .podSelector == null then true else (.podSelector | holds($pl)) end)
+       and (if .namespaceSelector == null then true else (.namespaceSelector | holds($nl)) end) end;
+    [(.["sessions-pipeline"].ingestEdge.networkPolicy'"$1"' // [])[] | selects] | any' "$VALS_ALL"
 }
 report() { # bad|pend : print the requirement lines; NO lines count as FAIL/TODO
   local how="$1" line
@@ -374,9 +457,29 @@ try_pull_chart() {
   helm pull "$HELM_CHART" --version "$CHART_VERSION" --untar --untardir "$d" >/dev/null 2>&1 || return 1
   CHART_DIR="$d/agent-relay"
 }
+# The cluster's Kubernetes version and API versions, so a render sees what
+# helm upgrade sees (helm template alone assumes its built-in defaults; the chart
+# branches on .Capabilities.APIVersions and .Capabilities.KubeVersion).
+CAPS=()
+collect_caps() {
+  (( ${#CAPS[@]} )) && return 0
+  local vj ver apis
+  vj="$(kc version -o json 2>/dev/null)" || return 1
+  ver="$(jq -r '.serverVersion.gitVersion // ""' <<<"$vj" 2>/dev/null)" || return 1
+  [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || return 1
+  apis="$(kc api-versions 2>/dev/null)" || return 1
+  apis="$(grep -E '^[A-Za-z0-9.-]+(/[A-Za-z0-9.-]+)?$' <<<"$apis" | paste -sd, - || true)"
+  [[ -n "$apis" ]] || return 1
+  CAPS=(--kube-version "$ver" --api-versions "$apis")
+}
 # render_reuse OVERLAY OUT: what --reuse-values -f OVERLAY would deploy.
 render_reuse() {
-  helm template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" -f "$VALS_USER" -f "$1" > "$2" 2> "$2.err"
+  helm template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" -f "$VALS_USER" -f "$1" ${CAPS[@]+"${CAPS[@]}"} > "$2" 2> "$2.err"
+}
+# render_values VALUESFILE OUT: what a later 03/06 (VALUES + the same -f files) would deploy.
+render_values() {
+  ( VALUES="$1"; helm_args
+    helm --kube-context "$KUBE_CONTEXT" template "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" ${CAPS[@]+"${CAPS[@]}"} ) > "$2" 2> "$2.err"
 }
 # Expected rendered workloads for the stage that was rendered into $1.
 render_expect() { # summary-file stage
@@ -447,12 +550,52 @@ stage_settings() {
   esac
 }
 overlay_from() { jq 'reduce .[] as $s ({}; setpath($s[0]; $s[1]))' <<<"$1"; }
+# The keys VALUES must carry once STAGE is done: every switch that is on then
+# (the fence always; bytes and the API with their Secret names), then the
+# stage's own keys. A later 03/06 upgrades from VALUES without --reuse-values,
+# so a VALUES that lacks one (an install enabled by hand, an older VALUES) would
+# turn it off there; for the fence that is the unsupported fence removal.
+values_settings() { # stage
+  local stage="$1" b=0 a=0 out
+  { (( BYTES )) && [[ "$stage" != bytes-off ]]; } || [[ "$stage" == bytes ]] && b=1
+  { (( API && HANDOFF )) && [[ "$stage" != api-off && "$stage" != bytes-off ]]; } || [[ "$stage" == api ]] && a=1
+  out="$(stage_settings fence)"
+  (( b )) && out="$(jq -c --argjson x "$(stage_settings bytes)" '. + $x' <<<"$out")"
+  if (( a )); then
+    local url="$API_URL" live_url; live_url="$(v "$RC.sessionErasureApi.url // \"\"")"
+    # an install already on keeps the URL it runs with (--check flags a mismatch)
+    [[ "$stage" == api || -z "$live_url" ]] || url="$live_url"
+    out="$(jq -c --argjson x "$(API_URL="$url" stage_settings api)" '. + $x' <<<"$out")"
+  fi
+  [[ "$stage" == fence ]] || out="$(jq -c --argjson x "$(stage_settings "$stage")" '. + $x' <<<"$out")"
+  printf '%s\n' "$out"
+}
+# values_need VALUESFILE SETTINGS: 0 when writing SETTINGS would change the file.
+values_need() {
+  local copy; copy="$(private_tmp)"; cp "$1" "$copy"
+  ( VALUES="$copy"; set_values "$2" ) 2>/dev/null || return 0
+  ! cmp -s "$1" "$copy"
+}
+# check_values_render STAGE VALUESFILE: VALUESFILE renders with the workloads STAGE needs.
+check_values_render() {
+  local stage="$1" out sum bad_; out="$(private_tmp)"; sum="$(private_tmp)"
+  if ! render_values "$2" "$out"; then
+    redact < "$out.err" > "$EVID/render-values.err"; grep -v "^Use --debug" "$EVID/render-values.err" | head -n 24 | sed "s/^/    /" || true
+    die "VALUES + the $stage keys does not render (above): VALUES has drifted from the release; a later 03 would fail or undo this. Bring VALUES in line first; nothing changed"
+  fi
+  render_summary "$out" > "$sum"; cp "$sum" "$EVID/render-values-$stage.txt"
+  if ! bad_="$(render_expect "$sum" "$stage")"; then
+    printf '%s\n' "$bad_" | sed 's/^/    /'
+    die "VALUES + the $stage keys renders workloads without what stage $stage needs (above): a later 03/06 from VALUES would undo it. Bring VALUES in line first; nothing changed"
+  fi
+}
 
 # Render both ways; any refusal stops here (nothing changed yet).
 render_checks() { # stage settings overlay
   local stage="$1" settings="$2" overlay="$3" out sum bad_ copy
   [[ "$RCHART" == "$CHART_VERSION" ]] || die "the release runs chart $RCHART but env.sh pins CHART_VERSION $CHART_VERSION: finish that upgrade (03-install.sh) first; this script only adds erase keys to the chart that is running"
   try_pull_chart || die "helm pull $HELM_CHART --version $CHART_VERSION failed"
+  collect_caps || die "can't read the cluster's Kubernetes version and API versions (kubectl version, kubectl api-versions): the render check would not see what helm upgrade sees; nothing changed"
   out="$(private_tmp)"; sum="$(private_tmp)"
   if ! render_reuse "$overlay" "$out"; then
     redact < "$out.err" > "$EVID/render-reuse.err"
@@ -465,14 +608,50 @@ render_checks() { # stage settings overlay
     die "the rendered workloads are not what stage $stage needs (above); is chart $RCHART too old for operator session erase? nothing changed"
   fi
   ok "chart $RCHART renders the deployed values + the $stage keys, with the expected erase settings per workload"
-  # VALUES + the same keys must render too, or a later 03/06 run would fail or drop them.
+  # VALUES + every key that is on after this stage must render with the same
+  # workloads, or a later 03/06 run would fail, or drop them (the fence included).
   copy="$(private_tmp)"; cp "$VALUES" "$copy"
   ( VALUES="$copy"; set_values "$settings" ) 2>"$out.err" || die "could not write the $stage keys into a copy of VALUES ($(head -c 200 "$out.err")); edit VALUES by hand, nothing changed"
-  if ! ( VALUES="$copy"; helm_render_release ) 2>"$out.err"; then
-    redact < "$out.err" > "$EVID/render-values.err"; grep -v "^Use --debug" "$EVID/render-values.err" | head -n 24 | sed "s/^/    /" || true
-    die "VALUES + the $stage keys does not render (above): VALUES has drifted from the release; a later 03 would fail or undo this. Bring VALUES in line first; nothing changed"
+  check_values_render "$stage" "$copy"
+  ok "VALUES + the erase keys renders with the same files as 03, with the expected erase settings (a later 03/06 keeps them)"
+}
+
+# A stage with nothing to change in the cluster still makes VALUES carry its keys
+# (an install enabled by hand, or an older VALUES): render-checked, backup kept.
+sync_values() { # stage
+  local stage="$1" settings copy bak
+  settings="$(values_settings "$stage")"
+  if ! values_need "$VALUES" "$settings"; then ok "VALUES already carries the erase keys (a later 03/06 keeps them)"; finish; fi
+  log "VALUES lacks erase keys the cluster runs with: writing them (no cluster change)"
+  [[ "$RCHART" == "$CHART_VERSION" ]] || die "the release runs chart $RCHART but env.sh pins CHART_VERSION $CHART_VERSION: finish that upgrade (03-install.sh) first"
+  try_pull_chart || die "helm pull $HELM_CHART --version $CHART_VERSION failed"
+  collect_caps || die "can't read the cluster's Kubernetes version and API versions; VALUES not changed"
+  copy="$(private_tmp)"; cp "$VALUES" "$copy"
+  ( VALUES="$copy"; set_values "$settings" ) || die "could not write the erase keys into a copy of VALUES; edit VALUES by hand"
+  check_values_render "$stage" "$copy"
+  bak="$VALUES.erase.$RUN_TS-$$.bak"
+  cp "$VALUES" "$bak" && cmp -s "$VALUES" "$bak" || die "could not back up $VALUES; VALUES not changed"
+  cp "$copy" "$VALUES" || { cp "$bak" "$VALUES"; die "could not write $VALUES; restored from $bak"; }
+  ok "VALUES now carries the erase keys the cluster runs with (backup $bak): a later 03/06 keeps them"
+  finish
+}
+
+# A stage writes Secret backups into STATE_DIR and reads credential files from it
+# (rds-setup.sh's secret-files/). Refuse unless the whole tree is this user's and
+# private: no symlink, no group/other permission bit on any file or directory.
+state_dir_private() {
+  if [[ ! -e "$STATE_DIR" ]]; then mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" || die "could not create STATE_DIR $STATE_DIR"; return 0; fi
+  [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory (or is a symlink): set STATE_DIR in env.sh to this runner's private state directory"
+  local out rc
+  set +e
+  out="$(find "$STATE_DIR" \( -type l -o ! -user "$(id -u)" -o -perm -040 -o -perm -020 -o -perm -010 \
+           -o -perm -004 -o -perm -002 -o -perm -001 -o \( ! -type d ! -type f \) \) -print 2>&1)"; rc=$?
+  set -e
+  (( rc == 0 )) || die "can't inspect STATE_DIR $STATE_DIR ($(head -c 200 <<<"$out")): it holds Secret backups and credential files; nothing changed"
+  if [[ -n "$out" ]]; then
+    head -n 5 <<<"$out" | sed 's/^/    /'
+    die "STATE_DIR $STATE_DIR is not private (above: a symlink, another owner, or group/other access). It holds Secret backups and credential files: chmod -R go-rwx '$STATE_DIR' (and remove links/foreign files), keep it on the dedicated encrypted runner, then rerun; nothing changed"
   fi
-  ok "VALUES + the $stage keys renders with the same files as 03 (a later 03/06 keeps them)"
 }
 
 confirm() { # question
@@ -563,6 +742,10 @@ if [[ "$MODE" == check ]]; then
   log "Runtime Deployments (env as running)"
   live '.[] | select(.role != "") | "\(.role)\t\(.name)\treplicas \(.replicas) ready \(.ready)\tfence=\(.fence // "")\tapi=\(.api)\tbytes=\(.bytes)\tapiUrl=\(if .apiUrl == "" then "" else "set" end)"' \
     | while IFS= read -r l; do info "$l"; done
+  for r in reader consumer ingest control; do
+    n="$(role_unrolled "$r")"
+    [[ -z "$n" ]] || warn "$r rollout not finished: $n (old pods may still serve the previous settings; a stage counts only finished rollouts)"
+  done
   for r in reader consumer ingest; do
     n="$(role_names "$r")"
     if [[ -z "$n" ]]; then (( FENCE )) && bad "no $r Deployment found" || pend "no $r Deployment found (the fence needs one)"; continue; fi
@@ -599,7 +782,16 @@ if [[ "$MODE" == check ]]; then
     case "$what:$st" in
       API:present) api_secret_ok && ok "API Secret value is 32+ characters, no whitespace" || bad "API Secret value is shorter than 32 characters or has whitespace" ;;
       API:missing) if (( API || HANDOFF )); then bad "the API is on but Secret $name is missing"; fi ;;
-      S3:missing|S3:incomplete) if (( BYTES )); then bad "byte deletion is on but the S3 eraser Secret is $st"; fi ;;
+      S3:present) if (( BYTES )); then
+                    case "$(s3_key_kind)" in
+                      long-lived) ok "S3 eraser Secret holds a long-lived access key ID" ;;
+                      temporary) bad "byte deletion is on but the S3 eraser Secret holds a temporary (ASIA...) key: it expires and the eraser has no session token" ;;
+                      *) bad "byte deletion is on but $S3_ID_KEY in the S3 eraser Secret is not an access key ID" ;;
+                    esac
+                  fi ;;
+      S3:*) if (( BYTES )); then bad "byte deletion is on but the S3 eraser Secret is $st"; fi ;;
+      "Postgres search:present"|"OpenSearch:present") ;;
+      "Postgres search:"*|"OpenSearch:"*) if (( BYTES )); then bad "byte deletion is on but the $what eraser Secret is $st: the next ingest restart can't load it"; fi ;;
     esac
   done
   if [[ "$BACKEND" == opensearch ]]; then
@@ -607,6 +799,16 @@ if [[ "$MODE" == check ]]; then
     if [[ "$FGAC" == false ]]; then warn "IAM/SigV4-only OpenSearch: byte deletion is not possible (no basic-auth eraser user), and the API stage needs bytes: erase stays off on this install"; fi
   fi
   info "Locker bucket versioning: $VERSIONING"
+
+  log "VALUES (what a later 03/06 deploys)"
+  if placeholder "${VALUES:-}" || [[ ! -f "${VALUES:-}" ]]; then
+    if (( FENCE )); then warn "VALUES not set or not found: can't check that a later 03/06 keeps the erase keys"; else info "VALUES not checked (nothing is on)"; fi
+  elif (( FENCE )); then
+    cur=fence; (( BYTES )) && cur=bytes; (( API && HANDOFF )) && cur=api
+    if values_need "$VALUES" "$(values_settings "$cur")"; then
+      bad "VALUES lacks erase keys the release runs with: a later 03/06 (no --reuse-values) would turn them off, the fence included :: rerun bash 08-session-erase.sh --stage $cur (it writes them into VALUES, no cluster change)"
+    else ok "VALUES carries every erase key that is on (a later 03/06 keeps them)"; fi
+  else info "nothing is on; VALUES needs no erase keys"; fi
 
   log "Next stage"
   NEXT=""
@@ -624,12 +826,12 @@ if [[ "$MODE" == check ]]; then
     esac
     report pend < "$REQ"
     if [[ "$NEXT" == bytes && "$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")" != present ]]; then s3_instructions; fi
-    if try_pull_chart; then
+    if try_pull_chart && collect_caps; then
       ov="$(private_tmp)"; o="$(private_tmp)"
       overlay_from "$(stage_settings "$NEXT")" > "$ov"
       if render_reuse "$ov" "$o"; then ok "the chart accepts the deployed values + the $NEXT keys"
       else pend "the chart refuses the $NEXT keys with the deployed values (it lists every problem):"; redact < "$o.err" | grep -v '^Use --debug' | head -n 24 | sed 's/^/          /' || true; fi
-    else warn "render check skipped (chart $CHART_VERSION not pullable, or not the running chart)"; fi
+    else warn "render check skipped (chart $CHART_VERSION not pullable or not the running chart, or the cluster's version/API versions unreadable)"; fi
   fi
   info "Rollback: --stage api-off, then --stage bytes-off. Never remove the fence once an erase exists."
   finish
@@ -637,39 +839,49 @@ fi
 
 # ============================== stages =======================================
 log "Stage $STAGE: preflight (read-only)"
+state_dir_private
 [[ "$RSTATUS" == deployed ]] || die "release $RELEASE is $RSTATUS: finish or roll back that Helm operation first"
 # (jq's // treats false as missing, so compare with false explicitly)
 [[ "$(v '.components.sessionsPipeline != false')" == true && "$(v '.components.control != false')" == true ]] \
   || die "operator session erase needs components.sessionsPipeline and components.control"
 REQ="$(private_tmp)"
+# "Already done" means done in the serving pods (finished rollouts), and even then
+# the run still makes VALUES carry the keys (sync_values), so a later 03/06 can't
+# drop them. A half-finished rollout is not "done": the stage runs again (the
+# upgrade is idempotent) and waits for it.
 case "$STAGE" in
   fence)
-    if (( FENCE )) && fence_live_ok; then ok "the fence is already on everywhere; nothing to do"; finish; fi
+    if (( FENCE )) && fence_live_ok; then ok "the fence is already on everywhere (every rollout finished); no cluster change"; sync_values fence; fi
     (( ! API && ! BYTES && ! HANDOFF )) || die "API or bytes is on without a verified fence: send the output of --check to Agent Relay support"
     fence_prereqs > "$REQ" ;;
   bytes)
-    if (( BYTES )) && role_all ingest bytes; then ok "byte deletion is already on; nothing to do"; finish; fi
+    if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
     bytes_prereqs > "$REQ" ;;
   api)
-    if (( API && HANDOFF )) && role_all ingest api; then ok "the API and the Control handoff are already on; nothing to do"; finish; fi
+    if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
+      && [[ -n "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" ]]; then
+      ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
+    fi
     api_prereqs > "$REQ" ;;
   api-off)
-    (( API || HANDOFF )) || role_all ingest api || { ok "the API and the handoff are already off"; finish; }
+    if (( ! API && ! HANDOFF )) && api_live_off; then ok "the API and the handoff are already off in every serving pod; no cluster change"; sync_values api-off; fi
     echo "OK the fence stays on; byte deletion stays $( ((BYTES)) && echo on || echo off)" > "$REQ" ;;
   bytes-off)
-    (( BYTES )) || { ok "byte deletion is already off"; finish; }
-    if (( API || HANDOFF )); then echo "NO the API/handoff is still on :: run --stage api-off first (the rollback order is API, then bytes)" > "$REQ"
-    else echo "OK the API and the handoff are off; the fence stays on" > "$REQ"; fi ;;
+    if (( ! BYTES )) && role_none ingest bytes && role_rolled ingest; then ok "byte deletion is already off in every serving pod; no cluster change"; sync_values bytes-off; fi
+    { if (( API || HANDOFF )); then echo "NO the API/handoff is still on in the values :: run --stage api-off first (the rollback order is API, then bytes)"
+      elif ! api_live_off; then
+        echo "NO the erase API is still served: an ingest or relay-control pod still runs it, or their rollout has not finished ($(role_unrolled ingest) $(role_unrolled control)) :: rerun --stage api-off and let it finish (kubectl -n $NAMESPACE rollout status deploy/<name>), then bytes-off"
+      else echo "OK the API and the handoff are off in every serving pod; the fence stays on"; fi; } > "$REQ" ;;
 esac
 report bad < "$REQ"
 if [[ "$STAGE" == bytes ]] && grep -q "^NO S3 eraser Secret" "$REQ"; then s3_instructions; fi
 (( FAILS == 0 )) || die "stage $STAGE refused: $FAILS unmet requirement(s) above; nothing changed"
 
-SETTINGS="$(stage_settings "$STAGE")"
+SETTINGS="$(stage_settings "$STAGE")"; VSETTINGS="$(values_settings "$STAGE")"
 OVERLAY="$EVID/erase-$STAGE-values.json"
 overlay_from "$SETTINGS" > "$OVERLAY"
 info "keys this stage sets (no secret values): $(jq -c . "$OVERLAY")"
-render_checks "$STAGE" "$SETTINGS" "$OVERLAY"
+render_checks "$STAGE" "$VSETTINGS" "$OVERLAY"
 
 case "$STAGE" in
   fence) confirm "PostgreSQL (RDS) has a fresh snapshot, the Locker bucket is versioned, and async admission work and direct-upload grants are drained?" ;;
@@ -698,7 +910,7 @@ cp "$VALUES" "$RUNBAK.part" && cmp -s "$VALUES" "$RUNBAK.part" && mv -f "$RUNBAK
   || { rm -f "$RUNBAK.part"; die "could not back up $VALUES; nothing changed"; }
 # Until helm succeeds, any exit puts VALUES back; afterwards VALUES keeps the keys.
 on_exit '[[ "${ERASE_APPLIED:-0}" == 1 || ! -f "$RUNBAK" ]] || cp "$RUNBAK" "$VALUES"'
-set_values "$SETTINGS" || die "could not write the keys into VALUES; nothing changed"
+set_values "$VSETTINGS" || die "could not write the keys into VALUES; nothing changed"
 RAW="$(private_tmp)"
 set +e
 helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" --reuse-values -f "$OVERLAY" > "$RAW" 2>&1; urc=$?

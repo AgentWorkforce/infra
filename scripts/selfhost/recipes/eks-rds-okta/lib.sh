@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers for this recipe. Sourced by every numbered script.
 # Run the scripts with bash (bash 0X-....sh), not zsh.
 # Kept bash 3.2 safe (stock macOS /bin/bash); tests/offline.sh runs under 3.2 and 5.
@@ -160,6 +161,15 @@ def scalar(v, raw):
     if raw: return v
     if isinstance(v, bool): return "true" if v else "false"
     return json.dumps(v) if re.search(r"[:#{}\[\],&*!|>'\"%@`]|^\s|\s$", v) or v in ("", "true", "false", "null") else v
+def comment(rest):
+    # The trailing " # ..." of a value (a # inside quotes is part of the value).
+    q = None
+    for i, ch in enumerate(rest):
+        if q:
+            if ch == q: q = None
+        elif ch in "'\"": q = ch
+        elif ch == "#" and (i == 0 or rest[i-1] in " \t"): return " " + rest[i:].rstrip()
+    return ""
 def set_path(keys, value, raw):
     start, end, parent = 0, len(lines), -1
     for depth, key in enumerate(keys):
@@ -191,7 +201,7 @@ def set_path(keys, value, raw):
                 j += 1
             while j > found + 1 and (not lines[j-1].strip() or lines[j-1].lstrip().startswith("#")): j -= 1
             m = KEY(key).match(lines[found])
-            lines[found:j] = [m.group(1) + key + ": " + scalar(value, raw)]
+            lines[found:j] = [m.group(1) + key + ": " + scalar(value, raw) + comment(rest)]
             return True
         if rest and not rest.startswith("#"):
             if rest in ("{}",):   # empty flow map: turn into a block

@@ -5,6 +5,7 @@
 # Deployment env, Secrets) so the stages run end to end. Run on its own
 # (bash tests/session-erase.sh) or through tests/offline.sh.
 set -uo pipefail
+umask 077   # STATE_DIR must be private (08 refuses otherwise), as on the runner
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$KIT/../../../.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -49,7 +50,7 @@ def save(s): json.dump(s, open(P, "w"))
 def env(name): return os.environ.get(name, "")
 def values(s):
     backend = env("STUB_BACKEND") or "opensearch"
-    netpol = env("STUB_NETPOL") == "1"
+    netpol = env("STUB_NETPOL") == "1"   # STUB_NETPOL_FROM picks the ingressFrom peers (NETPOL below)
     site = env("STUB_SITE") == "1"   # a site: block names bucket + region; the subchart region default stays us-east-1
     return {
       "site": {"sessionsBucket": "site-bucket", "region": "eu-west-1"} if site else {"sessionsBucket": "", "region": ""},
@@ -59,7 +60,7 @@ def values(s):
         "ingestEdge": {"enabled": True, "admission": {"mode": "sync"}, "uploadDirect": {"mode": "off"},
                        "postgres": {"poolMax": 4}, "keyRoot": "96bulls", "fullnameOverride": "",
                        "locker": {"provider": "s3", "bucket": "" if site else "sessions-bucket", "region": "us-east-1" if site else (env("STUB_REGION") or "us-west-2")},
-                       "networkPolicy": {"enabled": netpol, "ingressFrom": [{"podSelector": {"matchLabels": {"app": "relay-webapp"}}}] if netpol else []}},
+                       "networkPolicy": {"enabled": netpol, "ingressFrom": NETPOL.get(env("STUB_NETPOL_FROM") or "webapp") if netpol else []}},
         "sessionReadApi": {"enabled": True, "search": {"clickhouse": {"enabled": False}}},
         "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch"}},
         "nativeConsumer": {"enabled": backend == "postgres"},
@@ -75,6 +76,16 @@ def values(s):
       "relay-control": {"historyUpload": {"mode": "off"},
                         "sessionErasureApi": {"enabled": s["handoff"], "url": s["url"], "existingSecret": s["apiSecret"] if s["handoff"] else "", "secretKey": "SESSION_ERASE_API_SECRET"}},
     }
+NETPOL = {
+  "webapp":   [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "relay-webapp"}}}],
+  "control":  [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "relay-control"}}}],
+  "nsonly":   [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agent-relay"}}}],
+  "expr":     [{"podSelector": {"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In", "values": ["relay-webapp", "relay-control"]}]}}],
+  "wrongkey": [{"podSelector": {"matchLabels": {"app": "relay-control"}}}],
+  "otherns":  [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "elsewhere"}}, "podSelector": {"matchLabels": {"app.kubernetes.io/name": "relay-control"}}}],
+  "notin":    [{"podSelector": {"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "NotIn", "values": ["relay-control"]}]}}],
+  "ipblock":  [{"ipBlock": {"cidr": "10.0.0.0/8"}}],
+}
 def workload_env(role, f):
     e = []
     if f["fence"] and role in ("reader", "consumer", "ingest"): e.append({"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"})
@@ -102,9 +113,13 @@ open(os.path.join(W, "helm.log"), "a").write(" ".join(a) + "\n")
 st = S.load()
 def files():
     return [a[i + 1] for i, x in enumerate(a) if x == "-f"]
-if "list" in a:
-    print(json.dumps([{"name": "agent-relay", "revision": str(st["revision"]), "status": os.environ.get("STUB_STATUS", "deployed"),
-                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91")}])); sys.exit(0)
+if "list" in a and ("-a" in a or "--all" in a):
+    # Helm 4 removed list -a/--all
+    print("Error: unknown shorthand flag: 'a' in -a", file=sys.stderr); sys.exit(1)
+if "history" in a:
+    if os.environ.get("STUB_NO_RELEASE"): print("Error: release: not found", file=sys.stderr); sys.exit(1)
+    print(json.dumps([{"revision": st["revision"], "updated": "2026-12-01T00:00:00Z", "status": os.environ.get("STUB_STATUS", "deployed"),
+                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91"), "app_version": "2026.11.24", "description": "Upgrade complete"}])); sys.exit(0)
 if "get" in a and "values" in a:
     print(json.dumps(S.values(st))); sys.exit(0)
 if "pull" in a:
@@ -176,23 +191,50 @@ def notfound(n): print('Error from server (NotFound): secrets "%s" not found' % 
 def data(n):
     d = secret_dir(n)
     return {k: base64.b64encode(open(os.path.join(d, k), "rb").read()).decode() for k in sorted(os.listdir(d))}
+def selected(labels):
+    # kubectl -l k=v (the only selector form 08 uses)
+    if "-l" not in a: return True
+    k, v = a[a.index("-l") + 1].split("=", 1)
+    return labels.get(k) == v
+def deploy(name, labels, env, role=""):
+    unrolled = role and role in os.environ.get("STUB_UNROLLED", "").split(",")
+    # an unfinished rollout: the new template exists, one old pod still serves
+    status = {"observedGeneration": 3, "replicas": 2 if unrolled else 1, "updatedReplicas": 1, "readyReplicas": 2 if unrolled else 1,
+              "availableReplicas": 2 if unrolled else 1}
+    return {"metadata": {"name": name, "labels": labels, "generation": 3},
+            "spec": {"replicas": 1, "template": {"metadata": {"labels": {k: v for k, v in labels.items() if k != "app.kubernetes.io/component"}},
+                                                 "spec": {"containers": [{"name": "c", "env": env}]}}}, "status": status}
+if a[:1] == ["--context"] and "version" in a and "-o" in a:
+    if os.environ.get("STUB_NO_CAPS"): print("error: You must be logged in to the server", file=sys.stderr); sys.exit(1)
+    print(json.dumps({"clientVersion": {"gitVersion": "v1.35.2"}, "serverVersion": {"gitVersion": "v1.31.4-eks-1a2b3c4"}})); sys.exit(0)
+if "api-versions" in a:
+    print("apps/v1\nbatch/v1\nnetworking.k8s.io/v1\npolicy/v1\nautoscaling/v2\nv1"); sys.exit(0)
+if "get" in a and "namespace" in a:
+    print(json.dumps({"metadata": {"name": "agent-relay", "labels": {"kubernetes.io/metadata.name": "agent-relay"}}})); sys.exit(0)
 if "get" in a and "deploy" in a and "json" in a:
     items = []
+    inst = {"app.kubernetes.io/instance": "agent-relay"}
     for name, comp, role in S.WORKLOADS:
         env = S.workload_env(role, st)
         if os.environ.get("STUB_DRIFT") and role == "reader": env = []
-        lab = {"app.kubernetes.io/component": comp} if comp else {"app.kubernetes.io/name": "relay-control"}
-        items.append({"metadata": {"name": name, "labels": lab}, "spec": {"replicas": 1, "template": {"spec": {"containers": [{"name": "c", "env": env}]}}}, "status": {"readyReplicas": 1}})
+        lab = dict(inst, **({"app.kubernetes.io/component": comp, "app.kubernetes.io/name": "sessions-pipeline"} if comp else {"app.kubernetes.io/name": "relay-control"}))
+        items.append(deploy(name, lab, env, role))
     if os.environ.get("STUB_WORKER_ACTIVE"):
-        items.append({"metadata": {"name": "agent-relay-session-status-worker", "labels": {"app.kubernetes.io/name": "sessions-pipeline-worker", "app.kubernetes.io/component": "session-status-worker"}},
-                      "spec": {"replicas": 1, "template": {"spec": {"containers": [{"name": "c"}]}}}, "status": {"readyReplicas": 1}})
-    print(json.dumps({"items": items})); sys.exit(0)
+        items.append(deploy("agent-relay-session-status-worker", dict(inst, **{"app.kubernetes.io/name": "sessions-pipeline-worker", "app.kubernetes.io/component": "session-status-worker"}), []))
+    if os.environ.get("STUB_OTHER_RELEASE"):
+        # another install in the same namespace, erase all off
+        for name, comp in (("other-read-api", "read-api"), ("other-ingest-edge", "ingest-edge")):
+            items.append(deploy(name, {"app.kubernetes.io/instance": "other", "app.kubernetes.io/component": comp}, []))
+    print(json.dumps({"items": [i for i in items if selected(i["metadata"]["labels"])]})); sys.exit(0)
 if "get" in a and "deploy" in a and "jsonpath" in j:
     for name, _, _ in S.WORKLOADS: print(name + " ghcr.io/example/img@sha256:" + "0" * 64)
     sys.exit(0)
 if "get" in a and "jobs" in a:
     env = [{"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}] if os.environ.get("STUB_JOB_FENCE") else []
-    print(json.dumps({"items": [{"metadata": {"name": "agent-relay-hoopdb-migrate"}, "spec": {"template": {"spec": {"containers": [{"name": "m", "env": env}]}}}}]})); sys.exit(0)
+    jobs = [{"metadata": {"name": "agent-relay-hoopdb-migrate", "labels": {"app.kubernetes.io/instance": "agent-relay"}}, "spec": {"template": {"spec": {"containers": [{"name": "m", "env": env}]}}}}]
+    if os.environ.get("STUB_OTHER_RELEASE"):
+        jobs.append({"metadata": {"name": "other-fenced-job", "labels": {"app.kubernetes.io/instance": "other"}}, "spec": {"template": {"spec": {"containers": [{"name": "m", "env": [{"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}]}]}}}})
+    print(json.dumps({"items": [j for j in jobs if selected(j["metadata"]["labels"])]})); sys.exit(0)
 if "get" in a and "secret" in a:
     n = a[a.index("secret") + 1]
     if not os.path.isdir(secret_dir(n)): notfound(n)
@@ -256,6 +298,31 @@ expect "08 has no fence-off and says why" '[[ $rc != 0 ]] && grep -q "never remo
 o="$(run08 --stage)"; rc=$?
 expect "08 --stage without a name is refused" '[[ $rc != 0 ]] && grep -q "needs a name" <<<"$o"'
 
+# --- lib.sh set_values -------------------------------------------------------------
+SV="$T/sv.yaml"
+printf 'global:\n  operatorSessionErase:\n    fenceEnforced: false  # set by 08\n  other: "a # b"  # keep\nx: 1\n' > "$SV"
+( cd "$SK" && KIT_NO_ENV=1 VALUES="$SV" bash -c 'source ./lib.sh; set_values "$1"' _ '[[["global","operatorSessionErase","fenceEnforced"],true,false],[["global","other"],"c # d",false]]' ) >/dev/null 2>&1
+expect "set_values keeps a trailing inline comment on the replaced key" 'grep -qx "    fenceEnforced: true  # set by 08" "$SV" || grep -qx "    fenceEnforced: true # set by 08" "$SV"'
+expect "set_values: a # inside a quoted value is not a comment; the real comment stays" 'grep -qx "  other: \"c # d\" # keep" "$SV" && grep -qx "x: 1" "$SV"'
+
+# --- release lookup, cluster capabilities, STATE_DIR --------------------------------
+reset
+o="$(run08 --check)"; rc=$?
+expect "check: reads the release with helm history (Helm 4 has no list -a)" '[[ $rc == 0 ]] && grep -q " history agent-relay --max 1 -o json" "$W/helm.log" && ! grep -q " list " "$W/helm.log"'
+expect "check: the render check passes the cluster version and API versions" 'grep -E "(^| )template " "$W/helm.log" | grep -q -- "--kube-version v1.31.4-eks-1a2b3c4 --api-versions apps/v1,batch/v1,networking.k8s.io/v1,policy/v1,autoscaling/v2,v1"'
+o="$(STUB_NO_RELEASE=1 run08 --check)"; rc=$?
+expect "check: no such release -> refused with the reason" '[[ $rc != 0 ]] && grep -q "no Helm release agent-relay in agent-relay" <<<"$o"'
+reset
+o="$(STUB_NO_CAPS=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: cluster version/API versions unreadable -> refused before any change" '[[ $rc != 0 ]] && grep -q "Kubernetes version and API versions" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
+reset; printf 'x' > "$T/state/loose"; chmod 644 "$T/state/loose"
+o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: a group/other-readable file in STATE_DIR -> refused, nothing changed" '[[ $rc != 0 ]] && grep -q "STATE_DIR .* is not private" <<<"$o" && grep -q "loose" <<<"$o" && ! changed'
+rm -f "$T/state/loose"; chmod 755 "$T/state"
+o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: a group/other-accessible STATE_DIR -> refused" '[[ $rc != 0 ]] && grep -q "is not private" <<<"$o" && ! changed'
+chmod 700 "$T/state"
+
 # --- --check on a default install (read-only) ------------------------------------
 reset
 o="$(run08 --check)"; rc=$?
@@ -300,6 +367,21 @@ expect "fence: private Secret backup and the recorded Helm revision" 'ls "$T"/st
 o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: rerun is a no-op" '[[ $rc == 0 ]] && grep -q "already on everywhere" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == 1 ]]'
 
+o="$(STUB_OTHER_RELEASE=1 run08 --check)"; rc=$?
+expect "check: another release in the namespace (erase off, a fenced Job) is ignored" '[[ $rc == 0 ]] && grep -q "next: bash 08-session-erase.sh --stage bytes" <<<"$o" && ! grep -q "other-" <<<"$o"'
+o="$(STUB_UNROLLED=reader run08 --check)"; rc=$?
+expect "check: an unfinished fence rollout is called out and the next stage stays fence" 'grep -q "reader rollout not finished: agent-relay-read-api (updated 1/1, available 2)" <<<"$o" && grep -q "next: bash 08-session-erase.sh --stage fence" <<<"$o"'
+o="$(STUB_UNROLLED=consumer ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: refused while the fence rollout has not finished (old reader pods)" '[[ $rc != 0 ]] && grep -q "the fence is not on everywhere yet" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == 1 ]]'
+# an install whose VALUES lacks the fence (enabled by hand, or an older VALUES)
+printf '%s\n' "$VALUES0" > "$T/values.yaml"
+o="$(run08 --check)"; rc=$?
+expect "check: VALUES without the fence the release runs is a FAIL naming the fix" '[[ $rc == 1 ]] && grep -q "FAIL  VALUES lacks erase keys" <<<"$o" && grep -q -- "--stage fence (it writes them into VALUES" <<<"$o"'
+o="$(run08 --stage fence </dev/null)"; rc=$?
+expect "fence: already on -> no upgrade, but VALUES gets the fence (backup kept)" '[[ $rc == 0 ]] && grep -q "VALUES now carries the erase keys" <<<"$o" && grep -q "fenceEnforced: true" "$T/values.yaml" && [[ $(grep -c " upgrade " "$W/helm.log") == 1 ]]'
+o="$(run08 --check)"; rc=$?
+expect "check: VALUES carries the fence again" '[[ $rc == 0 ]] && grep -q "VALUES carries every erase key that is on" <<<"$o"'
+
 # --- half-configured install ---------------------------------------------------------
 o="$(STUB_DRIFT=1 run08 --check)"; rc=$?
 expect "check: values say fence on but the read API lacks it -> FAIL, exit 1" '[[ $rc == 1 ]] && grep -q "FAIL  reader (agent-relay-read-api) lacks SESSION_ERASE_FENCE_ENFORCED" <<<"$o"'
@@ -315,12 +397,21 @@ o="$(STUB_INTERNAL_DB=false ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; 
 expect "bytes: FGAC without the internal user database is refused" '[[ $rc != 0 ]] && grep -q "internal user database is off" <<<"$o"'
 o="$(ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "bytes: no OpenSearch eraser Secret -> refused" '[[ $rc != 0 ]] && grep -q "no OpenSearch eraser Secret" <<<"$o"'
-expect "bytes: missing S3 key -> refused with the minimal IAM policy, no IAM call" '[[ $rc != 0 ]] && grep -q "s3:ListBucketVersions" <<<"$o" && grep -q "s3:DeleteObjectVersion" <<<"$o" && grep -q "arn:aws:s3:::sessions-bucket/96bulls/\*" <<<"$o" && ! grep -qi " iam " "$W/aws.log"'
+seed_secret os-eraser SESSION_ERASE_OPENSEARCH_USERNAME eraser; seed_secret os-eraser SESSION_ERASE_OPENSEARCH_PASSWORD SYNTH_OS_PASSWORD_VALUE
+o="$(ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: missing S3 key (everything else met) -> refused with the minimal IAM policy, no IAM call" '[[ $rc != 0 ]] && grep -q "S3 eraser Secret session-erase-s3 does not exist" <<<"$o" && grep -q "1 unmet requirement" <<<"$o" && grep -q "s3:ListBucketVersions" <<<"$o" && grep -q "s3:DeleteObjectVersion" <<<"$o" && grep -q "arn:aws:s3:::sessions-bucket/96bulls/\*" <<<"$o" && ! grep -qi " iam " "$W/aws.log"'
 o="$(STUB_VERSIONING=empty ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
 expect "bytes: an unversioned bucket is refused" 'grep -q "versioning is Disabled" <<<"$o"'
 o="$(STUB_VERSIONING=deny ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
 expect "bytes: unreadable versioning asks for ERASE_BUCKET_VERSIONED=yes" 'grep -q "ERASE_BUCKET_VERSIONED=yes" <<<"$o"'
-seed_secret os-eraser SESSION_ERASE_OPENSEARCH_USERNAME eraser; seed_secret os-eraser SESSION_ERASE_OPENSEARCH_PASSWORD SYNTH_OS_PASSWORD_VALUE
+o="$(STUB_VERSIONING=Suspended ERASE_BUCKET_VERSIONED=yes ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: ERASE_BUCKET_VERSIONED=yes does not override a Suspended answer from AWS" '[[ $rc != 0 ]] && grep -q "versioning is Suspended" <<<"$o" && ! grep -q "confirmed by the operator" <<<"$o"'
+o="$(STUB_VERSIONING=deny ERASE_BUCKET_VERSIONED=yes ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
+expect "bytes: ERASE_BUCKET_VERSIONED=yes stands in when versioning is unreadable" 'grep -q "confirmed by the operator" <<<"$o"'
+seed_secret session-erase-s3 SESSION_ERASE_S3_ACCESS_KEY_ID ASIASTUBSTUBSTUBSTUB; seed_secret session-erase-s3 SESSION_ERASE_S3_SECRET_ACCESS_KEY SYNTHSECRETACCESSKEYVALUE0001
+o="$(ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: an existing S3 Secret holding a temporary (ASIA) key is refused" '[[ $rc != 0 ]] && grep -q "holds a temporary (ASIA...) key" <<<"$o" && ! grep -q "ASIASTUB" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == 1 ]]'
+rm -rf "$W/secrets/session-erase-s3"
 o="$(printf 'ASIASTUBSTUBSTUBSTUB\nSYNTHSECRETACCESSKEYVALUE0001\n' | ERASE_OPENSEARCH_SECRET=os-eraser ERASE_S3_FROM_STDIN=1 ERASE_CONFIRM=yes run08 --stage bytes)"; rc=$?
 expect "bytes: a temporary (ASIA) key is refused before any upgrade" '[[ $rc != 0 ]] && grep -q "temporary" <<<"$o" && ! grep -q "upgrade.*erase-bytes" "$W/helm.log" && [[ ! -d "$W/secrets/session-erase-s3" ]]'
 S3ID=AKIASTUBSTUBSTUBSTUB; S3SK=SYNTHSECRETACCESSKEYVALUE0001
@@ -330,6 +421,15 @@ expect "bytes: the S3 Secret holds exactly the typed key" '[[ "$(cat "$W/secrets
 expect "bytes: the S3 secret key never reaches argv, evidence, VALUES or STATE_DIR" 'noleak "$S3SK" && noleak SYNTH_OS_PASSWORD_VALUE'
 OV="$(ls -t "$SK"/evidence/*-08-session-erase-*/erase-bytes-values.json | head -1)"
 expect "bytes: overlay = bytes.enabled + the two Secret names only" '[[ "$(jq -c "[paths(scalars)] | map(join(\".\"))" "$OV")" == "[\"sessions-pipeline.operatorSessionErase.bytes.enabled\",\"sessions-pipeline.operatorSessionErase.bytes.s3Credentials.existingSecret\",\"sessions-pipeline.operatorSessionErase.bytes.opensearch.existingSecret\"]" ]]'
+
+mv "$W/secrets/os-eraser" "$W/os-eraser.away"
+o="$(run08 --check)"; rc=$?
+expect "check: bytes on with the OpenSearch eraser Secret gone is a FAIL" '[[ $rc == 1 ]] && grep -q "byte deletion is on but the OpenSearch eraser Secret is missing" <<<"$o"'
+mv "$W/os-eraser.away" "$W/secrets/os-eraser"
+cp "$W/secrets/session-erase-s3/SESSION_ERASE_S3_ACCESS_KEY_ID" "$W/s3id.keep"; printf 'ASIASTUBSTUBSTUBSTUB' > "$W/secrets/session-erase-s3/SESSION_ERASE_S3_ACCESS_KEY_ID"
+o="$(run08 --check)"; rc=$?
+expect "check: bytes on with a temporary key in the S3 Secret is a FAIL" '[[ $rc == 1 ]] && grep -q "holds a temporary (ASIA...) key" <<<"$o"'
+cp "$W/s3id.keep" "$W/secrets/session-erase-s3/SESSION_ERASE_S3_ACCESS_KEY_ID"
 
 # --- api ---------------------------------------------------------------------------------
 o="$(ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?
@@ -342,7 +442,15 @@ o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: an existing short/whitespace API Secret is refused and never overwritten" '[[ $rc != 0 ]] && grep -q "shorter than 32" <<<"$o" && [[ "$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET")" == "short secret" ]]'
 rm -rf "$W/secrets/session-erase-api"
 o="$(STUB_NETPOL=1 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
-expect "api: an ingest NetworkPolicy without a relay-control peer is refused" '[[ $rc != 0 ]] && grep -q "no peer for relay-control" <<<"$o" && [[ ! -d "$W/secrets/session-erase-api" ]]'
+expect "api: an ingest NetworkPolicy without a relay-control peer is refused" '[[ $rc != 0 ]] && grep -q "no ingressFrom peer selects the relay-control pods" <<<"$o" && [[ ! -d "$W/secrets/session-erase-api" ]]'
+for c in wrongkey otherns notin ipblock; do
+  o="$(STUB_NETPOL=1 STUB_NETPOL_FROM=$c ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+  expect "api: NetworkPolicy peer '$c' does not select relay-control -> refused" '[[ $rc != 0 ]] && grep -q "no ingressFrom peer selects the relay-control pods" <<<"$o" && [[ ! -d "$W/secrets/session-erase-api" ]]'
+done
+for c in control nsonly expr; do
+  o="$(STUB_NETPOL=1 STUB_NETPOL_FROM=$c ERASE_CONFIRM=yes run08 --check)"; rc=$?
+  expect "check: NetworkPolicy peer '$c' admits relay-control" 'grep -q "ingest NetworkPolicy (ingressFrom) admits the relay-control pods" <<<"$o"'
+done
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: applies, Control probe gets 401 (exit 0)" '[[ $rc == 0 ]] && grep -q "refused (401)" <<<"$o" && grep -q "relay-control calls http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" <<<"$o"'
 APIV="$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET" 2>/dev/null)"
@@ -356,9 +464,15 @@ expect "check: fully on -> all three stages on, probe 401, exit 0" '[[ $rc == 0 
 # --- rollback -------------------------------------------------------------------------------
 o="$(ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?
 expect "rollback: bytes-off while the API is on is refused" '[[ $rc != 0 ]] && grep -q -- "--stage api-off first" <<<"$o"'
+printf '%s\n' "$VALUES0" > "$T/values.yaml"   # an older VALUES without any erase key
 o="$(ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
+expect "rollback: api-off into a VALUES without the fence writes the fence and bytes too" '[[ $rc == 0 ]] && grep -q "fenceEnforced: true" "$T/values.yaml" && python3 -c "import re,sys; t=open(sys.argv[1]).read(); sys.exit(0 if re.search(r\"bytes:\n\s+enabled: true\", t) else 1)" "$T/values.yaml"'
 expect "rollback: api-off turns both API switches off and keeps fence + bytes" '[[ $rc == 0 ]] && jq -e ".fence and .bytes and (.api | not) and (.handoff | not)" "$W/state.json" >/dev/null'
 expect "rollback: VALUES has the handoff off with no URL/Secret left behind" 'python3 -c "import re,sys; t=open(sys.argv[1]).read(); sys.exit(0 if re.search(r\"sessionErasureApi:\n(\s+\S.*\n)*?\s+enabled: false\", t) and \"url: \\\"\\\"\" in t else 1)" "$T/values.yaml"'
+o="$(STUB_UNROLLED=ingest ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?
+expect "rollback: bytes-off refused while an old ingest pod may still serve the API (api-off rollout unfinished)" '[[ $rc != 0 ]] && grep -q "the erase API is still served" <<<"$o" && jq -e ".bytes" "$W/state.json" >/dev/null'
+o="$(STUB_UNROLLED=control ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
+expect "rollback: api-off rerun while Control still rolls out is not a no-op (it reruns and waits)" '! grep -q "already off in every serving pod" <<<"$o"'
 o="$(ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?
 expect "rollback: bytes-off after api-off keeps the fence" '[[ $rc == 0 ]] && jq -e ".fence and (.bytes | not)" "$W/state.json" >/dev/null && grep -q "fenceEnforced: true" "$T/values.yaml"'
 

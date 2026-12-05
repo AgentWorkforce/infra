@@ -180,13 +180,24 @@ TODO = not done yet.
 | `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
 
 Each stage runs a read-only preflight and refuses on anything unmet, renders
-the chart with the deployed values + only its keys (and with `VALUES` + the
-same keys, so a later `03`/`06` keeps them), asks for confirmation
-(`ERASE_CONFIRM=yes` to skip), backs up the install Secrets and records the
-Helm revision and image digests, then runs one
+the chart with the cluster's Kubernetes and API versions and the deployed
+values + only its keys (and with `VALUES` + every erase key that is on after
+the stage, the fence included, so a later `03`/`06` keeps them), asks for
+confirmation (`ERASE_CONFIRM=yes` to skip), backs up the install Secrets and
+records the Helm revision and image digests, then runs one
 `helm upgrade --reuse-values -f <the stage's keys>` at the deployed chart
 version and verifies in the documented order (read API, consumer, ingest,
-Control). The keys are also written into `VALUES` (backup kept).
+Control). The keys are also written into `VALUES` (backup kept). A stage that
+is already on in every serving pod changes nothing in the cluster but still
+writes any erase key `VALUES` lacks (an install enabled by hand, an older
+`VALUES`); `--check` fails while `VALUES` lacks one. A stage counts a switch
+as on or off only once its rollout has finished (no old pod still serving).
+
+`STATE_DIR` holds the Secret backups and credential files: every stage
+refuses unless the whole tree belongs to you with no group/other access and
+no symlinks (`chmod -R go-rwx "$STATE_DIR"`). Keep it on the dedicated,
+encrypted runner the install uses, and wipe it (after moving the backups to
+your secret store) when the runner is retired.
 
 **Default installs stop at the fence.** The chart's default legacy worker
 components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
@@ -225,8 +236,10 @@ with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
 off together; fence and bytes stay), then `--stage bytes-off`. There is no
 fence-off: once any erase exists, removing the fence can bring erased bytes
 or search rows back. Before the first erase, a failed upgrade may go back to
-the Helm revision and database snapshot the stage recorded; after it, keep
-the erase records and recover only with fence-capable images and values.
+the Helm revision and image digests the stage recorded, plus the RDS snapshot
+you took and confirmed at its prompt (the stage only asks; take and track that
+snapshot yourself); after it, keep the erase records and recover only with
+fence-capable images and values.
 
 ## Tests
 
