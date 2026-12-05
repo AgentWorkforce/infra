@@ -385,15 +385,31 @@ role_instructions() {
 }
 # The ingest runtime logs one probe of the eraser role at startup:
 # {"event":"session_erase_aws_role","outcome":"assumed"|"failed","code":...} (codes only).
-# role_probe_line: that line from the serving ingest pods (every ingest Deployment must have one;
-# the first failed or missing one wins), empty when a Deployment has none.
+# The pods of ingest Deployment $1 (its template labels, without pod-template-hash).
+ingest_pods() {
+  local sel
+  sel="$(live "[.[] | select(.name == \"$1\") | .podLabels | to_entries[] | select(.key != \"pod-template-hash\") | \"\\(.key)=\\(.value)\"] | join(\",\")")"
+  [[ -n "$sel" ]] || return 0
+  k get pods -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | awk -v d="$1-" 'index($1, d) == 1 { print $1 }' || true
+}
+# role_probe_line: that line from EVERY serving ingest pod (each must have one; the first
+# failed or missing one wins), empty when a pod has none.
 role_probe_line() {
-  local d line="" worst=""
+  local d pod pods line="" worst=""
   for d in $(role_names ingest); do
-    line="$(k logs "deploy/$d" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
-    case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
+    pods="$(ingest_pods "$d")"
+    for pod in ${pods:-"deploy/$d"}; do
+      [[ "$pod" == deploy/* ]] || pod="pod/$pod"
+      line="$(k logs "$pod" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
+      case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
+    done
   done
   printf '%s\n' "$worst"
+}
+# The serving ingest runs the eraser settings derive resolved: the role ARN and each store's mode.
+live_role_settings_match() {
+  [[ "$(live '[.[] | select(.role == "ingest") | "\(.roleArn)|\(.s3Auth)|\(.osAuth)"] | unique | join(" ")')" \
+    == "$( ((ROLE)) && printf '%s' "$ROLE_ARN")|$( ((S3_ROLE)) && echo role)|$( ((OS_SIGV4)) && echo sigv4)" ]]
 }
 # role_probe_state: assumed | failed:<code> | none
 role_probe_state() {
@@ -1077,12 +1093,13 @@ case "$STAGE" in
     fence_prereqs > "$REQ" ;;
   bytes)
     (( ROLE_SWITCH )) && die "byte deletion is already on with the static S3 key and ERASE_AWS_ROLE_ARN is set: switch with --stage api-off (if on), --stage bytes-off, then --stage bytes; nothing changed"
-    if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
+    if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes && live_role_settings_match \
+      && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
     bytes_prereqs > "$REQ" ;;
   api)
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
       && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
-      && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
+      && live_role_settings_match && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
       ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
     fi
     api_prereqs > "$REQ" ;;
@@ -1199,6 +1216,8 @@ case "$STAGE" in
     role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED=1"
     [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
       && ok "relay-control calls $API_URL" || bad "relay-control does not carry SESSION_ERASE_API_URL=$API_URL"
+    # the API rollout replaced the ingest pods: they must assume the role too
+    (( ROLE )) && role_probe
     p="$(api_probe)"
     [[ "$p" == "STATUS 401" ]] && ok "an unauthenticated erase call from Control is refused (401): the route is on and authenticating" \
       || bad "erase route probe from Control: $p (want STATUS 401)" ;;

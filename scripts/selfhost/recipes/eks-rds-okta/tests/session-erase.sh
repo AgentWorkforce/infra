@@ -237,7 +237,7 @@ if "get" in a and "deploy" in a and "json" in a:
     items = []
     inst = {"app.kubernetes.io/instance": "agent-relay"}
     for name, comp, role in S.WORKLOADS:
-        env = S.workload_env(role, st)
+        env = S.workload_env(role, dict(st, roleArn=os.environ["STUB_LIVE_ROLE"]) if os.environ.get("STUB_LIVE_ROLE") and role == "ingest" else st)
         if os.environ.get("STUB_DRIFT") and role == "reader": env = []
         lab = dict(inst, **({"app.kubernetes.io/component": comp, "app.kubernetes.io/name": "sessions-pipeline"} if comp else {"app.kubernetes.io/name": "relay-control"}))
         items.append(deploy(name, lab, env, role))
@@ -283,10 +283,14 @@ if "create" in a and "secret" in a:
 if "exec" in a:
     print("STATUS 401" if (st["api"] and st["handoff"]) else "STATUS 501"); sys.exit(0)
 if "get" in a and "pods" in a and "jsonpath" in j:
-    for name, _, _ in S.WORKLOADS: print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
+    for name, _, r in S.WORKLOADS:
+        print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
+        # a second ingest replica (STUB_ROLE_PROBE2 is its probe outcome)
+        if r == "ingest" and os.environ.get("STUB_ROLE_PROBE2"): print(name + "-7d9f-fghij docker.io/example/img@sha256:" + "1" * 64)
     sys.exit(0)
 if "logs" in a:
     p = os.environ.get("STUB_ROLE_PROBE", "assumed")
+    if "fghij" in j: p = os.environ.get("STUB_ROLE_PROBE2", p)
     if p == "assumed": print('{"event":"session_erase_aws_role","outcome":"assumed"}')
     elif p == "failed": print('{"event":"session_erase_aws_role","outcome":"failed","code":"session_erase_aws_sts_http_403"}')
     # "none": no probe line
@@ -636,6 +640,10 @@ expect "role api: a failed assume -> refused" '[[ $rc != 0 ]] && grep -q "could 
 reset; echo "{\"fence\": true, \"bytes\": true, \"api\": true, \"handoff\": true, \"apiSecret\": \"session-erase-api\", \"url\": \"http://agent-relay-ingest-edge.agent-relay.svc.cluster.local\", \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"sigv4\"}" > "$W/state.json"
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: already on but the assume failed -> refused, not 'already on'" '[[ $rc != 0 ]] && ! grep -q "already on (every rollout finished)" <<<"$o" && grep -q "could not assume the eraser role" <<<"$o"'
+o="$(STUB_ROLE_PROBE2=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
+expect "role api: one ingest replica failed its assume -> refused (every serving pod is read)" '[[ $rc != 0 ]] && grep -q "could not assume the eraser role" <<<"$o" && grep -q "logs pod/agent-relay-ingest-edge-7d9f-fghij" "$W/k.log"'
+o="$(STUB_LIVE_ROLE=arn:aws:iam::123456789012:role/old-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: the ingest runs another role than the release names -> not 'already on'" '! grep -q "byte deletion is already on" <<<"$o"'
 # mixed modes the chart allows stay as the release has them
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"basic\", \"osSecret\": \"os-eraser\"}" > "$W/state.json"
 o="$(run08 --check)"; rc=$?

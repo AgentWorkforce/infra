@@ -9637,9 +9637,9 @@ entries:
     default: s3Credentials.mode secret, opensearch.auth basic
     choices:
       - { value: s3Credentials.mode secret, note: The static eraser key Secret (unchanged). }
-      - { value: s3Credentials.mode role, note: S3 signed with the eraser role; aws.roleArn required, no S3 Secret, AWS S3 only. }
+      - { value: s3Credentials.mode role, note: 'S3 signed with the eraser role; aws.roleArn required, no S3 Secret, AWS S3 only.' }
       - { value: opensearch.auth basic, note: The basic-auth eraser user Secret (unchanged). }
-      - { value: opensearch.auth sigv4, note: OpenSearch signed with the eraser role; aws.roleArn required, no OpenSearch Secret. Independent of the S3 mode. }
+      - { value: opensearch.auth sigv4, note: 'OpenSearch signed with the eraser role; aws.roleArn required, no OpenSearch Secret. Independent of the S3 mode.' }
     verify: Render role and sigv4 modes; confirm no static S3 or OpenSearch Secret is referenced, the role ARN and region render, and a static Secret next to either mode, an unused role ARN or a non-podIdentity ingest fails the render.
     sources:
       - "charts/sessions-pipeline/templates/_operator-session-erase.tpl:1"

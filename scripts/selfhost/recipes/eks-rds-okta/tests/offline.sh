@@ -572,8 +572,13 @@ o="$(STUB_MAP_GET=200 STUB_MAP_BODY='{"relayhistory_indexer":{"backend_roles":[]
 expect "02 ERASER_ROLE_ARN: an eraser mapping naming another principal is refused before any PUT" '[[ $rc != 0 ]] && grep -q "already names other principals" <<<"$o" && ! grep -q "^PUT" "$T/curl.log"'
 o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:user/x fk bash 02-opensearch-roles.sh)"; rc=$?
 expect "02 refuses an ERASER_ROLE_ARN that is not a role" '[[ $rc != 0 ]] && grep -q "ERASER_ROLE_ARN must be an IAM role ARN" <<<"$o"'
-o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/a fk bash 02-opensearch-roles.sh)"; rc=$?
-expect "02 refuses the indexer role as the eraser" '[[ $rc != 0 ]] && grep -q "must be its own role" <<<"$o"'
+cp "$FK/env.sh" "$FK/env.sh.keep"; printf '%s\n' 'export INDEXER_ROLE_ARN=arn:aws:iam::123456789012:role/a' >> "$FK/env.sh"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/path/a fk bash 02-opensearch-roles.sh)"; rc=$?
+mv "$FK/env.sh.keep" "$FK/env.sh"
+expect "02 refuses the indexer role as the eraser (same account and name, any path)" '[[ $rc != 0 ]] && grep -q "must be its own role" <<<"$o"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::222222222222:role/a fk bash 02-opensearch-roles.sh 2>&1)"; rc=$?
+expect "02 accepts an eraser role with the indexer role's name in another account" '! grep -q "must be its own role" <<<"$o" && grep -q "^PUT .*rolesmapping/relayhistory_eraser" "$T/curl.log"'
 # 06: a reused app with extra assignments stops before anything changes in the cluster
 APPS='[{"id":"app1","label":"Agent Relay","status":"ACTIVE","created":"x","credentials":{"oauthClient":{"client_id":"cid1"}},"settings":{"oauthClient":{"redirect_uris":["https://ar.example.org/login/oidc/callback"]}}}]'
 OK6() { OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' OKTA_EXISTING=r STUB_OKTA_APPS="$APPS" "$@"; }

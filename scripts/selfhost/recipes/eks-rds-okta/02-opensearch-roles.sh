@@ -92,9 +92,16 @@ ER_ROLE='{"cluster_permissions":["indices:data/write/bulk"],"index_permissions":
 ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-}"
 [[ -z "$ERASER_ROLE_ARN" || "$ERASER_ROLE_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$ ]] \
   || die "ERASER_ROLE_ARN must be an IAM role ARN"
+# One role identity: account and role name (an IAM role's path does not name another role).
+role_key() { printf '%s:%s' "$(cut -d: -f5 <<<"$1")" "${1##*/}"; }
 [[ -z "$ERASER_ROLE_ARN" ]] || for a in "$INDEXER_ROLE_ARN" "$READER_ROLE_ARN"; do
-  [[ "${a##*/}" != "${ERASER_ROLE_ARN##*/}" ]] || die "ERASER_ROLE_ARN must be its own role, not the indexer or reader role"
+  [[ "$(role_key "$a")" != "$(role_key "$ERASER_ROLE_ARN")" ]] || die "ERASER_ROLE_ARN must be its own role, not the indexer or reader role"
 done
+# This target's earlier record is dropped before anything is read or written: only the
+# readback below (both checks passing) records it again.
+if [[ -n "$ERASER_ROLE_ARN" && "$(cat "$STATE_DIR/opensearch-eraser-mapping" 2>/dev/null)" == "$OPENSEARCH_DOMAIN $ERASER_ROLE_ARN" ]]; then
+  rm -f "$STATE_DIR/opensearch-eraser-mapping"
+fi
 
 # Merge the wanted backend roles into an existing mapping (keeps everything else).
 # Merge the wanted backend roles into an existing mapping (keeps everything else).

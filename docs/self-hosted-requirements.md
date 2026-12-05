@@ -5006,7 +5006,7 @@ permission policies and the FGAC mapping (08-session-erase.sh
 --print-iam-policy prints them).
 
 - Default: `s3Credentials.mode secret, opensearch.auth basic`
-- Choices: `s3Credentials.mode secret`: The static eraser key Secret (unchanged).; `s3Credentials.mode role`: S3 signed with the eraser role; aws.roleArn required; `opensearch.auth basic`: The basic-auth eraser user Secret (unchanged).; `opensearch.auth sigv4`: OpenSearch signed with the eraser role; aws.roleArn required
+- Choices: `s3Credentials.mode secret`: The static eraser key Secret (unchanged).; `s3Credentials.mode role`: S3 signed with the eraser role; aws.roleArn required, no S3 Secret, AWS S3 only.; `opensearch.auth basic`: The basic-auth eraser user Secret (unchanged).; `opensearch.auth sigv4`: OpenSearch signed with the eraser role; aws.roleArn required, no OpenSearch Secret. Independent of the S3 mode.
 - Provided by: operator
 - Values: `operatorSessionErase.bytes.aws.roleArn`, `operatorSessionErase.bytes.s3Credentials.mode`, `operatorSessionErase.bytes.opensearch.auth`
 - Env: `SESSION_ERASE_AWS_ROLE_ARN`, `SESSION_ERASE_S3_AUTH`, `SESSION_ERASE_OPENSEARCH_AUTH`, `SEARCH_INDEX_OPENSEARCH_AWS_REGION`
