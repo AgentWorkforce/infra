@@ -473,6 +473,48 @@ namespace, so it is a deliberate choice, not a default.
 For a deeper report from your own machine (Secret manifests, values lint,
 ingest pointers, S3 objects), use `scripts/support/diagnose-install.py`.
 
+## Deleting sessions (operator session erase)
+
+Operator session erase (hard delete of a session) is off by default and is
+not turned on by any install path. On an existing EKS install it is enabled in
+the three stages of
+[operator-session-erase-upgrade.md](operator-session-erase-upgrade.md): the
+fence, then byte and search deletion, then the ingest erase API with the
+Control handoff. The EKS recipe runs them, one stage per run:
+
+```bash
+cd scripts/selfhost/recipes/eks-rds-okta
+bash 08-session-erase.sh --check          # read-only: what is on, missing or half-configured
+bash 08-session-erase.sh --stage fence
+bash 08-session-erase.sh --stage bytes
+bash 08-session-erase.sh --stage api
+```
+
+Each stage refuses on unmet prerequisites, renders the chart first, and
+applies only its own keys with `helm upgrade --reuse-values`; the recipe
+README ("Optional: deleting sessions") lists what each stage changes and
+needs. What EKS installs specifically need:
+
+- **The fence refuses a stock install.** The default legacy worker components
+  (`hoopdb-indexer`, `referee`, `bob-costas`) must be scaled to zero first;
+  agree that with Agent Relay support.
+- **The eraser's S3 key is static.** EKS Pod Identity covers the ingest
+  writer, but the eraser runtime reads only
+  `SESSION_ERASE_S3_ACCESS_KEY_ID`/`SESSION_ERASE_S3_SECRET_ACCESS_KEY` from a
+  Secret. The AWS admin creates a dedicated IAM user with only
+  `s3:ListBucketVersions` (bucket, key root prefix) and
+  `s3:DeleteObjectVersion` (`<bucket>/<keyRoot>/*`);
+  `08-session-erase.sh --print-s3-policy` prints the exact policy. The bucket
+  must be versioned.
+- **Search.** OpenSearch needs fine-grained access control with the internal
+  user database and a dedicated basic-auth eraser user. An IAM/SigV4-only
+  domain cannot provide one, so byte deletion (and with it the API stage)
+  stays off there. PostgreSQL search needs the `bulls96_session_erase_search`
+  login from `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`, which
+  the dedicated-owner RDS layout cannot activate yet.
+- **Rollback** is `--stage api-off`, then `--stage bytes-off`. The fence is
+  never removed once an erase may exist.
+
 ## Gaps and follow-ups
 
 1. **The EKS edge is opt-in in the chart.** `scripts/selfhost/eks-alb-ingress.sh`

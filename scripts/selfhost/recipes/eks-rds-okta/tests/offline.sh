@@ -21,7 +21,7 @@ for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
-  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh; do
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh; do
     "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
 python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
 
@@ -165,7 +165,7 @@ if [[ -z "$CH" ]]; then CH="$T/chart"; mkdir -p "$CH"; PATH="${PATH#$T/bin:}" he
 REALHELM="$(PATH="${PATH#$T/bin:}" command -v helm || true)"
 if [[ -n "$CH" && -n "$REALHELM" ]]; then
   BASE=(-f "$CH/agent-relay/values-eks.yaml" -f "$CH/agent-relay/values-eks-native.yaml")
-  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/06-okta.sh")"
+  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/lib.sh")"
   cp "$CH/agent-relay/values-eks.yaml" "$T/v.yaml"
   r() { "$REALHELM" template t "$CH/agent-relay" "${BASE[@]}" -f "$T/v.yaml" 2>&1; }
   sv() { ( VALUES="$T/v.yaml"; eval "$SV"; set_values "$1" ); }
@@ -732,6 +732,13 @@ o="$(PI_NOADDON=1 PI_LIST="$ALL" pic)"; rc=$?
 expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[[ $rc == 1 ]] && grep -q "MISSING  Pod Identity agent" <<<"$o"'
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
+
+# 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
+# /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
+EB=/bin/bash; [[ -x "$EB" ]] || EB="$(command -v bash)"
+if ERASE_TEST_BASH="$EB" "$EB" "$KIT/tests/session-erase.sh" > "$T/erase.log" 2>&1; then
+  t_ok "08-session-erase suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/erase.log")"
+else grep -E '^FAIL' "$T/erase.log"; tail -1 "$T/erase.log"; t_bad "08-session-erase suite (tests/session-erase.sh)"; fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
