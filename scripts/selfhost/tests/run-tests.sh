@@ -43,6 +43,19 @@ bash "${TEST_DIR}/eks-alb-ingress-test.sh"
 # --check-backends/--apply/--verify with stub kubectl and aws (TEST_BASH applies).
 TEST_BASH="${TEST_BASH}" python3 -m unittest discover -s "${TEST_DIR}" -p 'test_eks_alb_ingress_modes.py' -v
 bash "${TEST_DIR}/configure-rds-chart-test.sh"
+# The configure-rds kind e2e scripts (run only on a Docker host) parse here.
+for e2e in "${TEST_DIR}"/configure-rds-e2e/*.sh; do
+  "${TEST_BASH}" -n "$e2e"
+done
+shell_shebang='^#![[:space:]]*([^[:space:]]*/)?(env[[:space:]]+(-S[[:space:]]+)?)?(ba)?sh([[:space:]]|$)'
+for shim in "${TEST_DIR}"/configure-rds-e2e/shims/*; do
+  if [[ "$(head -n1 "$shim")" =~ $shell_shebang ]]; then
+    "${TEST_BASH}" -n "$shim"
+  fi
+done
+echo "ok - every configure-rds e2e script parses"
+# configure-rds.sh's guarded steps one by one (backup, decision, re-key, setup-key port).
+bash "${TEST_DIR}/configure-rds-guards-test.sh"
 TEST_BASH="${TEST_BASH}" bash "${TEST_DIR}/opensearch-roles-test.sh"
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "${tmp_root}"' EXIT
