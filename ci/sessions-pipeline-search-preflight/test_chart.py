@@ -134,12 +134,13 @@ class SessionsPipelineHook(unittest.TestCase):
             path.write_text(script)
             code = (f'import {{ config, bulkProbe }} from {json.dumps(path.as_uri())}; '
                     'const c = config({PREFLIGHT_INDEX_PREFIX:"relayhistory",PREFLIGHT_INDEX_VERSION:"2"}); '
-                    'console.log(JSON.stringify({index:c.index,bulk:bulkProbe(c,{status:"PASS"},"x")}));')
+                    'console.log(JSON.stringify({index:c.index,pattern:c.pattern,bulk:bulkProbe(c,{status:"PASS"},"x")}));')
             result = subprocess.run(['node', '--input-type=module', '-e', code],
                                     capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stderr)
         probe = json.loads(result.stdout)
         self.assertEqual(probe['index'], 'relayhistory-transcript-events-v2')
+        self.assertEqual(probe['pattern'], 'relayhistory-transcript-events-v2')
         self.assertIn('"_index":"relayhistory-transcript-events-v2"', probe['bulk'])
 
     def test_hooks_are_dropped_by_no_hooks(self):

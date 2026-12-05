@@ -52,12 +52,15 @@ UID.
 {{- $base := printf "%s-search-preflight" .Release.Name | trunc 45 | trimSuffix "-" -}}
 {{- $script := .Files.Get "files/search-preflight.mjs" -}}
 {{- /* Keep the existing v1 script and its default ConfigMap byte-identical.
-Only a selected v2 target gets a script whose index probe follows its version. */ -}}
+Only a selected v2 target gets a script whose index and read probes follow its version. */ -}}
 {{- $indexLine := "index: `${prefix}-transcript-events`," -}}
-{{- $scriptV2 := replace $indexLine "index: `${prefix}-transcript-events${env.PREFLIGHT_INDEX_VERSION === \"2\" ? \"-v2\" : \"\"}`," $script -}}
+{{- $patternLine := "pattern: `${prefix}-*`," -}}
+{{- $scriptV2Index := replace $indexLine "index: `${prefix}-transcript-events${env.PREFLIGHT_INDEX_VERSION === \"2\" ? \"-v2\" : \"\"}`," $script -}}
+{{- $scriptV2 := replace $patternLine "pattern: env.PREFLIGHT_INDEX_VERSION === \"2\" ? `${prefix}-transcript-events-v2` : `${prefix}-*`," $scriptV2Index -}}
 {{- $hasV2 := false -}}
 {{- range $t := $targets }}{{ if eq (toString ($t.indexVersion | default 1)) "2" }}{{ $hasV2 = true }}{{ end }}{{ end -}}
-{{- if and $hasV2 (eq $scriptV2 $script) }}{{ fail "search preflight v2 script patch no longer matches the v1 index line" }}{{ end -}}
+{{- if and $hasV2 (eq $scriptV2Index $script) }}{{ fail "search preflight v2 script patch no longer matches the v1 index line" }}{{ end -}}
+{{- if and $hasV2 (eq $scriptV2 $scriptV2Index) }}{{ fail "search preflight v2 script patch no longer matches the v1 read pattern line" }}{{ end -}}
 {{- $labels := dict "app.kubernetes.io/name" "search-preflight" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) -}}
 {{- $phases := list (dict "hook" "pre-install,pre-upgrade" "suffix" "" "cmWeight" "-10" "podWeight" "-5" "cmDelete" "before-hook-creation,hook-succeeded" "podDelete" "before-hook-creation,hook-succeeded") -}}
 {{- if dig "helmTest" true $p }}{{ $phases = append $phases (dict "hook" "test" "suffix" "-test" "cmWeight" "-10" "podWeight" "0" "cmDelete" "before-hook-creation" "podDelete" "before-hook-creation") }}{{ end -}}
