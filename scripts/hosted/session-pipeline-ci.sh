@@ -54,9 +54,14 @@ if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
 fi
 if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
   [ -z "${QUEUE_DELAY_TARGET:-}" ] || die "select one hosted operation per run"
-  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] && [ "$INDEXER_MAX_CONCURRENCY" = 25 ] \
+  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] \
     || die "indexer cap requires the reviewed post-adoption pipeline target"
-  GATE_ALLOW='module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20->25'
+  case "$INDEXER_MAX_CONCURRENCY" in
+    25) indexer_cap_before=20 ;;
+    20) indexer_cap_before=25 ;;
+    *) die "unsupported indexer cap target" ;;
+  esac
+  GATE_ALLOW="module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=${indexer_cap_before}->${INDEXER_MAX_CONCURRENCY}"
 fi
 
 check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials are assumed, and again inside each mode.
@@ -205,7 +210,8 @@ case "${1:-}" in
           printf 'Session-events queue `delay_seconds`: %s → %s. Return this saved-plan receipt for owner review.\n' \
             "$queue_delay_before" "$QUEUE_DELAY_TARGET"
         elif [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
-          echo 'Session-events mapping maximum concurrency: 20 → 25. Return this saved-plan receipt for owner review.'
+          printf 'Session-events mapping maximum concurrency: %s → %s. Return this saved-plan receipt for owner review.\n' \
+            "$indexer_cap_before" "$INDEXER_MAX_CONCURRENCY"
         else
           echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
         fi

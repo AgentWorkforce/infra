@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: "Select raise-indexer-cap only with mode plan or apply"
+        description: "Select a mapping cap operation only with mode plan or apply"
         type: choice
-        options: [adopt, raise-indexer-cap]
+        options: [adopt, raise-indexer-cap, rollback-indexer-cap]
         default: adopt
       mode:
         type: choice
@@ -47,8 +47,10 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: 1.16.7
-  IMPORT_ONLY: ${{ (inputs.operation == 'raise-indexer-cap' || contains(inputs.mode, '-indexer-queue-delay')) && 'false' || 'true' }}
-  INDEXER_MAX_CONCURRENCY: ${{ inputs.operation == 'raise-indexer-cap' && '25' || '' }}
+  IMPORT_ONLY: ${{ (inputs.operation == 'raise-indexer-cap' || inputs.operation == 'rollback-indexer-cap' || contains(inputs.mode, '-indexer-queue-delay')) && 'false' || 'true' }}
+  INDEXER_MAX_CONCURRENCY: >-
+    ${{ inputs.operation == 'raise-indexer-cap' && '25' ||
+        inputs.operation == 'rollback-indexer-cap' && '20' || '' }}
   QUEUE_DELAY_TARGET: >-
     ${{ endsWith(inputs.mode, '-indexer-queue-delay') && '10' ||
         endsWith(inputs.mode, '-indexer-queue-delay-rollback') && '30' || '' }}
@@ -58,19 +60,21 @@ env:
 
 jobs:
   reject-mixed-operation:
-    if: inputs.operation == 'raise-indexer-cap' && contains(inputs.mode, '-indexer-queue-delay')
+    if: >-
+      (inputs.operation == 'raise-indexer-cap' || inputs.operation == 'rollback-indexer-cap') &&
+      contains(inputs.mode, '-indexer-queue-delay')
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Reject a cap operation with a queue-delay mode
         run: |
-          echo "::error::Select mode plan or apply for raise-indexer-cap. Queue-delay modes require the default adopt operation."
+          echo "::error::Select mode plan or apply for a mapping cap operation. Queue-delay modes require the default adopt operation."
           exit 1
 
   plan:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((inputs.mode == 'plan' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap')) ||
+      ((inputs.mode == 'plan' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap' || inputs.operation == 'rollback-indexer-cap')) ||
        (inputs.operation == 'adopt' && (inputs.mode == 'plan-indexer-queue-delay' || inputs.mode == 'plan-indexer-queue-delay-rollback')))
     runs-on: ubuntu-latest
     environment: hosted-session-pipeline-plan
@@ -109,7 +113,7 @@ jobs:
   apply:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((inputs.mode == 'apply' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap')) ||
+      ((inputs.mode == 'apply' && (inputs.operation == 'adopt' || inputs.operation == 'raise-indexer-cap' || inputs.operation == 'rollback-indexer-cap')) ||
        (inputs.operation == 'adopt' && (inputs.mode == 'apply-indexer-queue-delay' || inputs.mode == 'apply-indexer-queue-delay-rollback')))
     runs-on: ubuntu-latest
     environment: hosted-session-pipeline
