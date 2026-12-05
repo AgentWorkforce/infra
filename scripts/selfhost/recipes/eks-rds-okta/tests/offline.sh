@@ -754,6 +754,38 @@ expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
 
+# redactor and a failing log write ------------------------------------------------
+# Opt-in (03's tee branch): exits 0 and drains all of stdin, so tee never breaks
+# the install. Default (synchronous callers): exits nonzero. Both with and
+# without -u. The writer fails if the redactor stops reading early.
+cat > "$T/redact-fail.py" <<'X'
+import subprocess, os, sys
+kit, flags = sys.argv[1], sys.argv[2:]
+for unbuf in (['-u'], []):
+    r, w = os.pipe(); os.close(r)
+    p = subprocess.Popen([sys.executable] + unbuf + [kit] + flags, stdin=subprocess.PIPE, stdout=w, stderr=subprocess.PIPE)
+    os.close(w)
+    payload = memoryview(b'line\n' * 200000); sent = 0; drained = True
+    try:
+        while sent < len(payload):
+            sent += os.write(p.stdin.fileno(), payload[sent:])
+    except OSError:
+        drained = False
+    try:
+        p.stdin.close()
+    except OSError:
+        pass
+    err = p.stderr.read(); p.wait()
+    print(p.returncode, drained, b'install continues' in err)
+X
+o="$(python3 "$T/redact-fail.py" "$KIT/redact.py" --drain-on-write-error)"
+expect "redact.py --drain-on-write-error: a failed log write exits 0, warns, drains all input (-u and buffered)" '[[ "$o" == $'"'"'0 True True\n0 True True'"'"' ]]'
+teeline="$(grep -F 'tee >(' "$KIT/03-install.sh")"
+o="$(seq 1 300000 | tee >({ python3 -u "$KIT/redact.py" --drain-on-write-error > "$T/no-such-dir/install.log" || cat > /dev/null; } 2>/dev/null) | tail -n1; echo "rc=${PIPESTATUS[0]}${PIPESTATUS[1]}")"
+expect "03: the install log cannot even be opened -> tee still drains (no SIGPIPE to the installer)" '[[ "$teeline" == *"--drain-on-write-error > \"\$EVID/install.log\" || cat > /dev/null"* && "$o" == $'"'"'300000\nrc=00'"'"' ]]'
+o="$(python3 "$T/redact-fail.py" "$KIT/redact.py")"
+expect "redact.py default: a failed write exits nonzero (06/07 still see it)" '[[ "$(grep -cE "^[0-9]+ (True|False) (True|False)$" <<<"$o")" == 2 ]] && ! grep -q "^0 " <<<"$o"'
+
 # 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
 # /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
 EB=/bin/bash; [[ -x "$EB" ]] || EB="$(command -v bash)"

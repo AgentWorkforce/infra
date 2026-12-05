@@ -64,7 +64,7 @@ kc() { kubectl --context "$KUBE_CONTEXT" "$@"; }
 
 # Credential stripping for anything that reaches evidence/ (best effort; see
 # redact.py). Evidence still holds hostnames: it stays with us.
-redact() { python3 -u "$KIT/redact.py"; }
+redact() { python3 -u "$KIT/redact.py" "$@"; }
 
 # One cleanup for every script: private temp files are removed and background
 # processes (port-forwards) stopped on any exit, including errors and Ctrl-C.
