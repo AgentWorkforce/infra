@@ -180,7 +180,13 @@ class SearchV2(unittest.TestCase):
         values['search']['backendId'] = 'a' * 126
         result = render(values, chart)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('backendId for OpenSearch v2 must be at most 125 characters', result.stderr)
+        self.assertIn('backendId for OpenSearch v2 must be 1..125 ASCII', result.stderr)
+        values['search']['backendId'] = 'bad/id'
+        result = render(values, chart)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('backendId for OpenSearch v2 must be 1..125 ASCII', result.stderr)
+        values['search']['backendId'] = '.v2base'
+        self.assertEqual(render(values, chart).returncode, 0, 'runtime permits a leading dot')
         values['search']['backendId'] = 'idx-1'
         values['search']['opensearch']['indexVersion'] = 3
         result = render(values, chart)
