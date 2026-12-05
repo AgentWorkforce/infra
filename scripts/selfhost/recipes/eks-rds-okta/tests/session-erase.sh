@@ -489,6 +489,13 @@ OV="$(ls -t "$SK"/evidence/*-08-session-erase-*/erase-api-values.json | head -1)
 expect "api: same Secret name/key on both sides and the exact ingest Service URL" '[[ "$(jq -r "[.\"sessions-pipeline\".operatorSessionErase.api.existingSecret, .\"relay-control\".sessionErasureApi.existingSecret, .\"sessions-pipeline\".operatorSessionErase.api.secretKey, .\"relay-control\".sessionErasureApi.secretKey, .\"relay-control\".sessionErasureApi.url] | join(\" \")" "$OV")" == "session-erase-api session-erase-api SESSION_ERASE_API_SECRET SESSION_ERASE_API_SECRET http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" ]]'
 o="$(run08 --check)"; rc=$?
 expect "check: fully on -> all three stages on, probe 401, exit 0" '[[ $rc == 0 ]] && grep -q "all three stages are on" <<<"$o" && grep -q "refused (401)" <<<"$o"'
+expect "VALUES keeps the Secret data keys the release reads the eraser Secrets with" 'grep -q "accessKeyIdKey: SESSION_ERASE_S3_ACCESS_KEY_ID" "$T/values.yaml" && grep -q "secretAccessKeyKey: SESSION_ERASE_S3_SECRET_ACCESS_KEY" "$T/values.yaml" && grep -q "usernameKey: SESSION_ERASE_OPENSEARCH_USERNAME" "$T/values.yaml" && grep -q "passwordKey: SESSION_ERASE_OPENSEARCH_PASSWORD" "$T/values.yaml"'
+o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: rerun with the right Control URL is a no-op" '[[ $rc == 0 ]] && grep -q "already on (every rollout finished)" <<<"$o"'
+n0="$(grep -c " upgrade " "$W/helm.log")"
+jq '.url = "http://wrong.example"' "$W/state.json" > "$W/s.tmp" && mv "$W/s.tmp" "$W/state.json"
+o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: a Control handoff on the wrong URL is not a no-op: the stage upgrades to the ingest Service URL" '! grep -q "already on (every rollout finished)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") -gt $n0 ]] && jq -e ".url == \"http://agent-relay-ingest-edge.agent-relay.svc.cluster.local\"" "$W/state.json" >/dev/null'
 
 # --- rollback -------------------------------------------------------------------------------
 o="$(ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?

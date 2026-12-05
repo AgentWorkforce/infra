@@ -565,7 +565,21 @@ values_settings() { # stage
   { (( BYTES )) && [[ "$stage" != bytes-off ]]; } || [[ "$stage" == bytes ]] && b=1
   { (( API && HANDOFF )) && [[ "$stage" != api-off && "$stage" != bytes-off ]]; } || [[ "$stage" == api ]] && a=1
   out="$(stage_settings fence)"
-  (( b )) && out="$(jq -c --argjson x "$(stage_settings bytes)" '. + $x' <<<"$out")"
+  if (( b )); then
+    out="$(jq -c --argjson x "$(stage_settings bytes)" '. + $x' <<<"$out")"
+    # and the Secret data keys the release reads them with: a release on custom
+    # keys would otherwise fall back to the chart defaults on a later 03/06
+    local keys
+    if [[ "$BACKEND" == postgres ]]; then
+      keys="$(jq -nc --arg k "$PG_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","postgresSearch","urlKey"], $k, false]]')"
+    else
+      keys="$(jq -nc --arg u "$OS_USER_KEY" --arg p "$OS_PASS_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","opensearch","usernameKey"], $u, false],
+        [["sessions-pipeline","operatorSessionErase","bytes","opensearch","passwordKey"], $p, false]]')"
+    fi
+    keys="$(jq -c --arg i "$S3_ID_KEY" --arg s "$S3_SK_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","accessKeyIdKey"], $i, false],
+      [["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","secretAccessKeyKey"], $s, false]] + .' <<<"$keys")"
+    out="$(jq -c --argjson x "$keys" '. + $x' <<<"$out")"
+  fi
   if (( a )); then
     local url="$API_URL" live_url; live_url="$(v "$RC.sessionErasureApi.url // \"\"")"
     # an install already on keeps the URL it runs with (--check flags a mismatch)
@@ -870,7 +884,7 @@ case "$STAGE" in
     bytes_prereqs > "$REQ" ;;
   api)
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
-      && [[ -n "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" ]]; then
+      && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]]; then
       ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
     fi
     api_prereqs > "$REQ" ;;
