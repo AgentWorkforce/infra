@@ -41,7 +41,7 @@ class Gate(unittest.TestCase):
         queue = rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10})
         extra = rc(ESM, ["update"], esm(20), esm(25))
         imported = rc("aws_sqs_queue_policy.events", ["no-op"], importing=True)
-        self.assertTrue(check(plan(queue, extra), DELAY_ALLOW))
+        self.assertIn(f"{ESM}: update is not approved", check(plan(queue, extra), DELAY_ALLOW))
         self.assertTrue(any("cannot include imports" in p for p in check(plan(queue, imported), DELAY_ALLOW)))
         self.assertTrue(any("cannot include imports" in p for p in check(plan(
             rc(QUEUE, ["update"], {"delay_seconds": 30}, {"delay_seconds": 10}, importing=True)

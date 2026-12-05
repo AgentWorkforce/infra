@@ -112,7 +112,18 @@ mk_queue_delay() {
 okrun 103
 okrun 104
 mk_queue_delay 30 10
-QUEUE_DELAY_TARGET=10 "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
+if QUEUE_DELAY_TARGET=10 IMPORT_ONLY=true "$SCRIPT" plan "$T/qadopt" 105-1 >"$T/qadopt.log" 2>&1; then
+  echo "FAIL: adoption accepted a queue delay target"; exit 1
+fi
+if CI_TARGET=bootstrap QUEUE_DELAY_TARGET=10 "$SCRIPT" plan "$T/qbootstrap" 106-1 >"$T/qbootstrap.log" 2>&1; then
+  echo "FAIL: bootstrap accepted a queue delay target"; exit 1
+fi
+grep -q 'queue delay requires post-adoption pipeline mode' "$T/qadopt.log" \
+  || { echo "FAIL: adoption did not check the queue delay scope"; exit 1; }
+grep -q 'queue delay requires post-adoption pipeline mode' "$T/qbootstrap.log" \
+  || { echo "FAIL: bootstrap did not check the queue delay scope"; exit 1; }
+QUEUE_DELAY_TARGET=10 GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25" \
+  "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
 grep -q 'Gate | PASS' "$T/qdelay/summary.md" \
   || { echo "FAIL: queue delay plan summary missing"; exit 1; }
 awk '/^-var-file=/{vars=NR} /^-var=delivery_delay_seconds=10$/{delay=NR} END{exit !(vars && delay > vars)}' "$T/s3/plan.args" \
@@ -165,7 +176,13 @@ okrun 120; okrun 121; okrun 122
 if (unset IMPORT_ONLY; "$SCRIPT" plan "$T/w7" 122-1 >/dev/null 2>&1); then echo "FAIL: missing IMPORT_ONLY accepted"; exit 1; fi
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only accepted a GATE_ALLOW"; exit 1; fi
 export GATE_ALLOW=""
+mk_imports
+jq '.resource_changes[0].change |= (.actions = ["update"] | .after.scaling_config[0].maximum_concurrency = 25)' \
+  "$T/plan.json" > "$T/p2"
+mv "$T/p2" "$T/plan.json"
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w8" 123-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
+grep -Fq "module.pipeline.$ESM: update is not approved" "$T/w8/gate.txt" \
+  || { echo "FAIL: import-only did not refuse the cap update"; exit 1; }
 mk_imports
 export GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20"
 IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused the expected no-op imports"; exit 1; }

@@ -191,8 +191,9 @@ the tfvars from SSM (by version), plans, runs the gate, and writes the saved pla
 manifest to the state bucket once. An **apply** dispatch (protected environment) takes the plan run id and SHA-256,
 refuses unless that plan passed the gate, re-reads the tfvars at the planned version, re-runs the gate and applies
 exactly that plan, once. The repository is public, so the log shows addresses, actions, digests and the verdict only.
-`IMPORT_ONLY` and `GATE_EXPECT` are pinned in the workflow (adoption). `GATE_ALLOW` is for a later, separately approved
-change in a reviewed workflow edit; `IMPORT_ONLY=true` refuses it. An apply also requires the plan's manifest to name
+`IMPORT_ONLY=true` and `GATE_EXPECT` are pinned for adoption. Both queue delay directions
+use `IMPORT_ONLY=false`, empty adoption expectations, and the exact `GATE_ALLOW` derived from the pinned queue target.
+Adoption apply refuses queue plans. An apply also requires the plan's manifest to name
 this plan run, match this commit, workflow, `IMPORT_ONLY` and `GATE_EXPECT`, and the selected attempt of that run to be
 a successful `workflow_dispatch` of this workflow on `main` at this commit. Before any AWS credentials are assumed, each job
 checks its GitHub environment (see the bootstrap README).
