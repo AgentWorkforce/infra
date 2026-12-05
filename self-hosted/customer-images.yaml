@@ -603,7 +603,7 @@ images:
         (user grants, cross-session enforcement), #51 (event-query scope
         parity).
     license:
-      status: recorded
+      status: approved
       spdx: FSL-1.1-ALv2
       evidence: https://github.com/AgentWorkforce/relaygate/blob/5142b09ae71a5f7cec9247bc5a615a92fe2ad450/LICENSE
     platforms:
@@ -625,15 +625,18 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: not-in-gated-profile
+      status: approved
       basis: >-
-        Optional component, off by default and outside the gated GCP profile.
-        Supply chain verified 2026-11-25 for v0.1.1: anonymous index pull,
-        SPDX SBOM and SLSA v1 provenance attestation per platform, and gh
-        attestation verify (signer release.yml on main at 5142b09a,
-        workflow_dispatch, run 45643864733). Still outstanding before
-        approval: the license (FSL-1.1-ALv2) is recorded but not approved for
-        self-hosted distribution; that is the owner's decision.
+        Owner decision 255025113656115200 (#owner-decisions, Agent Relay):
+        relaygate v0.1.1 under FSL-1.1-ALv2, at exactly
+        sha256:29ca6cd1cc3c45b0dc4386fb471741987647116ae9e9f9268f85b05cc62ce6b6,
+        is approved for self-hosted distribution in the release manifest and
+        the customer mirror list. The decision was verified at its source by
+        the infra lead agent and relayed to this change. Supply chain verified
+        2026-11-25: anonymous index pull, SPDX SBOM and SLSA v1 provenance
+        attestation per platform, and gh attestation verify (signer
+        release.yml on main at 5142b09a, workflow_dispatch, run 45643864733).
+        The component stays optional and off by default (active: false).
       blockingReasons: []
 
   # Optional durable-actors images (agent-relay 0.3.12, values-eks-actors.yaml).
