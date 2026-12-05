@@ -12,13 +12,13 @@ echo "$1 $2" >> "$S3/aws.calls"
 case "$1 $2" in
   "ssm get-parameter") jq -n --arg v "$(cat "$STUB_TFVARS")" '{Parameter: {Version: 3, Value: $v}}' ;;
   "sts get-caller-identity")
-    [ "$*" = "sts get-caller-identity --region $AWS_REGION --query Account --output text" ] || exit 2
+    [ "$*" = "sts get-caller-identity --region $AWS_REGION --query Account --output json" ] || exit 2
     if [ "${STUB_STS_FAIL:-}" = 1 ]; then
       echo "private-sts-stdout-canary"
       echo "private-sts-stderr-canary" >&2
       exit 254
     fi
-    printf '%s\n' "${STUB_CALLER_ACCOUNT:-111111111111}" ;;
+    jq -n --arg account "${STUB_CALLER_ACCOUNT:-111111111111}" '$account' ;;
   "s3api put-object")
     if [ "${STUB_UPLOAD_FAIL:-}" = 1 ]; then echo "private-upload-error-canary" >&2; exit 254; fi
     key=; body=; while [ $# -gt 0 ]; do case "$1" in --key) key=$2; shift;; --body) body=$2; shift;; esac; shift; done
@@ -391,6 +391,8 @@ done
 # Identity failures are classified before Terraform init and expose no bindings.
 jq '.region = "us-west-2"' "$T/vars" > "$T/wrong-region"
 jq 'del(.region)' "$T/vars" > "$T/missing-region"
+jq '.region += "\n"' "$T/vars" > "$T/region-newline"
+jq '.account_id += "\n"' "$T/vars" > "$T/account-newline"
 init_before=$(wc -l < "$T/s3/init.calls")
 identity_failure() {
   local scenario=$1 category=$2
@@ -412,8 +414,11 @@ identity_failure() {
 identity_failure wrong-account 'identity mismatch' STUB_CALLER_ACCOUNT=222222222222
 identity_failure wrong-region 'identity mismatch' STUB_TFVARS="$T/wrong-region"
 identity_failure missing-region 'identity inputs invalid' STUB_TFVARS="$T/missing-region"
+identity_failure region-newline 'identity inputs invalid' STUB_TFVARS="$T/region-newline"
+identity_failure account-newline 'identity inputs invalid' STUB_TFVARS="$T/account-newline"
 identity_failure sts-error 'identity check failed' STUB_STS_FAIL=1
 identity_failure malformed-sts 'identity check failed' STUB_CALLER_ACCOUNT=private-sts-response-canary
+identity_failure sts-account-newline 'identity check failed' STUB_CALLER_ACCOUNT=$'111111111111\n'
 [ "$(wc -l < "$T/s3/init.calls")" = "$init_before" ] \
   || { echo "FAIL: Terraform was initialized after a failed identity precheck"; exit 1; }
 [ ! -e "$T/s3/plans_hosted_session-pipeline_704-1_manifest.json" ] \

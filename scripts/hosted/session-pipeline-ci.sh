@@ -131,13 +131,14 @@ check_plan_identity() {
   # Compare the backend's runner region and caller with the inputs the AWS
   # provider will use. Keep both bindings and AWS CLI output out of the report.
   local expected_account expected_region caller_account
-  if ! expected_account=$(jq -er '.account_id | tostring | select(test("^[0-9]{12}$"))' "$VARS" 2>/dev/null) ||
-     ! expected_region=$(jq -er '.region | select(type == "string" and length > 0)' "$VARS" 2>/dev/null); then
+  local account_filter='select(type == "string" and length == 12 and test("^[0-9]{12}$"))'
+  if ! expected_account=$(jq -er ".account_id | tostring | $account_filter" "$VARS" 2>/dev/null) ||
+     ! expected_region=$(jq -er '.region | select(type == "string" and length > 0 and (test("[[:cntrl:]]") | not))' "$VARS" 2>/dev/null); then
     plan_identity_failure "identity inputs invalid"
   fi
   [ "$AWS_REGION" = "$expected_region" ] || plan_identity_failure "identity mismatch"
-  if ! caller_account=$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text 2>/dev/null) ||
-     [[ ! "$caller_account" =~ ^[0-9]{12}$ ]]; then
+  if ! caller_account=$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output json 2>/dev/null |
+    jq -er "$account_filter" 2>/dev/null); then
     plan_identity_failure "identity check failed"
   fi
   [ "$caller_account" = "$expected_account" ] || plan_identity_failure "identity mismatch"
