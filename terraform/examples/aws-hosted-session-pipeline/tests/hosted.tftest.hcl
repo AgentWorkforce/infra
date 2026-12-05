@@ -92,8 +92,8 @@ run "mirrors_the_old_stack" {
     error_message = "The hosted concurrency reaches the module."
   }
   assert {
-    condition     = length(aws_cloudwatch_log_metric_filter.read_outcome) == 0 && length(aws_cloudwatch_metric_alarm.read_outcome) == 0
-    error_message = "read_api_outcome_alarm unset plans no read outcome filter or alarm, so the import-only adoption plan is unchanged."
+    condition     = length(aws_cloudwatch_log_metric_filter.read_outcome) == 0 && length(aws_cloudwatch_metric_alarm.read_outcome) == 0 && length(aws_cloudwatch_log_metric_filter.read_init) == 0 && length(aws_cloudwatch_metric_alarm.read_init) == 0
+    error_message = "read_api_outcome_alarm unset plans no read outcome or init-failure filter or alarm, so the import-only adoption plan is unchanged."
   }
 }
 
@@ -271,6 +271,17 @@ run "read_outcome_alarm_defaults" {
       aws_cloudwatch_metric_alarm.read_init[0].treat_missing_data == "notBreaching"
     )
     error_message = "One failed init in the window raises the init alarm; it has no action."
+  }
+  assert {
+    condition = (
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).name == aws_cloudwatch_metric_alarm.read_init[0].metric_name &&
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).namespace == aws_cloudwatch_metric_alarm.read_init[0].namespace &&
+      aws_cloudwatch_metric_alarm.read_init[0].namespace == "96bulls-test/session-read-api" &&
+      one(aws_cloudwatch_log_metric_filter.read_init[0].metric_transformation).value == "1" &&
+      aws_cloudwatch_metric_alarm.read_init[0].statistic == "Sum" &&
+      aws_cloudwatch_log_metric_filter.read_init[0].log_group_name == "/aws/lambda/96bulls-test-session-read-api"
+    )
+    error_message = "The init alarm reads exactly the metric its filter writes (name and namespace), summed, from the read API's log group."
   }
   assert {
     condition = (
