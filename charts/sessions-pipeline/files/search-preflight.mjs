@@ -70,7 +70,7 @@ export function indexerRoleBody(prefix) {
       index_patterns: [`${prefix}-*`],
       allowed_actions: ["write", "create_index", "indices:data/write/bulk*", "indices:monitor/settings/get",
         "indices:admin/mapping/put", "indices:data/read/search*", "indices:data/read/scroll*", "indices:data/read/mget*",
-        "indices:data/write/delete/byquery", "indices:admin/refresh*", "indices:admin/get"],
+        "indices:data/write/delete/byquery", "indices:admin/refresh*", "indices:admin/get", "indices:admin/analyze"],
     }],
   };
 }

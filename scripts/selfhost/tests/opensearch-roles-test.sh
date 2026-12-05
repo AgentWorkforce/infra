@@ -169,6 +169,7 @@ q '.rolesmapping.relayhistory_indexer.backend_roles == ["'"$IDX"'","'"$IDX_SHORT
 q '.rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "a path-less ARN is mapped once"
 q '.roles.relayhistory_indexer.cluster_permissions | index("indices:data/read/mget")' || fail "indexer role has cluster indices:data/read/mget"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*")' || fail "indexer role has index indices:data/read/mget*"
+q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:admin/analyze")' || fail "indexer role has index indices:admin/analyze"
 q '.roles.relayhistory_indexer.index_permissions[0].index_patterns == ["relayhistory-*"]' || fail "release index pattern relayhistory-*"
 grep -q 'RESULT: PASS' "$T/out" || fail "fresh apply prints RESULT: PASS"
 ok "fresh domain: roles created, both ARN forms mapped, _mget granted"
@@ -210,7 +211,7 @@ q '.rolesmapping.relayhistory_reader.users == ["dash"] and .rolesmapping.relayhi
 q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget"]' || fail "role keeps its cluster grants and gains mget"
 q '.roles.relayhistory_indexer.index_permissions[1] == {"index_patterns":["audit-*"],"allowed_actions":["read"]}' || fail "role keeps other index patterns"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions == ["write","create_index"]
-   and .roles.relayhistory_indexer.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}' ||
+   and .roles.relayhistory_indexer.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}' ||
   fail "existing entries untouched; one appended entry holds only the missing actions (nothing addressed by position): $(jq -c .roles.relayhistory_indexer.index_permissions "$STUB_STATE")"
 ! grep -q '"path": "/index_permissions/[0-9]' "$STUB_LOG" || fail "no patch addresses an entry by position"
 q '.roles.relayhistory_indexer.description == "ops"' || fail "description kept"
@@ -340,7 +341,7 @@ ok "--check: no PUT, missing roles FAIL"
 
 # Readback catches a role without _mget (#572) and a mapping without the path-less form.
 state '{"roles":{"relayhistory_indexer":{"cluster_permissions":["cluster_monitor","indices:data/write/bulk"],
-  "index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]}]},
+  "index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]},
   "relayhistory_reader":{"index_permissions":[{"index_patterns":["relayhistory*"],"allowed_actions":["read"]}]}},
   "rolesmapping":{"relayhistory_indexer":{"backend_roles":["'"$IDX"'"]},"relayhistory_reader":{"backend_roles":["'"$RD"'"]}}}'
 run -- --direct --check
