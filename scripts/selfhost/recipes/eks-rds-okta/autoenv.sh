@@ -46,9 +46,10 @@ else
 fi
 RDS_USER="${RDS_USER:-postgres}"
 
-# Values: an existing file, else the live release's values (mode 600). An
-# earlier export is reused (it may hold your edits); AUTOENV_REFRESH_VALUES=1
-# fetches it again. A fetch goes to a temp file and replaces nothing on failure.
+# Values: an existing file, else the live release's values (mode 600), saved
+# per install (cluster, namespace, release). An earlier export for the same
+# install is reused (it may hold your edits); AUTOENV_REFRESH_VALUES=1 fetches
+# it again. A fetch goes to a temp file and replaces nothing on failure.
 umask 077; mkdir -p "$HOME/agent-relay"
 VALUES="${VALUES_FILE:-}"
 if [[ -z "$VALUES" ]]; then
@@ -80,7 +81,7 @@ PY
 }
 services_image_ok() { grep -qE 'services-image:.*repository: *[^ ,}]+.*digest: *"?sha256:[0-9a-f]{64}' "$1"; }
 if [[ -z "$VALUES" ]]; then
-  VALUES="$HOME/agent-relay/values-current.yaml"
+  VALUES="$HOME/agent-relay/values-current-$(printf '%s-%s-%s' "$CLUSTER" "$NS" "$REL" | tr -c 'A-Za-z0-9._-' '_').yaml"
   if [[ -s "$VALUES" && "${AUTOENV_REFRESH_VALUES:-0}" != 1 ]]; then
     echo "Reusing $VALUES (an earlier export; AUTOENV_REFRESH_VALUES=1 fetches it again)."
   else
@@ -146,6 +147,9 @@ read -r -p "First admin email: " ADMIN || ADMIN=""
 ALLOWED="${ADMIN##*@}"
 
 # Write: each line of env.example.sh, with the discovered exports replaced.
+# Every other setting already in env.sh (RELEASE_VERSION / CHART_VERSION after
+# 09-upgrade, Okta, Pod Identity, ...) is kept as it is: a rerun must never
+# roll a release back to the template's versions.
 # Values are single-quoted in bash, never passed through a sed replacement.
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 val() {
@@ -160,9 +164,12 @@ val() {
 NEW="$(mktemp env.sh.new.XXXXXX)" || { echo "could not create a temp file here"; exit 1; }
 trap 'rm -f "$NEW"' EXIT
 while IFS= read -r line || [[ -n "$line" ]]; do
-  if [[ "$line" =~ ^export\ ([A-Z_]+)= ]] && v="$(val "${BASH_REMATCH[1]}")"; then
-    printf 'export %s=%s\n' "${BASH_REMATCH[1]}" "$v"
-  else printf '%s\n' "$line"; fi
+  if [[ "$line" =~ ^export\ ([A-Z_]+)= ]]; then
+    key="${BASH_REMATCH[1]}"
+    if v="$(val "$key")"; then printf 'export %s=%s\n' "$key" "$v"; continue; fi
+    if [[ -f env.sh ]] && old="$(grep -m1 "^export $key=" env.sh)"; then printf '%s\n' "$old"; continue; fi
+  fi
+  printf '%s\n' "$line"
 done < env.example.sh > "$NEW" || { echo "could not write env.sh"; exit 1; }
 { chmod 600 "$NEW" && bash -n "$NEW"; } || { echo "the generated env.sh does not parse; nothing changed"; exit 1; }
 if [[ -f env.sh ]]; then
