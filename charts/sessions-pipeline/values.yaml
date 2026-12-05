@@ -627,7 +627,20 @@ operatorSessionErase:
     # SESSION_ERASE_BYTES_ENABLED=1 on ingestEdge. S3 identity settings are
     # derived from ingestEdge.locker and ingestEdge.keyRoot, never duplicated.
     enabled: false
+    # EKS Pod Identity installs without a static eraser key or an OpenSearch
+    # internal user: the dedicated eraser IAM role. The ingest pod's own Pod
+    # Identity role (the writer) only calls STS to assume it; its session signs
+    # the eraser's S3 (s3Credentials.mode: role) and OpenSearch
+    # (opensearch.auth: sigv4) requests. Required by either mode, refused
+    # otherwise; needs ingestEdge.locker.credentials.mode podIdentity and a
+    # sessions-pipeline image with the eraser role (SESSION_ERASE_AWS_ROLE_ARN).
+    # Policies: docs/operator-session-erase-upgrade.md.
+    aws:
+      roleArn: ""
     s3Credentials:
+      # secret (default): the static key below. role: no key, aws.roleArn's
+      # session (AWS S3 only; existingSecret must stay empty).
+      mode: secret
       # Dedicated ListBucketVersions/DeleteObjectVersion credentials. The
       # ingest writer Secret is explicitly refused.
       existingSecret: ""
@@ -639,6 +652,12 @@ operatorSessionErase:
       existingSecret: ""
       urlKey: SESSION_ERASE_SEARCH_POSTGRES_URL
     opensearch:
+      # basic (default): the dedicated basic-auth eraser identity below.
+      # sigv4: requests signed with aws.roleArn's session in
+      # searchIndexer.search.opensearch.region (an IAM fine-grained access
+      # control domain maps that role to a delete-only role; existingSecret
+      # must stay empty).
+      auth: basic
       # Dedicated basic-auth eraser identity. Used only when the active search
       # consumer and reader use OpenSearch.
       existingSecret: ""

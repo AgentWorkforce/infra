@@ -31,6 +31,7 @@ export OPENSEARCH_ENDPOINT=''                     # vpc-....es.amazonaws.com, if
 # Role ARNs exactly as IAM shows them (include any path, e.g. role/team/x).
 export INDEXER_ROLE_ARN='arn:aws:iam::<account>:role/agent-relay-search-indexer'
 export READER_ROLE_ARN='arn:aws:iam::<account>:role/agent-relay-session-read'
+export ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-}"       # optional: session eraser role to map to relayhistory_eraser
 
 # --- Pod Identity (filled in on the day from 01-preflight's output) ---------
 # "serviceaccount=roleArn,..." for associations that are MISSING. Leave empty
@@ -58,6 +59,8 @@ export ERASE_API_SECRET='session-erase-api'        # API bearer; --stage api cre
 export ERASE_S3_SECRET='session-erase-s3'          # the eraser's own static S3 key (see --print-s3-policy)
 export ERASE_PG_SECRET='session-erase-search-runtime'  # PostgreSQL search only: bulls96_session_erase_search URL
 export ERASE_OPENSEARCH_SECRET=''                  # OpenSearch only: dedicated basic-auth eraser user (FGAC internal DB)
+export ERASE_AWS_ROLE_ARN=''                       # eraser role mode (Pod Identity): S3 + OpenSearch SigV4; see --print-iam-policy
+export ERASE_INGEST_ROLE_ARN=''                    # ingest Pod Identity role, if this login can't read the association
 
 # Where configure-rds.sh keeps credential files (back this folder up)
 export STATE_DIR="$HOME/.agent-relay-install"
