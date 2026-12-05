@@ -40,6 +40,26 @@ record that role matrix in the release packet.
 Policy transport and storage are application-owned. Helm supplies configuration
 and Secret references; a chart cannot enforce Desktop capture policy by itself.
 
+### Server-side upload check (report or enforce)
+
+The server can refuse uploads that break the capture policy, whatever a
+Desktop sends. Two chart values turn this on. Both are `null` by default, which
+renders nothing and leaves the check on `report` (log only):
+
+| Chart value | Env | Checks |
+| --- | --- | --- |
+| `sessions-pipeline.ingestEdge.capturePolicyUploads` | `RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS` | Batch uploads at the ingest edge: 409 `capture_policy_stale` (no or an older policy revision), 422 `capture_policy_session_predates_policy` (under `sharing_mode: new`, a session whose first activity predates `sharing_mode_since`). |
+| `relay-control.capturePolicyUploads` | `SELFHOST_CAPTURE_POLICY_UPLOADS` | The direct-upload credentials ask: 409 `capture_policy_stale`. |
+
+Each accepts `report` or `enforce`; any other value fails the render. Set both
+to `enforce` together. Enforce needs the organization owner to have SAVED
+`sharing_mode: new` on the Policies page for the 422 check: a deployment default
+(`relay-control.sharing.defaultMode`) carries no `sharing_mode_since`, so older
+sessions are not refused under it. With a saved policy, older sessions are
+refused on the server even when a Desktop sends them. Both checks apply only
+when the organization's policy sets a key. See
+[self-hosted-eks.md](self-hosted-eks.md#enforcing-the-capture-policy-on-uploads).
+
 ## Customer download URL
 
 The selected human URL is **`https://<customer-app-host>/downloads`**. It is a

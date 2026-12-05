@@ -515,6 +515,41 @@ needs. What EKS installs specifically need:
 - **Rollback** is `--stage api-off`, then `--stage bytes-off`. The fence is
   never removed once an erase may exist.
 
+## Enforcing the capture policy on uploads
+
+The server checks every upload against the organization's capture policy.
+By default both checks are `report`: they log a violating upload
+(`capture_policy_upload_violation`) and accept it. To refuse such uploads, set
+both values to `enforce` (umbrella keys shown; `null`, the default, renders
+nothing and leaves the service on `report`; any other value fails the render):
+
+```yaml
+sessions-pipeline:
+  ingestEdge:
+    capturePolicyUploads: enforce   # RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS
+relay-control:
+  capturePolicyUploads: enforce     # SELFHOST_CAPTURE_POLICY_UPLOADS
+```
+
+- The ingest edge (`ingestEdge.enabled`) checks batch uploads. It refuses 409
+  `capture_policy_stale` when the request names no policy revision or an older
+  one (Desktop reads the policy again and retries), and 422
+  `capture_policy_session_predates_policy` when, under `sharing_mode: new`, a
+  session's first activity predates the organization's `sharing_mode_since`.
+  It refuses these sessions on the server even when a Desktop sends them.
+- Control checks the direct-upload credentials ask and refuses a stale
+  revision 409 `capture_policy_stale`.
+- **The 422 check needs a saved policy.** `sharing_mode_since` exists only
+  after an organization owner SAVES `sharing_mode: new` on the Policies page.
+  A deployment default (`relay-control.sharing.defaultMode: new`) has no
+  `sharing_mode_since`, so that check does not apply to it.
+- Both checks apply only when the organization's policy sets a key. An image
+  without the check ignores the variable; the ingest edge needs a services
+  image from pipeline #532 or later.
+- Turn on `report` first and watch for `capture_policy_upload_violation`
+  log lines before you switch to `enforce`. To roll back, set the values
+  to `null` or `report`.
+
 ## Gaps and follow-ups
 
 1. **The EKS edge is opt-in in the chart.** `scripts/selfhost/eks-alb-ingress.sh`

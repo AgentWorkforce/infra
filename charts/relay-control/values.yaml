@@ -395,6 +395,17 @@ sharing:
   # mode, from [owner, admin], e.g. [owner]. Empty: unset.
   overrideRoles: []
 
+# Capture policy revision check on the direct-upload credentials ask
+# (SELFHOST_CAPTURE_POLICY_UPLOADS, POST .../relayhistory/upload-credentials).
+# null (the default) renders nothing and Control uses report. report: log an
+# ask naming no or an older policy revision and answer it. enforce: refuse it
+# 409 capture_policy_stale, so Desktop reads the policy again. Applies only
+# when the organization's policy sets a key. Anything else fails render. Batch
+# uploads are checked by the sessions pipeline ingest edge
+# (sessions-pipeline.ingestEdge.capturePolicyUploads); set both to enforce
+# together. An image without the check ignores the variable.
+capturePolicyUploads: null
+
 # Token introspection audiences (SELFHOST_INTROSPECT_AUDIENCES): http(s)
 # origins a token may be introspected for. Empty uses
 # services.relayhistoryPublicUrl. Add the read API's exact READ_API_ORIGIN when

@@ -309,6 +309,30 @@ credential from its current Control sign-in. Sending this POST to the reader
 returns `405` and leaves expired uploads retrying as an outage. Descendant paths
 continue to use the reader; this adds no public internal issuer route.
 
+## Capture policy upload check
+
+`ingestEdge.capturePolicyUploads` sets the ingest edge's capture policy check on
+batch uploads (`RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS`, pipeline
+`selfhost-config.ts`):
+
+- `null` (the default): renders nothing; the ingest edge uses `report`.
+- `report`: a violating upload is logged (`capture_policy_upload_violation`)
+  and accepted.
+- `enforce`: it is refused, 409 `capture_policy_stale` (no or an older
+  `X-Agent-Relay-Capture-Policy-Revision`) or 422
+  `capture_policy_session_predates_policy` (under `sharing_mode: new`, a
+  session whose first activity predates the organization's
+  `sharing_mode_since`). Older sessions are refused on the server even when a
+  Desktop sends them.
+- Any other value fails the render. `ingestEdge.extraEnv` stays refused.
+
+Only identities whose organization policy sets a key are checked. The 422 check
+needs the organization owner to have SAVED `sharing_mode: new` on the Policies
+page: a deployment default (relay-control `sharing.defaultMode`) has no
+`sharing_mode_since`. Set relay-control `capturePolicyUploads` to the same value
+so the direct-upload credentials ask is checked too. Needs a services image from
+pipeline #532 or later; an older image ignores the variable.
+
 ## S3 upload ledger (decision 0005, default off)
 
 Pipeline decision 0005 (`docs/decisions/0005-s3-native-upload-ledger.md`) moves

@@ -799,6 +799,21 @@ ingestEdge:
   # (RELAYHISTORY_SELFHOST_HEARTBEAT_ACCEPT). Needs a services image from pipeline
   # #431 or later.
   heartbeatAccept: false
+  # Capture policy upload check on batch uploads
+  # (RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS). null (the default) renders
+  # nothing and the ingest edge uses report. report: log a violating upload
+  # (capture_policy_upload_violation) and accept it. enforce: refuse it, 409
+  # capture_policy_stale (missing or older policy revision header) or 422
+  # capture_policy_session_predates_policy (under sharing_mode new, a session
+  # whose first activity predates sharing_mode_since), even when a Desktop
+  # sends it. The 422 check needs the org owner to have SAVED sharing_mode new
+  # on the Policies page: a deployment default (relay-control
+  # sharing.defaultMode) has no sharing_mode_since. Set relay-control
+  # capturePolicyUploads to the same value to check the direct-upload
+  # credentials ask too. Anything else fails render. Needs a services image
+  # from pipeline #532 or later; an older image ignores the variable (README
+  # "Capture policy upload check").
+  capturePolicyUploads: null
   maxPerUser: 4
   maxPerOrg: 32
   serviceAccountName: ""

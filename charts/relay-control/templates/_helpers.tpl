@@ -78,6 +78,9 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- if not (kindIs "slice" $roles) }}{{ fail "sharing.overrideRoles must be a list of roles: owner, admin" }}{{ end -}}
 {{- if ne (len $roles) (len (uniq $roles)) }}{{ fail "sharing.overrideRoles must not contain duplicates" }}{{ end -}}
 {{- range $roles }}{{ if not (has . (list "owner" "admin")) }}{{ fail (printf "sharing.overrideRoles: %v is not owner or admin" .) }}{{ end }}{{ end -}}
+{{- /* capturePolicyUploads: null (unset) renders nothing and Control uses report. */ -}}
+{{- $capture := .Values.capturePolicyUploads -}}
+{{- if and (not (kindIs "invalid" $capture)) (not (and (kindIs "string" $capture) (has $capture (list "report" "enforce")))) }}{{ fail (printf "capturePolicyUploads must be null (unset), report or enforce, not %v (SELFHOST_CAPTURE_POLICY_UPLOADS)" $capture) }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; inline credentials are not supported" }}{{ end -}}
 {{- if not (kindIs "bool" .Values.services.relayauthEnabled) }}{{ fail "services.relayauthEnabled must be a boolean" }}{{ end -}}
@@ -159,6 +162,8 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if .Values.services.relayhistoryReadApiUrl }}{{ $managed = concat $managed (list "RELAYHISTORY_READ_API_URL" "RELAYHISTORY_READ_API_EVENTS") }}{{ end -}}
 {{- /* The sharing.* values own these names whether or not they are set, so extraEnv cannot shadow or duplicate them. */ -}}
 {{- $managed = concat $managed (list "SELFHOST_DEFAULT_SHARING_MODE" "SELFHOST_SHARING_MODE_OVERRIDE_ROLES") -}}
+{{- /* capturePolicyUploads owns this name whether or not it is set. */ -}}
+{{- $managed = append $managed "SELFHOST_CAPTURE_POLICY_UPLOADS" -}}
 {{- if (include "relay-control.postgresCa" . | fromJson).enabled }}{{ $managed = append $managed "NODE_EXTRA_CA_CERTS" }}{{ end -}}
 {{- if .Values.desktopFeed.signingKeys.existingSecret }}{{ $managed = concat $managed (list "SELFHOST_DESKTOP_FEED_SIGNER" "SELFHOST_DESKTOP_FEED_KEY_FILES") }}{{ end -}}
 {{- range $name := $managed }}{{ if hasSuffix "_FILE" $name }}{{ $managed = append $managed (trimSuffix "_FILE" $name) }}{{ end }}{{ end -}}

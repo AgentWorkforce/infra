@@ -90,6 +90,7 @@
 {{- $introspect := include "sessions-pipeline.ingestEdge.endpoint" (dict "name" "ingestEdge.relaycontrol.url" "url" $c.relaycontrol.url "allowHttp" $c.allowInClusterHttp) -}}
 {{- if not (kindIs "bool" $c.sessionSelection) }}{{ fail "ingestEdge.sessionSelection must be a boolean" }}{{ end -}}
 {{- if not (kindIs "bool" $c.heartbeatAccept) }}{{ fail "ingestEdge.heartbeatAccept must be a boolean" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $c.capturePolicyUploads)) (not (and (kindIs "string" $c.capturePolicyUploads) (has $c.capturePolicyUploads (list "report" "enforce")))) }}{{ fail (printf "ingestEdge.capturePolicyUploads must be null (unset), report or enforce, not %v (RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS)" $c.capturePolicyUploads) }}{{ end -}}
 {{- $provider := $c.locker.provider -}}
 {{- if not (has $provider (list "s3" "gcs" "azure")) }}{{ fail "ingestEdge.locker.provider must be s3, gcs or azure" }}{{ end -}}
 {{- $auth := dig "azure" "auth" "" $c.locker -}}
@@ -341,6 +342,9 @@ spec:
             {{- end }}
             {{- if $c.heartbeatAccept }}
             - { name: RELAYHISTORY_SELFHOST_HEARTBEAT_ACCEPT, value: "true" }
+            {{- end }}
+            {{- if not (kindIs "invalid" $c.capturePolicyUploads) }}
+            - { name: RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS, value: {{ $c.capturePolicyUploads | quote }} }
             {{- end }}
             - { name: INGEST_KEY_ROOT, value: {{ $c.keyRoot | quote }} }
             {{- if eq $ledger "s3" }}
