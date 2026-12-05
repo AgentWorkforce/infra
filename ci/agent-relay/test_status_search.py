@@ -114,6 +114,16 @@ class StatusSearchRows(unittest.TestCase):
         self.assertIn(expected, [w['deployment'] for w in config(named)['searchWorkloads']])
         self.assertIn(expected, {d['metadata']['name'] for d in named if d['kind'] == 'Deployment'})
 
+    def test_nonmap_v2_reports_chart_validation_error(self):
+        cmd = ['helm', 'template', 'agent-relay', str(CHART), '-n', 'agent-relay']
+        for f in FILES:
+            cmd += ['-f', str(f)]
+        result = subprocess.run(cmd + ['--set', 'sessions-pipeline.searchIndexer.v2=true'],
+                                capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('searchIndexer.v2 must be a map', result.stderr)
+        self.assertNotIn('error calling dig', result.stderr)
+
     def test_search_off_has_no_search_rows(self):
         cfg = config(render('--set', 'sessions-pipeline.searchIndexer.enabled=false',
                             '--set', 'sessions-pipeline.sessionReadApi.enabled=false'))
