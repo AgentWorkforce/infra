@@ -45,7 +45,53 @@ class PlanFailureSummary(unittest.TestCase):
             "summary": "AccessDenied",
             "address": f"module.pipeline[{key}].module.queue[1].aws_sqs_queue.events[{key}]",
         }])
-        self.assertIn("| auth | `module.pipeline.module.queue.aws_sqs_queue.events` |", output)
+        self.assertIn("| provider auth | `module.pipeline.module.queue.aws_sqs_queue.events` |", output)
+
+    def test_auth_uses_only_the_structured_diagnostic_heading_for_backend(self):
+        cases = [
+            ("Error refreshing state", "backend state auth"),
+            ("Error acquiring the state lock", "backend lock auth"),
+            ("Error unlocking state", "backend lock auth"),
+        ]
+        for heading, category in cases:
+            with self.subTest(heading=heading):
+                output = self.render([{"summary": heading, "detail": "AccessDenied private-state-canary"}])
+                self.assertIn(f"| {category} | `unavailable` |", output)
+
+    def test_provider_configuration_auth_without_resource_address(self):
+        output = self.render([{
+            "summary": "Error configuring Terraform AWS Provider",
+            "detail": "InvalidClientTokenId private-provider-canary",
+        }])
+        self.assertIn("| provider auth | `unavailable` |", output)
+
+    def test_auth_without_layer_evidence_stays_generic(self):
+        for heading in (None, "Retrieving AWS account details: validating credentials"):
+            with self.subTest(heading=heading):
+                output = self.render([{
+                    "summary": heading,
+                    "detail": "operation error S3: HeadObject, status code: 403 private-ambiguous-canary",
+                }])
+                self.assertIn("| auth | `unavailable` |", output)
+                self.assertNotIn("backend state auth", output)
+                self.assertNotIn("provider auth", output)
+
+    def test_stderr_keeps_auth_in_its_own_diagnostic(self):
+        output = self.render(stderr=(
+            "│ Warning: Error refreshing state private-warning-canary\n"
+            "│ AccessDenied private-warning-details-canary\n"
+            "│ Error: Error acquiring the state lock\n"
+            "│ ConditionalCheckFailedException private-contention-canary\n"
+            "│ Error: Permission denied private-ambiguous-canary\n"
+            "│ Error: Error loading state: status code: 403 private-state-canary\n"
+            "│ Error: Configuring Terraform AWS Provider\n"
+            "│ ExpiredToken private-provider-canary\n"
+        ))
+        self.assertIn("| state lock | `unavailable` |", output)
+        self.assertIn("| auth | `unavailable` |", output)
+        self.assertIn("| backend state auth | `unavailable` |", output)
+        self.assertIn("| provider auth | `unavailable` |", output)
+        self.assertNotIn("| backend lock auth |", output)
 
     def test_rejects_an_invalid_address(self):
         output = self.render([{"summary": "provider failed", "address": "aws_sqs_queue.events\nprivate-address-canary"}])

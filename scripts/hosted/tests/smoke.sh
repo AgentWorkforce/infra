@@ -384,7 +384,7 @@ if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 "$SCRIPT" plan "$T/plan-fail" 705-1
   echo "FAIL: Terraform failure permitted a plan"; exit 1
 fi
 grep -Fxq -- '-json' "$T/s3/plan.args" || { echo "FAIL: expected Terraform's diagnostic stream"; exit 1; }
-grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-fail/summary.md" \
+grep -Fq '| provider auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-fail/summary.md" \
   || { echo "FAIL: missing safe plan diagnostic row"; exit 1; }
 private_plan_error="$T/s3/plans_hosted_session-pipeline_705-1_plan.err"
 for canary in private-plan-stdout-canary private-plan-stderr-canary private-plan-index-canary; do
@@ -399,7 +399,7 @@ done
 if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" plan "$T/plan-upload" 706-1 >"$T/plan-upload.log" 2>&1; then
   echo "FAIL: failed diagnostic upload permitted a plan"; exit 1
 fi
-grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/summary.md" \
+grep -Fq '| provider auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/summary.md" \
   || { echo "FAIL: private upload failure suppressed the safe summary"; exit 1; }
 grep -Fxq 'private-upload-error-canary' "$T/plan-upload/plan-upload.err" \
   || { echo "FAIL: private plan diagnostic upload was not attempted"; exit 1; }
