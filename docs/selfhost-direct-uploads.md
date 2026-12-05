@@ -24,6 +24,22 @@ qualify or deploy a direct-upload runtime. Desktop must also implement both
 credential variants and admission polling. Confirm these exact artifacts in
 the deployment PR before changing either flag from `off`.
 
+## Hosted issuer readiness
+
+`ingestEdge.uploadDirect.readinessVerifier.enabled` is off by default.
+For a qualified hosted services image, it verifies History access tokens only
+on `GET /v1/delivery/limits?directUpload=readiness`. It requires the S3 upload
+ledger and an enabled direct-upload consumer. The chart mounts no verifier
+key while the option is off.
+
+Supply the HTTPS PostgREST base URL, policy issuer and audience, and the
+name and data key of an existing Secret dedicated to the
+`session_token_verifier` signing key. This must be a different key from the
+upload witness. The chart references the Secret and does not create or
+update it. Qualify a real hosted History token through the ingest route in
+staging and verify missing witness and marker cases before enabling the
+Cloud issuer's readiness mode.
+
 ## AWS S3
 
 In `terraform/examples/aws-environments`, opt into infrastructure:

@@ -140,10 +140,12 @@ class CompatibleUpload(unittest.TestCase):
             self.render(extra=dict(extraEnv=[dict(name=name,value='unsafe')]),failure='managed by historyUpload')
 
 class UploadConsumer(unittest.TestCase):
-    def render(self, mode='allowlist', admission='async', allowlist=None, failure=None, **upload):
+    def render(self, mode='allowlist', admission='async', allowlist=None, failure=None, ledger=None, **upload):
         v = {'ingestEdge': {'createServiceAccount': True, 'admission': {'mode': admission}, 'uploadDirect': dict(mode=mode,
             allowlist=['org:test_org'] if allowlist is None else allowlist,
             witness=dict(existingSecret='test-upload-witness', key='key'), **{'scanBatch': 16, **upload})}}
+        if ledger is not None:
+            v['ingestEdge'].update(ledger=ledger, sessionSelection=False)
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'values.yaml'; path.write_text(yaml.safe_dump(v))
             p=subprocess.run(['helm','template','test',str(ROOT/'charts/sessions-pipeline'),'-n','ci',
@@ -163,10 +165,30 @@ class UploadConsumer(unittest.TestCase):
         self.assertEqual(env['HISTORY_UPLOAD_DIRECT_ALLOWLIST']['value'],'org:test_org')
         self.assertEqual(env['SELFHOST_INGEST_ADMISSION']['value'],'async')
         self.assertEqual(env['UPLOAD_WITNESS_KEY']['valueFrom']['secretKeyRef'],dict(name='test-upload-witness',key='key'))
+        self.assertFalse(any(e.startswith('INGEST_EDGE_RTH_VERIFIER') for e in env))
         self.assertIn('exec',pod['containers'][0]['readinessProbe'])
         check=subprocess.run(['kubeconform','-strict','-summary'],input=yaml.safe_dump_all(docs),capture_output=True,text=True)
         self.assertEqual(check.returncode,0,check.stdout+check.stderr)
         self.assertFalse(any('UPLOAD_WITNESS_KEY'==e['name'] for d in docs if d['kind']=='Job' for c in d['spec']['template']['spec']['containers'] for e in c.get('env',[])))
+
+    def test_hosted_readiness_needs_the_s3_consumer_and_a_dedicated_verifier_key(self):
+        config = dict(enabled=True, url='https://db.example.test/rest/v1', issuer='https://issuer.example.test',
+                      audience='session-token-verifier', existingSecret='test-ready-verifier', key='signer')
+        docs = self.render(ledger='s3', readinessVerifier=config)
+        pod = next(d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='test-ingest-edge')['spec']['template']['spec']
+        env = {e['name']:e for e in pod['containers'][0]['env']}
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER']['value'], 'supabase')
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_URL']['value'], config['url'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_ISSUER']['value'], config['issuer'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_AUDIENCE']['value'], config['audience'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_JWT_SECRET']['valueFrom']['secretKeyRef'],
+                         dict(name='test-ready-verifier', key='signer'))
+        self.render(ledger='sql', readinessVerifier=config, failure='requires direct uploads and ingestEdge.ledger=s3')
+        self.render(mode='off', ledger='s3', readinessVerifier=config, failure='requires direct uploads and ingestEdge.ledger=s3')
+        self.render(ledger='s3', readinessVerifier={**config, 'existingSecret':''}, failure='needs an existingSecret')
+        self.render(ledger='s3', readinessVerifier={**config, 'url':'http://db.example.test'}, failure='url needs an HTTPS URL')
+        self.render(ledger='s3', readinessVerifier={**config, 'existingSecret':'test-upload-witness', 'key':'key'},
+                    failure='must use a different key from the upload witness')
 
     def test_scan_batch_and_promote_concurrency(self):
         env=lambda docs:{e['name']:e.get('value') for e in next(d for d in docs if d['kind']=='Deployment' and d['metadata']['name']=='test-ingest-edge')['spec']['template']['spec']['containers'][0]['env']}
