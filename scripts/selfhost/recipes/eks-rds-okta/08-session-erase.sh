@@ -216,7 +216,8 @@ api_secret_ok() {
   k get secret "$ERASE_API_SECRET" -o "go-template={{index .data \"$API_KEY\"}}" > "$raw" 2>/dev/null || return 1
   { base64 -d < "$raw" > "$dec" || base64 -D < "$raw" > "$dec"; } 2>/dev/null || { : > "$raw"; return 1; }
   : > "$raw"; n="$(wc -c < "$dec" | tr -d ' ')"
-  if (( n < 32 )) || LC_ALL=C grep -q '[[:space:]]' "$dec"; then : > "$dec"; return 1; fi
+  # every byte, not lines: grep would not see a trailing newline
+  if (( n < 32 )) || [[ "$(LC_ALL=C tr -d '[:space:]' < "$dec" | wc -c | tr -d ' ')" != "$n" ]]; then : > "$dec"; return 1; fi
   : > "$dec"; return 0
 }
 # The access key ID in the S3 eraser Secret, judged like the prompt judges a typed
@@ -359,11 +360,15 @@ bytes_prereqs() {
       echo "NO OpenSearch $OPENSEARCH_DOMAIN has no fine-grained access control (IAM/SigV4 only) :: the eraser needs a dedicated basic-auth user, which an IAM-only domain cannot provide. Leave byte deletion off (a SigV4 eraser is not reviewed yet) or move search to PostgreSQL"
     elif [[ "$INTERNAL_DB" == false ]]; then
       echo "NO OpenSearch FGAC is on but the internal user database is off :: the eraser authenticates with a dedicated username/password; the OpenSearch admin enables the internal user database, or leave byte deletion off"
+    elif [[ "$FGAC" != true || "$INTERNAL_DB" != true ]] && [[ "${ERASE_OPENSEARCH_BASIC_AUTH:-}" != yes ]]; then
+      # ERASE_OPENSEARCH_BASIC_AUTH=yes stands in only for facts this login could not read,
+      # never against a false that AWS did report (the branches above).
+      echo "NO can't read OpenSearch ${OPENSEARCH_DOMAIN:-<OPENSEARCH_DOMAIN unset>} access control with this login (FGAC $FGAC, internal user DB $INTERNAL_DB) :: confirm with the OpenSearch admin that fine-grained access control and the internal user database are on, then rerun with ERASE_OPENSEARCH_BASIC_AUTH=yes"
     elif [[ -z "$ERASE_OPENSEARCH_SECRET" ]]; then
       echo "NO no OpenSearch eraser Secret :: the OpenSearch admin creates a dedicated internal user allowed to delete documents only under the session index prefix; store it in a Secret (keys $OS_USER_KEY, $OS_PASS_KEY) and set ERASE_OPENSEARCH_SECRET in env.sh"
     else
       st="$(secret_state "$ERASE_OPENSEARCH_SECRET" "$OS_USER_KEY" "$OS_PASS_KEY")"
-      [[ "$st" == present ]] && echo "OK OpenSearch eraser Secret $ERASE_OPENSEARCH_SECRET has $OS_USER_KEY and $OS_PASS_KEY (FGAC $FGAC, internal user DB $INTERNAL_DB)" \
+      [[ "$st" == present ]] && echo "OK OpenSearch eraser Secret $ERASE_OPENSEARCH_SECRET has $OS_USER_KEY and $OS_PASS_KEY (FGAC $FGAC, internal user DB $INTERNAL_DB$( [[ "$FGAC" == true && "$INTERNAL_DB" == true ]] || echo "; confirmed by the operator: ERASE_OPENSEARCH_BASIC_AUTH=yes"))" \
         || echo "NO OpenSearch eraser Secret $ERASE_OPENSEARCH_SECRET is $st :: it needs non-empty $OS_USER_KEY and $OS_PASS_KEY"
     fi
   fi
@@ -660,13 +665,19 @@ confirm() { # question
   local a; read -r -p "    $1 Type yes: " a; [[ "$a" == yes ]] || die "not confirmed; nothing changed"
 }
 
-record_before() { # stage : Helm revision, chart and image digests (private + evidence)
-  local d="$STATE_DIR/session-erase/$RUN_TS-$1-$$"; mkdir -p "$d"; chmod 700 "$STATE_DIR/session-erase" "$d"
-  { echo "release $RELEASE revision $REV chart $RCHART status $RSTATUS"
-    k get deploy -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .spec.template.spec.containers[*]}{.image}{" "}{end}{"\n"}{end}' 2>/dev/null || true
-  } > "$d/before.txt"
+record_before() { # stage : Helm revision, chart, configured images and running image IDs (private + evidence)
+  local d="$STATE_DIR/session-erase/$RUN_TS-$1-$$" what="Helm revision $REV"; mkdir -p "$d"; chmod 700 "$STATE_DIR/session-erase" "$d"
+  echo "release $RELEASE revision $REV chart $RCHART status $RSTATUS" > "$d/before.txt"
+  # what the Deployments ask for (a tag stays a tag) ...
+  if { echo "# configured image references (Deployment templates)"
+       k get deploy -l "$REL_LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .spec.template.spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'; } >> "$d/before.txt" 2>/dev/null
+  then what="$what, configured image references"; else warn "could not record the Deployments' image references"; fi
+  # ... and the digests the running containers resolved to
+  if { echo "# running image IDs (pod containerStatuses)"
+       k get pods -l "$REL_LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .status.containerStatuses[*]}{.imageID}{" "}{end}{"\n"}{end}'; } >> "$d/before.txt" 2>/dev/null
+  then what="$what, running image IDs"; else warn "could not record the running pods' image IDs"; fi
   cp "$d/before.txt" "$EVID/before.txt"
-  info "recorded Helm revision $REV and image digests: $d/before.txt"
+  info "recorded $what: $d/before.txt"
 }
 
 create_api_secret() {
@@ -884,8 +895,8 @@ info "keys this stage sets (no secret values): $(jq -c . "$OVERLAY")"
 render_checks "$STAGE" "$VSETTINGS" "$OVERLAY"
 
 case "$STAGE" in
-  fence) confirm "PostgreSQL (RDS) has a fresh snapshot, the Locker bucket is versioned, and async admission work and direct-upload grants are drained?" ;;
-  bytes) confirm "PostgreSQL has a fresh snapshot? From now on an erase removes Locker object versions and search rows for good." ;;
+  fence) confirm "PostgreSQL (RDS) has a fresh snapshot (its identifier written down; this script does not record it), the Locker bucket is versioned, and async admission work and direct-upload grants are drained?" ;;
+  bytes) confirm "PostgreSQL has a fresh snapshot (identifier written down)? From now on an erase removes Locker object versions and search rows for good." ;;
   api)   confirm "Enable the operator erase API and the Control handoff? Workspace owners can then hard-delete sessions." ;;
   *)     confirm "Roll back ($STAGE)? The fence stays on." ;;
 esac
@@ -909,6 +920,7 @@ RUNBAK="$VALUES.erase.$RUN_TS-$$.bak"
 cp "$VALUES" "$RUNBAK.part" && cmp -s "$VALUES" "$RUNBAK.part" && mv -f "$RUNBAK.part" "$RUNBAK" \
   || { rm -f "$RUNBAK.part"; die "could not back up $VALUES; nothing changed"; }
 # Until helm succeeds, any exit puts VALUES back; afterwards VALUES keeps the keys.
+# A failed upgrade that may have changed workloads keeps them too (below).
 on_exit '[[ "${ERASE_APPLIED:-0}" == 1 || ! -f "$RUNBAK" ]] || cp "$RUNBAK" "$VALUES"'
 set_values "$VSETTINGS" || die "could not write the keys into VALUES; nothing changed"
 RAW="$(private_tmp)"
@@ -918,7 +930,20 @@ set -e
 # shellcheck disable=SC2034  # read by the on_exit handler above
 (( urc != 0 )) || ERASE_APPLIED=1
 redact < "$RAW" > "$EVID/helm-upgrade.txt" || true
-if (( urc != 0 )); then tail -n 8 "$EVID/helm-upgrade.txt" | sed 's/^/    /'; die "helm upgrade failed; VALUES restored from $RUNBAK"; fi
+if (( urc != 0 )); then
+  tail -n 8 "$EVID/helm-upgrade.txt" | sed 's/^/    /'
+  # Helm can fail after it applied the new manifests (a failed hook, a timeout):
+  # put VALUES back only when Helm confirms no new revision exists. Otherwise the
+  # cluster may already run the stage's keys (for the fence: may already protect
+  # an erase), so VALUES keeps them and the operator reconciles first.
+  set +e; now="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json 2>/dev/null)"; hrc=$?; set -e
+  nrev="$( ((hrc == 0)) && jq -r '.[0].revision // empty' <<<"$now" 2>/dev/null || true)"
+  nst="$( ((hrc == 0)) && jq -r '.[0].status // empty' <<<"$now" 2>/dev/null || true)"
+  if [[ "$nrev" == "$REV" ]]; then die "helm upgrade failed before any new revision (still revision $REV); VALUES restored from $RUNBAK"; fi
+  # shellcheck disable=SC2034  # read by the on_exit handler above
+  ERASE_APPLIED=1
+  die "helm upgrade failed, and the release is now at revision ${nrev:-unknown} (${nst:-status unreadable}; was $REV): workloads may already run the $STAGE keys. VALUES KEEPS them (previous VALUES: $RUNBAK). Run bash 08-session-erase.sh --check, reconcile the release and VALUES (rerun --stage $STAGE once the cause is fixed) before any 03/06 run; never roll back the fence"
+fi
 ok "helm upgrade done (was revision $REV; VALUES keeps the keys, backup $RUNBAK)"
 
 log "Verify"

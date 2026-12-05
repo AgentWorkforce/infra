@@ -160,7 +160,11 @@ KEY = lambda k: re.compile(r"^(\s*)" + re.escape(k) + r"\s*:(\s|$)")
 def scalar(v, raw):
     if raw: return v
     if isinstance(v, bool): return "true" if v else "false"
-    return json.dumps(v) if re.search(r"[:#{}\[\],&*!|>'\"%@`]|^\s|\s$", v) or v in ("", "true", "false", "null") else v
+    # quote anything YAML (1.1 or 1.2) would read as another type: a Secret named
+    # 123 must stay the string "123", as in the JSON overlay helm gets
+    implicit = re.fullmatch(r"(?i)[-+]?(\d[\d_]*(\.\d*)?|\.\d+)(e[-+]?\d+)?|0x[0-9a-f_]+|0o?[0-7_]+|[-+]?\.(inf|nan)|"
+                            r"y|n|yes|no|on|off|true|false|null|~|\d+(:[0-5]?\d)+(\.\d*)?|\d{4}-\d\d?-\d\d?.*", v)
+    return json.dumps(v) if re.search(r"[:#{}\[\],&*!|>'\"%@`]|^\s|\s$", v) or v == "" or implicit else v
 def comment(rest):
     # The trailing " # ..." of a value (a # inside quotes is part of the value).
     q = None

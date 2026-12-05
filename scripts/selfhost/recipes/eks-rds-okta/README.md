@@ -164,14 +164,18 @@ when asking for help with a half-configured install:
 bash 08-session-erase.sh --check
 ```
 
-It reports the three switches, the erase env each runtime Deployment really
-carries (read API, search consumer, ingest edge, relay-control), Jobs that
-wrongly carry the fence, the erase Secrets (names and keys only), the admission,
-direct-upload and Control grant modes, legacy ingest/worker Deployments, the
-search backend (and OpenSearch FGAC), bucket versioning, an unauthenticated
-probe of the erase route from Control when the API is on, and the next stage
-with each unmet requirement and its fix. FAIL = half-configured or drifted;
-TODO = not done yet.
+It always reports the three switches, the erase env each runtime Deployment
+really carries (read API, search consumer, ingest edge, relay-control) and
+unfinished rollouts, Jobs that wrongly carry the fence, the erase Secrets
+(names and keys only), the search backend (and OpenSearch FGAC), bucket
+versioning, whether `VALUES` carries every erase key that is on, and an
+unauthenticated probe of the erase route from Control when the API is on.
+Then it names the next stage and lists only that stage's unmet requirements
+with their fixes: the admission, direct-upload and Control grant modes and the
+legacy ingest/worker Deployments appear while the fence is the next stage;
+the S3 key, search identity and pool size while bytes is; the NetworkPolicy
+and API Secret while the API is. FAIL = half-configured or drifted; TODO = not
+done yet.
 
 | Stage | Changes | Needs first |
 |---|---|---|
@@ -236,10 +240,12 @@ with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
 off together; fence and bytes stay), then `--stage bytes-off`. There is no
 fence-off: once any erase exists, removing the fence can bring erased bytes
 or search rows back. Before the first erase, a failed upgrade may go back to
-the Helm revision and image digests the stage recorded, plus the RDS snapshot
-you took and confirmed at its prompt (the stage only asks; take and track that
-snapshot yourself); after it, keep the erase records and recover only with
-fence-capable images and values.
+the Helm revision and images the stage recorded (`$STATE_DIR/session-erase/`:
+configured image references and the running image IDs), plus the RDS snapshot
+you took before confirming its prompt. The stage only asks about that snapshot
+and records nothing about it: write its identifier down next to that record
+before you confirm. After the first erase, keep the erase records and recover
+only with fence-capable images and values.
 
 ## Tests
 

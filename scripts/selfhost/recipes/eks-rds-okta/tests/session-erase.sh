@@ -157,6 +157,10 @@ if "template" in a:
     docs.append("apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: agent-relay-hoopdb-migrate\n  labels:\n    app.kubernetes.io/component: migration\nspec: {}")
     print("---\n" + "\n---\n".join(docs)); sys.exit(0)
 if "upgrade" in a:
+    if os.environ.get("STUB_HELM_UPGRADE_FAIL") == "after":
+        # manifests applied, then a post-upgrade hook failed: a new (failed) revision exists
+        st["revision"] += 1; S.save(st)
+        print("Error: UPGRADE FAILED: post-upgrade hooks failed", file=sys.stderr); sys.exit(1)
     if os.environ.get("STUB_HELM_UPGRADE_FAIL"):
         print("Error: UPGRADE FAILED: pre-upgrade hooks failed", file=sys.stderr); sys.exit(1)
     if "--reuse-values" not in a: print("stub: only --reuse-values upgrades are expected", file=sys.stderr); sys.exit(3)
@@ -260,6 +264,9 @@ if "create" in a and "secret" in a:
     print("secret/%s created" % n); sys.exit(0)
 if "exec" in a:
     print("STATUS 401" if (st["api"] and st["handoff"]) else "STATUS 501"); sys.exit(0)
+if "get" in a and "pods" in a and "jsonpath" in j:
+    for name, _, _ in S.WORKLOADS: print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
+    sys.exit(0)
 if "rollout" in a: sys.exit(0)
 if "apply" in a and "--dry-run=client" in a: sys.exit(0)
 sys.exit(0)
@@ -269,7 +276,8 @@ cat > "$T/bin/aws" <<'X'
 #!/usr/bin/env bash
 echo "aws $*" >> "$W/aws.log"
 case "$*" in
-  *"opensearch describe-domain"*) printf '{"DomainStatus":{"AdvancedSecurityOptions":{"Enabled":%s,"InternalUserDatabaseEnabled":%s}}}\n' "${STUB_FGAC:-true}" "${STUB_INTERNAL_DB:-true}" ;;
+  *"opensearch describe-domain"*) [[ -n "${STUB_OS_DENY:-}" ]] && { echo "AccessDeniedException" >&2; exit 254; }
+    printf '{"DomainStatus":{"AdvancedSecurityOptions":{"Enabled":%s,"InternalUserDatabaseEnabled":%s}}}\n' "${STUB_FGAC:-true}" "${STUB_INTERNAL_DB:-true}" ;;
   *"get-bucket-versioning"*) case "${STUB_VERSIONING:-Enabled}" in deny) echo "AccessDenied" >&2; exit 254 ;; empty) ;; *) printf '{"Status":"%s"}\n' "${STUB_VERSIONING:-Enabled}" ;; esac ;;
   *) exit 0 ;;
 esac
@@ -285,8 +293,13 @@ reset() { rm -rf "$W/state.json" "$W"/*.log "$W/secrets/session-erase-"* "$W/sec
 run08() { ( cd "$SK" && "${ERASE_TEST_BASH:-bash}" 08-session-erase.sh "$@" 2>&1 ); }
 changed() { grep -qE '(^| )(create|patch|delete|label|annotate|scale|rollout restart|apply -f)( |$)' "$W/k.log" 2>/dev/null || grep -q ' upgrade ' "$W/helm.log" 2>/dev/null; }
 hv() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -c1-64; }
-noleak() { # value: never in argv logs, evidence, VALUES or the state dir outside Secrets
-  ! grep -rqF "$1" "$W/k.log" "$W/helm.log" "$W/aws.log" "$SK/evidence" "$T/values.yaml" "$T/state" 2>/dev/null; }
+noleak() { # value [output]: never in argv logs, evidence, VALUES, the state dir outside Secrets, or what the run printed
+  local f files=() rc
+  for f in "$W/k.log" "$W/helm.log" "$W/aws.log" "$SK/evidence" "$T/values.yaml" "$T/state"; do [[ -e "$f" ]] && files+=("$f"); done
+  printf '%s' "${2:-}" > "$T/printed.txt"; files+=("$T/printed.txt")
+  grep -rqF -- "$1" "${files[@]}"; rc=$?
+  [[ $rc == 1 ]]   # 1 = no match; 0 = leaked; 2 = unreadable, which is not proof of no leak
+}
 
 # --- usage and refusals that need no cluster ------------------------------------
 o="$(run08)"; rc=$?
@@ -304,6 +317,9 @@ printf 'global:\n  operatorSessionErase:\n    fenceEnforced: false  # set by 08\
 ( cd "$SK" && KIT_NO_ENV=1 VALUES="$SV" bash -c 'source ./lib.sh; set_values "$1"' _ '[[["global","operatorSessionErase","fenceEnforced"],true,false],[["global","other"],"c # d",false]]' ) >/dev/null 2>&1
 expect "set_values keeps a trailing inline comment on the replaced key" 'grep -qx "    fenceEnforced: true  # set by 08" "$SV" || grep -qx "    fenceEnforced: true # set by 08" "$SV"'
 expect "set_values: a # inside a quoted value is not a comment; the real comment stays" 'grep -qx "  other: \"c # d\" # keep" "$SV" && grep -qx "x: 1" "$SV"'
+printf 'a: {}\n' > "$SV"
+( cd "$SK" && KIT_NO_ENV=1 VALUES="$SV" bash -c 'source ./lib.sh; set_values "$1"' _ '[[["a","n"],"123",false],[["a","y"],"yes",false],[["a","s"],"session-erase-s3",false],[["a","b"],true,false]]' ) >/dev/null 2>&1
+expect "set_values quotes strings YAML would read as numbers/booleans (a Secret named 123 stays a string)" 'grep -qx "  n: \"123\"" "$SV" && grep -qx "  y: \"yes\"" "$SV" && grep -qx "  s: session-erase-s3" "$SV" && grep -qx "  b: true" "$SV"'
 
 # --- release lookup, cluster capabilities, STATE_DIR --------------------------------
 reset
@@ -356,6 +372,9 @@ reset; V0="$(hv "$T/values.yaml")"
 o="$(STUB_HELM_UPGRADE_FAIL=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: helm upgrade fails -> exit != 0 and VALUES restored byte for byte" '[[ $rc != 0 && "$(hv "$T/values.yaml")" == "$V0" ]] && grep -q "VALUES restored" <<<"$o"'
 reset
+o="$(STUB_HELM_UPGRADE_FAIL=after ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: helm fails after a new revision -> VALUES keeps the fence, reconcile first" '[[ $rc != 0 ]] && grep -q "revision 8" <<<"$o" && grep -q "VALUES KEEPS" <<<"$o" && grep -q "fenceEnforced: true" "$T/values.yaml"'
+reset
 o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: applies and verifies (exit 0)" '[[ $rc == 0 ]] && grep -q "reader carries SESSION_ERASE_FENCE_ENFORCED=1" <<<"$o" && grep -q "no Job carries the fence" <<<"$o"'
 U="$(grep ' upgrade ' "$W/helm.log")"
@@ -363,6 +382,7 @@ expect "fence: one helm upgrade with --reuse-values and one -f overlay" '[[ $(gr
 OV="$(ls "$SK"/evidence/*-08-session-erase-*/erase-fence-values.json | tail -1)"
 expect "fence: the overlay holds only global.operatorSessionErase.fenceEnforced" '[[ "$(jq -c . "$OV")" == "{\"global\":{\"operatorSessionErase\":{\"fenceEnforced\":true}}}" ]]'
 expect "fence: VALUES keeps the key for later 03/06 runs" 'grep -q "fenceEnforced: true" "$T/values.yaml" && ls "$T/values.yaml".erase.*.bak >/dev/null 2>&1'
+expect "fence: records configured image references and running image IDs" 'f="$(ls "$T"/state/session-erase/*-fence-*/before.txt | tail -1)" && grep -q "^# configured image references" "$f" && grep -q "^# running image IDs" "$f" && grep -q "agent-relay-read-api-7d9f-abcde docker.io/example/img@sha256:1" "$f"'
 expect "fence: private Secret backup and the recorded Helm revision" 'ls "$T"/state/backups/*-before-08-fence-*/secrets.json >/dev/null 2>&1 && grep -q "revision 7" "$T"/state/session-erase/*-fence-*/before.txt'
 o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: rerun is a no-op" '[[ $rc == 0 ]] && grep -q "already on everywhere" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == 1 ]]'
@@ -404,6 +424,12 @@ o="$(STUB_VERSIONING=empty ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
 expect "bytes: an unversioned bucket is refused" 'grep -q "versioning is Disabled" <<<"$o"'
 o="$(STUB_VERSIONING=deny ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
 expect "bytes: unreadable versioning asks for ERASE_BUCKET_VERSIONED=yes" 'grep -q "ERASE_BUCKET_VERSIONED=yes" <<<"$o"'
+o="$(STUB_OS_DENY=1 ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: OpenSearch access control unreadable -> refused, asks for ERASE_OPENSEARCH_BASIC_AUTH=yes" '[[ $rc != 0 ]] && grep -q "can.t read OpenSearch search-domain access control" <<<"$o"'
+o="$(STUB_OS_DENY=1 ERASE_OPENSEARCH_BASIC_AUTH=yes ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
+expect "bytes: ERASE_OPENSEARCH_BASIC_AUTH=yes stands in when the domain is unreadable" '! grep -q "access control with this login" <<<"$o" && grep -q "confirmed by the operator: ERASE_OPENSEARCH_BASIC_AUTH=yes" <<<"$o"'
+o="$(STUB_FGAC=false ERASE_OPENSEARCH_BASIC_AUTH=yes ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: ERASE_OPENSEARCH_BASIC_AUTH=yes never overrides a reported IAM-only domain" '[[ $rc != 0 ]] && grep -q "IAM/SigV4 only" <<<"$o"'
 o="$(STUB_VERSIONING=Suspended ERASE_BUCKET_VERSIONED=yes ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "bytes: ERASE_BUCKET_VERSIONED=yes does not override a Suspended answer from AWS" '[[ $rc != 0 ]] && grep -q "versioning is Suspended" <<<"$o" && ! grep -q "confirmed by the operator" <<<"$o"'
 o="$(STUB_VERSIONING=deny ERASE_BUCKET_VERSIONED=yes ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"
@@ -418,7 +444,7 @@ S3ID=AKIASTUBSTUBSTUBSTUB; S3SK=SYNTHSECRETACCESSKEYVALUE0001
 o="$(printf '%s\n%s\n' "$S3ID" "$S3SK" | ERASE_OPENSEARCH_SECRET=os-eraser ERASE_S3_FROM_STDIN=1 ERASE_CONFIRM=yes run08 --stage bytes)"; rc=$?
 expect "bytes: applies with the key from stdin and the OpenSearch Secret (exit 0)" '[[ $rc == 0 ]] && grep -q "ingest carries SESSION_ERASE_BYTES_ENABLED=1" <<<"$o" && grep -q "reads the S3 key from Secret session-erase-s3" <<<"$o"'
 expect "bytes: the S3 Secret holds exactly the typed key" '[[ "$(cat "$W/secrets/session-erase-s3/SESSION_ERASE_S3_ACCESS_KEY_ID")" == "$S3ID" && "$(cat "$W/secrets/session-erase-s3/SESSION_ERASE_S3_SECRET_ACCESS_KEY")" == "$S3SK" ]]'
-expect "bytes: the S3 secret key never reaches argv, evidence, VALUES or STATE_DIR" 'noleak "$S3SK" && noleak SYNTH_OS_PASSWORD_VALUE'
+expect "bytes: the S3 secret key never reaches argv, evidence, VALUES, STATE_DIR or the output" 'noleak "$S3SK" "$o" && noleak SYNTH_OS_PASSWORD_VALUE "$o"'
 OV="$(ls -t "$SK"/evidence/*-08-session-erase-*/erase-bytes-values.json | head -1)"
 expect "bytes: overlay = bytes.enabled + the two Secret names only" '[[ "$(jq -c "[paths(scalars)] | map(join(\".\"))" "$OV")" == "[\"sessions-pipeline.operatorSessionErase.bytes.enabled\",\"sessions-pipeline.operatorSessionErase.bytes.s3Credentials.existingSecret\",\"sessions-pipeline.operatorSessionErase.bytes.opensearch.existingSecret\"]" ]]'
 
@@ -437,7 +463,10 @@ expect "rollback: bytes-off with the API off rolls bytes back (fence stays)" '[[
 # put bytes back on for the API stage (the API stage needs it)
 o="$(ERASE_OPENSEARCH_SECRET=os-eraser ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "bytes: back on with the existing S3 Secret (no prompt needed)" '[[ $rc == 0 ]]'
-mkdir -p "$W/secrets/session-erase-api"; printf 'short secret' > "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET"
+mkdir -p "$W/secrets/session-erase-api"; printf '%s\n' "$(printf 'a%.0s' {1..40})" > "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET"
+o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: an existing API bearer with a trailing newline is refused" '[[ $rc != 0 ]] && grep -q "shorter than 32 characters or has whitespace" <<<"$o"'
+printf 'short secret' > "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET"
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: an existing short/whitespace API Secret is refused and never overwritten" '[[ $rc != 0 ]] && grep -q "shorter than 32" <<<"$o" && [[ "$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET")" == "short secret" ]]'
 rm -rf "$W/secrets/session-erase-api"
@@ -455,7 +484,7 @@ o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: applies, Control probe gets 401 (exit 0)" '[[ $rc == 0 ]] && grep -q "refused (401)" <<<"$o" && grep -q "relay-control calls http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" <<<"$o"'
 APIV="$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET" 2>/dev/null)"
 expect "api: created a 64-character hex API secret" '[[ "$APIV" =~ ^[0-9a-f]{64}$ ]]'
-expect "api: the API secret never reaches argv, evidence, VALUES or STATE_DIR" '[[ -n "$APIV" ]] && noleak "$APIV"'
+expect "api: the API secret never reaches argv, evidence, VALUES, STATE_DIR or the output" '[[ -n "$APIV" ]] && noleak "$APIV" "$o"'
 OV="$(ls -t "$SK"/evidence/*-08-session-erase-*/erase-api-values.json | head -1)"
 expect "api: same Secret name/key on both sides and the exact ingest Service URL" '[[ "$(jq -r "[.\"sessions-pipeline\".operatorSessionErase.api.existingSecret, .\"relay-control\".sessionErasureApi.existingSecret, .\"sessions-pipeline\".operatorSessionErase.api.secretKey, .\"relay-control\".sessionErasureApi.secretKey, .\"relay-control\".sessionErasureApi.url] | join(\" \")" "$OV")" == "session-erase-api session-erase-api SESSION_ERASE_API_SECRET SESSION_ERASE_API_SECRET http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" ]]'
 o="$(run08 --check)"; rc=$?
@@ -468,7 +497,29 @@ printf '%s\n' "$VALUES0" > "$T/values.yaml"   # an older VALUES without any eras
 o="$(ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
 expect "rollback: api-off into a VALUES without the fence writes the fence and bytes too" '[[ $rc == 0 ]] && grep -q "fenceEnforced: true" "$T/values.yaml" && python3 -c "import re,sys; t=open(sys.argv[1]).read(); sys.exit(0 if re.search(r\"bytes:\n\s+enabled: true\", t) else 1)" "$T/values.yaml"'
 expect "rollback: api-off turns both API switches off and keeps fence + bytes" '[[ $rc == 0 ]] && jq -e ".fence and .bytes and (.api | not) and (.handoff | not)" "$W/state.json" >/dev/null'
-expect "rollback: VALUES has the handoff off with no URL/Secret left behind" 'python3 -c "import re,sys; t=open(sys.argv[1]).read(); sys.exit(0 if re.search(r\"sessionErasureApi:\n(\s+\S.*\n)*?\s+enabled: false\", t) and \"url: \\\"\\\"\" in t else 1)" "$T/values.yaml"'
+cat > "$T/handoff.py" <<'X'
+import re, sys
+# the relay-control.sessionErasureApi block of VALUES (block YAML, as set_values writes it)
+lines = open(sys.argv[1]).read().split("\n")
+def block(start, indent):
+    out = []
+    for l in lines[start:]:
+        st = l.lstrip(" ")
+        if st and not st.startswith("#") and len(l) - len(st) <= indent: break
+        out.append(l)
+    return out
+rc = next(i for i, l in enumerate(lines) if l == "relay-control:")
+sub = block(rc + 1, 0)
+i = next(i for i, l in enumerate(sub) if l.strip() == "sessionErasureApi:")
+ind = len(sub[i]) - len(sub[i].lstrip(" "))
+kv = {}
+for l in block(rc + 1 + i + 1, ind):
+    m = re.match(r"^\s+([A-Za-z]+):\s*(.*?)\s*$", l)
+    if m: kv[m.group(1)] = m.group(2)
+ok = kv.get("enabled") == "false" and kv.get("url") == '""' and kv.get("existingSecret") == '""'
+print(kv); sys.exit(0 if ok else 1)
+X
+expect "rollback: VALUES has the handoff off with url and existingSecret both empty" 'python3 "$T/handoff.py" "$T/values.yaml" >/dev/null'
 o="$(STUB_UNROLLED=ingest ERASE_CONFIRM=yes run08 --stage bytes-off)"; rc=$?
 expect "rollback: bytes-off refused while an old ingest pod may still serve the API (api-off rollout unfinished)" '[[ $rc != 0 ]] && grep -q "the erase API is still served" <<<"$o" && jq -e ".bytes" "$W/state.json" >/dev/null'
 o="$(STUB_UNROLLED=control ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
