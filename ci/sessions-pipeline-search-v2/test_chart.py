@@ -66,6 +66,7 @@ class SearchV2(unittest.TestCase):
     def test_v2_bootstrap_phase_precedes_writer_without_rotating_job(self):
         values = copy.deepcopy(INDEXER)
         values['searchIndexer']['v2'] = {'enabled': True, 'bootstrapOnly': True}
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
         first = docs(render(values))
         self.assertNotIn('proof-search-indexer-v2', [d['metadata']['name'] for d in first if d['kind'] == 'Deployment'])
         names = [d['metadata']['name'] for d in first if d['kind'] == 'Job' and
@@ -75,6 +76,33 @@ class SearchV2(unittest.TestCase):
         second = docs(render(values))
         self.assertIn('proof-search-indexer-v2', [d['metadata']['name'] for d in second if d['kind'] == 'Deployment'])
         self.assertIn(names[0], [d['metadata']['name'] for d in second if d['kind'] == 'Job'])
+
+    def test_parallel_v2_requires_v1_dual_erasure(self):
+        values = copy.deepcopy(INDEXER)
+        values['searchIndexer']['v2'] = {'enabled': True, 'bootstrapOnly': True}
+        for erase in (None, False):
+            values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = erase
+            result = render(values)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('requires searchIndexer.search.opensearch.eraseBothVersions=true', result.stderr)
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
+        self.assertEqual(render(values).returncode, 0)
+        values['searchIndexer']['enabled'] = False
+        values['searchIndexer']['v2']['bootstrapOnly'] = False
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = None
+        self.assertEqual(render(values).returncode, 0, 'v2-only needs no v1 erasure flag')
+
+    def test_v2_backend_id_matches_runtime_state_limit(self):
+        values = copy.deepcopy(INDEXER)
+        values['searchIndexer']['enabled'] = False
+        values['searchIndexer']['v2'] = {'enabled': True}
+        values['searchIndexer']['search']['backendId'] = 'a' * 125
+        self.assertEqual(render(values).returncode, 0)
+        for backend_id in ('a' * 126, 'bad id', 'bad/id'):
+            values['searchIndexer']['search']['backendId'] = backend_id
+            result = render(values)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('backendId for OpenSearch v2 must be 1..125 characters', result.stderr)
 
     def test_postgres_backfill_is_bootstrap_only(self):
         values = copy.deepcopy(INDEXER)
@@ -105,6 +133,7 @@ class SearchV2(unittest.TestCase):
     def test_v2_only_keeps_output_facts_bootstrap_rerunnable(self):
         values = copy.deepcopy(INDEXER)
         values['searchIndexer']['v2'] = {'enabled': True}
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
         values['searchIndexer']['outputFacts'] = {
             'enabled': True, 'bootstrap': {'enabled': True, 'runId': 'workspace-a'}}
         parallel = docs(render(values))
@@ -127,6 +156,7 @@ class SearchV2(unittest.TestCase):
         values = copy.deepcopy(INDEXER)
         values['searchIndexer']['fullnameOverride'] = 'a' * 44
         values['searchIndexer']['v2'] = {'enabled': True}
+        values['searchIndexer']['search']['opensearch']['eraseBothVersions'] = True
         objects = docs(render(values))
         identities = [(d['kind'], d['metadata']['name']) for d in objects if
                       d['kind'] in ('ConfigMap', 'Deployment', 'Job') and

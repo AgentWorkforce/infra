@@ -84,13 +84,15 @@ class StatusSearchRows(unittest.TestCase):
             self.assertIn(w['deployment'], names)
 
     def test_v2_writer_is_a_required_status_workload(self):
-        docs = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true')
+        docs = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                      '--set', 'sessions-pipeline.searchIndexer.search.opensearch.eraseBothVersions=true')
         cfg = config(docs)
         self.assertEqual([w['deployment'] for w in cfg['searchWorkloads']],
                          ['agent-relay-search-indexer', 'agent-relay-search-indexer-v2', 'agent-relay-read-api'])
         names = {d['metadata']['name'] for d in docs if d['kind'] == 'Deployment'}
         self.assertIn('agent-relay-search-indexer-v2', names)
         bootstrap = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                           '--set', 'sessions-pipeline.searchIndexer.search.opensearch.eraseBothVersions=true',
                            '--set', 'sessions-pipeline.searchIndexer.v2.bootstrapOnly=true')
         self.assertNotIn('agent-relay-search-indexer-v2',
                          [w['deployment'] for w in config(bootstrap)['searchWorkloads']])
@@ -109,6 +111,7 @@ class StatusSearchRows(unittest.TestCase):
                              writer_env(retired, 'agent-relay-search-indexer-v2')[key])
         long_name = 'a' * 44
         named = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                       '--set', 'sessions-pipeline.searchIndexer.search.opensearch.eraseBothVersions=true',
                        '--set', f'sessions-pipeline.searchIndexer.fullnameOverride={long_name}')
         expected = 'a' * 32 + '-v2'
         self.assertIn(expected, [w['deployment'] for w in config(named)['searchWorkloads']])

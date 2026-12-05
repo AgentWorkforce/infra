@@ -145,6 +145,7 @@ class OperatorSessionErase(unittest.TestCase):
 
         parallel = copy.deepcopy(values)
         parallel["searchIndexer"]["v2"] = {"enabled": True}
+        parallel["searchIndexer"]["search"]["opensearch"]["eraseBothVersions"] = True
         self.render("sessions-pipeline", parallel, fail="must select v2 or eraseBothVersions=true")
         parallel["operatorSessionErase"]["bytes"]["opensearch"]["eraseBothVersions"] = True
         dual_docs = self.render("sessions-pipeline", parallel)

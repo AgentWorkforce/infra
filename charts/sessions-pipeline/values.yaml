@@ -369,6 +369,7 @@ sessionReadApi:
 searchIndexer:
   # A second consumer and bootstrap Job for the v2 OpenSearch index. It shares
   # the v1 consumer's object prefix, backend ID, Secret and ServiceAccount.
+  # While v1 is enabled, its eraseBothVersions must be true before v2 starts.
   v2:
     enabled: false
     # First rollout phase: create the v2 bootstrap Job before starting its writer.
@@ -411,6 +412,7 @@ searchIndexer:
   search:
     backend: opensearch
     # Projection-state id; must equal the read API's SEARCH_INDEX_POSTGRES_BACKEND_ID.
+    # For OpenSearch v2: 1..125 ASCII letters, digits, dot, underscore or hyphen.
     backendId: ""
     opensearch:
       # https endpoint without path. Requests are signed with Pod Identity credentials.
