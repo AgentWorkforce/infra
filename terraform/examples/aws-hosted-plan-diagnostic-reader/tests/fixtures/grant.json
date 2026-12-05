@@ -1,0 +1,9 @@
+{
+  "bucket_name": "example.mock-hosted-plan-store",
+  "state_key": "hosted/example.tfstate",
+  "kms_key_id": "00000000-0000-0000-0000-000000000001",
+  "bucket_key": true,
+  "source_identity": "infra-ops-fixture",
+  "request_id": "cb-123456789abc",
+  "starts_at": "2026-12-05T20:15:00Z"
+}
