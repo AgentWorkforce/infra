@@ -2,6 +2,12 @@
   "schema": 1,
   "version": "2026.12.6",
   "pins": {
+    "relay-control": {
+      "repository": "ghcr.io/agentworkforce/relay-control",
+      "digest": "sha256:a7e906b19cab4565f10911ad04f04a3a9e76cc5000fce147f3fe433b81fe6727",
+      "sourceRepository": "AgentWorkforce/relay-control",
+      "sourceRevision": "89563b81211fbe7a44d1631552886c074eeb997a"
+    },
     "sessions-pipeline": {
       "repository": "ghcr.io/agentworkforce/sessions-pipeline",
       "digest": "sha256:9c9000e16b2cb8d11048cc71117dbb40bc4a76ad3ee27ed0136471471f5b7413",
