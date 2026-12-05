@@ -190,7 +190,8 @@ search:
   opensearch:
     url: ""
     region: ""
-    # Unset keeps the image's v1 default and existing Pod template.
+    # Unset keeps the image's v1 default and existing Pod template. Version 2
+    # requires a qualified v2 reader image and a verified v2 index.
     indexVersion: null
     # Optional.
     indexPrefix: ""

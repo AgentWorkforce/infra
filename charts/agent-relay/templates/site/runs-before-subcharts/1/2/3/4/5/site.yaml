@@ -199,7 +199,7 @@ single-host mode. */ -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "ingestEdge" "locker" "bucket")) "value" $bucket "from" "site.sessionsBucket" "must" true) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "ingestEdge" "locker" "region")) "value" $region "from" "site.region" "must" true "defaults" (list "us-east-1") "pair" (concat $spPath (list "ingestEdge" "locker" "bucket"))) -}}
 {{- end -}}
-{{- if dig "searchIndexer" "enabled" false $sp -}}
+{{- if or (dig "searchIndexer" "enabled" false $sp) (dig "searchIndexer" "v2" "enabled" false $sp) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "locker" "bucket")) "value" $bucket "from" "site.sessionsBucket" "must" true) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "locker" "region")) "value" $region "from" "site.region" "must" true "defaults" (list "us-east-1") "pair" (concat $spPath (list "searchIndexer" "locker" "bucket"))) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "search" "opensearch" "url")) "value" $opensearch "from" "site.opensearchUrl" "must" true) -}}
@@ -359,7 +359,7 @@ subchart's own, which still runs. */ -}}
 {{- end -}}
 {{- end -}}
 {{- $indexer := dig "searchIndexer" (dict) $sp -}}
-{{- if dig "enabled" false $indexer -}}
+{{- if or (dig "enabled" false $indexer) (dig "v2" "enabled" false $indexer) -}}
 {{- if not (dig "locker" "bucket" "" $indexer) -}}
 {{- include "agent-relay.site.problem" (dict "st" $st "mirror" true "where" "sessions-pipeline.searchIndexer.locker.bucket" "value" nil "why" "is required (the sessions bucket)" "fix" "set site.sessionsBucket") -}}
 {{- end -}}

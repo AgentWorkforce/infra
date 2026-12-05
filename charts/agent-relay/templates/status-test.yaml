@@ -21,12 +21,12 @@ rights the documented namespace-scoped operator Role does not have.
 {{- $pins := list (list "configMap" (dig "worker" "postgresCa" "configMap" "" $sp) (dig "worker" "postgresCa" "key" "ca.crt" $sp) (dig "worker" "postgresCa" "sha256" "" $sp)) -}}
 {{- if dig "sessionReadApi" "enabled" false $sp }}{{ $pins = append $pins (list (ternary "secret" "configMap" (not (empty (get $rd "secret")))) (default (get $rd "secret") (get $rd "configMap")) (get $rd "key" | default "ca.crt") (get $rd "sha256")) }}{{ end -}}
 {{- if dig "ingestEdge" "enabled" false $sp }}{{ $pins = append $pins (list "configMap" (dig "ingestEdge" "postgres" "caConfigMap" "" $sp) (dig "ingestEdge" "postgres" "caKey" "ca.crt" $sp) (dig "ingestEdge" "postgres" "caSha256" "" $sp)) }}{{ end -}}
-{{- if dig "searchIndexer" "enabled" false $sp }}{{ $pins = append $pins (list "configMap" (dig "searchIndexer" "postgres" "caConfigMap" "" $sp) (dig "searchIndexer" "postgres" "caKey" "ca.crt" $sp) (dig "searchIndexer" "postgres" "caSha256" "" $sp)) }}{{ end -}}
+{{- if or (dig "searchIndexer" "enabled" false $sp) (dig "searchIndexer" "v2" "enabled" false $sp) }}{{ $pins = append $pins (list "configMap" (dig "searchIndexer" "postgres" "caConfigMap" "" $sp) (dig "searchIndexer" "postgres" "caKey" "ca.crt" $sp) (dig "searchIndexer" "postgres" "caSha256" "" $sp)) }}{{ end -}}
 {{- range $p := $pins }}
 {{- if and (index $p 1) (index $p 3) }}{{ $id := printf "%s/%s/%s" (index $p 0) (index $p 1) (index $p 2) }}{{ $_ := set $sha $id (append (get $sha $id | default list) (toString (index $p 3)) | uniq) }}{{ end }}
 {{- end -}}
 {{- $search := list -}}
-{{- range $c := list (dig "sessionReadApi" dict $sp) (dig "searchIndexer" dict $sp) }}{{ if and (dig "enabled" false $c) (eq (dig "search" "backend" "" $c | toString) "opensearch") (dig "search" "opensearch" "url" "" $c) }}{{ $search = append $search (dig "search" "opensearch" "url" "" $c) }}{{ end }}{{ end -}}
+{{- range $c := list (dig "sessionReadApi" dict $sp) (dig "searchIndexer" dict $sp) }}{{ if and (or (dig "enabled" false $c) (dig "v2" "enabled" false $c)) (eq (dig "search" "backend" "" $c | toString) "opensearch") (dig "search" "opensearch" "url" "" $c) }}{{ $search = append $search (dig "search" "opensearch" "url" "" $c) }}{{ end }}{{ end -}}
 {{- $s3 := dict -}}
 {{- /* The S3 settings of a component that runs: a disabled ingest edge's stale locker values must not drive the rows. */ -}}
 {{- $lockers := list -}}
@@ -42,10 +42,14 @@ Helm kept from a run before the preflight or a role was turned off is not read. 
 {{- if dig "sessionsPipeline" true (.Values.components | default dict) }}
 {{- $si := dig "searchIndexer" dict $sp -}}
 {{- if dig "enabled" false $si }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "indexer" "deployment" (default (printf "%s-search-indexer" .Release.Name) (dig "fullnameOverride" "" $si))) }}{{ end -}}
+{{- if and (dig "v2" "enabled" false $si) (not (dig "v2" "bootstrapOnly" false $si)) }}
+{{- $baseName := default (printf "%s-search-indexer" .Release.Name) (dig "fullnameOverride" "" $si) -}}
+{{- $searchWorkloads = append $searchWorkloads (dict "role" "indexer" "deployment" (printf "%s-v2" ($baseName | trunc 32 | trimSuffix "-"))) -}}
+{{- end -}}
 {{- $ra := dig "sessionReadApi" dict $sp -}}
 {{- if dig "enabled" false $ra }}{{ $searchWorkloads = append $searchWorkloads (dict "role" "reader" "deployment" (default (printf "%s-read-api" .Release.Name) (dig "fullnameOverride" "" $ra))) }}{{ end -}}
 {{- if and (dig "searchPreflight" "enabled" true $sp) (dig "searchPreflight" "helmTest" true $sp) }}
-{{- if and (dig "enabled" false $si) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) }}{{ $preflight = append $preflight "indexer" }}{{ end -}}
+{{- if and (or (dig "enabled" false $si) (dig "v2" "enabled" false $si)) (eq (trim (toString (dig "search" "backend" "" $si))) "opensearch") (dig "search" "opensearch" "url" "" $si) (dig "image" "digest" "" $si) }}{{ $preflight = append $preflight "indexer" }}{{ end -}}
 {{- if and (dig "enabled" false $ra) (eq (trim (toString (dig "search" "backend" "" $ra))) "opensearch") (not (dig "search" "clickhouse" "enabled" false $ra)) (dig "search" "opensearch" "url" "" $ra) (dig "image" "digest" "" $ra) }}{{ $preflight = append $preflight "reader" }}{{ end -}}
 {{- end -}}
 {{- end -}}

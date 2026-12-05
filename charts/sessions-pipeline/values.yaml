@@ -373,6 +373,7 @@ searchIndexer:
     enabled: false
     # First rollout phase: create the v2 bootstrap Job before starting its writer.
     bootstrapOnly: false
+    # Unset creates the v2 index with 3 primary shards; integer 1..1024.
     numberOfShards: null
   # Runtime consumer only; requires a qualified bounded-repair services image.
   # This does not enable committed discovery or qualify native latency.
