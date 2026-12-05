@@ -14,7 +14,7 @@ registered, every shipped entry must exist in the charts, planned entries must
 not be referenced by any template, and the compatibility matrix must equal
 the pinned digests.
 
-Source of truth: [`self-hosted/requirements.yaml`](../self-hosted/requirements.yaml). 222 entries: 55 requirements (55 shipped, 0 planned), 167 options (166 shipped, 1 planned).
+Source of truth: [`self-hosted/requirements.yaml`](../self-hosted/requirements.yaml). 229 entries: 55 requirements (55 shipped, 0 planned), 174 options (173 shipped, 1 planned).
 
 ## Contents
 
@@ -71,7 +71,7 @@ Services image (sessions-pipeline-worker, alleyoop and the privileged SQL Jobs):
 | telemetry-collector-0.1.1 | shipped | telemetry-collector 0.1.1 |  |  |  | Refuses relay-control images at render time: they do not contain the collector CLI this chart runs. |
 | telemetry-collector-0.1.0 | shipped | telemetry-collector 0.1.0 |  |  |  | Default-off umbrella analytics file collector. Requires accepted immutable collector and TLS-proxy images, producer and TLS Secrets and an exclusive persistent volume. Source rendering does not prove image entrypoint, TLS, durable acknowledgement, power-loss recovery or whole-application analytics coverage. The currently reviewed collector CLI registers relaycontrol events only. |
 | session-read-api-0.2.22 | unreleased | session-read-api 0.2.22 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Adds managed OpenSearch indexVersion selection (1 or 2), unset by default. Requires a separately qualified v2 reader image and verified v2 index before cutover. |
-| session-read-api-0.2.21 | unreleased | session-read-api 0.2.21 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Carries 0.2.20. A bare search.opensearch.url host (a string, port 1-65535) is corrected to https://<host>; http://, a path, credentials or a non-string are still refused. No other render change. |
+| session-read-api-0.2.21 | shipped | session-read-api 0.2.21 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Carries 0.2.20. A bare search.opensearch.url host (a string, port 1-65535) is corrected to https://<host>; http://, a path, credentials or a non-string are still refused. No other render change. |
 | session-read-api-0.2.20 | **planned** | session-read-api 0.2.20 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Carries 0.2.19. Adds default-off typed sessionListFilters.enabled, rendering READ_API_SESSION_LIST_FILTERS=true only on the runtime reader. Requires a qualified compatible services image and verified exact-list-filter migration/RPCs; no image or profile activation, Job, selector or other runtime setting changes. |
 | session-read-api-0.2.19 | **planned** | session-read-api 0.2.19 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Carries 0.2.18. Adds the explicit skip-bounded partial-search enum for a separately qualified service image: bounded exclusions on every page, typed incomplete reason only, and 503 on overflow or undecided exclusions. Unset, refuse and skip are unchanged; no default activation or image pin change. |
 | session-read-api-0.2.18 | **planned** | session-read-api 0.2.18 | session-read-api: `ghcr.io/agentworkforce/96bulls-services@sha256:<required>` |  |  | Carries 0.2.17. Adds the chart-managed RDS CA consumer side: with global.rdsCa.bundle set in the agent-relay umbrella, postgresCa (postgres.tlsProfile custom-ca), SESSION_POSTGRES_CA_SHA256 included, uses the rds-ca ConfigMap the umbrella renders and its sha256 (global.rdsCa.bundleSha256) when it names no CA source of its own, or names that ConfigMap; a key other than ca.crt or a hand-set hash that differs fails the render. Without global.rdsCa renders are unchanged apart from the chart version. |
@@ -541,6 +541,13 @@ chart `sessions-pipeline` · values [`profiles/selfhost-postgres.yaml`](../chart
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -634,6 +641,13 @@ chart `sessions-pipeline` · values [`profiles/migration.yaml`](../charts/sessio
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -722,6 +736,13 @@ chart `sessions-pipeline` · values [`profiles/external-selfhosted.yaml`](../cha
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -810,6 +831,13 @@ chart `sessions-pipeline` · values [`profiles/external-rds.yaml`](../charts/ses
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -896,6 +924,13 @@ chart `sessions-pipeline` · values [`profiles/aws-rds-native.yaml`](../charts/s
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -984,6 +1019,13 @@ chart `sessions-pipeline` · values [`profiles/external-supabase.yaml`](../chart
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -1076,6 +1118,13 @@ chart `sessions-pipeline` · values [`ci/aws-cnpg-values.yaml`](../charts/sessio
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -1162,6 +1211,13 @@ chart `sessions-pipeline` · values [`ci/pod-identity-values.yaml`](../charts/se
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -1249,6 +1305,13 @@ chart `sessions-pipeline` · values [`ci/gcp-cloudsql-values.yaml`](../charts/se
 | shipped | [Search index streaming reconcile](#opt-sessions-pipeline-search-index-streaming) | (no default), `true`, `false` | (no default) | values `searchIndexer.streaming.enabled`, `searchIndexer.streaming.maxReadBytes`, `searchIndexer.streaming.maxReadEvents`; env `SEARCH_INDEX_STREAMING_ENABLED`, `SEARCH_INDEX_STREAM_MAX_READ_BYTES`, `SEARCH_INDEX_STREAM_MAX_READ_EVENTS` |
 | shipped | [Search index staged reconcile](#opt-sessions-pipeline-search-index-staged-reconcile) | (no default), `true`, `false` | (no default) | values `searchIndexer.stagedReconcile.enabled`; env `SEARCH_INDEX_STAGED_RECONCILE_ENABLED` |
 | shipped | [Exact project and date session-list filters](#opt-session-read-api-session-list-filters) | `false`, `true` | `false` | values `sessionListFilters.enabled`; env `READ_API_SESSION_LIST_FILTERS` |
+| shipped | [Parallel OpenSearch v2 writer](#opt-sessions-pipeline-search-v2-writer) | `false`, `true` | `false` | values `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch writer index version](#opt-sessions-pipeline-search-index-version) | (no default), `1`, `2` | (no default) | values `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS` |
+| shipped | [OpenSearch v1 writer dual erasure](#opt-sessions-pipeline-search-dual-erase) | (no default), `false`, `true` | (no default) | values `searchIndexer.search.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Operator OpenSearch eraser generation](#opt-sessions-pipeline-operator-search-v2) | (no default), `1`, `2` | (no default) | values `operatorSessionErase.bytes.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
+| shipped | [Operator OpenSearch dual erasure](#opt-sessions-pipeline-operator-search-dual-erase) | (no default), `false`, `true` | (no default) | values `operatorSessionErase.bytes.opensearch.eraseBothVersions`; env `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS` |
+| shipped | [Postgres transcript fold backfill](#opt-sessions-pipeline-postgres-search-fold-backfill) | (no default), `tenant IDs` | (no default) | values `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`; env `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID` |
+| shipped | [OpenSearch reader index version](#opt-session-read-api-opensearch-index-version) | (no default), `1`, `2` | (no default) | values `search.opensearch.indexVersion`; env `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION` |
 | shipped | [Search answer for partially indexed sessions](#opt-session-read-api-search-partial-sessions) | (no default), `refuse`, `skip`, `skip-bounded` | (no default) | values `search.partialSessions`; env `READ_API_SEARCH_PARTIAL_SESSIONS` |
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | (no default) | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `false` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
@@ -5898,6 +5961,118 @@ grants. It installs no schema, selects no image and enables no profile.
 - Verify: Default and explicit false omit the variable; true renders it exactly once only on the runtime reader. Refuse non-boolean configuration and extraEnv overrides. All Jobs and other objects remain unchanged.
 - Sources: [`charts/session-read-api/templates/deployment.yaml`](../charts/session-read-api/templates/deployment.yaml), [`charts/session-read-api/templates/_helpers.tpl`](../charts/session-read-api/templates/_helpers.tpl), [`charts/session-read-api/values.yaml`](../charts/session-read-api/values.yaml), [`charts/session-read-api/values.schema.json`](../charts/session-read-api/values.schema.json)
 
+#### opt.sessions-pipeline.search-v2-writer
+
+<a id="opt-sessions-pipeline-search-v2-writer"></a>
+
+**Parallel OpenSearch v2 writer** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Disabled by default. Enables a second consumer and bootstrap Job with the v1 consumer identity, object prefix and backend ID. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
+
+- Default: `false`
+- Choices: `false`; `true`
+- Provided by: operator
+- Values: `searchIndexer.v2.enabled`, `searchIndexer.v2.bootstrapOnly`, `searchIndexer.v2.numberOfShards`
+- Env: `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS`
+- Verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
+- Sources: [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml), [`charts/sessions-pipeline/values.yaml`](../charts/sessions-pipeline/values.yaml)
+
+#### opt.sessions-pipeline.search-index-version
+
+<a id="opt-sessions-pipeline-search-index-version"></a>
+
+**OpenSearch writer index version** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+An explicit index version selects v1 or v2. V2 shard count is 1..1024 and is meaningful only for v2. Unset retains the image defaults.
+
+- Default: (no default)
+- Choices: (no default); `1`; `2`
+- Provided by: operator
+- Values: `searchIndexer.search.opensearch.indexVersion`, `searchIndexer.search.opensearch.numberOfShards`
+- Env: `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`, `SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS`
+- Verify: Render nothing by default; refuse shards with v1 and invalid version or shard values.
+- Sources: [`charts/sessions-pipeline/templates/_search-indexer.tpl`](../charts/sessions-pipeline/templates/_search-indexer.tpl), [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml)
+
+#### opt.sessions-pipeline.search-dual-erase
+
+<a id="opt-sessions-pipeline-search-dual-erase"></a>
+
+**OpenSearch v1 writer dual erasure** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Set true on the v1 writer before v2 exists so erasure reaches both generations. V2 erases both automatically.
+
+- Default: (no default)
+- Choices: (no default); `false`; `true`
+- Provided by: operator
+- Values: `searchIndexer.search.opensearch.eraseBothVersions`
+- Env: `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS`
+- Verify: Render nothing by default; require true on the v1 writer while searchIndexer.v2.enabled and the v1 writer stays enabled; refuse true on v2 or a non-boolean.
+- Sources: [`charts/sessions-pipeline/templates/_search-indexer.tpl`](../charts/sessions-pipeline/templates/_search-indexer.tpl), [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml)
+
+#### opt.sessions-pipeline.operator-search-v2
+
+<a id="opt-sessions-pipeline-operator-search-v2"></a>
+
+**Operator OpenSearch eraser generation** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Select the operator eraser generation after the rollback window. Version 2 automatically erases both versions.
+
+- Default: (no default)
+- Choices: (no default); `1`; `2`
+- Provided by: operator
+- Values: `operatorSessionErase.bytes.opensearch.indexVersion`
+- Env: `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`
+- Verify: Render nothing by default; refuse values other than 1 or 2.
+- Sources: [`charts/sessions-pipeline/templates/_operator-session-erase.tpl`](../charts/sessions-pipeline/templates/_operator-session-erase.tpl), [`charts/sessions-pipeline/values.yaml`](../charts/sessions-pipeline/values.yaml)
+
+#### opt.sessions-pipeline.operator-search-dual-erase
+
+<a id="opt-sessions-pipeline-operator-search-dual-erase"></a>
+
+**Operator OpenSearch dual erasure** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Set true on the v1 operator eraser before v2 exists so hard deletion covers both versions; a v2 eraser already covers both.
+
+- Default: (no default)
+- Choices: (no default); `false`; `true`
+- Provided by: operator
+- Values: `operatorSessionErase.bytes.opensearch.eraseBothVersions`
+- Env: `SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS`
+- Verify: Render nothing by default; refuse true with eraser indexVersion 2, any value on a non-OpenSearch backend, or a non-boolean.
+- Sources: [`charts/sessions-pipeline/templates/_operator-session-erase.tpl`](../charts/sessions-pipeline/templates/_operator-session-erase.tpl), [`charts/sessions-pipeline/values.yaml`](../charts/sessions-pipeline/values.yaml)
+
+#### opt.sessions-pipeline.postgres-search-fold-backfill
+
+<a id="opt-sessions-pipeline-postgres-search-fold-backfill"></a>
+
+**Postgres transcript fold backfill** · shipped · chart `sessions-pipeline` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Set both tenant IDs to run the consumer bootstrap fold backfill for one existing workspace after migration 20261204201052_transcript_search_relevance.sql.
+
+- Default: (no default)
+- Choices: (no default); `tenant IDs`: Set both org and workspace IDs.
+- Provided by: operator
+- Values: `searchIndexer.search.postgres.backfillFoldOrgId`, `searchIndexer.search.postgres.backfillFoldWorkspaceId`
+- Env: `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID`, `SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID`
+- Verify: Render only on a Postgres bootstrap Job; refuse one ID without the other or an OpenSearch backend.
+- Sources: [`charts/sessions-pipeline/templates/_search-indexer.tpl`](../charts/sessions-pipeline/templates/_search-indexer.tpl), [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml)
+
+#### opt.session-read-api.opensearch-index-version
+
+<a id="opt-session-read-api-opensearch-index-version"></a>
+
+**OpenSearch reader index version** · shipped · chart `session-read-api` · profiles selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native
+
+Select v1 or v2 on the reader after v2 is verified. Unset keeps the image default v1.
+
+- Default: (no default)
+- Choices: (no default); `1`; `2`
+- Provided by: operator
+- Values: `search.opensearch.indexVersion`
+- Env: `SEARCH_INDEX_OPENSEARCH_INDEX_VERSION`
+- Verify: Render nothing by default; accept 1 or 2, refuse other values and backend IDs over 125 characters with v2.
+- Sources: [`charts/session-read-api/templates/deployment.yaml`](../charts/session-read-api/templates/deployment.yaml), [`charts/session-read-api/templates/_helpers.tpl`](../charts/session-read-api/templates/_helpers.tpl)
+
 #### opt.session-read-api.search-partial-sessions
 
 <a id="opt-session-read-api-search-partial-sessions"></a>
@@ -6209,6 +6384,7 @@ Rendered by the charts but not a requirement or an option: fixed by the chart or
 | `PREFLIGHT_OPENSEARCH_URL` | sessions-pipeline | Search preflight plumbing: the workload's own OpenSearch URL, copied from its search.opensearch.url; never a credential. |
 | `PREFLIGHT_OPENSEARCH_REGION` | sessions-pipeline | Search preflight plumbing: the workload's own OpenSearch region; never a credential. |
 | `PREFLIGHT_INDEX_PREFIX` | sessions-pipeline | Search preflight plumbing: the workload's own index prefix; never a credential. |
+| `PREFLIGHT_INDEX_VERSION` | sessions-pipeline | Search preflight plumbing: the selected OpenSearch index generation for the workload; never a credential. |
 | `PREFLIGHT_URL_VALUE` | sessions-pipeline | Search preflight plumbing: the values path its messages name; never a credential. |
 | `PREFLIGHT_SERVICE_ACCOUNT` | sessions-pipeline | Search preflight plumbing: the ServiceAccount the hook Pod runs as, for the printed association line; never a credential. |
 | `PREFLIGHT_NAMESPACE` | sessions-pipeline | Search preflight plumbing: the release namespace (fieldRef) for the printed association line; never a credential. |

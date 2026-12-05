@@ -346,8 +346,7 @@ compatibility:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Adds managed OpenSearch indexVersion selection (1 or 2), unset by default. Requires a separately qualified v2 reader image and verified v2 index before cutover.'
     - id: session-read-api-0.2.21
-      status: unreleased
-      current: true
+      status: shipped
       charts: { session-read-api: 0.2.21 }
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
@@ -5489,6 +5488,7 @@ internal_env:
   - { name: PREFLIGHT_OPENSEARCH_URL, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own OpenSearch URL, copied from its search.opensearch.url; never a credential." }
   - { name: PREFLIGHT_OPENSEARCH_REGION, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own OpenSearch region; never a credential." }
   - { name: PREFLIGHT_INDEX_PREFIX, chart: sessions-pipeline, why: "Search preflight plumbing: the workload's own index prefix; never a credential." }
+  - { name: PREFLIGHT_INDEX_VERSION, chart: sessions-pipeline, why: "Search preflight plumbing: the selected OpenSearch index generation for the workload; never a credential." }
   - { name: PREFLIGHT_URL_VALUE, chart: sessions-pipeline, why: "Search preflight plumbing: the values path its messages name; never a credential." }
   - { name: PREFLIGHT_SERVICE_ACCOUNT, chart: sessions-pipeline, why: "Search preflight plumbing: the ServiceAccount the hook Pod runs as, for the printed association line; never a credential." }
   - { name: PREFLIGHT_NAMESPACE, chart: sessions-pipeline, why: "Search preflight plumbing: the release namespace (fieldRef) for the printed association line; never a credential." }
@@ -11047,6 +11047,111 @@ entries:
     choices: [{ value: false, note: Omit the variable and preserve existing list-filter refusals. }, { value: true, note: Requires a qualified image and verified exact-list-filter schema/RPCs. }]
     verify: Default and explicit false omit the variable; true renders it exactly once only on the runtime reader. Refuse non-boolean configuration and extraEnv overrides. All Jobs and other objects remain unchanged.
     sources: [charts/session-read-api/templates/deployment.yaml, charts/session-read-api/templates/_helpers.tpl, charts/session-read-api/values.yaml, charts/session-read-api/values.schema.json]
+
+  - id: opt.sessions-pipeline.search-v2-writer
+    kind: option
+    title: Parallel OpenSearch v2 writer
+    description: Disabled by default. Enables a second consumer and bootstrap Job with the v1 consumer identity, object prefix and backend ID. Set bootstrapOnly for the Job-first phase, then clear it to start the v2 writer without rotating the Job. The v2 bootstrap sets the primary shard count before cutover.
+    chart: sessions-pipeline
+    values: [searchIndexer.v2.enabled, searchIndexer.v2.bootstrapOnly, searchIndexer.v2.numberOfShards]
+    env: [SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: false
+    choices: [{ value: false }, { value: true }]
+    verify: Render no second writer by default; enabled requires OpenSearch, a runtime-valid backend ID of at most 125 characters, and v1 dual erasure while v1 remains enabled. BootstrapOnly creates the v2 Job without the writer, then clearing it adds the writer without rotating the Job. V2 alone remains after v1 retirement.
+    sources: [charts/sessions-pipeline/templates/search-indexer.yaml, charts/sessions-pipeline/values.yaml]
+
+  - id: opt.sessions-pipeline.search-index-version
+    kind: option
+    title: OpenSearch writer index version
+    description: An explicit index version selects v1 or v2. V2 shard count is 1..1024 and is meaningful only for v2. Unset retains the image defaults.
+    chart: sessions-pipeline
+    values: [searchIndexer.search.opensearch.indexVersion, searchIndexer.search.opensearch.numberOfShards]
+    env: [SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: 1 }, { value: 2 }]
+    verify: Render nothing by default; refuse shards with v1 and invalid version or shard values.
+    sources: [charts/sessions-pipeline/templates/_search-indexer.tpl, charts/sessions-pipeline/templates/search-indexer.yaml]
+
+  - id: opt.sessions-pipeline.search-dual-erase
+    kind: option
+    title: OpenSearch v1 writer dual erasure
+    description: Set true on the v1 writer before v2 exists so erasure reaches both generations. V2 erases both automatically.
+    chart: sessions-pipeline
+    values: [searchIndexer.search.opensearch.eraseBothVersions]
+    env: [SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: false }, { value: true }]
+    verify: Render nothing by default; require true on the v1 writer while searchIndexer.v2.enabled and the v1 writer stays enabled; refuse true on v2 or a non-boolean.
+    sources: [charts/sessions-pipeline/templates/_search-indexer.tpl, charts/sessions-pipeline/templates/search-indexer.yaml]
+
+  - id: opt.sessions-pipeline.operator-search-v2
+    kind: option
+    title: Operator OpenSearch eraser generation
+    description: Select the operator eraser generation after the rollback window. Version 2 automatically erases both versions.
+    chart: sessions-pipeline
+    values: [operatorSessionErase.bytes.opensearch.indexVersion]
+    env: [SEARCH_INDEX_OPENSEARCH_INDEX_VERSION]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: 1 }, { value: 2 }]
+    verify: Render nothing by default; refuse values other than 1 or 2.
+    sources: [charts/sessions-pipeline/templates/_operator-session-erase.tpl, charts/sessions-pipeline/values.yaml]
+
+  - id: opt.sessions-pipeline.operator-search-dual-erase
+    kind: option
+    title: Operator OpenSearch dual erasure
+    description: Set true on the v1 operator eraser before v2 exists so hard deletion covers both versions; a v2 eraser already covers both.
+    chart: sessions-pipeline
+    values: [operatorSessionErase.bytes.opensearch.eraseBothVersions]
+    env: [SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: false }, { value: true }]
+    verify: Render nothing by default; refuse true with eraser indexVersion 2, any value on a non-OpenSearch backend, or a non-boolean.
+    sources: [charts/sessions-pipeline/templates/_operator-session-erase.tpl, charts/sessions-pipeline/values.yaml]
+
+  - id: opt.sessions-pipeline.postgres-search-fold-backfill
+    kind: option
+    title: Postgres transcript fold backfill
+    description: Set both tenant IDs to run the consumer bootstrap fold backfill for one existing workspace after migration 20261204201052_transcript_search_relevance.sql.
+    chart: sessions-pipeline
+    values: [searchIndexer.search.postgres.backfillFoldOrgId, searchIndexer.search.postgres.backfillFoldWorkspaceId]
+    env: [SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID, SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: tenant IDs, note: Set both org and workspace IDs. }]
+    verify: Render only on a Postgres bootstrap Job; refuse one ID without the other or an OpenSearch backend.
+    sources: [charts/sessions-pipeline/templates/_search-indexer.tpl, charts/sessions-pipeline/templates/search-indexer.yaml]
+
+  - id: opt.session-read-api.opensearch-index-version
+    kind: option
+    title: OpenSearch reader index version
+    description: Select v1 or v2 on the reader after v2 is verified. Unset keeps the image default v1.
+    chart: session-read-api
+    values: [search.opensearch.indexVersion]
+    env: [SEARCH_INDEX_OPENSEARCH_INDEX_VERSION]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: null
+    choices: [{ value: null }, { value: 1 }, { value: 2 }]
+    verify: Render nothing by default; accept 1 or 2, refuse other values and backend IDs over 125 characters with v2.
+    sources: [charts/session-read-api/templates/deployment.yaml, charts/session-read-api/templates/_helpers.tpl]
 
   - id: opt.session-read-api.search-partial-sessions
     kind: option
