@@ -150,6 +150,22 @@ helm_upgrade_release() {
   helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@"
 }
 
+# The cluster's Kubernetes version and API versions, so a render (08, 09) sees what
+# helm upgrade sees (helm template alone assumes its built-in defaults; the chart
+# branches on .Capabilities.APIVersions and .Capabilities.KubeVersion).
+CAPS=()
+collect_caps() {
+  (( ${#CAPS[@]} )) && return 0
+  local vj ver apis
+  vj="$(kc version -o json 2>/dev/null)" || return 1
+  ver="$(jq -r '.serverVersion.gitVersion // ""' <<<"$vj" 2>/dev/null)" || return 1
+  [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || return 1
+  apis="$(kc api-versions 2>/dev/null)" || return 1
+  apis="$(grep -E '^[A-Za-z0-9.-]+(/[A-Za-z0-9.-]+)?$' <<<"$apis" | paste -sd, - || true)"
+  [[ -n "$apis" ]] || return 1
+  CAPS=(--kube-version "$ver" --api-versions "$apis")
+}
+
 # Write settings into VALUES (block-style YAML, comments kept). Used by 06 and
 # 08 so a later 03-install.sh (VALUES + the same -f files) keeps them.
 set_values() { # JSON list of [path[], value, raw?]
@@ -269,6 +285,43 @@ backup_secrets() { # label
   info "backup: $out ($(jq '.items | length' "$out") Secrets, 0600, restorable)"
   info "restore: kubectl --context $KUBE_CONTEXT apply -f $out   (move a copy to their secret store; it holds every key)"
   return 0
+}
+
+# A run that writes Secret backups into STATE_DIR or reads credential files from
+# it (rds-setup.sh's secret-files/) refuses unless the whole tree is this user's
+# and private: no symlink, no group/other permission bit on any file or
+# directory. Used by 08 and 09.
+state_dir_private() {
+  if [[ ! -e "$STATE_DIR" ]]; then mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" || die "could not create STATE_DIR $STATE_DIR"; return 0; fi
+  [[ -d "$STATE_DIR" && ! -L "$STATE_DIR" ]] || die "STATE_DIR $STATE_DIR is not a directory (or is a symlink): set STATE_DIR in env.sh to this runner's private state directory"
+  local out rc
+  set +e
+  out="$(find "$STATE_DIR" \( -type l -o ! -user "$(id -u)" -o -perm -040 -o -perm -020 -o -perm -010 \
+           -o -perm -004 -o -perm -002 -o -perm -001 -o \( ! -type d ! -type f \) \) -print 2>&1)"; rc=$?
+  set -e
+  (( rc == 0 )) || die "can't inspect STATE_DIR $STATE_DIR ($(head -c 200 <<<"$out")): it holds Secret backups and credential files; nothing changed"
+  if [[ -n "$out" ]]; then
+    head -n 5 <<<"$out" | sed 's/^/    /'
+    die "STATE_DIR $STATE_DIR is not private (above: a symlink, another owner, or group/other access). It holds Secret backups and credential files: chmod -R go-rwx '$STATE_DIR' (and remove links/foreign files), keep it on the dedicated encrypted runner, then rerun; nothing changed"
+  fi
+}
+
+# Record what $RELEASE runs now into FILE (0600): Helm revision, chart and
+# status, the image references the Deployments ask for (a tag stays a tag) and
+# the digests the running containers resolved to. Sets RECORDED to a summary.
+# Used by 08 and 09 before they change anything (their rollback target).
+RECORDED=""
+record_release_state() { # file revision chart status
+  local f="$1" sel="app.kubernetes.io/instance=$RELEASE"
+  : > "$f"; chmod 600 "$f"
+  echo "release $RELEASE revision $2 chart $3 status $4" > "$f"
+  RECORDED="Helm revision $2"
+  if { echo "# configured image references (Deployment templates)"
+       k get deploy -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .spec.template.spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'; } >> "$f" 2>/dev/null
+  then RECORDED="$RECORDED, configured image references"; else warn "could not record the Deployments' image references"; fi
+  if { echo "# running image IDs (pod containerStatuses)"
+       k get pods -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{range .status.containerStatuses[*]}{.imageID}{" "}{end}{"\n"}{end}'; } >> "$f" 2>/dev/null
+  then RECORDED="$RECORDED, running image IDs"; else warn "could not record the running pods' image IDs"; fi
 }
 
 # Exit status from FAIL/TODO counts. $1=strict treats TODO as failure.
