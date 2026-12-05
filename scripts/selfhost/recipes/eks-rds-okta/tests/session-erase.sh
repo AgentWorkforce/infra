@@ -65,7 +65,7 @@ def values(s):
                                   "credentials": {"mode": env("STUB_INGEST_CREDS") or "podIdentity"}},
                        "networkPolicy": {"enabled": netpol, "ingressFrom": NETPOL.get(env("STUB_NETPOL_FROM") or "webapp") if netpol else []}},
         "sessionReadApi": {"enabled": True, "search": {"clickhouse": {"enabled": False}}},
-        "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": {"region": "" if env("STUB_SITE_OS") else "us-west-2", "indexPrefix": "relayhistory"}}},
+        "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": dict({"region": os.environ.get("STUB_OS_REGION", "" if env("STUB_SITE_OS") else "us-west-2"), "indexPrefix": "relayhistory"}, **({"url": env("STUB_OS_URL")} if env("STUB_OS_URL") else {}))}},
         "nativeConsumer": {"enabled": backend == "postgres"},
         "alleyoop": {"deployment": {"enabled": False}, "ingest": {"replicas": 1}},
         "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
@@ -676,6 +676,18 @@ o="$(run08 --print-iam-policy)"; rc=$?
 expect "mixed S3 static + OpenSearch sigv4: the role policy has the es statement only" '[[ $rc == 0 ]] && jq -e "(.eraserRolePermissions.Statement | map(.Action)) == [\"es:ESHttpPost\"]" <<<"$o" >/dev/null'
 o="$(STUB_SITE=1 STUB_SITE_OS=1 run08 --print-iam-policy)"; rc=$?
 expect "print-iam-policy: with site.opensearchUrl the signing region is site.region" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement[0].Resource | startswith(\"arn:aws:es:eu-west-1:\")" <<<"$o" >/dev/null'
+o="$(STUB_SITE=1 STUB_SITE_OS=1 STUB_OS_REGION=us-west-2 STUB_OS_URL=https://search.placeholder.company run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: the profile placeholder region beside the placeholder URL yields to site.region" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement[0].Resource | startswith(\"arn:aws:es:eu-west-1:\")" <<<"$o" >/dev/null'
+o="$(STUB_SITE=1 STUB_SITE_OS=1 STUB_OS_REGION=us-west-2 run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: the profile placeholder region with no URL yields to site.region" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement[0].Resource | startswith(\"arn:aws:es:eu-west-1:\")" <<<"$o" >/dev/null'
+o="$(STUB_SITE=1 STUB_SITE_OS=1 STUB_OS_REGION=ap-south-1 STUB_OS_URL=https://search.placeholder.company run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: an explicit non-placeholder component region stays" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement[0].Resource | startswith(\"arn:aws:es:ap-south-1:\")" <<<"$o" >/dev/null'
+o="$(STUB_SITE=1 STUB_SITE_OS=1 STUB_OS_REGION=us-west-2 STUB_OS_URL=https://search.real.test run08 --print-iam-policy)"; rc=$?
+expect "print-iam-policy: the placeholder region beside a real component URL stays" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement[0].Resource | startswith(\"arn:aws:es:us-west-2:\")" <<<"$o" >/dev/null'
+# the placeholders 08 matches are the ones the shipped profile carries
+prof="$(python3 -c 'import sys,yaml; o=yaml.safe_load(open(sys.argv[1]))["sessions-pipeline"]["searchIndexer"]["search"]["opensearch"]; print(o["url"], o["region"])' "$REPO/charts/agent-relay/values-eks-rds-native.yaml")"
+mine="$(bash -c 'eval "$(grep "^OS_PROFILE_URL=" "$1")"; echo "$OS_PROFILE_URL $OS_PROFILE_REGION"' _ "$KIT/08-session-erase.sh")"
+expect "08's OpenSearch placeholders match values-eks-rds-native.yaml" '[[ -n "$prof" && "$prof" == "$mine" ]]'
 rm -f "$T/state/opensearch-eraser-mapping"
 
 [[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }

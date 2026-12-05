@@ -183,6 +183,8 @@ role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | all(.rolled)")" ==
 role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
 
 # Effective settings from the computed values.
+# The OpenSearch placeholders values-eks-rds-native.yaml ships (tests/session-erase.sh checks them).
+OS_PROFILE_URL="https://search.placeholder.company"; OS_PROFILE_REGION="us-west-2"
 derive() {
   FENCE=0; vt '.global.operatorSessionErase.fenceEnforced' && FENCE=1
   BYTES=0; vt "$SP.operatorSessionErase.bytes.enabled" && BYTES=1
@@ -232,9 +234,15 @@ derive() {
   INGEST_SA="$(v "$SP.ingestEdge.serviceAccountName // \"\"")"
   LENDPOINT="$(v "$SP.ingestEdge.locker.endpoint // \"\"")"
   OS_PREFIX="$(v "$SP.searchIndexer.search.opensearch.indexPrefix // \"relayhistory\"")"; [[ -n "$OS_PREFIX" ]] || OS_PREFIX=relayhistory
-  # The signing region as the chart renders it: an explicit component region stays; an unset one
-  # is filled from site.region when site.opensearchUrl is set (helm get values keeps only what was supplied).
-  OS_REGION="$(v "[$SP.searchIndexer.search.opensearch.region, (if ((.site.opensearchUrl // \"\") != \"\") then .site.region else null end)] | map(select(. != null and . != \"\")) | first // \"\"")"
+  # The signing region as the chart renders it (agent-relay.site.unset): with site.opensearchUrl set,
+  # site.region replaces a component region that is empty, or that is still the shipped profile
+  # placeholder (values-eks-rds-native.yaml) while its URL is empty or the placeholder too. A real
+  # component region, or the placeholder region beside a real URL, stays.
+  OS_REGION="$(v "($SP.searchIndexer.search.opensearch // {}) as \$o
+    | ((\$o.url // \"\") | sub(\"/\$\"; \"\")) as \$u | (\$o.region // \"\") as \$r
+    | if ((.site.opensearchUrl // \"\") != \"\") and ((.site.region // \"\") != \"\")
+         and ((\$r == \"\") or (\$r == \"$OS_PROFILE_REGION\" and (\$u == \"\" or \$u == \"$OS_PROFILE_URL\")))
+      then .site.region else \$r end")"
 }
 
 # --- Secrets: names and key lengths only, never values -------------------------
