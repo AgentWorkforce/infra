@@ -232,9 +232,9 @@ derive() {
   INGEST_SA="$(v "$SP.ingestEdge.serviceAccountName // \"\"")"
   LENDPOINT="$(v "$SP.ingestEdge.locker.endpoint // \"\"")"
   OS_PREFIX="$(v "$SP.searchIndexer.search.opensearch.indexPrefix // \"relayhistory\"")"; [[ -n "$OS_PREFIX" ]] || OS_PREFIX=relayhistory
-  # The signing region as the chart renders it: with site.opensearchUrl the umbrella fills it
-  # from site.region (helm get values keeps only what was supplied), else the component value.
-  OS_REGION="$(v "[(if ((.site.opensearchUrl // \"\") != \"\") then .site.region else null end), $SP.searchIndexer.search.opensearch.region] | map(select(. != null and . != \"\")) | first // \"\"")"
+  # The signing region as the chart renders it: an explicit component region stays; an unset one
+  # is filled from site.region when site.opensearchUrl is set (helm get values keeps only what was supplied).
+  OS_REGION="$(v "[$SP.searchIndexer.search.opensearch.region, (if ((.site.opensearchUrl // \"\") != \"\") then .site.region else null end)] | map(select(. != null and . != \"\")) | first // \"\"")"
 }
 
 # --- Secrets: names and key lengths only, never values -------------------------
@@ -343,9 +343,13 @@ eraser_trust() {
   then echo trusts
   # a broader principal (the account root, *) narrowed by a Condition (aws:PrincipalArn, ...):
   # valid, but not evaluated here; the ingest's startup assume probe decides
-  elif jq -e '[(.Statement | if type == "array" then .[] else . end) | select(.Effect == "Allow")
+  elif jq -e --arg a "$INGEST_ROLE" --arg b "$short" --arg acct "$(cut -d: -f5 <<<"$INGEST_ROLE")" \
+       --arg root "$(cut -d: -f1-5 <<<"$INGEST_ROLE"):root" '
+       [(.Statement | if type == "array" then .[] else . end) | select(.Effect == "Allow")
        | select([.Action] | flatten | any(. == "sts:AssumeRole" or . == "sts:*"))
-       | select(.Condition != null)] | length > 0' <<<"$r" >/dev/null 2>&1
+       | select(.Condition != null)
+       | select([.Principal.AWS, .Principal] | flatten | any(. == $a or . == $b or . == $root or . == $acct or . == "*"))]
+       | length > 0' <<<"$r" >/dev/null 2>&1
   then echo conditional
   else echo no; fi
 }
@@ -397,18 +401,19 @@ role_instructions() {
 ingest_pods() {
   local sel
   sel="$(live "[.[] | select(.name == \"$1\") | .podLabels | to_entries[] | select(.key != \"pod-template-hash\") | \"\\(.key)=\\(.value)\"] | join(\",\")")"
-  [[ -n "$sel" ]] || return 0
-  k get pods -l "$sel" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | awk -v d="$1-" 'index($1, d) == 1 { print $1 }' || true
+  [[ -n "$sel" ]] || return 1
+  local out; out="$(k get pods -l "$sel" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)" || return 1
+  awk -v d="$1-" 'index($1, d) == 1 { print $1 }' <<<"$out"
 }
 # role_probe_line: that line from EVERY serving ingest pod (each must have one; the first
 # failed or missing one wins), empty when a pod has none.
 role_probe_line() {
   local d pod pods line="" worst=""
   for d in $(role_names ingest); do
-    pods="$(ingest_pods "$d")"
-    for pod in ${pods:-"deploy/$d"}; do
-      [[ "$pod" == deploy/* ]] || pod="pod/$pod"
-      line="$(k logs "$pod" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
+    # fail closed: no pod list (or no running pod) is no evidence, never one replica's log
+    pods="$(ingest_pods "$d")" && [[ -n "$pods" ]] || { echo ""; return; }
+    for pod in $pods; do
+      line="$(k logs "pod/$pod" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
       case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
     done
   done
@@ -560,7 +565,8 @@ bytes_prereqs() {
   if (( ROLE )); then
     role_prereqs
     # already on: the serving pods must have assumed it (a rerun is no way past a failed assume)
-    (( BYTES )) && role_all ingest bytes && role_probe_req
+    # (only when the serving ingest runs these settings: a stale role is replaced by this stage)
+    (( BYTES )) && role_all ingest bytes && live_role_settings_match && role_probe_req
   fi
   if (( ! S3_ROLE )); then
     st="$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")"
@@ -767,9 +773,11 @@ stage_settings() {
         [b(["enabled"]; true)]
         + (if $role == 1 then [b(["aws","roleArn"]; $r)] else [] end)
         + (if $s3role == 1 then [b(["s3Credentials","mode"]; "role"), b(["s3Credentials","existingSecret"]; "")]
+           elif $role == 1 then [b(["s3Credentials","mode"]; "secret"), b(["s3Credentials","existingSecret"]; $s3)]
            else [b(["s3Credentials","existingSecret"]; $s3)] end)
         + (if $backend == "postgres" then [b(["postgresSearch","existingSecret"]; $pg)]
            elif $sigv4 == 1 then [b(["opensearch","auth"]; "sigv4"), b(["opensearch","existingSecret"]; "")]
+           elif $role == 1 then [b(["opensearch","auth"]; "basic"), b(["opensearch","existingSecret"]; $os)]
            else [b(["opensearch","existingSecret"]; $os)] end)' ;;
     api) jq -nc --arg s "$ERASE_API_SECRET" --arg k "$API_KEY" --arg u "$API_URL" '
         [[["sessions-pipeline","operatorSessionErase","api","enabled"], true, false],
@@ -1015,8 +1023,8 @@ if [[ "$MODE" == check ]]; then
   if (( ROLE )); then
     info "eraser role: $ROLE_ARN ($(role_scope))"
     if (( BYTES )); then
-      [[ "$(live '[.[] | select(.role == "ingest") | .roleArn] | unique | join(" ")')" == "$ROLE_ARN" ]] \
-        && ok "ingest carries SESSION_ERASE_AWS_ROLE_ARN" || bad "byte deletion is on in role mode but the ingest lacks SESSION_ERASE_AWS_ROLE_ARN=$ROLE_ARN"
+      live_role_settings_match && ok "ingest carries SESSION_ERASE_AWS_ROLE_ARN and the release's S3/OpenSearch modes" \
+        || bad "byte deletion is on in role mode but the ingest does not run SESSION_ERASE_AWS_ROLE_ARN=$ROLE_ARN with the release's S3/OpenSearch modes (rerun --stage bytes)"
       role_probe
     fi
   fi
@@ -1074,8 +1082,8 @@ if [[ "$MODE" == check ]]; then
       api)   api_prereqs > "$REQ" ;;
     esac
     report pend < "$REQ"
-    if [[ "$NEXT" == bytes ]] && (( ROLE )); then grep -q "^NO " "$REQ" && role_instructions
-    elif [[ "$NEXT" == bytes && "$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")" != present ]]; then s3_instructions; fi
+    if [[ "$NEXT" == bytes ]] && (( ROLE )) && grep -q "^NO " "$REQ"; then role_instructions; fi
+    if [[ "$NEXT" == bytes ]] && (( ! S3_ROLE )) && [[ "$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")" != present ]]; then s3_instructions; fi
     if try_pull_chart && collect_caps; then
       ov="$(private_tmp)"; o="$(private_tmp)"
       overlay_from "$(stage_settings "$NEXT")" > "$ov"

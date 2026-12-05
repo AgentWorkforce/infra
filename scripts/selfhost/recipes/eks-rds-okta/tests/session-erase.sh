@@ -282,6 +282,8 @@ if "create" in a and "secret" in a:
     print("secret/%s created" % n); sys.exit(0)
 if "exec" in a:
     print("STATUS 401" if (st["api"] and st["handoff"]) else "STATUS 501"); sys.exit(0)
+if "get" in a and "pods" in a and "-l" in a and os.environ.get("STUB_PODS_FAIL"):
+    print("error: the server is currently unable to handle the request", file=sys.stderr); sys.exit(1)
 if "get" in a and "pods" in a and "jsonpath" in j:
     for name, _, r in S.WORKLOADS:
         print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
@@ -309,6 +311,7 @@ case "$*" in
   *"eks list-pod-identity-associations"*) [[ "$*" == *"--service-account agent-relay-ingest-edge"* ]] || exit 0; printf '%s\n' "${STUB_INGEST_ASSOC:-a-123}" ;;
   *"eks describe-pod-identity-association"*) printf '%s\n' "${STUB_INGEST_ROLE:-arn:aws:iam::123456789012:role/agent-relay-ingest}" ;;
   *"iam get-role"*) case "${STUB_TRUST:-trusts}" in deny) echo "AccessDenied" >&2; exit 254 ;;
+       conditional_other) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::999999999999:root"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":"x"}}}]}\n' ;;
        conditional) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":["sts:AssumeRole","sts:TagSession"],"Condition":{"ArnEquals":{"aws:PrincipalArn":"arn:aws:iam::123456789012:role/agent-relay-ingest"}}}]}\n' ;;
        trusts) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["sts:AssumeRole","sts:TagSession"]}]}\n' "${STUB_INGEST_ROLE:-arn:aws:iam::123456789012:role/agent-relay-ingest}" ;;
        *) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}\n' ;; esac ;;
@@ -613,7 +616,9 @@ expect "role bytes: refused unless the ingest uses EKS Pod Identity" '[[ $rc != 
 o="$(STUB_TRUST=no STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "role bytes: a trust policy without the ingest role is refused" '[[ $rc != 0 ]] && grep -q "trust policy does not let arn:aws:iam::123456789012:role/agent-relay-ingest assume it" <<<"$o"'
 o="$(STUB_TRUST=conditional STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER run08 --check)"; rc=$?
+o2="$(STUB_TRUST=conditional_other STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER run08 --check)"
 expect "role check: a root principal narrowed by aws:PrincipalArn is accepted, deferred to the assume probe" '[[ $rc == 0 ]] && grep -q "under a Condition this check does not evaluate" <<<"$o" && ! grep -q "trust policy does not let" <<<"$o"'
+expect "role check: a conditional trust whose principal is another account is refused" 'grep -q "trust policy does not let" <<<"$o2"'
 o="$(STUB_INGEST_ROLE=$ER STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "role bytes: the ingest role as the eraser is refused" '[[ $rc != 0 ]] && grep -q "Pod Identity role IS the eraser role" <<<"$o"'
 o="$(ERASE_AWS_ROLE_ARN=$ER ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
@@ -650,7 +655,11 @@ o="$(STUB_LIVE_ROLE=arn:aws:iam::123456789012:role/old-eraser ERASE_CONFIRM=yes 
 expect "role bytes: the ingest runs another role than the release names -> not 'already on', reapplied" '! grep -q "byte deletion is already on" <<<"$o" && grep -q " upgrade " "$W/helm.log" && grep -q "ingest does not carry SESSION_ERASE_AWS_ROLE_ARN=$ER" <<<"$o"'
 : > "$W/helm.log"
 o="$(STUB_LIVE_ROLE=arn:aws:iam::123456789012:role/old-eraser ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
-expect "role api: the ingest runs another role than the release names -> refused before any upgrade, names --stage bytes" '[[ $rc != 0 ]] && grep -q "runs other eraser settings than the release names" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+expect "role api: the ingest runs another role than the release names -> refused before any upgrade, names --stage bytes" '[[ $rc != 0 ]] && grep -q "runs other eraser settings than the release names" <<<"$o" && grep -q -- "--stage bytes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+o="$(STUB_LIVE_ROLE=arn:aws:iam::123456789012:role/old-eraser STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "role bytes: a stale role whose probe failed is still replaced (the old probe is not a gate)" '! grep -q "could not assume the eraser role (" <<<"$(grep -v "^    FAIL  ingest" <<<"$o" | sed -n "/preflight/,/helm upgrade/p")" && grep -q " upgrade " "$W/helm.log"'
+o="$(STUB_PODS_FAIL=1 ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
+expect "role api: the ingest pod list is unreadable -> no probe evidence, refused" '[[ $rc != 0 ]] && grep -q "no session_erase_aws_role line" <<<"$o"'
 # mixed modes the chart allows stay as the release has them
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"basic\", \"osSecret\": \"os-eraser\"}" > "$W/state.json"
 o="$(run08 --check)"; rc=$?
