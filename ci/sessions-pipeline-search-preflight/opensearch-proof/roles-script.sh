@@ -85,7 +85,7 @@ osw PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"k
 
 # c1: the 11-19-era role: no indices:data/read/mget at cluster or index level; an
 # operator mapping that already has another team's role, a user and a host.
-osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"description":"customer-managed","cluster_permissions":["cluster_monitor","indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]},{"index_patterns":["audit-*"],"allowed_actions":["read"]}]}'
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"description":"customer-managed","cluster_permissions":["cluster_monitor","indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]},{"index_patterns":["audit-*"],"allowed_actions":["read"]}]}'
 osw PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "{\"backend_roles\":[\"$OTHER\",\"$IDX_SHORT\"],\"users\":[\"ops-user\"],\"hosts\":[\"10.0.0.0/8\"]}"
 code=$(mget_as_indexer)
 echo "    the indexer's _mget before the script: HTTP $code $(head -c 160 "$WORK/mget")"
