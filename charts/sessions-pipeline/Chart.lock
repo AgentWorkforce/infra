@@ -7,7 +7,7 @@ dependencies:
   version: 0.4.6
 - name: session-read-api
   repository: file://../session-read-api
-  version: 0.2.21
+  version: 0.2.22
 - name: cluster
   repository: oci://ghcr.io/cloudnative-pg/charts
   version: 0.9.0
@@ -17,5 +17,5 @@ dependencies:
 - name: opentelemetry-collector
   repository: oci://ghcr.io/open-telemetry/opentelemetry-helm-charts
   version: 0.178.0
-digest: sha256:317e071bf8d1678028eb5faebf958e8650e04a91ae3dbbaf61ca281975337fbb
-generated: "2026-11-30T21:54:37.430152-08:00"
+digest: sha256:45566d28b004635e08e7c3f74e9c73e7914f109a1eb306f5d3d5d89a24da3ef0
+generated: "2026-12-04T22:38:50.601723-08:00"

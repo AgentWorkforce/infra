@@ -18,6 +18,41 @@ whatever branch you have checked out. Every script writes what it saw to
 `evidence/` with credentials redacted on a best-effort basis (`redact.py`);
 treat `evidence/` as confidential (it holds hostnames).
 
+## Upgrading an existing install
+
+Take a manual RDS snapshot first (database migrations are forward-only), then:
+
+```sh
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5
+# also refuse uploads that break the organization's capture policy:
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
+```
+
+`09-upgrade.sh` refuses a version that is not a published release (its
+`release-manifest.json` and its chart in the OCI registry) and any downgrade,
+renders the new chart with `VALUES` before anything changes, shows the Helm
+revision, chart and image digests before and after, and asks you to confirm
+(`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
+revision, digests and copies of `env.sh` and `VALUES` under
+`$STATE_DIR/upgrades/`, writes `RELEASE_VERSION` and `CHART_VERSION` into
+`env.sh` (so every later `03`, `06`, `07` and `08` run stays on the new
+release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
+through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
+but 03 exited non-zero: read its table) or `FAIL`, plus the exact
+`helm rollback` command to the recorded revision. If 03 stops before Helm
+changes anything (Helm history still shows the same latest revision),
+`env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
+09 leaves them as written and prints the `cp` commands to restore them.
+
+`--enforce-capture-policy` (or `--capture-policy report`, which only logs
+violations; the docs suggest it first) adds
+`sessions-pipeline.ingestEdge.capturePolicyUploads` and
+`relay-control.capturePolicyUploads` to `VALUES` and checks both render
+(chart 0.7.115 / release 2026.12.5 or later, ingest edge on). An organization
+owner must then choose **only new sessions** on the Policies page and **save**
+it: until then the "session predates the policy" check has no start time. See
+[Enforcing the capture policy on uploads](../../../../docs/self-hosted-eks.md#enforcing-the-capture-policy-on-uploads).
+
 ## Check Pod Identity first (read-only, AWS CLI only)
 
 Before install day, the AWS admin can run this without the rest of the recipe:
@@ -278,5 +313,5 @@ only with fence-capable images and values.
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
 `helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
-for `08-session-erase.sh` under `/bin/bash`. CI runs it in `lint.yml`. Run it
-after any edit.
+for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, both
+under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.

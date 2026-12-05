@@ -4,6 +4,7 @@
 # Set CHART_TGZ_DIR to an untarred chart 0.7.91 (agent-relay/) to include the
 # Okta on/off render tests (otherwise they pull it from ghcr.io).
 set -uo pipefail
+ORIG_PATH="$PATH"   # the suites below bring their own stubs
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$KIT/../../../.." && pwd)"
 # The release scripts are fetched on first real use; offline, seed any missing
@@ -21,7 +22,7 @@ for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
-  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh; do
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh "$KIT"/tests/upgrade.sh; do
     "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
 python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
 
@@ -810,6 +811,10 @@ EB=/bin/bash; [[ -x "$EB" ]] || EB="$(command -v bash)"
 if ERASE_TEST_BASH="$EB" "$EB" "$KIT/tests/session-erase.sh" > "$T/erase.log" 2>&1; then
   t_ok "08-session-erase suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/erase.log")"
 else grep -E '^FAIL' "$T/erase.log"; tail -1 "$T/erase.log"; t_bad "08-session-erase suite (tests/session-erase.sh)"; fi
+# 09-upgrade.sh: its own stubbed suite (tests/upgrade.sh), the same way.
+if PATH="$ORIG_PATH" UPGRADE_TEST_BASH="$EB" "$EB" "$KIT/tests/upgrade.sh" > "$T/upgrade.log" 2>&1; then
+  t_ok "09-upgrade suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/upgrade.log")"
+else grep -E '^FAIL' "$T/upgrade.log"; tail -1 "$T/upgrade.log"; t_bad "09-upgrade suite (tests/upgrade.sh)"; fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

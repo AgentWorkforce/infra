@@ -106,6 +106,7 @@ class SessionsPipelineHook(unittest.TestCase):
         e = env(pod['containers'][0])
         self.assertEqual(e['PREFLIGHT_OPENSEARCH_URL'], env(dpod['containers'][0])['SEARCH_INDEX_OPENSEARCH_URL'])
         self.assertEqual(e['PREFLIGHT_ROLE'], 'indexer')
+        self.assertNotIn('PREFLIGHT_INDEX_VERSION', e)
         self.assertEqual(e['PREFLIGHT_WARN_ONLY'], 'false')
         cm = p['ConfigMap/ci-search-preflight']
         self.assertEqual(cm['data']['search-preflight.mjs'], SCRIPT.read_text())
@@ -115,6 +116,32 @@ class SessionsPipelineHook(unittest.TestCase):
         self.assertEqual(sa['metadata']['annotations']['helm.sh/hook'], 'pre-install,pre-upgrade')
         self.assertIn('hook-succeeded', sa['metadata']['annotations']['helm.sh/hook-delete-policy'])
         self.assertIn('hook-failed', sa['metadata']['annotations']['helm.sh/hook-delete-policy'])
+
+    def test_v2_only_indexer_preflight_targets_v2_index(self):
+        objs = render(SP, '--set', 'searchIndexer.enabled=false',
+                      '--set', 'searchIndexer.v2.enabled=true', files=SP_INDEXER)
+        p = preflight(objs)
+        job = p['Job/ci-search-preflight-indexer']
+        e = env(job['spec']['template']['spec']['containers'][0])
+        self.assertEqual(e['PREFLIGHT_INDEX_VERSION'], '2')
+        self.assertEqual(e['PREFLIGHT_INDEX_PREFIX'], 'relayhistory')
+        self.assertEqual(job['spec']['template']['spec']['volumes'][1]['configMap']['name'],
+                         'ci-search-preflight-v2')
+        self.assertEqual(p['ConfigMap/ci-search-preflight']['data']['search-preflight.mjs'], SCRIPT.read_text())
+        script = p['ConfigMap/ci-search-preflight-v2']['data']['search-preflight.mjs']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'preflight-v2.mjs'
+            path.write_text(script)
+            code = (f'import {{ config, bulkProbe }} from {json.dumps(path.as_uri())}; '
+                    'const c = config({PREFLIGHT_INDEX_PREFIX:"relayhistory",PREFLIGHT_INDEX_VERSION:"2"}); '
+                    'console.log(JSON.stringify({index:c.index,pattern:c.pattern,bulk:bulkProbe(c,{status:"PASS"},"x")}));')
+            result = subprocess.run(['node', '--input-type=module', '-e', code],
+                                    capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        probe = json.loads(result.stdout)
+        self.assertEqual(probe['index'], 'relayhistory-transcript-events-v2')
+        self.assertEqual(probe['pattern'], 'relayhistory-transcript-events-v2')
+        self.assertIn('"_index":"relayhistory-transcript-events-v2"', probe['bulk'])
 
     def test_hooks_are_dropped_by_no_hooks(self):
         self.assertEqual(preflight(render(SP, files=SP_INDEXER, hooks=False)), {})
@@ -176,6 +203,11 @@ class ReadApi(unittest.TestCase):
         self.assertEqual(job['serviceAccountName'], 'relay-session-read')
         self.assertEqual(env(job['containers'][0])['PREFLIGHT_ROLE'], 'reader')
         self.assertEqual(set(all_env(objs, 'SEARCH_INDEX_OPENSEARCH_URL')), {'https://' + BARE})
+        v2_objs = render(SP, '--set', 'sessionReadApi.search.opensearch.indexVersion=2',
+                         files=SP_INDEXER + [SP / 'ci/read-api-values.yaml', self.values_file(self.VALUES)])
+        v2_reader = preflight(v2_objs)['Job/ci-search-preflight-reader']['spec']['template']['spec']
+        self.assertEqual(env(v2_reader['containers'][0])['PREFLIGHT_INDEX_VERSION'], '2')
+        self.assertEqual(v2_reader['volumes'][1]['configMap']['name'], 'ci-search-preflight-v2')
 
     def test_reader_backend_is_trimmed_like_the_read_api(self):
         vals = {'sessionReadApi': {**self.VALUES['sessionReadApi'],

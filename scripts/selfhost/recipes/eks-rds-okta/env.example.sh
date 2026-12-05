@@ -10,6 +10,8 @@ export NAMESPACE='agent-relay'
 export RELEASE='agent-relay'
 
 # --- Release (the versions this recipe was proven with) ----------------------
+# Upgrade later with  bash 09-upgrade.sh <version>: it rewrites these two lines
+# (copy kept under $STATE_DIR/upgrades/). Set each one once.
 export RELEASE_VERSION='2026.11.24'
 export HELM_CHART='oci://ghcr.io/agentworkforce/charts/agent-relay'
 export CHART_VERSION='0.7.91'                     # chart of release 2026.11.24
