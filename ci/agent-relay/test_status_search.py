@@ -83,6 +83,37 @@ class StatusSearchRows(unittest.TestCase):
         for w in config(docs)['searchWorkloads']:
             self.assertIn(w['deployment'], names)
 
+    def test_v2_writer_is_a_required_status_workload(self):
+        docs = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true')
+        cfg = config(docs)
+        self.assertEqual([w['deployment'] for w in cfg['searchWorkloads']],
+                         ['agent-relay-search-indexer', 'agent-relay-search-indexer-v2', 'agent-relay-read-api'])
+        names = {d['metadata']['name'] for d in docs if d['kind'] == 'Deployment'}
+        self.assertIn('agent-relay-search-indexer-v2', names)
+        bootstrap = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                           '--set', 'sessions-pipeline.searchIndexer.v2.bootstrapOnly=true')
+        self.assertNotIn('agent-relay-search-indexer-v2',
+                         [w['deployment'] for w in config(bootstrap)['searchWorkloads']])
+        retired = render('--set', 'sessions-pipeline.searchIndexer.enabled=false',
+                         '--set', 'sessions-pipeline.searchIndexer.v2.enabled=true')
+        self.assertEqual([w['deployment'] for w in config(retired)['searchWorkloads']],
+                         ['agent-relay-search-indexer-v2', 'agent-relay-read-api'])
+        self.assertIn('indexer', config(retired)['searchPreflight'])
+        self.assertIn('agent-relay-search-indexer-v2',
+                      {d['metadata']['name'] for d in retired if d['kind'] == 'Deployment'})
+        def writer_env(docs, name):
+            deployment = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == name)
+            return {e['name']: e.get('value') for e in deployment['spec']['template']['spec']['containers'][0]['env']}
+        for key in ('LOCKER_BUCKET', 'LOCKER_REGION', 'SEARCH_INDEX_OPENSEARCH_URL'):
+            self.assertEqual(writer_env(docs, 'agent-relay-search-indexer')[key],
+                             writer_env(retired, 'agent-relay-search-indexer-v2')[key])
+        long_name = 'a' * 44
+        named = render('--set', 'sessions-pipeline.searchIndexer.v2.enabled=true',
+                       '--set', f'sessions-pipeline.searchIndexer.fullnameOverride={long_name}')
+        expected = 'a' * 32 + '-v2'
+        self.assertIn(expected, [w['deployment'] for w in config(named)['searchWorkloads']])
+        self.assertIn(expected, {d['metadata']['name'] for d in named if d['kind'] == 'Deployment'})
+
     def test_search_off_has_no_search_rows(self):
         cfg = config(render('--set', 'sessions-pipeline.searchIndexer.enabled=false',
                             '--set', 'sessions-pipeline.sessionReadApi.enabled=false'))
@@ -98,6 +129,7 @@ class StatusSearchRows(unittest.TestCase):
 
     def test_preflight_roles_match_the_rendered_test_pods(self):
         for args in [(), ('--set', 'sessions-pipeline.searchIndexer.enabled=false'),
+                     ('--set', 'sessions-pipeline.searchIndexer.enabled=false', '--set', 'sessions-pipeline.searchIndexer.v2.enabled=true'),
                      ('--set', 'sessions-pipeline.searchPreflight.enabled=false'),
                      ('--set', 'sessions-pipeline.searchPreflight.helmTest=false')]:
             docs = render(*args)

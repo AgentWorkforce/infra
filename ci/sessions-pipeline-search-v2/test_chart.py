@@ -150,10 +150,17 @@ class SearchV2(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('indexVersion must be 1 or 2', result.stderr)
         values['search']['opensearch']['indexVersion'] = 2
+        values['extraEnv'] = [{'name': 'SEARCH_INDEX_OPENSEARCH_INDEX_VERSION', 'value': '1'}]
+        result = render(values, chart)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('duplicates a managed or repeated variable', result.stderr)
+        values.pop('extraEnv')
         values['search']['backend'] = 'postgres'
         result = render(values, chart)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires the OpenSearch backend', result.stderr)
+        values['search']['opensearch'] = None
+        self.assertEqual(render(values, chart).returncode, 0)
 
     def test_operator_eraser_refuses_dual_erasure_on_v2(self):
         values = copy.deepcopy(INDEXER)

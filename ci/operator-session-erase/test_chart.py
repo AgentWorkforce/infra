@@ -155,7 +155,14 @@ class OperatorSessionErase(unittest.TestCase):
         retired = copy.deepcopy(parallel)
         retired["searchIndexer"]["enabled"] = False
         retired["operatorSessionErase"]["bytes"]["opensearch"].update(indexVersion=2, eraseBothVersions=False)
-        self.render("sessions-pipeline", retired)
+        retired_docs = self.render("sessions-pipeline", retired)
+        retired_names = {d["metadata"]["name"] for d in self.deployments(retired_docs)}
+        self.assertNotIn("test-search-indexer", retired_names)
+        self.assertIn("test-search-indexer-v2", retired_names)
+        retired_ingest = next(d for d in self.deployments(retired_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        retired_env = self.env(retired_ingest["spec"]["template"]["spec"]["containers"][0])
+        self.assertEqual(retired_env["SEARCH_INDEX_OPENSEARCH_INDEX_VERSION"]["value"], "2")
+        self.assertNotIn("SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS", retired_env)
 
         primary_v2 = copy.deepcopy(values)
         primary_v2["searchIndexer"]["search"]["opensearch"]["indexVersion"] = 2
