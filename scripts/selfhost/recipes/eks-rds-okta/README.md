@@ -40,7 +40,9 @@ release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
 through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
 but 03 exited non-zero: read its table) or `FAIL`, plus the exact
 `helm rollback` command to the recorded revision. If 03 stops before Helm
-changes anything, `env.sh` and `VALUES` are put back.
+changes anything (Helm history still shows the same latest revision),
+`env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
+09 leaves them as written and prints the `cp` commands to restore them.
 
 `--enforce-capture-policy` (or `--capture-policy report`, which only logs
 violations; the docs suggest it first) adds
@@ -49,7 +51,7 @@ violations; the docs suggest it first) adds
 (chart 0.7.115 / release 2026.12.5 or later, ingest edge on). An organization
 owner must then choose **only new sessions** on the Policies page and **save**
 it: until then the "session predates the policy" check has no start time. See
-`docs/self-hosted-eks.md`, "Enforcing the capture policy on uploads".
+[Enforcing the capture policy on uploads](../../../../docs/self-hosted-eks.md#enforcing-the-capture-policy-on-uploads).
 
 ## Check Pod Identity first (read-only, AWS CLI only)
 

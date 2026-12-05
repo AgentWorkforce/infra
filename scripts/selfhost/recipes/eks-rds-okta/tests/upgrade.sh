@@ -47,6 +47,7 @@ a="$*"; echo "$a" >> "$W/helm.log"
 case "$a" in
   *" history "*)
     [[ -n "${STUB_NO_RELEASE:-}" ]] && { echo "Error: release: not found" >&2; exit 1; }
+    [[ -n "${STUB_HISTORY_FAIL_AFTER_03:-}" && -e "$W/03.log" ]] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
     awk 'BEGIN { printf "[" } { printf "%s{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\"}", (NR>1?",":""), $1, $2, $3 } END { print "]" }' "$W/rel" ;;
   "show chart "*)
     v="${a##*--version }"; v="${v%% *}"
@@ -57,6 +58,11 @@ case "$a" in
     mkdir -p "$d/agent-relay"; printf 'name: agent-relay\nversion: %s\n' "$v" > "$d/agent-relay/Chart.yaml" ;;
   *" template "*)
     [[ -n "${STUB_RENDER_FAIL:-}" ]] && { echo "Error: execution error: relay-control: replicaCount must be 1" >&2; exit 1; }
+    # like helm upgrade sees it: the cluster's versions, upgrade mode; record the chart rendered
+    [[ "$a" == *"--kube-version v1.31.2-eks-1"* && "$a" == *"--api-versions v1,apps/v1,batch/v1,networking.k8s.io/v1"* && "$a" == *"--is-upgrade"* ]] \
+      || { echo "Error: stub: render without the cluster's capabilities or --is-upgrade" >&2; exit 1; }
+    c="${a#* template agent-relay }"; c="${c%% *}"
+    sed -nE 's/^version: *//p' "$c/Chart.yaml" > "$W/rendered-chart" 2>/dev/null
     echo "kind: Deployment"
     # like the chart: a key that is set renders its variable (0.7.115+)
     if [[ -z "${STUB_OLD_CHART:-}" ]]; then
@@ -69,7 +75,7 @@ case "$a" in
     fi
     # the erase fence on the read API, the consumer and the ingest edge
     if grep -q "fenceEnforced: true" "$W/rendered-values" 2>/dev/null; then
-      for _ in 1 2 3; do echo "            - { name: SESSION_ERASE_FENCE_ENFORCED, value: \"1\" }"; done
+      for _ in 1 2 3; do echo "            - { name: SESSION_ERASE_FENCE_ENFORCED, value: \"${STUB_FENCE_VALUE:-1}\" }"; done
     fi ;;
   *" get manifest "*)
     [[ -n "${STUB_MANIFEST_FAIL:-}" ]] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
@@ -119,6 +125,8 @@ last="$(tail -n1 "$W/rel")"; rev="${last%% *}"
 case "${STUB_03:-ok}" in
   ok) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; exit 0 ;;
   early) echo "ERROR: no verified backup of the install Secrets"; exit 1 ;;
+  early_ro) chmod 400 "$(dirname "$0")/env.sh"; echo "ERROR: no verified backup"; exit 1 ;;
+  interrupt) kill -INT "$PPID"; exit 130 ;;
   helmfail) echo "$((rev + 1)) failed $CHART_VERSION" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
   table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
 esac
@@ -190,11 +198,37 @@ expect "target chart does not render with VALUES: refused, nothing changed" '[[ 
 o="$(UPGRADE_CONFIRM=yes STUB_OLD_CHART=1 run09 2026.12.4 --enforce-capture-policy)"; rc=$?
 expect "--enforce-capture-policy on a chart without the keys: refused, VALUES unchanged" '[[ $rc != 0 ]] && grep -q "predates capturePolicyUploads" <<<"$o" && unchanged'
 
+# Typed answers at a real terminal (a pty from script(1); BSD and util-linux
+# spell it differently). The answers are held open until 09 is done reading.
+tty_run() { # answers  -> 09-upgrade.sh 2026.12.5 at a pty, without UPGRADE_CONFIRM
+  local cmd; cmd="cd $(printf '%q' "$SK") && env -u UPGRADE_CONFIRM $(printf '%q' "$B") 09-upgrade.sh 2026.12.5"
+  if script --version 2>/dev/null | grep -q util-linux; then
+    { printf '%b' "$1"; sleep 6; } | script -qec "$cmd" /dev/null 2>&1 | tr -d '\r'
+  else
+    { printf '%b' "$1"; sleep 6; } | script -q /dev/null bash -c "$cmd" 2>&1 | tr -d '\r'
+  fi
+}
+if command -v script >/dev/null; then
+  reset; snap
+  o="$(tty_run 'yes\nno\n')"
+  expect "terminal: snapshot answered yes, upgrade answered no: nothing changed" 'grep -q "fresh manual snapshot" <<<"$o" && grep -q "Upgrade agent-relay in agent-relay" <<<"$o" && grep -q "not confirmed; nothing changed" <<<"$o" && unchanged'
+  reset; snap
+  o="$(tty_run 'no\n')"
+  expect "terminal: no snapshot: stops at the first question, nothing changed" 'grep -q "not confirmed; nothing changed" <<<"$o" && ! grep -q "Upgrade agent-relay in agent-relay" <<<"$o" && unchanged'
+  reset; snap
+  o="$(tty_run 'yes\nyes\n')"
+  expect "terminal: both answered yes: upgrade runs, PASS" 'grep -q "RESULT: PASS" <<<"$o" && grep -q "STUB03 RELEASE_VERSION=2026.12.5" "$W/03.log"'
+else
+  echo "SKIP  terminal prompt tests (no script(1))"
+fi
+
 # --- the upgrade ----------------------------------------------------------------
 reset; snap
 o="$(HELM_CHART_VERSION=0.7.91 UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "upgrade 2026.11.24 -> 2026.12.5: PASS, exit 0" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
 expect "the render check runs in upgrade mode (--is-upgrade: upgrade-only chart guards run)" 'grep " template " "$W/helm.log" | grep -q -- "--is-upgrade"'
+expect "the render used the TARGET chart (0.7.115) with the cluster's --kube-version/--api-versions (the stub refuses otherwise)" '[[ "$(cat "$W/rendered-chart")" == 0.7.115 ]] && grep "^pull " "$W/helm.log" | grep -q -- "--version 0.7.115"'
+expect "the record names the install (context, namespace)" 'grep -qx "# install context stub namespace agent-relay" "$(ls -d "$T"/state/upgrades/*/ | head -n1)before.txt"'
 expect "03 read the new RELEASE_VERSION/CHART_VERSION from env.sh; a stale HELM_CHART_VERSION in the caller does not reach it" 'grep -q "STUB03 RELEASE_VERSION=2026.12.5 CHART_VERSION=0.7.115 HELM_CHART_VERSION=unset" "$W/03.log"'
 expect "env.sh: only the two values (and the chart comment) changed" '[[ "$(diff "$SK/env.sh" <(printf "%s\n" "$ENV0") | grep -c "^[<>]")" == 4 ]] && grep -q "^export RELEASE_VERSION=.2026.12.5.$" "$SK/env.sh" && grep -q "^export CHART_VERSION=.0.7.115. *# chart of release 2026.12.5$" "$SK/env.sh"'
 expect "VALUES untouched without a capture-policy flag" '[[ "$(valsum)" == "$V0" ]]'
@@ -227,18 +261,35 @@ o="$(UPGRADE_CONFIRM=yes run09 2026.12.5 --capture-policy report)"; rc=$?
 expect "--capture-policy report switches both keys to report (still two lines differ)" '[[ $rc == 0 && "$(grep -c "capturePolicyUploads: report" "$T/values.yaml")" == 2 && "$(grep -c capturePolicyUploads "$T/values.yaml")" == 2 ]]'
 
 # --- failure paths ----------------------------------------------------------------
-FENCE_LIVE='        - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=early STUB_HISTORY_FAIL_AFTER_03=1 run09 2026.12.5)"; rc=$?
+expect "Helm history unreadable after 03: FAIL, files left as written, the restore commands printed" '[[ $rc == 1 ]] && grep -q "can.t tell whether Helm changed" <<<"$o" && grep -q "nothing was upgraded: cp .*env.sh.before" <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'
+# another install sharing STATE_DIR at the same revision + chart: its copies are never the rollback copies
+reset; snap
+mkdir -p "$T/state/upgrades/20000101T000000Z-2026.12.5-1"; chmod 700 "$T/state/upgrades" "$T/state/upgrades/20000101T000000Z-2026.12.5-1"
+( cd "$T/state/upgrades/20000101T000000Z-2026.12.5-1" && printf 'release agent-relay revision 7 chart 0.7.91 status deployed\n# install context other-cluster namespace agent-relay\n' > before.txt \
+  && printf 'export RELEASE_VERSION=2026.11.1\n' > env.sh.before && : > values.yaml.before && chmod 600 ./* )
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "rollback copies come from this install only (another cluster's record at revision 7 is ignored)" '[[ $rc == 0 ]] && ! grep -q "20000101T000000Z" <<<"$o" && grep -q "RELEASE_VERSION 2026.11.24, what revision 7 runs" <<<"$o"'
+FENCE_LIVE='kind: Deployment
+        - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
         - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
         - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }'
 reset; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
-expect "erase fence live but missing from VALUES: refused (would turn it off), nothing changed" '[[ $rc != 0 ]] && grep -q "SESSION_ERASE_FENCE_ENFORCED on 3 workload(s) but chart 0.7.115 with VALUES renders it on 0" <<<"$o" && unchanged'
+expect "erase fence live but missing from VALUES: refused (would turn it off), nothing changed" '[[ $rc != 0 ]] && grep -q "runs now, not in the render: Deployment/? SESSION_ERASE_FENCE_ENFORCED=1" <<<"$o" && grep -q "would change or drop session-erase settings" <<<"$o" && unchanged'
 reset "$ENV0" "$VALUES0
 global:
   operatorSessionErase:
     fenceEnforced: true"; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "erase fence live and in VALUES: the upgrade proceeds (PASS)" '[[ $rc == 0 ]] && grep -q "RESULT: PASS" <<<"$o"'
+reset "$ENV0" "$VALUES0
+global:
+  operatorSessionErase:
+    fenceEnforced: true"; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
+o="$(UPGRADE_CONFIRM=yes STUB_FENCE_VALUE=0 run09 2026.12.5)"; rc=$?
+expect "erase setting present but with another value in the render: refused (values are compared, not just names)" '[[ $rc != 0 ]] && grep -q "would change or drop session-erase settings" <<<"$o" && unchanged'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_MANIFEST_FAIL=1 run09 2026.12.5)"; rc=$?
 expect "deployed manifest unreadable: refused (the erase check cannot run), nothing changed" '[[ $rc != 0 ]] && grep -q "deployed manifest" <<<"$o" && unchanged'
@@ -248,6 +299,13 @@ expect "env.sh without CHART_VERSION: 09 pins CHART_VERSION=0.7.115 after RELEAS
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=early run09 2026.12.5 --enforce-capture-policy)"; rc=$?
 expect "03 stops before Helm: FAIL, env.sh and VALUES restored, 07 not run" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "restored" <<<"$o" && [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" && ! -e "$W/07.log" ]] && grep -q "Nothing to roll back" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=early_ro run09 2026.12.5)"; rc=$?
+chmod 600 "$SK/env.sh"
+expect "03 stops before Helm and env.sh can't be restored: FAIL, says NOT restored with the cp commands, never 'Nothing to roll back'" '[[ $rc == 1 ]] && grep -q "COULD NOT RESTORE" <<<"$o" && grep -q "NOT restored" <<<"$o" && ! grep -q "^==> Nothing to roll back$" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=interrupt run09 2026.12.5)"; rc=$?
+expect "interrupted during 03 before Helm changed: exit 130, env.sh and VALUES restored" '[[ $rc == 130 ]] && grep -q "interrupted before Helm changed anything" <<<"$o" && [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" ]]'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=helmfail run09 2026.12.5)"; rc=$?
 expect "helm upgrade fails (failed revision): FAIL, rollback to revision 7 printed, env.sh kept for the rerun" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "rollback agent-relay 7 " <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'

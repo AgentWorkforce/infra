@@ -79,7 +79,7 @@ ver_lt() {
 LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""
 read_release() { # quiet: return 1 instead of dying
   local l err; err="$(private_tmp)"
-  if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 50 -o json 2>"$err")"; then
+  if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 100000 -o json 2>"$err")"; then
     [[ -n "${1:-}" ]] && return 1
     grep -qi 'not found' "$err" && die "no Helm release $RELEASE in $NAMESPACE: 09 upgrades an existing install (a first install is 03-install.sh / go.sh)"
     die "helm can't read release $RELEASE in $NAMESPACE ($(head -c 200 "$err"))"
@@ -150,16 +150,40 @@ fi
 ok "chart $TCHART renders with VALUES"
 # Operator session erase (08) settings the cluster runs must survive: an upgrade
 # from a VALUES that lacks the fence would take it off and can bring erased
-# sessions back. Compare the deployed manifest with the render, per setting.
+# sessions back. Every "workload VAR=value" the deployed manifest carries must
+# be in the render too (same workload, same value).
+erase_settings() { # manifest file -> sorted "Kind/name VAR=value" lines
+  python3 - "$1" <<'PY'
+import re, sys
+names = ("SESSION_ERASE_FENCE_ENFORCED", "SESSION_ERASE_BYTES_ENABLED", "SESSION_ERASE_API_ENABLED", "SESSION_ERASE_API_URL")
+out = set()
+for doc in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
+    k = re.search(r"(?m)^kind:\s*(\S+)", doc); n = re.search(r"(?m)^metadata:[ \t]*\n(?:  .*\n|\s*\n)*?  name:\s*[\"']?([^\"'\s]+)", doc)
+    w = (k.group(1) if k else "?") + "/" + (n.group(1) if n else "?")
+    for v in names:
+        key = r"name:\s*[\"']?" + v + r"[\"']?"
+        for m in re.finditer(key + r"\s*,\s*value:\s*(\"[^\"]*\"|'[^']*'|[^\s,}]+)", doc):     # - { name: V, value: x }
+            out.add(f"{w} {v}={m.group(1).strip(chr(34) + chr(39))}")
+        for m in re.finditer(key + r"[ \t]*\n\s*value:\s*(\"[^\"]*\"|'[^']*'|\S+)", doc):     # - name: V / value: x
+            out.add(f"{w} {v}={m.group(1).strip(chr(34) + chr(39))}")
+        if re.search(key + r"[ \t]*\n\s*valueFrom:", doc) or re.search(key + r"\s*,\s*valueFrom:", doc):
+            out.add(f"{w} {v}=<valueFrom>")
+print("\n".join(sorted(out)))
+PY
+}
 LIVE="$(private_tmp)"
 helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get manifest "$RELEASE" > "$LIVE" 2>"$err" \
   || die "can't read the deployed manifest (helm get manifest: $(head -c 200 "$err")) to check the session-erase settings; nothing changed"
-for var in SESSION_ERASE_FENCE_ENFORCED SESSION_ERASE_BYTES_ENABLED SESSION_ERASE_API_ENABLED SESSION_ERASE_API_URL; do
-  nl="$(grep -cE "name: \"?$var\"?([,} ]|$)" "$LIVE" || true)"; nr="$(grep -cE "name: \"?$var\"?([,} ]|$)" "$RENDER" || true)"
-  if (( nl > nr )); then
-    die "the cluster runs $var on $nl workload(s) but chart $TCHART with VALUES renders it on $nr: VALUES lacks the session-erase settings 08 turned on, and the upgrade would turn them off (erased sessions could come back). Write them into VALUES with  bash 08-session-erase.sh --check  (it names the stage) and rerun that stage, then rerun 09; nothing changed"
-  fi
-done
+LIVE_ERASE="$(private_tmp)"; NEW_ERASE="$(private_tmp)"
+if ! { erase_settings "$LIVE" > "$LIVE_ERASE" && erase_settings "$RENDER" > "$NEW_ERASE"; }; then
+  die "could not compare the session-erase settings of the deployed manifest and the render; nothing changed"
+fi
+LOST="$(comm -23 "$LIVE_ERASE" "$NEW_ERASE" | grep . || true)"
+if [[ -n "$LOST" ]]; then
+  while IFS= read -r l; do info "  runs now, not in the render: $l"; done <<<"$LOST"
+  die "chart $TCHART with VALUES would change or drop session-erase settings the cluster runs (above; erased sessions could come back). VALUES lacks what 08 turned on: run  bash 08-session-erase.sh --check, rerun the stage it names (it writes its keys into VALUES), then rerun 09; nothing changed"
+fi
+[[ -s "$LIVE_ERASE" ]] && ok "session-erase settings the cluster runs are all in the render ($(wc -l < "$LIVE_ERASE" | tr -d ' '))"
 if [[ -n "$CAP" ]]; then
   for var in RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS SELFHOST_CAPTURE_POLICY_UPLOADS; do
     grep -qE "name: $var, value: \"?$CAP\"?" "$RENDER" \
@@ -194,7 +218,8 @@ confirm "Upgrade $RELEASE in $NAMESPACE ($KUBE_CONTEXT) from $FROM to $TO now?"
 REC="$STATE_DIR/upgrades/$RUN_TS-$TO-$$"
 mkdir -p "$REC"; chmod 700 "$STATE_DIR/upgrades" "$REC"
 record_release_state "$REC/before.txt" "$DREV" "$DCHART" "deployed"
-{ echo "# upgrade $FROM -> $TO (chart $TCHART), latest revision before: $LREV $LSTATUS"; } >> "$REC/before.txt"
+INSTALL_ID="# install context $KUBE_CONTEXT namespace $NAMESPACE"
+{ echo "$INSTALL_ID"; echo "# upgrade $FROM -> $TO (chart $TCHART), latest revision before: $LREV $LSTATUS"; } >> "$REC/before.txt"
 cp "$REC/before.txt" "$EVID/before.txt"
 ENV_BAK="$REC/env.sh.before"; VALUES_BAK="$REC/values.yaml.before"
 if ! { cp "$ENVF" "$ENV_BAK" && cmp -s "$ENVF" "$ENV_BAK"; }; then die "could not back up env.sh; nothing changed"; fi
@@ -207,7 +232,9 @@ info "recorded $RECORDED, env.sh and VALUES: $REC"
 RB_ENV="$ENV_BAK"; RB_VALUES="$VALUES_BAK"
 for d in "$STATE_DIR"/upgrades/*/; do
   [[ -f "$d/before.txt" && -f "$d/env.sh.before" && -f "$d/values.yaml.before" ]] || continue
-  if [[ "$(head -n1 "$d/before.txt")" == "release $RELEASE revision $DREV chart $DCHART status deployed" ]]; then
+  # same install (another cluster or namespace may share STATE_DIR) at the same deployed revision
+  if [[ "$(head -n1 "$d/before.txt")" == "release $RELEASE revision $DREV chart $DCHART status deployed" ]] \
+     && grep -qxF "$INSTALL_ID" "$d/before.txt"; then
     RB_ENV="${d%/}/env.sh.before"; RB_VALUES="${d%/}/values.yaml.before"; break
   fi
 done
@@ -215,9 +242,11 @@ done
 RB_RV="$(env -u RELEASE_VERSION bash -c '. "$1" >/dev/null 2>&1; printf "%s" "${RELEASE_VERSION:-}"' _ "$RB_ENV")"
 [[ "$RB_ENV" == "$ENV_BAK" ]] || info "rollback copies (from the first attempt at revision $DREV, RELEASE_VERSION ${RB_RV:-?}): ${RB_ENV%/*}"
 
-restore_files() {
-  if cp "$ENV_BAK" "$ENVF" && cp "$VALUES_BAK" "$VALUES"; then info "env.sh and VALUES restored from $REC"
-  else warn "could not restore: cp '$ENV_BAK' '$ENVF'; cp '$VALUES_BAK' '$VALUES'"; fi
+restore_files() { # 0 only when both files are back, byte for byte
+  if cp "$ENV_BAK" "$ENVF" && cp "$VALUES_BAK" "$VALUES" && cmp -s "$ENV_BAK" "$ENVF" && cmp -s "$VALUES_BAK" "$VALUES"; then
+    info "env.sh and VALUES restored from $REC"; return 0
+  fi
+  warn "COULD NOT RESTORE env.sh and VALUES: do it by hand: cp '$ENV_BAK' '$ENVF'; cp '$VALUES_BAK' '$VALUES'"; return 1
 }
 
 # RELEASE_VERSION (required) and CHART_VERSION / HELM_CHART_VERSION (if set),
@@ -254,40 +283,71 @@ if not any(had):
 open(path, "w").write("\n".join(lines))
 PY
 )"; then
-  restore_files; die "env.sh not changed: $out"
+  restore_files || true; die "env.sh not edited: $out (Helm not changed)"
 fi
 # shellcheck disable=SC2016  # expanded by the child bash that sources env.sh
 got="$(env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION bash -c '. "$1" >/dev/null 2>&1; printf "%s %s" "${RELEASE_VERSION:-}" "${HELM_CHART_VERSION:-${CHART_VERSION:-}}"' _ "$ENVF")"
-[[ "$got" == "$TO $TCHART" ]] || { restore_files; die "env.sh reads back as '$got', not '$TO $TCHART'; restored, nothing changed"; }
+[[ "$got" == "$TO $TCHART" ]] || { restore_files || true; die "env.sh reads back as '$got', not '$TO $TCHART'; Helm not changed (restore result above)"; }
 ok "env.sh: RELEASE_VERSION=$TO, chart $TCHART (before: $ENV_BAK)"
 if [[ -n "$CAP" ]]; then
-  set_values "$CAP_KEYS" || { restore_files; die "could not write the capture-policy keys into VALUES; restored, nothing changed"; }
-  cmp -s "$VALUES" "$NEWVALUES" || { restore_files; die "VALUES differs from the copy that was render-checked; restored, nothing changed"; }
+  set_values "$CAP_KEYS" || { restore_files || true; die "could not write the capture-policy keys into VALUES; Helm not changed (restore result above)"; }
+  cmp -s "$VALUES" "$NEWVALUES" || { restore_files || true; die "VALUES differs from the copy that was render-checked; Helm not changed (restore result above)"; }
   ok "VALUES: capturePolicyUploads: $CAP for the ingest edge and Control (before: $VALUES_BAK)"
 fi
 
 # --- 6 Upgrade (03) and verify (07) -----------------------------------------
+# Interrupted (Ctrl-C, a killed terminal) from here until the result is read:
+# put env.sh and VALUES back if Helm still has the same latest revision.
+LREV_BEFORE_03="$LREV"; STAGE=written
+exec 3>&2
+# shellcheck disable=SC2329  # run by the exit trap (on_exit)
+upgrade_interrupted() {
+  [[ "${STAGE:-}" == written ]] || return 0
+  STAGE=settled
+  {
+    if read_release quiet && [[ "$LREV" == "$LREV_BEFORE_03" ]]; then
+      warn "interrupted before Helm changed anything (latest revision still $LREV)"; restore_files || true
+    else
+      warn "interrupted: Helm may have changed; env.sh and VALUES stay as written for a rerun of bash 09-upgrade.sh $TO."
+      warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+    fi
+  } >&3 2>&3
+}
+on_exit upgrade_interrupted
 # 03 reads env.sh again; nothing from this shell overrides it.
 log "Running 03-install.sh for $TO"
 set +e
 env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION bash "$KIT/03-install.sh"
 rc3=$?
 set -e
-BEFORE_REV="$DREV"; BEFORE_CHART="$DCHART"; BEFORE_LATEST="$LREV"; RESTORED=0
+BEFORE_REV="$DREV"; BEFORE_CHART="$DCHART"; BEFORE_LATEST="$LREV"; RESTORED=0; RESTORE_FAILED=0
+STAGE=settled
 read_release quiet || LREV=""
 if [[ -z "$LREV" ]]; then
-  warn "can't read the release after 03; env.sh and VALUES stay as written (look with helm history)"
+  warn "can't read the release after 03, so 09 can't tell whether Helm changed: env.sh and VALUES stay as written."
+  warn "Look with: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE history $RELEASE. If the latest revision is still $LREV_BEFORE_03,"
+  warn "nothing was upgraded: cp '$ENV_BAK' '$ENVF'; cp '$VALUES_BAK' '$VALUES'"
 elif [[ "$LREV" == "$BEFORE_LATEST" ]] && (( rc3 != 0 )); then
   warn "03 exited $rc3 before Helm changed anything (latest revision still $LREV)"
-  restore_files; RESTORED=1
+  if restore_files; then RESTORED=1; else RESTORE_FAILED=1; fi
 fi
 rc7=skipped
-if (( ! RESTORED )); then
+if (( ! RESTORED && ! RESTORE_FAILED )); then
   log "Running 07-verify.sh ${EDGE[*]:-}"
   set +e; bash "$KIT/07-verify.sh" ${EDGE[@]+"${EDGE[@]}"}; rc7=$?; set -e
 fi
 
 # --- Result ----------------------------------------------------------------
+if [[ "$rc7" != skipped ]]; then
+  log "Images running now"
+  if k get pods -l "app.kubernetes.io/instance=$RELEASE" -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.imageID}{"\n"}{end}{end}' > "$RUNNING" 2>/dev/null; then
+    sed -E 's#^[a-z-]+://##' "$RUNNING" | grep . | sort -u | sed 's/^/      /' || true
+    want="$(jq -r '.images[]?.ref | sub("^.*@"; "")' "$MAN" | sort -u)"
+    have="$(grep -c . <<<"$want" || true)"; got_n=0
+    while read -r dg; do [[ -n "$dg" ]] && grep -qF "$dg" "$RUNNING" && got_n=$((got_n + 1)); done <<<"$want"
+    info "$got_n of $have image digests in the $TO manifest are running (images used only by Jobs or by components this install doesn't run are not counted)"
+  else warn "could not read the running pods' image IDs"; fi
+fi
 log "Upgrade result"
 info "release   : $FROM -> $TO"
 info "Helm      : revision $BEFORE_REV (chart $BEFORE_CHART) -> ${LREV:-unknown} (chart ${LCHART:-?}, ${LSTATUS:-?})"
@@ -308,7 +368,10 @@ if [[ -n "$CAP" ]] && (( DONE )); then
   [[ "$CAP" == enforce ]] && info "To log instead of refuse: bash 09-upgrade.sh $TO --capture-policy report"
 fi
 
-if (( RESTORED )); then
+if (( RESTORE_FAILED )); then
+  log "Nothing to roll back in Helm, but env.sh and VALUES are NOT restored"
+  info "Helm did not change. Restore by hand before anything else: cp '$ENV_BAK' '$ENVF'; cp '$VALUES_BAK' '$VALUES'"
+elif (( RESTORED )); then
   log "Nothing to roll back"
   info "Helm did not change; env.sh and VALUES are as they were. 03's Secret backups: $STATE_DIR/backups/"
 else
