@@ -782,7 +782,7 @@ X
 chmod +x "$AE/bin/"*
 ae() { (cd "$AE/kit" && printf '%s\n' "${1:-admin@example.com}" | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1); }
 o="$(ae)"; rc=$?
-E="$AE/kit/env.sh"; VC="$AE/home/agent-relay/values-current-demo-eks-agent-relay-agent-relay.yaml"
+E="$AE/kit/env.sh"; VC="$AE/home/agent-relay/values-current-demo-eks+agent-relay+agent-relay.yaml"
 expect "autoenv: writes env.sh, exit 0" '[[ $rc == 0 && -f $E ]]'
 expect "autoenv: picks the only PostgreSQL 16+ instance and its master user" 'grep -q "RDS_HOST='"'"'new.example.rds.amazonaws.com'"'"'" "$E" && grep -q "RDS_ADMIN_USER='"'"'pgadmin'"'"'" "$E"'
 expect "autoenv: cluster, region, OpenSearch, allowed domain, default namespace/release" 'grep -q "EKS_CLUSTER='"'"'demo-eks'"'"'" "$E" && grep -q "AWS_REGION='"'"'us-west-2'"'"'" "$E" && grep -q "OPENSEARCH_DOMAIN='"'"'demo-os'"'"'" "$E" && grep -q "ALLOWED_DOMAIN='"'"'example.com'"'"'" "$E" && grep -q "^export NAMESPACE='"'"'agent-relay'"'"'" "$E"'
@@ -811,7 +811,7 @@ cat > "$AE/bin/helm" <<'X'
 printf 'x-pins:\n  services-image: { repository: r.example/s, digest: "sha256:%s" }\n' "$(printf 'b%.0s' {1..64})"
 X
 o="$(cd "$AE/kit" && echo admin@example.com | AE_ASSOC=1 AE_NS=custom-ns AE_REL=custom-rel NAMESPACE=custom-ns RELEASE=custom-rel HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"; rc=$?
-expect "autoenv: NAMESPACE/RELEASE overrides read that release and are written into env.sh" '[[ $rc == 0 ]] && grep -q "^export NAMESPACE='"'"'custom-ns'"'"'" "$E" && grep -q "^export RELEASE='"'"'custom-rel'"'"'" "$E" && VC2="$AE/home/agent-relay/values-current-demo-eks-custom-ns-custom-rel.yaml" && grep -q "b\{64\}" "$VC2" && grep -q "VALUES=.*custom-rel.yaml" "$E"'
+expect "autoenv: NAMESPACE/RELEASE overrides read that release and are written into env.sh" '[[ $rc == 0 ]] && grep -q "^export NAMESPACE='"'"'custom-ns'"'"'" "$E" && grep -q "^export RELEASE='"'"'custom-rel'"'"'" "$E" && VC2="$AE/home/agent-relay/values-current-demo-eks+custom-ns+custom-rel.yaml" && grep -q "b\{64\}" "$VC2" && grep -q "VALUES=.*custom-rel.yaml" "$E"'
 expect "autoenv: the role linked to the ServiceAccount wins over a name guess" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/team/linked-indexer'"'"'" "$E"'
 
 # redactor and a failing log write ------------------------------------------------

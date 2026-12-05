@@ -81,7 +81,8 @@ PY
 }
 services_image_ok() { grep -qE 'services-image:.*repository: *[^ ,}]+.*digest: *"?sha256:[0-9a-f]{64}' "$1"; }
 if [[ -z "$VALUES" ]]; then
-  VALUES="$HOME/agent-relay/values-current-$(printf '%s-%s-%s' "$CLUSTER" "$NS" "$REL" | tr -c 'A-Za-z0-9._-' '_').yaml"
+  # '+' joins the three: no EKS cluster, namespace or release name contains it.
+  VALUES="$HOME/agent-relay/values-current-$(printf '%s+%s+%s' "$CLUSTER" "$NS" "$REL" | tr -c 'A-Za-z0-9._+-' '_').yaml"
   if [[ -s "$VALUES" && "${AUTOENV_REFRESH_VALUES:-0}" != 1 ]]; then
     echo "Reusing $VALUES (an earlier export; AUTOENV_REFRESH_VALUES=1 fetches it again)."
   else
