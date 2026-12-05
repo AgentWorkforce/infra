@@ -191,6 +191,26 @@ expect "01 exits through finish (M4)" 'grep -q "finish" "$KIT/01-preflight.sh"'
 expect "01 accepts Auto Mode for Pod Identity" 'grep -q computeConfig.enabled "$KIT/01-preflight.sh"'
 expect "02 fails on a failed PUT and checks both mappings (M5)" 'grep -q "PUT mapping relayhistory_reader failed" "$KIT/02-opensearch-roles.sh" && grep -q "check_map relayhistory_reader" "$KIT/02-opensearch-roles.sh"'
 expect "02 has basic-auth mode" 'grep -q "OS_AUTH=basic" "$KIT/02-opensearch-roles.sh"'
+
+# The shared updater appends a new entry when an existing role needs only the
+# analyze grant. The recipe's readback must accept the union of those entries.
+eval "$(sed -n '/^IDX_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
+SPLIT_ROLE="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
+  | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
+  | .index_permissions += [{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:admin/analyze"]}])}')"
+role_check() ( # role JSON -> check_role output, using the recipe's actual function
+  eval "$(sed -n '/^check_role() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  ok() { echo "OK $*"; }
+  bad() { echo "BAD $*"; }
+  os() { printf '%s' "$ROLE_BODY"; }
+  ROLE_BODY="$1"
+  check_role relayhistory_indexer "$IDX_ROLE"
+)
+o="$(role_check "$SPLIT_ROLE")"
+expect "02 readback accepts analyze grant in a separate unrestricted entry" '[[ "$o" == OK* ]]'
+MISSING_ANALYZE="$(jq -c '.relayhistory_indexer.index_permissions |= .[:1]' <<<"$SPLIT_ROLE")"
+o="$(role_check "$MISSING_ANALYZE")"
+expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
 expect "05 parses inline backends (M9)" 'grep -q "edge-deny" "$KIT/05-ingress.sh" && grep -q "describe-target-health" "$KIT/05-ingress.sh"'
 expect "06 restarts relay-control on a changed secret (M8)" 'grep -q "rollout restart" "$KIT/06-okta.sh"'
 expect "06 handles an existing app (orphan)" 'grep -q "OKTA_EXISTING" "$KIT/06-okta.sh"'
