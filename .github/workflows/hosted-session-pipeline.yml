@@ -57,6 +57,16 @@ env:
       'module.pipeline.aws_sqs_queue.events:visibility_timeout_seconds=1800 module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=20' || '' }}
 
 jobs:
+  reject-mixed-operation:
+    if: inputs.operation == 'raise-indexer-cap' && contains(inputs.mode, '-indexer-queue-delay')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Reject a cap operation with a queue-delay mode
+        run: |
+          echo "::error::Select mode plan or apply for raise-indexer-cap. Queue-delay modes require the default adopt operation."
+          exit 1
+
   plan:
     if: >-
       github.ref == 'refs/heads/main' &&

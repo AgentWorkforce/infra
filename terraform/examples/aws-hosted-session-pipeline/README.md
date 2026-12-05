@@ -144,13 +144,22 @@ drift. Use the queue-delay modes with the default `adopt` operation.
 
 Confirm zero-diff adoption and the writer handoff, a live cap of 20,
 `DelaySeconds=30`, and function and account concurrency headroom before
-planning. Return the run ID, main SHA, digest and exact one-field diff
-to Infra Ops for review. A protected apply uses `mode=apply` with
+planning. Include current DB lock waits, available connections, and CPU
+headroom in the pre-plan evidence. Production apply stays on hold until
+Infra Ops and the owner review that evidence. Return the run ID, main SHA,
+digest and exact one-field diff to Infra Ops. A protected apply uses
+`mode=apply` with
 `operation=raise-indexer-cap`, the exact saved plan and an existing
-apply role with permissions for that mapping. Infra Ops verifies the cap
-and queue delay, and compares backlog, indexing latency, throttles,
-downstream lock waits and DLQ depth with the pre-change baseline.
+apply role with permissions for that mapping. Infra Ops reads back the
+mapping as `Enabled` at 25 and confirms the queue delay. Compare backlog,
+indexing latency, throttles, downstream lock waits and DLQ depth with the
+pre-change baseline.
 The separate protected reverse path is tracked in #662.
+
+After the verified change, use a reviewed follow-up to align the private
+`max_concurrency` input and the workflow's pinned adoption expectation
+with the new baseline of 25. Subsequent adopt plans require that alignment.
+The protected reverse operation changes the live cap back to 20 when needed.
 
 ## Function environment (off by default)
 
