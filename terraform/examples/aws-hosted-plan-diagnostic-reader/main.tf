@@ -1,5 +1,5 @@
 locals {
-  run_tag = "hosted-queue-plan-diagnostic-47559995021-1"
+  run_tag = "queue-plan-diag-47559995021-1"
   bucket  = var.grant == null ? null : "arn:aws:s3:::${var.grant.bucket_name}"
   object  = var.grant == null ? null : "${local.bucket}/plans/${trimsuffix(var.grant.state_key, ".tfstate")}/47559995021-1/plan.err"
   key     = var.grant == null ? null : "arn:aws:kms:${var.region}:${var.account_id}:key/${var.grant.kms_key_id}"

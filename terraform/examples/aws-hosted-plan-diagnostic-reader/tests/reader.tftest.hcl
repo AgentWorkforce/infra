@@ -31,6 +31,17 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
     error_message = "only an inline policy on the existing approval-tier role is enabled"
   }
 
+  # Matches RUN_TAG_RE in the broker's request validation.
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.diagnostic[0].policy).Statement :
+      length(statement.Condition.StringEquals["aws:PrincipalTag/agent-run"]) >= 3 &&
+      length(statement.Condition.StringEquals["aws:PrincipalTag/agent-run"]) <= 40 &&
+      can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", statement.Condition.StringEquals["aws:PrincipalTag/agent-run"]))
+    ])
+    error_message = "the run tag must pass the broker's 3–40 character request validation"
+  }
+
   assert {
     condition = aws_iam_role_policy.diagnostic[0].policy == jsonencode({
       Version = "2012-10-17"
@@ -46,7 +57,7 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
             Bool                  = { "aws:SecureTransport" = "true" }
             StringEquals = {
               "aws:PrincipalTag/broker-request-id" = "cb-123456789abc"
-              "aws:PrincipalTag/agent-run"         = "hosted-queue-plan-diagnostic-47559995021-1"
+              "aws:PrincipalTag/agent-run"         = "queue-plan-diag-47559995021-1"
               "aws:PrincipalTag/agent"             = "infra-ops-fixture"
               "aws:SourceIdentity"                 = "infra-ops-fixture"
               "aws:RequestedRegion"                = "us-east-1"
@@ -64,7 +75,7 @@ run "enables_only_the_exact_request_for_fifteen_minutes" {
             DateLessThan          = { "aws:CurrentTime" = "2026-12-05T20:30:00Z" }
             StringEquals = {
               "aws:PrincipalTag/broker-request-id" = "cb-123456789abc"
-              "aws:PrincipalTag/agent-run"         = "hosted-queue-plan-diagnostic-47559995021-1"
+              "aws:PrincipalTag/agent-run"         = "queue-plan-diag-47559995021-1"
               "aws:PrincipalTag/agent"             = "infra-ops-fixture"
               "aws:SourceIdentity"                 = "infra-ops-fixture"
               "aws:RequestedRegion"                = "us-east-1"

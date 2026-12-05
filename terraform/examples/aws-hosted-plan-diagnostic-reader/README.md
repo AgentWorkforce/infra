@@ -19,7 +19,7 @@ object. [S3 SSE-KMS permissions and context](https://docs.aws.amazon.com/AmazonS
    The requester must have a different verified Relay identity from the broker,
    which rejects its own messages. Use an encrypted 15-minute broker request in
    the sessions account with account scope, run tag
-   `hosted-queue-plan-diagnostic-47559995021-1`, and only `s3:GetObject` on the
+   `queue-plan-diag-47559995021-1`, and only `s3:GetObject` on the
    exact diagnostic and `kms:Decrypt` on its exact key. Keep resource identifiers
    and payloads in an approved private broker intake. Confirm that path before
    preparing the pending request. Leave the grant disabled if the only available
