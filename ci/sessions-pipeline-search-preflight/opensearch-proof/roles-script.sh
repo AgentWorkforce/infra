@@ -8,11 +8,11 @@
 # SigV4 cannot be proven here (OpenSearch itself does not verify SigV4; run.sh's
 # proxy does that for the preflight). Every name is run-scoped (osr-<pid>-*) and
 # ports are picked by Docker/the OS. Scenarios:
-#   c1  a mapped role without indices:data/read/mget: the indexer's _mget is a
-#       403 security_exception (per document on 2.19) and --check fails, writing nothing
+#   c1  a mapped role without indices:data/read/mget or indices:admin/analyze:
+#       the indexer's _mget and _analyze are denied; --check writes nothing
 #   a   an existing mapping with other backend roles, users and hosts: apply
 #       keeps them all and adds both ARN forms; the role keeps its other grants
-#   c2  after apply, the same _mget as the same user is 200; --check passes
+#   c2  after apply, the same _mget and _analyze as the same user are 200; --check passes
 #   b1  a real 403 on the mapping read (a non-admin login): exit 1, no write
 #   b2  a 500 on the mapping read (a fault proxy in front): exit 1, no write
 #   b3  wrong admin password (401): exit 1, no write
@@ -75,6 +75,8 @@ check() { # name condition...
 snapshot() { for k in roles/relayhistory_indexer roles/relayhistory_reader rolesmapping/relayhistory_indexer rolesmapping/relayhistory_reader; do os GET "/_plugins/_security/api/$k"; echo; done; }
 mget_as_indexer() { curl -sk -o "$WORK/mget" -w '%{http_code}' -u "indexer-user:$USER_PW" -H 'Content-Type: application/json' \
   -X POST "https://127.0.0.1:$OS_PORT/relayhistory-transcript-events/_mget?realtime=true&_source=false" -d '{"ids":["real-doc"]}'; }
+analyze_as_indexer() { curl -sk -o "$WORK/analyze" -w '%{http_code}' -u "indexer-user:$USER_PW" -H 'Content-Type: application/json' \
+  -X POST "https://127.0.0.1:$OS_PORT/relayhistory-transcript-events-v2/_analyze" -d '{"analyzer":"standard","text":"transcript search"}'; }
 
 # The indexer signs in as an internal user whose backend role is its IAM role ARN
 # (the short form, as STS reports it), the way FGAC maps an IAM role.
@@ -82,10 +84,11 @@ osw PUT /_plugins/_security/api/internalusers/indexer-user "{\"password\":\"$USE
 osw PUT /_plugins/_security/api/internalusers/limited-user "{\"password\":\"$USER_PW\",\"backend_roles\":[]}"
 osw PUT /relayhistory-transcript-events '{"settings":{"number_of_replicas":0}}'
 osw PUT '/relayhistory-transcript-events/_doc/real-doc?refresh=true' '{"text":"kept"}'
+osw PUT /relayhistory-transcript-events-v2 '{"settings":{"number_of_replicas":0}}'
 
-# c1: the 11-19-era role: no indices:data/read/mget at cluster or index level; an
+# c1: the previous role: no indices:data/read/mget or indices:admin/analyze; an
 # operator mapping that already has another team's role, a user and a host.
-osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"description":"customer-managed","cluster_permissions":["cluster_monitor","indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]},{"index_patterns":["audit-*"],"allowed_actions":["read"]}]}'
+osw PUT /_plugins/_security/api/roles/relayhistory_indexer '{"description":"customer-managed","cluster_permissions":["cluster_monitor","indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get"]},{"index_patterns":["audit-*"],"allowed_actions":["read"]}]}'
 osw PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "{\"backend_roles\":[\"$OTHER\",\"$IDX_SHORT\"],\"users\":[\"ops-user\"],\"hosts\":[\"10.0.0.0/8\"]}"
 code=$(mget_as_indexer)
 echo "    the indexer's _mget before the script: HTTP $code $(head -c 160 "$WORK/mget")"
@@ -93,6 +96,10 @@ echo "    the indexer's _mget before the script: HTTP $code $(head -c 160 "$WORK
 # or a request-level 403 (versions/domains that check it at cluster level, #572).
 check "c1. _mget without indices:data/read/mget is refused (403 security_exception)" \
   bash -c '{ [ "$1" = 403 ] && grep -q security_exception "$2"; } || { [ "$1" = 200 ] && jq -e ".docs[0].error.type == \"security_exception\"" "$2" >/dev/null; }' _ "$code" "$WORK/mget"
+code=$(analyze_as_indexer)
+echo "    the indexer's _analyze before the script: HTTP $code $(head -c 160 "$WORK/analyze")"
+check "c1. _analyze without indices:admin/analyze is refused" \
+  bash -c '[ "$1" = 403 ] && jq -e ".error.type == \"security_exception\"" "$2" >/dev/null' _ "$code" "$WORK/analyze"
 before=$(snapshot)
 roles -- --check
 check "c1. --check fails on the missing _mget and the missing path form, writes nothing" \
@@ -155,16 +162,21 @@ check "a. indexer mapping keeps the other team's role, the user and the host, an
     | (.backend_roles | index($o) and index($i) and index($s)) and .users == ["ops-user"] and .hosts == ["10.0.0.0/8"]' <<<"$after"
 check "a. reader mapping keeps its user and gains the reader ARN" \
   jq -e --arg r "$RD" '.relayhistory_reader | .users == ["dashboards-reader"] and .backend_roles == [$r]' <<<"$(os GET /_plugins/_security/api/rolesmapping/relayhistory_reader)"
-check "a. indexer role keeps its description and audit-* grant, gains cluster and index mget" \
+check "a. indexer role keeps its description and audit-* grant, gains mget and analyze" \
   jq -e '.relayhistory_indexer | .description == "customer-managed"
     and (.cluster_permissions | index("indices:data/read/mget"))
     and any(.index_permissions[]; .index_patterns == ["audit-*"])
-    and any(.index_permissions[]; .index_patterns == ["relayhistory-*"] and (.allowed_actions | index("indices:data/read/mget*")))' \
+    and any(.index_permissions[]; .index_patterns == ["relayhistory-*"] and (.allowed_actions | index("indices:data/read/mget*")))
+    and any(.index_permissions[]; .index_patterns == ["relayhistory-*"] and (.allowed_actions | index("indices:admin/analyze")))' \
   <<<"$(os GET /_plugins/_security/api/roles/relayhistory_indexer)"
 code=$(mget_as_indexer)
 echo "    the indexer's _mget after the script: HTTP $code $(head -c 160 "$WORK/mget")"
 check "c2. the same _mget as the same user now passes (200, docs[0].found, no error)" \
   bash -c '[ "$1" = 200 ] && jq -e ".docs[0].found == true and (.docs[0] | has(\"error\") | not)" "$2" >/dev/null' _ "$code" "$WORK/mget"
+code=$(analyze_as_indexer)
+echo "    the indexer's _analyze after the script: HTTP $code $(head -c 160 "$WORK/analyze")"
+check "c2. the same _analyze as the same user now passes (200, tokens returned)" \
+  bash -c '[ "$1" = 200 ] && jq -e ".tokens | length > 0" "$2" >/dev/null' _ "$code" "$WORK/analyze"
 check "a. reader role keeps its drifted relayhistory* entry and gains relayhistory-*" \
   jq -e '.relayhistory_reader.index_permissions | any(.index_patterns == ["relayhistory*"]) and any(.index_patterns == ["relayhistory-*"])' \
   <<<"$(os GET /_plugins/_security/api/roles/relayhistory_reader)"
