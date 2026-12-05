@@ -15,6 +15,7 @@ with us. Removes:
   - long opaque strings (32+ hex/base64url chars) unless they are a sha256:
     digest or a 40-char git commit
 """
+import os
 import re
 import sys
 
@@ -140,5 +141,35 @@ def main():
         sys.stdout.flush()
 
 
+def run(drain_on_write_error):
+    # Default: a failed write is an error (nonzero exit), so synchronous
+    # callers (06's upgrade evidence, 07's helm-test transcript) still see it.
+    #
+    # --drain-on-write-error is for 03-install's tee branch only: there, if the
+    # redactor dies, tee gets SIGPIPE and the installer it is logging dies with
+    # it. A failed write (a synced or scanned folder timing out, a full disk)
+    # must cost only the log, so stop writing and keep draining stdin until the
+    # installer finishes. Nothing reads that log to make a decision.
+    if not drain_on_write_error:
+        main()
+        return
+    try:
+        main()
+    except OSError as e:
+        try:
+            sys.stderr.write(f'redact.py: evidence log write failed ({e}); the install continues, the log is incomplete\n')
+            sys.stderr.flush()
+        except OSError:
+            pass
+        try:
+            for _ in sys.stdin.buffer:
+                pass
+        except OSError:
+            pass
+        # stdout still holds the unwritten buffer: interpreter shutdown would
+        # retry the flush, fail again and exit 120. Leave without flushing.
+        os._exit(0)
+
+
 if __name__ == '__main__':
-    main()
+    run('--drain-on-write-error' in sys.argv[1:])
