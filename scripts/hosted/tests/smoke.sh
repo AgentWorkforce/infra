@@ -27,6 +27,7 @@ for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; d
 case " $* " in
   *" init "*)
     if [ "${STUB_INIT_FAIL:-}" = 1 ]; then
+      echo "Error: Failed to install provider"
       echo "private-init-stdout-canary"
       echo "private-init-stderr-canary" >&2
       exit 1
@@ -282,8 +283,13 @@ if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 603-1 >/dev/null 2>&1; then e
 before_applies=$(wc -l < "$T/s3/applied")
 for mode in plan apply; do
   if [ "$mode" = plan ]; then
-    if STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
+    if REPORT_PLAN_FAILURE=true STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
       echo "FAIL: failed initialization allowed plan"; exit 1
+    fi
+    grep -Fq '| provider | `unavailable` |' "$T/init-plan/summary.md" \
+      || { echo "FAIL: missing safe init diagnostic row"; exit 1; }
+    if grep -q 'private-init-.*-canary' "$T/init-plan/summary.md"; then
+      echo "FAIL: private init output leaked to public summary"; exit 1
     fi
     run=701-1
   else
@@ -342,6 +348,8 @@ if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" plan "
 fi
 grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/summary.md" \
   || { echo "FAIL: private upload failure suppressed the safe summary"; exit 1; }
+grep -Fxq 'private-upload-error-canary' "$T/plan-upload/plan-upload.err" \
+  || { echo "FAIL: private plan diagnostic upload was not attempted"; exit 1; }
 if grep -Fq 'private-upload-error-canary' "$T/plan-upload.log"; then
   echo "FAIL: private diagnostic upload error leaked"; exit 1
 fi
