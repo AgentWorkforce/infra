@@ -143,14 +143,28 @@ case "${1:-}" in
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
     plan_vars=(-var-file="$VARS")
+    plan_output=/dev/null
+    if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+      plan_vars+=(-json)
+      plan_output="$WORK/plan-ui.jsonl"
+    fi
     if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
       plan_vars+=("-var=delivery_delay_seconds=$QUEUE_DELAY_TARGET")
     fi
     check_environment plan
     fetch_tfvars "$VARS"
     init
-    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s "${plan_vars[@]}" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
-      || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
+    if ! "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s "${plan_vars[@]}" -out="$WORK/tfplan" >"$plan_output" 2>"$WORK/plan.err"; then
+      if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+        python3 -I "$ROOT/scripts/hosted/summarize-plan-failure.py" "$plan_output" "$WORK/plan.err" >"$WORK/summary.md" 2>/dev/null \
+          || printf '## Hosted session-pipeline plan failed\n\nCategory: other. Resource: unavailable.\n' >"$WORK/summary.md"
+        cat "$plan_output" >>"$WORK/plan.err"
+      fi
+      (put_once "$RUN/plan.err" "$WORK/plan.err") 2>"$WORK/plan-upload.err" \
+        || die "terraform plan failed; private diagnostic upload failed"
+      echo "terraform plan failed; the diagnostic is stored privately"
+      exit 1
+    fi
     "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")

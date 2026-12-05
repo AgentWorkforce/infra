@@ -32,7 +32,14 @@ case " $* " in
       exit 1
     fi
     exit 0 ;;
-  *" plan "*) printf '%s\n' "$@" > "$STUB_S3/plan.args" ;;
+  *" plan "*)
+    printf '%s\n' "$@" > "$STUB_S3/plan.args"
+    if [ "${STUB_PLAN_FAIL:-}" = 1 ]; then
+      printf '%s\n' '{"type":"diagnostic","diagnostic":{"severity":"error","summary":"AccessDenied","detail":"private-plan-stdout-canary","address":"module.pipeline.aws_sqs_queue.events[\"private-plan-index-canary\"]"}}'
+      printf '%s\n' 'private-plan-stderr-canary' >&2
+      exit 1
+    fi
+    ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
@@ -122,7 +129,7 @@ grep -q 'queue delay requires post-adoption pipeline mode' "$T/qadopt.log" \
   || { echo "FAIL: adoption did not check the queue delay scope"; exit 1; }
 grep -q 'queue delay requires post-adoption pipeline mode' "$T/qbootstrap.log" \
   || { echo "FAIL: bootstrap did not check the queue delay scope"; exit 1; }
-QUEUE_DELAY_TARGET=10 GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25" \
+REPORT_PLAN_FAILURE=true QUEUE_DELAY_TARGET=10 GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25" \
   "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
 grep -q 'Gate | PASS' "$T/qdelay/summary.md" \
   || { echo "FAIL: queue delay plan summary missing"; exit 1; }
@@ -312,4 +319,30 @@ for mode in plan apply; do
   if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
 done
 [ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
+
+# A failed plan never writes a manifest. Only its classified diagnostic is public.
+if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 "$SCRIPT" plan "$T/plan-fail" 705-1 >"$T/plan-public.log" 2>&1; then
+  echo "FAIL: Terraform failure permitted a plan"; exit 1
+fi
+grep -Fxq -- '-json' "$T/s3/plan.args" || { echo "FAIL: expected Terraform's diagnostic stream"; exit 1; }
+grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-fail/summary.md" \
+  || { echo "FAIL: missing safe plan diagnostic row"; exit 1; }
+private_plan_error="$T/s3/plans_hosted_session-pipeline_705-1_plan.err"
+for canary in private-plan-stdout-canary private-plan-stderr-canary private-plan-index-canary; do
+  grep -Fq "$canary" "$private_plan_error" || { echo "FAIL: diagnostic was not stored privately"; exit 1; }
+  if grep -Fq "$canary" "$T/plan-fail/summary.md" "$T/plan-public.log"; then
+    echo "FAIL: private diagnostic leaked"; exit 1
+  fi
+done
+[ ! -e "$T/s3/plans_hosted_session-pipeline_705-1_manifest.json" ] \
+  || { echo "FAIL: failed Terraform plan produced a plan manifest"; exit 1; }
+
+if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" plan "$T/plan-upload" 706-1 >"$T/plan-upload.log" 2>&1; then
+  echo "FAIL: failed diagnostic upload permitted a plan"; exit 1
+fi
+grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/summary.md" \
+  || { echo "FAIL: private upload failure suppressed the safe summary"; exit 1; }
+if grep -Fq 'private-upload-error-canary' "$T/plan-upload.log"; then
+  echo "FAIL: private diagnostic upload error leaked"; exit 1
+fi
 echo "smoke: all checks passed"

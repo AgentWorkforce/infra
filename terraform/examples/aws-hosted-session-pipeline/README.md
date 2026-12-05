@@ -134,6 +134,11 @@ Before a later operation on a different field, check that its private
 input for `delivery_delay_seconds` agrees with the live queue. The
 unrelated-diff gate refuses a plan that would also change the delay.
 
+If Terraform exits before producing a saved plan, the job summary shows
+the error category and static resource address or block when available.
+Full diagnostics go to the private plan store. Failed plans have no digest
+for review or apply.
+
 ## Function environment (off by default)
 
 `function_environment.tf` lets this root own the session-pipeline function's **environment variables** and nothing
