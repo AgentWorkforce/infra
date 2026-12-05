@@ -120,6 +120,29 @@ write_plan_failure_summary() {
     || printf '## Hosted session-pipeline plan failed\n\nCategory: other. Resource: unavailable.\n' >"$WORK/summary.md"
 }
 
+plan_identity_failure() {
+  if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+    printf '## Hosted session-pipeline plan failed\n\n| Category | Resource address or block |\n| --- | --- |\n| %s | `unavailable` |\n' "$1" >"$WORK/summary.md"
+  fi
+  die "plan identity precheck failed ($1)"
+}
+
+check_plan_identity() {
+  # Compare the backend's runner region and caller with the inputs the AWS
+  # provider will use. Keep both bindings and AWS CLI output out of the report.
+  local expected_account expected_region caller_account
+  if ! expected_account=$(jq -er '.account_id | tostring | select(test("^[0-9]{12}$"))' "$VARS" 2>/dev/null) ||
+     ! expected_region=$(jq -er '.region | select(type == "string" and length > 0)' "$VARS" 2>/dev/null); then
+    plan_identity_failure "identity inputs invalid"
+  fi
+  [ "$AWS_REGION" = "$expected_region" ] || plan_identity_failure "identity mismatch"
+  if ! caller_account=$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text 2>/dev/null) ||
+     [[ ! "$caller_account" =~ ^[0-9]{12}$ ]]; then
+    plan_identity_failure "identity check failed"
+  fi
+  [ "$caller_account" = "$expected_account" ] || plan_identity_failure "identity mismatch"
+}
+
 init() {
   # Backend/provider errors can include private bucket, key and account identifiers. Terraform may
   # write them to stdout as well as stderr; retain both privately instead of discarding the diagnosis.
@@ -176,6 +199,9 @@ case "${1:-}" in
     fi
     check_environment plan
     fetch_tfvars "$VARS"
+    if [ "$TARGET" = pipeline ]; then
+      check_plan_identity
+    fi
     init
     if ! "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s "${plan_vars[@]}" -out="$WORK/tfplan" >"$plan_output" 2>"$WORK/plan.err"; then
       if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then

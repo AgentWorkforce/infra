@@ -11,6 +11,14 @@ S3=$STUB_S3
 echo "$1 $2" >> "$S3/aws.calls"
 case "$1 $2" in
   "ssm get-parameter") jq -n --arg v "$(cat "$STUB_TFVARS")" '{Parameter: {Version: 3, Value: $v}}' ;;
+  "sts get-caller-identity")
+    [ "$*" = "sts get-caller-identity --region $AWS_REGION --query Account --output text" ] || exit 2
+    if [ "${STUB_STS_FAIL:-}" = 1 ]; then
+      echo "private-sts-stdout-canary"
+      echo "private-sts-stderr-canary" >&2
+      exit 254
+    fi
+    printf '%s\n' "${STUB_CALLER_ACCOUNT:-111111111111}" ;;
   "s3api put-object")
     if [ "${STUB_UPLOAD_FAIL:-}" = 1 ]; then echo "private-upload-error-canary" >&2; exit 254; fi
     key=; body=; while [ $# -gt 0 ]; do case "$1" in --key) key=$2; shift;; --body) body=$2; shift;; esac; shift; done
@@ -26,6 +34,7 @@ set -euo pipefail
 for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; done
 case " $* " in
   *" init "*)
+    echo init >> "$STUB_S3/init.calls"
     if [ "${STUB_INIT_FAIL:-}" = 1 ]; then
       echo "Error: Failed to install provider"
       echo "private-init-stdout-canary"
@@ -70,7 +79,7 @@ okrun() { jq -n --arg wf "${2:-.github/workflows/hosted-session-pipeline.yml}" -
   event: "workflow_dispatch", status: "completed", conclusion: $c}' > "$T/runs/$1-${4:-1}.json"; }
 export IMPORT_ONLY=false
 for r in 100 101 102; do okrun $r; done
-echo '{"account_id":"111111111111"}' > "$T/vars"; export STUB_TFVARS=$T/vars
+echo '{"account_id":"111111111111","region":"us-east-1"}' > "$T/vars"; export STUB_TFVARS=$T/vars
 ESM=aws_lambda_event_source_mapping.events
 export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
 mk() { jq -n --argjson b "$1" --argjson a "$2" '{complete: true, errored: false, applyable: true, resource_changes: [
@@ -308,7 +317,7 @@ CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { ech
 # Masking: a multi-line private value is masked line by line; no raw line of it reaches the log.
 export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW="" IMPORT_ONLY=false
 cp "$T/vars" "$T/vars.bak"
-jq -n '{account_id: "111111111111", note: "first-line-canary-AAAA\nsecond-line-canary-BBBB\n50%-pct-canary-CCCC"}' > "$T/vars"
+jq -n '{account_id: "111111111111", region: "us-east-1", note: "first-line-canary-AAAA\nsecond-line-canary-BBBB\n50%-pct-canary-CCCC"}' > "$T/vars"
 mk_imports
 okrun 500; out=$("$SCRIPT" plan "$T/m1" 500-1 2>&1 || true)
 for c in first-line-canary-AAAA second-line-canary-BBBB; do
@@ -378,6 +387,37 @@ for mode in plan apply; do
   if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
 done
 [ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
+
+# Identity failures are classified before Terraform init and expose no bindings.
+jq '.region = "us-west-2"' "$T/vars" > "$T/wrong-region"
+jq 'del(.region)' "$T/vars" > "$T/missing-region"
+init_before=$(wc -l < "$T/s3/init.calls")
+identity_failure() {
+  local scenario=$1 category=$2
+  shift 2
+  local work="$T/identity-$scenario" log="$T/identity-$scenario.log"
+  if env REPORT_PLAN_FAILURE=true "$@" "$SCRIPT" plan "$work" 704-1 >"$log" 2>&1; then
+    echo "FAIL: identity precheck allowed $scenario"; exit 1
+  fi
+  grep -Fq "| $category | \`unavailable\` |" "$work/summary.md" \
+    || { echo "FAIL: missing safe identity summary for $scenario"; exit 1; }
+  # Ignore existing GitHub mask-registration commands when checking visible logs.
+  if sed '/^::add-mask::/d' "$log" | grep -Eq '111111111111|222222222222|us-east-1|us-west-2|private-sts-'; then
+    echo "FAIL: identity information leaked to the public log"; exit 1
+  fi
+  if grep -Eq '111111111111|222222222222|us-east-1|us-west-2|private-sts-' "$work/summary.md"; then
+    echo "FAIL: identity information leaked to the public summary"; exit 1
+  fi
+}
+identity_failure wrong-account 'identity mismatch' STUB_CALLER_ACCOUNT=222222222222
+identity_failure wrong-region 'identity mismatch' STUB_TFVARS="$T/wrong-region"
+identity_failure missing-region 'identity inputs invalid' STUB_TFVARS="$T/missing-region"
+identity_failure sts-error 'identity check failed' STUB_STS_FAIL=1
+identity_failure malformed-sts 'identity check failed' STUB_CALLER_ACCOUNT=private-sts-response-canary
+[ "$(wc -l < "$T/s3/init.calls")" = "$init_before" ] \
+  || { echo "FAIL: Terraform was initialized after a failed identity precheck"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_704-1_manifest.json" ] \
+  || { echo "FAIL: identity mismatch produced a plan manifest"; exit 1; }
 
 # A failed plan never writes a manifest. Only its classified diagnostic is public.
 if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 "$SCRIPT" plan "$T/plan-fail" 705-1 >"$T/plan-public.log" 2>&1; then
