@@ -345,4 +345,5 @@ grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/sum
 if grep -Fq 'private-upload-error-canary' "$T/plan-upload.log"; then
   echo "FAIL: private diagnostic upload error leaked"; exit 1
 fi
+python3 "$HERE/test_plan_failure_summary.py"
 echo "smoke: all checks passed"
