@@ -216,6 +216,10 @@ class OperatorSessionErase(unittest.TestCase):
             (lambda v: v["ingestEdge"]["locker"].update(credentials={"mode": "secret"}, existingSecret="ingest-store"), "credentials.mode=podIdentity"),
             (lambda v: bytes_(v)["s3Credentials"].update(mode="ambient"), "mode must be secret or role"),
             (lambda v: bytes_(v)["opensearch"].update(auth="iam"), "auth must be basic or sigv4"),
+            (lambda v: ([c.setdefault("locker", {}).update(endpoint="https://objects.example.test")
+                         for c in (v["ingestEdge"], v["searchIndexer"])],
+                        v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_ENDPOINT", "value": "https://objects.example.test"})),
+             "mode=role requires AWS S3"),
             (lambda v: (bytes_(v)["s3Credentials"].update(mode="secret", existingSecret="erase-s3"),
                         bytes_(v)["opensearch"].update(auth="basic", existingSecret="erase-opensearch")), "neither s3Credentials.mode=role nor opensearch.auth=sigv4 uses it"),
         ]

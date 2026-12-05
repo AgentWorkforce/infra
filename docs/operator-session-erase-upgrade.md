@@ -51,11 +51,14 @@ All three controls default to `false`. A default render is unchanged.
      {"Effect": "Allow", "Action": "s3:DeleteObjectVersion",
       "Resource": "arn:aws:s3:::<bucket>/<keyRoot>/*"},
      {"Effect": "Allow", "Action": "es:ESHttpPost",
-      "Resource": "arn:aws:es:<region>:<account>:domain/<domain>/<prefix>-*"}
+      "Resource": "arn:aws:es:<region>:<account>:domain/<domain>/<prefix>-*/_delete_by_query"}
    ]}
    ```
 
-   (omit the `es:` statement for PostgreSQL search), a trust policy allowing
+   (the `es:` resource is the delete-by-query endpoint only, so without FGAC
+   the role still cannot index or update documents; omit the `s3:` statements
+   when only OpenSearch uses the role, and the `es:` statement when only S3
+   does or search is PostgreSQL), a trust policy allowing
    `sts:AssumeRole` and `sts:TagSession` from the ingest Pod Identity role, and
    the ingest role needs `sts:AssumeRole` on the eraser role. The recipe's
    `08-session-erase.sh --print-iam-policy` prints all three for an install.
@@ -110,8 +113,15 @@ All three controls default to `false`. A default render is unchanged.
    byte deletion off. Roll and verify the read API first, then the active
    consumer, then ingest. Every runtime Deployment must contain
    `SESSION_ERASE_FENCE_ENFORCED=1`; bootstrap and migration Jobs must not.
-4. Enable `operatorSessionErase.bytes.enabled` with the dedicated S3 and search
-   Secret references. Verify a controlled erase removes the expected Locker
+4. Enable `operatorSessionErase.bytes.enabled` with each store's eraser
+   identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
+   PostgreSQL search Secret, the OpenSearch basic-auth Secret, or
+   `opensearch.auth: sigv4`; plus `aws.roleArn` when either store uses the
+   role. In role mode, confirm the ingest logs
+   `{"event":"session_erase_aws_role","outcome":"assumed"}` after the rollout.
+   To move a store from its Secret to the role on a running install, disable
+   the API and handoff, then byte deletion (Roll back), and enable byte
+   deletion again with the new mode. Verify a controlled erase removes the expected Locker
    object versions and search rows while retaining an auditable receipt.
 5. Enable the ingest API and Control handoff together. In the umbrella chart,
    set Control's URL to the exact in-cluster ingest Service origin (for example

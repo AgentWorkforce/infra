@@ -231,7 +231,11 @@ identity. Pick one:
   (`ingestRoleStatement`: `sts:AssumeRole` on the eraser role). Set
   `ERASE_INGEST_ROLE_ARN` if this login cannot read the Pod Identity
   association. No S3 Secret is created. IRSA is not supported. To move an
-  install from a static key to a role, run `--stage bytes-off` first.
+  install from a static key to a role: `--stage api-off` (if the API is on),
+  `--stage bytes-off`, then `--stage bytes` again with `ERASE_AWS_ROLE_ARN`
+  set, then `--stage api`. `--stage bytes` and `--stage api` refuse until the
+  ingest logs that it assumed the role (`session_erase_aws_role assumed`).
+  A release that already uses the role for only one store keeps that split.
 
 The script never creates IAM.
 
@@ -244,11 +248,13 @@ The script never creates IAM.
 - OpenSearch with IAM/SigV4 (an IAM master role, no internal user
   database): use the eraser role above; `--stage bytes` sets
   `opensearch.auth: sigv4`. The domain access policy must allow the role
-  (`es:ESHttpPost` on `<domain>/<prefix>-*`). With FGAC on, the OpenSearch
+  (`es:ESHttpPost` on `<domain>/<prefix>-*/_delete_by_query` only). With FGAC on, the OpenSearch
   admin maps the role to the `relayhistory_eraser` FGAC role by rerunning
   `02-opensearch-roles.sh` with `ERASER_ROLE_ARN` (it records
   `$STATE_DIR/opensearch-eraser-mapping`; set `ERASE_OPENSEARCH_ROLE_MAPPED=yes`
-  if the mapping was made another way). Without the role, `--stage bytes`
+  if the mapping was made another way, which a non-default index prefix
+  needs: 02 scopes the role to `relayhistory-*`). 02 refuses to add the role
+  to a `relayhistory_eraser` mapping that already names anyone else. Without the role, `--stage bytes`
   refuses on an IAM-only domain and byte deletion stays off.
 - PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
   writes the `bulls96_session_erase_search` URL to

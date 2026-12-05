@@ -211,19 +211,30 @@ derive() {
   n="$(v "$SP.operatorSessionErase.bytes.s3Credentials.existingSecret // \"\"")"; [[ -z "$n" ]] || ERASE_S3_SECRET="$n"
   n="$(v "$SP.operatorSessionErase.bytes.postgresSearch.existingSecret // \"\"")"; [[ -z "$n" ]] || ERASE_PG_SECRET="$n"
   n="$(v "$SP.operatorSessionErase.bytes.opensearch.existingSecret // \"\"")"; [[ -z "$n" ]] || ERASE_OPENSEARCH_SECRET="$n"
-  # Role mode: the release's role wins over env.sh, like the Secret names. Byte deletion already
-  # on with the static key stays static: switching is bytes-off, then bytes (ROLE_SWITCH).
-  ROLE_ARN="$(v "$SP.operatorSessionErase.bytes.aws.roleArn // \"\"")"; ROLE_SWITCH=0
-  if [[ -z "$ROLE_ARN" && -n "$ERASE_AWS_ROLE_ARN" ]]; then
-    if (( BYTES )); then ROLE_SWITCH=1; else ROLE_ARN="$ERASE_AWS_ROLE_ARN"; fi
+  # Role mode: the release's role and its two modes win over env.sh, like the Secret names, and
+  # each store keeps the mode the release has (the chart allows S3 by role with OpenSearch basic
+  # auth, and the reverse). ERASE_AWS_ROLE_ARN opts a release with no role into both (S3 by role,
+  # OpenSearch by SigV4). Byte deletion already on with no role stays as it is: switching is
+  # bytes-off, then bytes (ROLE_SWITCH).
+  ROLE_ARN="$(v "$SP.operatorSessionErase.bytes.aws.roleArn // \"\"")"; ROLE_SWITCH=0; S3_ROLE=0; OS_SIGV4=0; REL_ROLE=0
+  if [[ -n "$ROLE_ARN" ]]; then
+    REL_ROLE=1
+    [[ "$(v "$SP.operatorSessionErase.bytes.s3Credentials.mode // \"secret\"")" == role ]] && S3_ROLE=1
+    [[ "$BACKEND" == opensearch && "$(v "$SP.operatorSessionErase.bytes.opensearch.auth // \"basic\"")" == sigv4 ]] && OS_SIGV4=1
+  elif [[ -n "$ERASE_AWS_ROLE_ARN" ]]; then
+    if (( BYTES )); then ROLE_SWITCH=1; else
+      ROLE_ARN="$ERASE_AWS_ROLE_ARN"; S3_ROLE=1; [[ "$BACKEND" == opensearch ]] && OS_SIGV4=1
+    fi
   fi
-  ROLE=0; [[ -n "$ROLE_ARN" ]] && ROLE=1
-  OS_SIGV4=0; (( ROLE )) && [[ "$BACKEND" == opensearch ]] && OS_SIGV4=1
+  # the eraser role is in use when either store signs with it
+  ROLE=0; (( S3_ROLE || OS_SIGV4 )) && ROLE=1
   INGEST_CRED_MODE="$(v "$SP.ingestEdge.locker.credentials.mode // \"secret\"")"
   INGEST_SA="$(v "$SP.ingestEdge.serviceAccountName // \"\"")"
   LENDPOINT="$(v "$SP.ingestEdge.locker.endpoint // \"\"")"
   OS_PREFIX="$(v "$SP.searchIndexer.search.opensearch.indexPrefix // \"relayhistory\"")"; [[ -n "$OS_PREFIX" ]] || OS_PREFIX=relayhistory
-  OS_REGION="$(v "$SP.searchIndexer.search.opensearch.region // \"\"")"
+  # The signing region as the chart renders it: with site.opensearchUrl the umbrella fills it
+  # from site.region (helm get values keeps only what was supplied), else the component value.
+  OS_REGION="$(v "[(if ((.site.opensearchUrl // \"\") != \"\") then .site.region else null end), $SP.searchIndexer.search.opensearch.region] | map(select(. != null and . != \"\")) | first // \"\"")"
 }
 
 # --- Secrets: names and key lengths only, never values -------------------------
@@ -336,7 +347,10 @@ role_account() { local a="${ROLE_ARN:-$INGEST_ROLE}"; [[ -n "$a" ]] && cut -d: -
 ERASER_FGAC_ROLE='{"cluster_permissions":["indices:data/write/bulk"],"index_permissions":[{"index_patterns":["__PREFIX__-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
 print_iam_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
-  local p acct eraser ingest osreg dom
+  local p acct eraser ingest osreg dom s3=1 os=0
+  # the stores that sign with the role: the release's modes, or both for an opt-in (ERASE_AWS_ROLE_ARN)
+  (( REL_ROLE )) && s3=$S3_ROLE
+  [[ "$BACKEND" == opensearch ]] && { (( ! REL_ROLE )) || (( OS_SIGV4 )); } && os=1
   # the role env.sh names counts here even while a static install still has to switch (ROLE_SWITCH)
   [[ -n "$ROLE_ARN" ]] || ROLE_ARN="$ERASE_AWS_ROLE_ARN"
   p="$(partition)"; ingest_role; acct="$(role_account)"
@@ -345,13 +359,13 @@ print_iam_policy() {
   osreg="${OS_REGION:-${AWS_REGION:-<region>}}"; dom="${OPENSEARCH_DOMAIN:-<domain>}"
   placeholder "$dom" && dom="<domain>"
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
-     --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*" --argjson os "$( [[ "$BACKEND" == opensearch ]] && echo true || echo false)" \
+     --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*/_delete_by_query" --argjson os "$( ((os)) && echo true || echo false)" --argjson s3 "$( ((s3)) && echo true || echo false)" \
      --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" '
     { eraserRolePermissions: { Version: "2012-10-17",
-        Statement: ([
+        Statement: ((if $s3 then [
           { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
             Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
-          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ]
+          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] else [] end)
           + (if $os then [ { Sid: "DeleteSessionSearchDocuments", Effect: "Allow", Action: "es:ESHttpPost", Resource: $es } ] else [] end)) },
       eraserRoleTrust: { Version: "2012-10-17",
         Statement: [ { Sid: "IngestPodIdentityAssumesEraser", Effect: "Allow", Principal: { AWS: $ingest },
@@ -371,17 +385,37 @@ role_instructions() {
 }
 # The ingest runtime logs one probe of the eraser role at startup:
 # {"event":"session_erase_aws_role","outcome":"assumed"|"failed","code":...} (codes only).
-role_probe() {
-  local d line=""
+# role_probe_line: that line from the serving ingest pods (every ingest Deployment must have one;
+# the first failed or missing one wins), empty when a Deployment has none.
+role_probe_line() {
+  local d line="" worst=""
   for d in $(role_names ingest); do
-    line="$(k logs "deploy/$d" --since=30m 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
-    [[ -n "$line" ]] && break
+    line="$(k logs "deploy/$d" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
+    case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
   done
+  printf '%s\n' "$worst"
+}
+# role_probe_state: assumed | failed:<code> | none
+role_probe_state() {
+  local line; line="$(role_probe_line)"
   case "$line" in
-    *'"outcome":"assumed"'*) ok "ingest assumed the eraser role at startup (log session_erase_aws_role assumed)" ;;
-    *'"outcome":"failed"'*) bad "ingest could not assume the eraser role: $(jq -r '.code // "unknown"' <<<"$line" 2>/dev/null) (trust policy, the ingest role's sts:AssumeRole, or STS reachability; nothing is erased until it can)" ;;
-    *) warn "no session_erase_aws_role line in the ingest logs: is the image new enough for the eraser role? (kubectl -n $NAMESPACE logs deploy/<ingest-edge>)" ;;
+    *'"outcome":"assumed"'*) echo assumed ;;
+    *'"outcome":"failed"'*) echo "failed:$(jq -r '.code // "unknown"' <<<"$line" 2>/dev/null || echo unknown)" ;;
+    *) echo none ;;
   esac
+}
+# A requirement line: the serving ingest pods assumed the eraser role.
+role_probe_req() {
+  local st; st="$(role_probe_state)"
+  case "$st" in
+    assumed) echo "OK the serving ingest pods assumed the eraser role at startup (log session_erase_aws_role assumed)" ;;
+    failed:*) echo "NO the ingest could not assume the eraser role (${st#failed:}); nothing is erased until it can :: the AWS admin fixes the eraser role's trust policy or the ingest role's sts:AssumeRole (--print-iam-policy), then restart the ingest Deployment (kubectl -n $NAMESPACE rollout restart deploy/<ingest-edge>) so it probes again, and rerun" ;;
+    *) echo "NO no session_erase_aws_role line in the ingest logs (an image without the eraser role, or the startup log is gone) :: check the image, then restart the ingest Deployment (kubectl -n $NAMESPACE rollout restart deploy/<ingest-edge>) and rerun" ;;
+  esac
+}
+role_probe() {
+  local r; r="$(role_probe_req)"
+  case "$r" in OK\ *) ok "${r#OK }" ;; *) bad "${r#NO }" ;; esac
 }
 s3_instructions() {
   info "The eraser needs its OWN static S3 key (SESSION_ERASE_S3_ACCESS_KEY_ID / SESSION_ERASE_S3_SECRET_ACCESS_KEY;"
@@ -440,14 +474,20 @@ api_live_off() {
   role_none ingest api && [[ -z "$(live '[.[] | select(.role == "control") | .apiUrl | select(. != "")] | first // ""')" ]] \
     && role_rolled ingest && role_rolled control
 }
-# Role mode, S3 side (and the role itself). Read-only; IAM is only read, never written.
+role_scope() {
+  if (( S3_ROLE && OS_SIGV4 )); then echo "S3 and OpenSearch"; elif (( S3_ROLE )); then echo "S3; OpenSearch keeps its basic-auth user"
+  else echo "OpenSearch; S3 keeps its static key"; fi
+}
+# Role mode: the role itself (and the S3 endpoint when S3 uses it). Read-only; IAM is only read, never written.
 role_prereqs() {
   local t
-  echo "OK eraser role $ROLE_ARN (S3$( ((OS_SIGV4)) && echo " and OpenSearch") signed with its session; no static key)"
+  echo "OK eraser role $ROLE_ARN ($(role_scope) signed with its session)"
   [[ "$INGEST_CRED_MODE" == podIdentity ]] && echo "OK ingest edge authenticates with EKS Pod Identity (ServiceAccount ${INGEST_SA:-?})" \
     || echo "NO sessions-pipeline.ingestEdge.locker.credentials.mode is $INGEST_CRED_MODE :: role mode assumes the eraser role from the ingest pod's EKS Pod Identity; use a static eraser key instead (unset ERASE_AWS_ROLE_ARN)"
-  [[ -z "$LENDPOINT" ]] && echo "OK Locker is AWS S3 (no custom endpoint)" \
-    || echo "NO ingestEdge.locker.endpoint is set :: role mode signs for AWS S3 only; use a static eraser key for an S3-compatible endpoint"
+  if (( S3_ROLE )); then
+    [[ -z "$LENDPOINT" ]] && echo "OK Locker is AWS S3 (no custom endpoint)" \
+      || echo "NO ingestEdge.locker.endpoint is set :: role mode signs for AWS S3 only; use a static eraser key for an S3-compatible endpoint"
+  fi
   ingest_role
   if [[ -z "$INGEST_ROLE" ]]; then
     echo "OK ingest Pod Identity role not read (no eks:ListPodIdentityAssociations?); --print-iam-policy shows the trust policy it needs (or set ERASE_INGEST_ROLE_ARN)"
@@ -468,7 +508,9 @@ opensearch_role_prereqs() {
   [[ -n "$OS_REGION" ]] && echo "OK OpenSearch signing region $OS_REGION" \
     || echo "NO sessions-pipeline.searchIndexer.search.opensearch.region is empty :: the SigV4 eraser signs in that region"
   if [[ "$FGAC" == false ]]; then
-    echo "OK OpenSearch has no fine-grained access control: the eraser role's es:ESHttpPost (--print-iam-policy) is its only grant"
+    echo "OK OpenSearch has no fine-grained access control: the eraser role's es:ESHttpPost on <prefix>-*/_delete_by_query (--print-iam-policy) is its only grant"
+  elif [[ "$OS_PREFIX" != relayhistory && "${ERASE_OPENSEARCH_ROLE_MAPPED:-}" != yes ]]; then
+    echo "NO the search index prefix is $OS_PREFIX, but 02-opensearch-roles.sh scopes relayhistory_eraser to relayhistory-* :: the OpenSearch admin maps opensearchFgacRole from --print-iam-policy (it uses $OS_PREFIX-*), then rerun with ERASE_OPENSEARCH_ROLE_MAPPED=yes"
   elif [[ -s "$mark" ]] && [[ "$(cat "$mark")" == "${OPENSEARCH_DOMAIN:-} $ROLE_ARN" ]]; then
     echo "OK OpenSearch FGAC role relayhistory_eraser is mapped to the eraser role (verified by 02-opensearch-roles.sh)"
   elif [[ "${ERASE_OPENSEARCH_ROLE_MAPPED:-}" == yes ]]; then
@@ -492,7 +534,10 @@ bytes_prereqs() {
   else echo "NO Locker bucket $BUCKET versioning is $VERSIONING :: the eraser supports versioned buckets only; the AWS admin enables versioning"; fi
   if (( ROLE )); then
     role_prereqs
-  else
+    # already on: the serving pods must have assumed it (a rerun is no way past a failed assume)
+    (( BYTES )) && role_all ingest bytes && role_probe_req
+  fi
+  if (( ! S3_ROLE )); then
     st="$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")"
     case "$st" in
       present) case "$(s3_key_kind)" in
@@ -533,7 +578,7 @@ bytes_prereqs() {
         || echo "NO OpenSearch eraser Secret $ERASE_OPENSEARCH_SECRET is $st :: it needs non-empty $OS_USER_KEY and $OS_PASS_KEY"
     fi
   fi
-  local names; names="$(printf '%s\n' "$( ((ROLE)) || echo "$ERASE_S3_SECRET")" "$( [[ "$BACKEND" == postgres ]] && echo "$ERASE_PG_SECRET" || { ((OS_SIGV4)) || echo "$ERASE_OPENSEARCH_SECRET"; })" "$ERASE_API_SECRET" | grep -v '^$' | sort | uniq -d || true)"
+  local names; names="$(printf '%s\n' "$( ((S3_ROLE)) || echo "$ERASE_S3_SECRET")" "$( [[ "$BACKEND" == postgres ]] && echo "$ERASE_PG_SECRET" || { ((OS_SIGV4)) || echo "$ERASE_OPENSEARCH_SECRET"; })" "$ERASE_API_SECRET" | grep -v '^$' | sort | uniq -d || true)"
   [[ -z "$names" ]] && echo "OK every erase Secret is separate" || echo "NO the same Secret name is used twice: $names :: API, S3 and search credentials need separate Secrets"
 }
 api_prereqs() {
@@ -541,6 +586,8 @@ api_prereqs() {
   (( FENCE )) && fence_live_ok && echo "OK fence enforced everywhere" || echo "NO the fence is not on everywhere :: --stage fence first"
   (( BYTES )) && role_all ingest bytes && echo "OK byte deletion enabled on the ingest edge" \
     || echo "NO byte deletion is not on :: --stage bytes first (the documented order is fence, bytes, then API)"
+  # role mode: bytes "on" is not enough, the serving ingest must have assumed the eraser role
+  (( ROLE )) && role_probe_req
   if vt "$SP.ingestEdge.networkPolicy.enabled"; then
     local from='.ingressFrom'; vt '.global.relaygate.gateOnly.enabled' && from='.gateOnlyFrom'
     local pl; pl="$(live '[.[] | select(.role == "control") | .podLabels] | first // empty')"
@@ -649,7 +696,7 @@ render_values() {
 }
 # Expected rendered workloads for the stage that was rendered into $1.
 render_expect() { # summary-file stage
-  ERASE_EXPECT_ROLE="$ROLE" python3 - "$1" "$2" <<'PY'
+  ERASE_EXPECT_S3_ROLE="$S3_ROLE" ERASE_EXPECT_OS_SIGV4="$OS_SIGV4" python3 - "$1" "$2" <<'PY'
 import os, re, sys
 lines = [l.split(" ") for l in open(sys.argv[1]).read().splitlines() if l.strip()]
 stage = sys.argv[2]
@@ -673,14 +720,15 @@ for r in ("reader", "consumer", "ingest"):
 for k, n, c, env, _ in rows:
     if k in ("Job", "CronJob") and "SESSION_ERASE_FENCE_ENFORCED" in env:
         errs.append("%s %s carries the fence (bootstrap/migration Jobs must not)" % (k, n))
-role = os.environ.get("ERASE_EXPECT_ROLE") == "1"
+s3_role = os.environ.get("ERASE_EXPECT_S3_ROLE") == "1"
+os_sigv4 = os.environ.get("ERASE_EXPECT_OS_SIGV4") == "1"
 if stage in ("bytes", "api"):
     need("ingest", "SESSION_ERASE_BYTES_ENABLED")
-    if role:
-        # role mode: the role and its auth mode, and no static key
-        need("ingest", "SESSION_ERASE_AWS_ROLE_ARN"); need("ingest", "SESSION_ERASE_S3_AUTH"); need("ingest", "SESSION_ERASE_S3_ACCESS_KEY_ID", False)
-    else:
-        need("ingest", "SESSION_ERASE_S3_ACCESS_KEY_ID")
+    # each store on its own mode: the role (and no static key) or the static key
+    need("ingest", "SESSION_ERASE_AWS_ROLE_ARN", s3_role or os_sigv4)
+    need("ingest", "SESSION_ERASE_S3_AUTH", s3_role); need("ingest", "SESSION_ERASE_S3_ACCESS_KEY_ID", not s3_role)
+    if os_sigv4:
+        need("ingest", "SESSION_ERASE_OPENSEARCH_AUTH"); need("ingest", "SESSION_ERASE_OPENSEARCH_USERNAME", False)
 if stage == "api":
     need("ingest", "SESSION_ERASE_API_ENABLED"); need("ingest", "SESSION_ERASE_API_SECRET")
     need("control", "SESSION_ERASE_API_URL"); need("control", "SESSION_ERASE_API_SECRET")
@@ -698,25 +746,17 @@ stage_settings() {
   case "$1" in
     fence) jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false]]' ;;
     bytes)
-      local search
-      if (( ROLE )); then
-        # role mode: the role, S3 by role, OpenSearch by SigV4 (and no static Secret names)
-        jq -nc --arg r "$ROLE_ARN" --arg pg "$ERASE_PG_SECRET" --argjson os "$OS_SIGV4" '
-          [[["sessions-pipeline","operatorSessionErase","bytes","enabled"], true, false],
-           [["sessions-pipeline","operatorSessionErase","bytes","aws","roleArn"], $r, false],
-           [["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","mode"], "role", false],
-           [["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","existingSecret"], "", false]]
-          + (if $os == 1 then [[["sessions-pipeline","operatorSessionErase","bytes","opensearch","auth"], "sigv4", false],
-                               [["sessions-pipeline","operatorSessionErase","bytes","opensearch","existingSecret"], "", false]]
-             else [[["sessions-pipeline","operatorSessionErase","bytes","postgresSearch","existingSecret"], $pg, false]] end)'
-        return
-      fi
-      if [[ "$BACKEND" == postgres ]]; then search="[[\"sessions-pipeline\",\"operatorSessionErase\",\"bytes\",\"postgresSearch\",\"existingSecret\"], \$pg, false]"
-      else search="[[\"sessions-pipeline\",\"operatorSessionErase\",\"bytes\",\"opensearch\",\"existingSecret\"], \$os, false]"; fi
-      jq -nc --arg s3 "$ERASE_S3_SECRET" --arg pg "$ERASE_PG_SECRET" --arg os "$ERASE_OPENSEARCH_SECRET" "
-        [[[\"sessions-pipeline\",\"operatorSessionErase\",\"bytes\",\"enabled\"], true, false],
-         [[\"sessions-pipeline\",\"operatorSessionErase\",\"bytes\",\"s3Credentials\",\"existingSecret\"], \$s3, false],
-         $search]" ;;
+      # each store on its own mode (derive): S3 by role or Secret, search by SigV4, Secret or PostgreSQL
+      jq -nc --arg r "$ROLE_ARN" --arg s3 "$ERASE_S3_SECRET" --arg pg "$ERASE_PG_SECRET" --arg os "$ERASE_OPENSEARCH_SECRET" \
+         --argjson role "$ROLE" --argjson s3role "$S3_ROLE" --argjson sigv4 "$OS_SIGV4" --arg backend "$BACKEND" '
+        def b(p; x): [["sessions-pipeline","operatorSessionErase","bytes"] + p, x, false];
+        [b(["enabled"]; true)]
+        + (if $role == 1 then [b(["aws","roleArn"]; $r)] else [] end)
+        + (if $s3role == 1 then [b(["s3Credentials","mode"]; "role"), b(["s3Credentials","existingSecret"]; "")]
+           else [b(["s3Credentials","existingSecret"]; $s3)] end)
+        + (if $backend == "postgres" then [b(["postgresSearch","existingSecret"]; $pg)]
+           elif $sigv4 == 1 then [b(["opensearch","auth"]; "sigv4"), b(["opensearch","existingSecret"]; "")]
+           else [b(["opensearch","existingSecret"]; $os)] end)' ;;
     api) jq -nc --arg s "$ERASE_API_SECRET" --arg k "$API_KEY" --arg u "$API_URL" '
         [[["sessions-pipeline","operatorSessionErase","api","enabled"], true, false],
          [["sessions-pipeline","operatorSessionErase","api","existingSecret"], $s, false],
@@ -757,7 +797,7 @@ values_settings() { # stage
       keys="$(jq -nc --arg u "$OS_USER_KEY" --arg p "$OS_PASS_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","opensearch","usernameKey"], $u, false],
         [["sessions-pipeline","operatorSessionErase","bytes","opensearch","passwordKey"], $p, false]]')"
     fi
-    (( ROLE )) || keys="$(jq -c --arg i "$S3_ID_KEY" --arg s "$S3_SK_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","accessKeyIdKey"], $i, false],
+    (( S3_ROLE )) || keys="$(jq -c --arg i "$S3_ID_KEY" --arg s "$S3_SK_KEY" '[[["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","accessKeyIdKey"], $i, false],
       [["sessions-pipeline","operatorSessionErase","bytes","s3Credentials","secretAccessKeyKey"], $s, false]] + .' <<<"$keys")"
     out="$(jq -c --argjson x "$keys" '. + $x' <<<"$out")"
   fi
@@ -985,14 +1025,14 @@ if [[ "$MODE" == check ]]; then
   log "Secrets (names and keys only)"
   (( ROLE_SWITCH )) && warn "ERASE_AWS_ROLE_ARN is set but byte deletion is already on with the static S3 key: to move to the eraser role run --stage api-off (if on), --stage bytes-off, then --stage bytes"
   if (( ROLE )); then
-    info "eraser role: $ROLE_ARN (S3$( ((OS_SIGV4)) && echo " and OpenSearch SigV4"); no static S3 or OpenSearch Secret)"
+    info "eraser role: $ROLE_ARN ($(role_scope))"
     if (( BYTES )); then
       [[ "$(live '[.[] | select(.role == "ingest") | .roleArn] | unique | join(" ")')" == "$ROLE_ARN" ]] \
         && ok "ingest carries SESSION_ERASE_AWS_ROLE_ARN" || bad "byte deletion is on in role mode but the ingest lacks SESSION_ERASE_AWS_ROLE_ARN=$ROLE_ARN"
       role_probe
     fi
   fi
-  for s in "API:$ERASE_API_SECRET:$API_KEY" "$( ((ROLE)) || echo "S3:$ERASE_S3_SECRET:$S3_ID_KEY $S3_SK_KEY")" \
+  for s in "API:$ERASE_API_SECRET:$API_KEY" "$( ((S3_ROLE)) || echo "S3:$ERASE_S3_SECRET:$S3_ID_KEY $S3_SK_KEY")" \
            "$( [[ "$BACKEND" == postgres ]] && echo "Postgres search:$ERASE_PG_SECRET:$PG_KEY" || { ((OS_SIGV4)) || echo "OpenSearch:${ERASE_OPENSEARCH_SECRET:-<unset>}:$OS_USER_KEY $OS_PASS_KEY"; })"; do
     [[ -n "$s" ]] || continue
     what="${s%%:*}"; rest="${s#*:}"; name="${rest%%:*}"; keys="${rest#*:}"
@@ -1078,7 +1118,7 @@ case "$STAGE" in
     fence_prereqs > "$REQ" ;;
   bytes)
     (( ROLE_SWITCH )) && die "byte deletion is already on with the static S3 key and ERASE_AWS_ROLE_ARN is set: switch with --stage api-off (if on), --stage bytes-off, then --stage bytes; nothing changed"
-    if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
+    if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
     bytes_prereqs > "$REQ" ;;
   api)
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
@@ -1120,7 +1160,7 @@ set +e; backup_secrets "before-08-$STAGE"; brc=$?; set -e
 record_before "$STAGE"
 
 if [[ "$STAGE" == bytes ]]; then
-  (( ROLE )) || [[ "$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")" == present ]] || create_s3_secret
+  (( S3_ROLE )) || [[ "$(secret_state "$ERASE_S3_SECRET" "$S3_ID_KEY" "$S3_SK_KEY")" == present ]] || create_s3_secret
   if [[ "$BACKEND" == postgres && "$(secret_state "$ERASE_PG_SECRET" "$PG_KEY")" == missing ]]; then create_pg_secret; fi
 fi
 if [[ "$STAGE" == api && "$(secret_state "$ERASE_API_SECRET" "$API_KEY")" == missing ]]; then
@@ -1178,17 +1218,21 @@ case "$STAGE" in
   bytes)
     role_all ingest bytes && ok "ingest carries SESSION_ERASE_BYTES_ENABLED=1" || bad "ingest lacks SESSION_ERASE_BYTES_ENABLED=1"
     if (( ROLE )); then
-      [[ "$(live '[.[] | select(.role == "ingest") | "\(.roleArn) \(.s3Auth) \(.s3Secret)"] | unique | join(",")')" == "$ROLE_ARN role " ]] \
-        && ok "ingest assumes the eraser role $ROLE_ARN for S3 (no static key)" || bad "ingest does not carry SESSION_ERASE_AWS_ROLE_ARN=$ROLE_ARN with SESSION_ERASE_S3_AUTH=role"
-      if (( OS_SIGV4 )); then
-        [[ "$(live '[.[] | select(.role == "ingest") | "\(.osAuth) \(.osSecret)"] | unique | join(",")')" == "sigv4 " ]] \
-          && ok "ingest signs OpenSearch with the eraser role (SigV4, no basic-auth user)" || bad "ingest does not carry SESSION_ERASE_OPENSEARCH_AUTH=sigv4"
-      fi
-      role_probe
+      [[ "$(live '[.[] | select(.role == "ingest") | .roleArn] | unique | join(" ")')" == "$ROLE_ARN" ]] \
+        && ok "ingest carries the eraser role $ROLE_ARN" || bad "ingest does not carry SESSION_ERASE_AWS_ROLE_ARN=$ROLE_ARN"
+    fi
+    if (( S3_ROLE )); then
+      [[ "$(live '[.[] | select(.role == "ingest") | "\(.s3Auth) \(.s3Secret)"] | unique | join(",")')" == "role " ]] \
+        && ok "ingest signs S3 with the eraser role (no static key)" || bad "ingest does not carry SESSION_ERASE_S3_AUTH=role without a static key"
     else
       [[ "$(live '[.[] | select(.role == "ingest") | .s3Secret] | unique | join(" ")')" == "$ERASE_S3_SECRET" ]] \
         && ok "ingest reads the S3 key from Secret $ERASE_S3_SECRET" || bad "ingest does not reference Secret $ERASE_S3_SECRET for the S3 key"
     fi
+    if (( OS_SIGV4 )); then
+      [[ "$(live '[.[] | select(.role == "ingest") | "\(.osAuth) \(.osSecret)"] | unique | join(",")')" == "sigv4 " ]] \
+        && ok "ingest signs OpenSearch with the eraser role (SigV4, no basic-auth user)" || bad "ingest does not carry SESSION_ERASE_OPENSEARCH_AUTH=sigv4"
+    fi
+    (( ROLE )) && role_probe
     info "Prove it on a test session: erase one through the API (after --stage api) and check its Locker versions"
     info "and search rows are gone while the erase receipt stays (docs/operator-session-erase-upgrade.md, Roll out 4)." ;;
   api)

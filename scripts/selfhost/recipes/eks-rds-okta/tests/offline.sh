@@ -215,7 +215,8 @@ expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
 eval "$(sed -n '/^ER_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
 eval "$(sed -n '/^ERASER_FGAC_ROLE=/p' "$KIT/08-session-erase.sh")"
 expect "02 and 08 define the same eraser FGAC role" '[[ "$(jq -cS . <<<"$ER_ROLE")" == "$(jq -cS . <<<"${ERASER_FGAC_ROLE//__PREFIX__/relayhistory}")" ]]'
-expect "the eraser FGAC role has no write, index creation, mapping or admin grant" '! jq -e "[.. | strings] | any(. == \"write\" or . == \"create_index\" or test(\"mapping|admin/(create|delete)|cluster_all|indices_all\"))" <<<"$ER_ROLE" >/dev/null'
+expect "the eraser FGAC role has no write-all, index creation, mapping or admin grant" '! jq -e "[.. | strings] | any(. == \"write\" or . == \"create_index\" or test(\"mapping|admin/(create|delete)|cluster_all|indices_all\"))" <<<"$ER_ROLE" >/dev/null'
+expect "the eraser FGAC role writes only by delete (delete-by-query, delete, and the bulk it runs them through)" '[[ "$(jq -c "[.. | strings | select(startswith(\"indices:data/write/\"))] | unique - [\"indices:data/write/delete/byquery\", \"indices:data/write/delete\", \"indices:data/write/bulk\", \"indices:data/write/bulk*\"]" <<<"$ER_ROLE")" == "[]" ]]'
 eraser_check() ( # role JSON -> check_role_exact output
   eval "$(sed -n '/^check_role_exact() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
   ok() { echo "OK $*"; }
@@ -230,6 +231,23 @@ o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | 
 expect "02 readback refuses an eraser role with an extra permission" '[[ "$o" == BAD* ]]'
 o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | .index_permissions += [{"index_patterns":["*"],"allowed_actions":["indices:data/write/delete/byquery"]}])}')")"
 expect "02 readback refuses an eraser role with another index pattern" '[[ "$o" == BAD* ]]'
+o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | .index_permissions[0].dls = "{\"term\":{\"org\":\"x\"}}")}')")"
+expect "02 readback refuses an eraser role with a document filter (dls)" '[[ "$o" == BAD* ]]'
+eraser_map_check() ( # mapping JSON -> check_map_only output
+  eval "$(sed -n '/^arns() {/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^check_map_only() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  ok() { echo "OK $*"; }
+  bad() { echo "BAD $*"; }
+  os() { printf '%s' "$MAP_BODY"; }
+  MAP_BODY="$1"
+  check_map_only relayhistory_eraser arn:aws:iam::123456789012:role/session-eraser
+)
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser"],"users":[],"hosts":[]}}')"
+expect "02 readback accepts a mapping of only the eraser role" '[[ "$o" == OK* ]]'
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser","arn:aws:iam::123456789012:role/other"],"users":[],"hosts":[]}}')"
+expect "02 readback refuses an eraser mapping that also names another role" '[[ "$o" == BAD* ]]'
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser"],"users":["admin"],"hosts":[]}}')"
+expect "02 readback refuses an eraser mapping that also names a user" '[[ "$o" == BAD* ]]'
 expect "05 parses inline backends (M9)" 'grep -q "edge-deny" "$KIT/05-ingress.sh" && grep -q "describe-target-health" "$KIT/05-ingress.sh"'
 expect "06 restarts relay-control on a changed secret (M8)" 'grep -q "rollout restart" "$KIT/06-okta.sh"'
 expect "06 handles an existing app (orphan)" 'grep -q "OKTA_EXISTING" "$KIT/06-okta.sh"'
@@ -548,6 +566,9 @@ expect "02 ERASER_ROLE_ARN: PUTs relayhistory_eraser (delete-by-query) and maps 
 rm -f "$T/curl.log"
 o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh)"
 expect "02 without ERASER_ROLE_ARN writes no eraser role or mapping" '! grep -q "relayhistory_eraser" "$T/curl.log"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=200 STUB_MAP_BODY='{"relayhistory_indexer":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_reader":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/someone"],"users":[],"hosts":[]}}' OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/session-eraser fk bash 02-opensearch-roles.sh 2>&1)"; rc=$?
+expect "02 ERASER_ROLE_ARN: an eraser mapping naming another principal is refused before any PUT" '[[ $rc != 0 ]] && grep -q "already names other principals" <<<"$o" && ! grep -q "^PUT" "$T/curl.log"'
 o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:user/x fk bash 02-opensearch-roles.sh)"; rc=$?
 expect "02 refuses an ERASER_ROLE_ARN that is not a role" '[[ $rc != 0 ]] && grep -q "ERASER_ROLE_ARN must be an IAM role ARN" <<<"$o"'
 o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/a fk bash 02-opensearch-roles.sh)"; rc=$?

@@ -29,7 +29,7 @@ export OPENSEARCH_ENDPOINT=''                     # vpc-....es.amazonaws.com, if
 # Role ARNs exactly as IAM shows them (include any path, e.g. role/team/x).
 export INDEXER_ROLE_ARN='arn:aws:iam::<account>:role/agent-relay-search-indexer'
 export READER_ROLE_ARN='arn:aws:iam::<account>:role/agent-relay-session-read'
-export ERASER_ROLE_ARN=''                          # optional: session eraser role to map to relayhistory_eraser
+export ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-}"       # optional: session eraser role to map to relayhistory_eraser
 
 # --- Pod Identity (filled in on the day from 01-preflight's output) ---------
 # "serviceaccount=roleArn,..." for associations that are MISSING. Leave empty
