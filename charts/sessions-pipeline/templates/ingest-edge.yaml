@@ -137,7 +137,7 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- $account := $c.locker.azure.account -}}
 {{- $publicEp := printf "https://%s.blob.core.windows.net" $account -}}
 {{- $ingestEp := trimSuffix "/" ($c.locker.endpoint | default $publicEp) -}}
-{{- if .Values.searchIndexer.enabled -}}
+{{- if or .Values.searchIndexer.enabled .Values.searchIndexer.v2.enabled -}}
 {{- $si := .Values.searchIndexer.locker -}}
 {{- if or (ne $si.provider "azure") (ne $si.bucket $c.locker.bucket) (ne (dig "azure" "account" "" $si) $account) (ne (trimSuffix "/" ($si.endpoint | default $publicEp)) $ingestEp) }}{{ fail "ingestEdge.locker.provider=azure requires searchIndexer.locker on the same Azure account, container and endpoint (provider azure, same bucket, azure.account and effective endpoint)" }}{{ end -}}
 {{- end -}}

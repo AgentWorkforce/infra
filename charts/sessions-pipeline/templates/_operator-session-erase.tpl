@@ -20,6 +20,11 @@
 {{- if not (kindIs "map" $erase) }}{{ fail "operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.api) }}{{ fail "operatorSessionErase.api must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.bytes) }}{{ fail "operatorSessionErase.bytes must be an object" }}{{ end -}}
+{{- $eraseOs := $erase.bytes.opensearch -}}
+{{- if not (kindIs "map" $eraseOs) }}{{ fail "operatorSessionErase.bytes.opensearch must be an object" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $eraseOs.indexVersion)) (not (has (toString $eraseOs.indexVersion) (list "1" "2"))) }}{{ fail "operatorSessionErase.bytes.opensearch.indexVersion must be 1 or 2" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $eraseOs.eraseBothVersions)) (not (kindIs "bool" $eraseOs.eraseBothVersions)) }}{{ fail "operatorSessionErase.bytes.opensearch.eraseBothVersions must be a boolean" }}{{ end -}}
+{{- if and (eq $eraseOs.eraseBothVersions true) (eq (toString ($eraseOs.indexVersion | default 1)) "2") }}{{ fail "operatorSessionErase.bytes.opensearch.eraseBothVersions is only for v1" }}{{ end -}}
 {{- range $name, $flag := dict "api.enabled" $erase.api.enabled "bytes.enabled" $erase.bytes.enabled -}}
 {{- if not (kindIs "bool" $flag) }}{{ fail (printf "operatorSessionErase.%s must be a boolean" $name) }}{{ end -}}
 {{- end -}}
@@ -40,12 +45,13 @@
 {{- end -}}
 {{- if dig "sessionAnalysis" "enabled" false .Values.worker }}{{ fail "operator session erase requires worker.sessionAnalysis.enabled=false; session-analysis writes create-only results to canonical storage and has no writer-drain or erase obligation yet" }}{{ end -}}
 {{- $native := .Values.nativeConsumer.enabled -}}
-{{- $indexer := .Values.searchIndexer.enabled -}}
+{{- $indexer := or .Values.searchIndexer.enabled .Values.searchIndexer.v2.enabled -}}
 {{- if eq $native $indexer }}{{ fail "operator session erase requires exactly one enabled consumer: nativeConsumer or searchIndexer" }}{{ end -}}
 {{- if and $native .Values.nativeConsumer.bootstrap.enabled (eq .Values.nativeConsumer.bootstrap.phase "prepare") }}{{ fail "operator session erase requires the nativeConsumer runtime Deployment; bootstrap.phase=prepare renders only the owner Job" }}{{ end -}}
 
 {{- $consumer := ternary .Values.nativeConsumer .Values.searchIndexer $native -}}
 {{- $backend := ternary "postgres" .Values.searchIndexer.search.backend $native -}}
+{{- if and (ne $backend "opensearch") (or (not (kindIs "invalid" $eraseOs.indexVersion)) (not (kindIs "invalid" $eraseOs.eraseBothVersions))) }}{{ fail "operatorSessionErase.bytes.opensearch v2 values require backend=opensearch" }}{{ end -}}
 {{- $backendId := ternary .Values.nativeConsumer.backendId .Values.searchIndexer.search.backendId $native -}}
 {{- $completeSince := ternary .Values.nativeConsumer.completeSince .Values.searchIndexer.completeSince $native -}}
 {{- $keyRoot := ternary .Values.nativeConsumer.keyPrefix .Values.searchIndexer.keyPrefix $native -}}
@@ -167,6 +173,12 @@
     secretKeyRef: { name: {{ $erase.bytes.postgresSearch.existingSecret | quote }}, key: {{ $erase.bytes.postgresSearch.urlKey | quote }} }
 {{- else }}
 - { name: SEARCH_INDEX_OPENSEARCH_URL, value: {{ .Values.searchIndexer.search.opensearch.url | quote }} }
+{{- with .Values.operatorSessionErase.bytes.opensearch.indexVersion }}
+- { name: SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, value: {{ . | toString | quote }} }
+{{- end }}
+{{- if eq .Values.operatorSessionErase.bytes.opensearch.eraseBothVersions true }}
+- { name: SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS, value: "true" }
+{{- end }}
 {{- with .Values.searchIndexer.search.opensearch.indexPrefix }}
 - { name: SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX, value: {{ . | quote }} }
 {{- end }}
