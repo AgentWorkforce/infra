@@ -5,3 +5,7 @@ relay-control:
   image:
     repository: ghcr.io/agentworkforce/relay-control
     digest: sha256:a7e906b19cab4565f10911ad04f04a3a9e76cc5000fce147f3fe433b81fe6727
+relay-webapp:
+  image:
+    repository: ghcr.io/agentworkforce/relay-webapp
+    digest: sha256:10d73d45e6d37274e0fd3c6d4dbea5ac627999162a193fccade81c3bdd4e7787
