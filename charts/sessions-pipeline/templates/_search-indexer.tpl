@@ -97,6 +97,22 @@
 - { name: SEARCH_INDEX_OPENSEARCH_AUTH, value: sigv4 }
 - { name: SEARCH_INDEX_OPENSEARCH_AWS_REGION, value: {{ $c.search.opensearch.region | quote }} }
 - { name: SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX, value: {{ $c.search.opensearch.indexPrefix | quote }} }
+{{- with $c.search.opensearch.indexVersion }}
+- { name: SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, value: {{ . | toString | quote }} }
+{{- end }}
+{{- with $c.search.opensearch.numberOfShards }}
+- { name: SEARCH_INDEX_OPENSEARCH_NUMBER_OF_SHARDS, value: {{ . | toString | quote }} }
+{{- end }}
+{{- if eq $c.search.opensearch.eraseBothVersions true }}
+- { name: SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS, value: "true" }
+{{- end }}
+{{- else if and (eq $c.search.backend "postgres") (eq .service "session-pipeline-consumer-bootstrap") }}
+{{- with $c.search.postgres.backfillFoldOrgId }}
+- { name: SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_ORG_ID, value: {{ . | quote }} }
+{{- end }}
+{{- with $c.search.postgres.backfillFoldWorkspaceId }}
+- { name: SEARCH_INDEX_POSTGRES_BACKFILL_FOLD_WORKSPACE_ID, value: {{ . | quote }} }
+{{- end }}
 {{- end }}
 {{- end -}}
 {{- define "sessions-pipeline.searchIndexer.container" -}}

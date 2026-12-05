@@ -199,7 +199,11 @@ single-host mode. */ -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "ingestEdge" "locker" "bucket")) "value" $bucket "from" "site.sessionsBucket" "must" true) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "ingestEdge" "locker" "region")) "value" $region "from" "site.region" "must" true "defaults" (list "us-east-1") "pair" (concat $spPath (list "ingestEdge" "locker" "bucket"))) -}}
 {{- end -}}
-{{- if dig "searchIndexer" "enabled" false $sp -}}
+{{- $searchIndexer := get $sp "searchIndexer" | default dict -}}
+{{- $v2Indexer := dict -}}
+{{- if kindIs "map" $searchIndexer -}}{{- $v2Indexer = get $searchIndexer "v2" | default dict -}}{{- end -}}
+{{- if not (kindIs "map" $v2Indexer) -}}{{- fail "searchIndexer.v2 must be a map" -}}{{- end -}}
+{{- if or (and (kindIs "map" $searchIndexer) (get $searchIndexer "enabled")) (and (kindIs "map" $v2Indexer) (get $v2Indexer "enabled")) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "locker" "bucket")) "value" $bucket "from" "site.sessionsBucket" "must" true) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "locker" "region")) "value" $region "from" "site.region" "must" true "defaults" (list "us-east-1") "pair" (concat $spPath (list "searchIndexer" "locker" "bucket"))) -}}
 {{- $d = append $d (dict "path" (concat $spPath (list "searchIndexer" "search" "opensearch" "url")) "value" $opensearch "from" "site.opensearchUrl" "must" true) -}}
@@ -359,7 +363,10 @@ subchart's own, which still runs. */ -}}
 {{- end -}}
 {{- end -}}
 {{- $indexer := dig "searchIndexer" (dict) $sp -}}
-{{- if dig "enabled" false $indexer -}}
+{{- $indexerV2 := dict -}}
+{{- if kindIs "map" $indexer -}}{{- $indexerV2 = get $indexer "v2" | default dict -}}{{- end -}}
+{{- if not (kindIs "map" $indexerV2) -}}{{- fail "searchIndexer.v2 must be a map" -}}{{- end -}}
+{{- if and (kindIs "map" $indexer) (or (get $indexer "enabled") (and (kindIs "map" $indexerV2) (get $indexerV2 "enabled"))) -}}
 {{- if not (dig "locker" "bucket" "" $indexer) -}}
 {{- include "agent-relay.site.problem" (dict "st" $st "mirror" true "where" "sessions-pipeline.searchIndexer.locker.bucket" "value" nil "why" "is required (the sessions bucket)" "fix" "set site.sessionsBucket") -}}
 {{- end -}}

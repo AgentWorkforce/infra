@@ -139,8 +139,9 @@ if placeholder "$CERT_ARN"; then todo "CERT_ARN not set (needed by 05) (ACM cert
 elif C="$(aws acm describe-certificate --region "$AWS_REGION" --certificate-arn "$CERT_ARN" --output json 2>/dev/null)"; then
   [[ "$(jq -r .Certificate.Status <<<"$C")" == ISSUED ]] && ok "certificate ISSUED" || bad "certificate status $(jq -r .Certificate.Status <<<"$C")"
   names="$(jq -r '.Certificate.SubjectAlternativeNames[]' <<<"$C")"
+  miss="$(cert_uncovered "$names")"
   for h in "$DOMAIN" "api.$DOMAIN" "cast.$DOMAIN" "history.$DOMAIN"; do
-    if grep -qxF "$h" <<<"$names" || grep -qxF "*.${h#*.}" <<<"$names"; then ok "cert covers $h"; else bad "cert does not cover $h"; fi
+    if grep -qxF "$h" <<<"$miss"; then bad "cert does not cover $h (a wildcard covers one level: request $DOMAIN + *.$DOMAIN)"; else ok "cert covers $h"; fi
   done
 else bad "can't read certificate $CERT_ARN"; fi
 for h in "$DOMAIN" "api.$DOMAIN" "cast.$DOMAIN" "history.$DOMAIN"; do

@@ -27,12 +27,20 @@ for a in "$@"; do case "$a" in -out=*) echo "planbytes" > "${a#-out=}";; esac; d
 case " $* " in
   *" init "*)
     if [ "${STUB_INIT_FAIL:-}" = 1 ]; then
+      echo "Error: Failed to install provider"
       echo "private-init-stdout-canary"
       echo "private-init-stderr-canary" >&2
       exit 1
     fi
     exit 0 ;;
-  *" plan "*) exit 0 ;;
+  *" plan "*)
+    printf '%s\n' "$@" > "$STUB_S3/plan.args"
+    if [ "${STUB_PLAN_FAIL:-}" = 1 ]; then
+      printf '%s\n' '{"type":"diagnostic","diagnostic":{"severity":"error","summary":"AccessDenied","detail":"private-plan-stdout-canary","address":"module.pipeline.aws_sqs_queue.events[\"private-plan-index-canary\"]"}}'
+      printf '%s\n' 'private-plan-stderr-canary' >&2
+      exit 1
+    fi
+    ;;
   *" show -json "*) cat "$STUB_PLAN_JSON" ;;
   *" show -no-color "*) echo "plan text" ;;
   *" apply "*) echo applied >> "$STUB_S3/applied" ;;
@@ -53,7 +61,7 @@ G
 chmod +x "$T/bin/"*
 # Offline: the runner checks environments only when CI_ENVIRONMENT is set (each case sets it explicitly), even when the
 # suite itself runs inside GitHub Actions.
-unset GITHUB_ACTIONS CI_ENVIRONMENT
+unset GITHUB_ACTIONS CI_ENVIRONMENT QUEUE_DELAY_TARGET
 export PATH="$T/bin:$PATH" TF_BIN=terraform STUB_S3=$T/s3
 export AWS_REGION=us-east-1 STATE_BUCKET=b STATE_KEY=hosted/session-pipeline.tfstate STATE_KMS_KEY_ARN=k TFVARS_PARAMETER=/p
 export GITHUB_SHA=c0ffee GITHUB_REPOSITORY=AgentWorkforce/infra STUB_RUNS_DIR=$T/runs STUB_ENVS_DIR=$T/envs; mkdir -p "$T/runs" "$T/envs"
@@ -66,8 +74,13 @@ echo '{"account_id":"111111111111"}' > "$T/vars"; export STUB_TFVARS=$T/vars
 ESM=aws_lambda_event_source_mapping.events
 export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
 mk() { jq -n --argjson b "$1" --argjson a "$2" '{complete: true, errored: false, applyable: true, resource_changes: [
-  {address: "module.pipeline.aws_lambda_event_source_mapping.events", change: {actions: ["update"], before: {scaling_config: [{maximum_concurrency: $b}]}, after: {scaling_config: [{maximum_concurrency: $a}]}, after_unknown: {}, importing: {id: "u"}}},
-  {address: "aws_sqs_queue_policy.events", change: {actions: ["no-op"], before: {}, after: {}, importing: {id: "q"}}}]}' > "$T/plan.json"; }
+  {address: "module.pipeline.aws_lambda_event_source_mapping.events", change: {actions: ["update"], before: {scaling_config: [{maximum_concurrency: $b}]}, after: {scaling_config: [{maximum_concurrency: $a}]}, after_unknown: {}}},
+  {address: "aws_sqs_queue_policy.events", change: {actions: ["no-op"], before: {}, after: {}}}]}' > "$T/plan.json"; }
+mk_imports() {
+  mk 20 20
+  jq '.resource_changes[].change |= (.actions = ["no-op"] | .importing = {id: "import-fixture"})' "$T/plan.json" > "$T/p2"
+  mv "$T/p2" "$T/plan.json"
+}
 export STUB_PLAN_JSON=$T/plan.json
 
 mk 20 25
@@ -95,6 +108,62 @@ if "$SCRIPT" apply "$T/a6" 205-1 102-1 "$sha3" >/dev/null 2>&1; then echo "FAIL:
 ! grep -rq "111111111111" "$T/w1/summary.md" || { echo "FAIL: account id in summary"; exit 1; }
 ! grep -q "plans/hosted" "$T/w1/summary.md" || { echo "FAIL: private plan-store prefix in summary"; exit 1; }
 
+# The queue workflow pins one change per direction and binds each apply to its own plan.
+mk_queue_delay() {
+  jq -n --argjson before "$1" --argjson after "$2" '{
+  complete: true, applyable: true, resource_changes: [{
+    address: "module.pipeline.aws_sqs_queue.events",
+    change: {actions: ["update"], before: {delay_seconds: $before}, after: {delay_seconds: $after}, after_unknown: {}}
+  }]
+}' > "$T/plan.json"
+}
+okrun 103
+okrun 104
+mk_queue_delay 30 10
+if QUEUE_DELAY_TARGET=10 IMPORT_ONLY=true "$SCRIPT" plan "$T/qadopt" 105-1 >"$T/qadopt.log" 2>&1; then
+  echo "FAIL: adoption accepted a queue delay target"; exit 1
+fi
+if CI_TARGET=bootstrap QUEUE_DELAY_TARGET=10 "$SCRIPT" plan "$T/qbootstrap" 106-1 >"$T/qbootstrap.log" 2>&1; then
+  echo "FAIL: bootstrap accepted a queue delay target"; exit 1
+fi
+grep -q 'queue delay requires post-adoption pipeline mode' "$T/qadopt.log" \
+  || { echo "FAIL: adoption did not check the queue delay scope"; exit 1; }
+grep -q 'queue delay requires post-adoption pipeline mode' "$T/qbootstrap.log" \
+  || { echo "FAIL: bootstrap did not check the queue delay scope"; exit 1; }
+REPORT_PLAN_FAILURE=true QUEUE_DELAY_TARGET=10 GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25" \
+  "$SCRIPT" plan "$T/qdelay" 103-1 >/dev/null
+grep -q 'Gate | PASS' "$T/qdelay/summary.md" \
+  || { echo "FAIL: queue delay plan summary missing"; exit 1; }
+awk '/^-var-file=/{vars=NR} /^-var=delivery_delay_seconds=10$/{delay=NR} END{exit !(vars && delay > vars)}' "$T/s3/plan.args" \
+  || { echo "FAIL: queue delay target did not override private tfvars"; exit 1; }
+queue_sha=$(sha256sum "$T/qdelay/tfplan" | cut -d' ' -f1)
+if IMPORT_ONLY=true "$SCRIPT" apply "$T/qapply" 215-1 103-1 "$queue_sha" >"$T/qapply.log" 2>&1; then
+  echo "FAIL: adoption apply accepted the queue delay plan"; exit 1
+fi
+grep -q 'IMPORT_ONLY changed since the plan' "$T/qapply.log" \
+  || { echo "FAIL: adoption apply did not check the queue plan mode"; exit 1; }
+if QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse_wrong" 216-1 103-1 "$queue_sha" >"$T/qreverse_wrong.log" 2>&1; then
+  echo "FAIL: rollback apply accepted the forward queue delay plan"; exit 1
+fi
+grep -q 'GATE_ALLOW changed since the plan' "$T/qreverse_wrong.log" \
+  || { echo "FAIL: rollback apply did not check the forward queue plan gate"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_103-1_apply-attempt.json" ] \
+  || { echo "FAIL: a mismatched apply claimed the forward queue delay plan"; exit 1; }
+QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/qforward" 217-1 103-1 "$queue_sha" >/dev/null
+mk_queue_delay 10 30
+QUEUE_DELAY_TARGET=30 "$SCRIPT" plan "$T/qrestore" 104-1 >/dev/null
+restore_sha=$(sha256sum "$T/qrestore/tfplan" | cut -d' ' -f1)
+if QUEUE_DELAY_TARGET=10 "$SCRIPT" apply "$T/qforward_wrong" 218-1 104-1 "$restore_sha" >"$T/qforward_wrong.log" 2>&1; then
+  echo "FAIL: forward apply accepted the queue delay rollback plan"; exit 1
+fi
+grep -q 'GATE_ALLOW changed since the plan' "$T/qforward_wrong.log" \
+  || { echo "FAIL: forward apply did not check the rollback queue plan gate"; exit 1; }
+[ ! -e "$T/s3/plans_hosted_session-pipeline_104-1_apply-attempt.json" ] \
+  || { echo "FAIL: forward apply claimed the queue delay rollback plan"; exit 1; }
+QUEUE_DELAY_TARGET=30 "$SCRIPT" apply "$T/qreverse" 219-1 104-1 "$restore_sha" >/dev/null
+[ "$(grep -c '^applied$' "$T/s3/applied")" = 3 ] \
+  || { echo "FAIL: both matching queue delay applies must succeed"; exit 1; }
+
 # Apply binding: same commit, a successful run of this workflow.
 mk 20 25; export GATE_ALLOW="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20->25"
 okrun 110; "$SCRIPT" plan "$T/w4" 110-1 >/dev/null; sha4=$(sha256sum "$T/w4/tfplan" | cut -d' ' -f1)
@@ -115,8 +184,14 @@ okrun 120; okrun 121; okrun 122
 if (unset IMPORT_ONLY; "$SCRIPT" plan "$T/w7" 122-1 >/dev/null 2>&1); then echo "FAIL: missing IMPORT_ONLY accepted"; exit 1; fi
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w5" 120-1 >/dev/null 2>&1; then echo "FAIL: import-only accepted a GATE_ALLOW"; exit 1; fi
 export GATE_ALLOW=""
+mk_imports
+jq '.resource_changes[0].change |= (.actions = ["update"] | .after.scaling_config[0].maximum_concurrency = 25)' \
+  "$T/plan.json" > "$T/p2"
+mv "$T/p2" "$T/plan.json"
 if IMPORT_ONLY=true "$SCRIPT" plan "$T/w8" 123-1 >/dev/null 2>&1; then echo "FAIL: import-only passed a cap change"; exit 1; fi
-mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+grep -Fq "module.pipeline.$ESM: update is not approved" "$T/w8/gate.txt" \
+  || { echo "FAIL: import-only did not refuse the cap update"; exit 1; }
+mk_imports
 export GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=20"
 IMPORT_ONLY=true "$SCRIPT" plan "$T/w6" 121-1 >/dev/null || { echo "FAIL: import-only refused the expected no-op imports"; exit 1; }
 if IMPORT_ONLY=true GATE_EXPECT="module.pipeline.$ESM:scaling_config.0.maximum_concurrency=25" "$SCRIPT" plan "$T/w9" 124-1 >/dev/null 2>&1; then echo "FAIL: wrong expected cap passed"; exit 1; fi
@@ -140,7 +215,7 @@ if CI_TARGET=elsewhere "$SCRIPT" plan "$T/b3" 302-1 >/dev/null 2>&1; then echo "
 
 # Environment protections, checked before any AWS call (the workflow runs check-environment before credentials).
 export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW=""
-mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+mk_imports
 pol='{"protected_branches": false, "custom_branch_policies": true}'
 rev() { jq -n --arg who "$1" '[{type: "required_reviewers", reviewers: [{type: "User", reviewer: {login: $who}}]}]'; }
 echo "{\"deployment_branch_policy\": $pol, \"protection_rules\": []}" > "$T/envs/p.json"
@@ -181,7 +256,7 @@ CI_ENVIRONMENT=a "$SCRIPT" apply "$T/e5" 404-1 401-1 "$sha5" >/dev/null || { ech
 export CI_TARGET=pipeline STATE_KEY=hosted/session-pipeline.tfstate GATE_ALLOW="" IMPORT_ONLY=false
 cp "$T/vars" "$T/vars.bak"
 jq -n '{account_id: "111111111111", note: "first-line-canary-AAAA\nsecond-line-canary-BBBB\n50%-pct-canary-CCCC"}' > "$T/vars"
-mk 20 20; jq '.resource_changes[0].change.actions = ["no-op"]' "$T/plan.json" > "$T/p2" && mv "$T/p2" "$T/plan.json"
+mk_imports
 okrun 500; out=$("$SCRIPT" plan "$T/m1" 500-1 2>&1 || true)
 for c in first-line-canary-AAAA second-line-canary-BBBB; do
   grep -qx "::add-mask::$c" <<<"$out" || { echo "FAIL: $c not masked as its own line"; exit 1; }
@@ -208,8 +283,13 @@ if STUB_TFVARS=$T/vars.bad "$SCRIPT" plan "$T/gz2" 603-1 >/dev/null 2>&1; then e
 before_applies=$(wc -l < "$T/s3/applied")
 for mode in plan apply; do
   if [ "$mode" = plan ]; then
-    if STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
+    if REPORT_PLAN_FAILURE=true STUB_INIT_FAIL=1 "$SCRIPT" plan "$T/init-plan" 701-1 >"$T/init-public.log" 2>&1; then
       echo "FAIL: failed initialization allowed plan"; exit 1
+    fi
+    grep -Fq '| provider | `unavailable` |' "$T/init-plan/summary.md" \
+      || { echo "FAIL: missing safe init diagnostic row"; exit 1; }
+    if grep -q 'private-init-.*-canary' "$T/init-plan/summary.md"; then
+      echo "FAIL: private init output leaked to public summary"; exit 1
     fi
     run=701-1
   else
@@ -245,4 +325,33 @@ for mode in plan apply; do
   if [ "$mode" = plan ] && [ -e "$work/tfplan" ]; then echo "FAIL: failed diagnostic upload proceeded to plan"; exit 1; fi
 done
 [ "$(wc -l < "$T/s3/applied")" = "$before_applies" ] || { echo "FAIL: failed init proceeded to apply"; exit 1; }
+
+# A failed plan never writes a manifest. Only its classified diagnostic is public.
+if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 "$SCRIPT" plan "$T/plan-fail" 705-1 >"$T/plan-public.log" 2>&1; then
+  echo "FAIL: Terraform failure permitted a plan"; exit 1
+fi
+grep -Fxq -- '-json' "$T/s3/plan.args" || { echo "FAIL: expected Terraform's diagnostic stream"; exit 1; }
+grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-fail/summary.md" \
+  || { echo "FAIL: missing safe plan diagnostic row"; exit 1; }
+private_plan_error="$T/s3/plans_hosted_session-pipeline_705-1_plan.err"
+for canary in private-plan-stdout-canary private-plan-stderr-canary private-plan-index-canary; do
+  grep -Fq "$canary" "$private_plan_error" || { echo "FAIL: diagnostic was not stored privately"; exit 1; }
+  if grep -Fq "$canary" "$T/plan-fail/summary.md" "$T/plan-public.log"; then
+    echo "FAIL: private diagnostic leaked"; exit 1
+  fi
+done
+[ ! -e "$T/s3/plans_hosted_session-pipeline_705-1_manifest.json" ] \
+  || { echo "FAIL: failed Terraform plan produced a plan manifest"; exit 1; }
+
+if REPORT_PLAN_FAILURE=true STUB_PLAN_FAIL=1 STUB_UPLOAD_FAIL=1 "$SCRIPT" plan "$T/plan-upload" 706-1 >"$T/plan-upload.log" 2>&1; then
+  echo "FAIL: failed diagnostic upload permitted a plan"; exit 1
+fi
+grep -Fq '| auth | `module.pipeline.aws_sqs_queue.events` |' "$T/plan-upload/summary.md" \
+  || { echo "FAIL: private upload failure suppressed the safe summary"; exit 1; }
+grep -Fxq 'private-upload-error-canary' "$T/plan-upload/plan-upload.err" \
+  || { echo "FAIL: private plan diagnostic upload was not attempted"; exit 1; }
+if grep -Fq 'private-upload-error-canary' "$T/plan-upload.log"; then
+  echo "FAIL: private diagnostic upload error leaked"; exit 1
+fi
+python3 "$HERE/test_plan_failure_summary.py"
 echo "smoke: all checks passed"

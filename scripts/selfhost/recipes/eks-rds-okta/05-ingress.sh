@@ -22,6 +22,18 @@ if [[ -n "${ALB_INBOUND_CIDRS:-}" ]]; then
 fi
 mkdir -p "$EVID"; cp "$OUT" "$EVID/ingress.yaml"
 if [[ "${1:-}" == --render ]]; then cat "$OUT"; exit 0; fi
+# The certificate must cover all four hosts. A wildcard on the parent zone
+# (*.example.com) covers the dashboard (ar.example.com) but not api./cast./
+# history.ar.example.com: the dashboard loads while the desktop app, uploads and
+# sign-in fail. Refuse before touching the ALB.
+CJ="$(aws acm describe-certificate --region "$AWS_REGION" --certificate-arn "$CERT_ARN" --output json)" \
+  || die "can't read certificate $CERT_ARN in $AWS_REGION (AWS error above)"
+[[ "$(jq -r .Certificate.Status <<<"$CJ")" == ISSUED ]] || die "certificate $CERT_ARN is $(jq -r .Certificate.Status <<<"$CJ"), not ISSUED"
+UNCOVERED="$(cert_uncovered "$(jq -r '.Certificate.SubjectAlternativeNames[]?' <<<"$CJ")")"
+[[ -z "$UNCOVERED" ]] || die "certificate $CERT_ARN does not cover: $(tr '\n' ' ' <<<"$UNCOVERED")
+  A wildcard covers one level only. Request an ACM certificate for $DOMAIN and *.$DOMAIN
+  (or the four names), validate it by DNS, set CERT_ARN in env.sh and rerun."
+ok "certificate covers $DOMAIN, api., cast., history."
 log "Ingress to apply (scheme $ALB_SCHEME, hosts below), saved to $EVID/ingress.yaml"
 grep -E '^\s+- host:|scheme:|certificate-arn' "$OUT" | sed 's/^/    /'
 # Every backend Service and port must exist, or the ALB gets empty target groups.

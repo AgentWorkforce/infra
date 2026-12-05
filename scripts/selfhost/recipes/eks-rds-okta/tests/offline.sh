@@ -4,6 +4,7 @@
 # Set CHART_TGZ_DIR to an untarred chart 0.7.91 (agent-relay/) to include the
 # Okta on/off render tests (otherwise they pull it from ghcr.io).
 set -uo pipefail
+ORIG_PATH="$PATH"   # the suites below bring their own stubs
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$KIT/../../../.." && pwd)"
 # The release scripts are fetched on first real use; offline, seed any missing
@@ -21,7 +22,7 @@ for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
-  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh; do
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh "$KIT"/tests/upgrade.sh; do
     "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
 python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
 
@@ -165,7 +166,7 @@ if [[ -z "$CH" ]]; then CH="$T/chart"; mkdir -p "$CH"; PATH="${PATH#$T/bin:}" he
 REALHELM="$(PATH="${PATH#$T/bin:}" command -v helm || true)"
 if [[ -n "$CH" && -n "$REALHELM" ]]; then
   BASE=(-f "$CH/agent-relay/values-eks.yaml" -f "$CH/agent-relay/values-eks-native.yaml")
-  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/06-okta.sh")"
+  SV="$(sed -n '/^set_values() {/,/^}/p' "$KIT/lib.sh")"
   cp "$CH/agent-relay/values-eks.yaml" "$T/v.yaml"
   r() { "$REALHELM" template t "$CH/agent-relay" "${BASE[@]}" -f "$T/v.yaml" 2>&1; }
   sv() { ( VALUES="$T/v.yaml"; eval "$SV"; set_values "$1" ); }
@@ -191,6 +192,26 @@ expect "01 exits through finish (M4)" 'grep -q "finish" "$KIT/01-preflight.sh"'
 expect "01 accepts Auto Mode for Pod Identity" 'grep -q computeConfig.enabled "$KIT/01-preflight.sh"'
 expect "02 fails on a failed PUT and checks both mappings (M5)" 'grep -q "PUT mapping relayhistory_reader failed" "$KIT/02-opensearch-roles.sh" && grep -q "check_map relayhistory_reader" "$KIT/02-opensearch-roles.sh"'
 expect "02 has basic-auth mode" 'grep -q "OS_AUTH=basic" "$KIT/02-opensearch-roles.sh"'
+
+# The shared updater appends a new entry when an existing role needs only the
+# analyze grant. The recipe's readback must accept the union of those entries.
+eval "$(sed -n '/^IDX_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
+SPLIT_ROLE="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
+  | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
+  | .index_permissions += [{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:admin/analyze"]}])}')"
+role_check() ( # role JSON -> check_role output, using the recipe's actual function
+  eval "$(sed -n '/^check_role() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  ok() { echo "OK $*"; }
+  bad() { echo "BAD $*"; }
+  os() { printf '%s' "$ROLE_BODY"; }
+  ROLE_BODY="$1"
+  check_role relayhistory_indexer "$IDX_ROLE"
+)
+o="$(role_check "$SPLIT_ROLE")"
+expect "02 readback accepts analyze grant in a separate unrestricted entry" '[[ "$o" == OK* ]]'
+MISSING_ANALYZE="$(jq -c '.relayhistory_indexer.index_permissions |= .[:1]' <<<"$SPLIT_ROLE")"
+o="$(role_check "$MISSING_ANALYZE")"
+expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
 expect "05 parses inline backends (M9)" 'grep -q "edge-deny" "$KIT/05-ingress.sh" && grep -q "describe-target-health" "$KIT/05-ingress.sh"'
 expect "06 restarts relay-control on a changed secret (M8)" 'grep -q "rollout restart" "$KIT/06-okta.sh"'
 expect "06 handles an existing app (orphan)" 'grep -q "OKTA_EXISTING" "$KIT/06-okta.sh"'
@@ -278,6 +299,7 @@ case "$*" in
   *"describe-load-balancers"*) echo "arn:lb" ;;
   *"describe-target-groups"*) printf '%s' "${STUB_TGS:-}" ;;
   *"describe-target-health"*) printf '%s' "${STUB_TG_STATE:-healthy}" ;;
+  *"describe-certificate"*) printf '%s' "${STUB_CERT_JSON:-$(printf '{"Certificate":{"Status":"ISSUED","SubjectAlternativeNames":["%s","*.%s"]}}' "$DOMAIN" "$DOMAIN")}" ;;
   *) exit 0 ;;
 esac
 X
@@ -686,6 +708,18 @@ o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy unavail
 expect "M9 a non-healthy target state fails 05" '[[ $rc == 1 ]]'
 o="$(TARGET_WAIT=0 STUB_TGS='tg1 tg2 tg3 tg4 tg5' STUB_TG_STATE='healthy healthy' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
 expect "M9 control: all groups present and healthy passes" '[[ $rc == 0 ]] && grep -q "every target group has healthy targets" <<<"$o"'
+expect "M9 control: the apply is recorded in k.log (probe for the cert-refusal test)" 'grep -qw apply "$T/k.log"'
+
+# The ALB certificate must cover api./cast./history. (a parent-zone wildcard does not)
+rm -f "$T/k.log"
+o="$(STUB_CERT_JSON='{"Certificate":{"Status":"ISSUED","SubjectAlternativeNames":["*.example.org"]}}' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "05 refuses a parent-zone wildcard that misses api./cast./history." '[[ $rc == 1 ]] && grep -q "does not cover: api.ar.example.org cast.ar.example.org history.ar.example.org" <<<"$o" && ! grep -q "Waiting for the ALB" <<<"$o" && ! grep -qw apply "$T/k.log" 2>/dev/null'
+o="$(STUB_CERT_JSON='{"Certificate":{"Status":"PENDING_VALIDATION","SubjectAlternativeNames":["ar.example.org","*.ar.example.org"]}}' KIT_YES=1 fk bash 05-ingress.sh)"; rc=$?
+expect "05 refuses a certificate that is not ISSUED" '[[ $rc == 1 ]] && grep -q "not ISSUED" <<<"$o"'
+cu() { (cd "$FK" && DOMAIN=ar.example.org bash -c 'source ./lib.sh; cert_uncovered "$1"' _ "$1"); }
+expect "cert_uncovered: DOMAIN + *.DOMAIN covers all four" '[[ -z "$(cu "$(printf "ar.example.org\n*.ar.example.org")")" ]]'
+expect "cert_uncovered: the four exact names cover all four" '[[ -z "$(cu "$(printf "ar.example.org\napi.ar.example.org\ncast.ar.example.org\nhistory.ar.example.org")")" ]]'
+expect "cert_uncovered: a parent wildcard misses three hosts" '[[ "$(cu "*.example.org" | wc -l | tr -d " ")" == 3 ]]'
 
 [[ -n "${KEEP_T:-}" ]] && { trap - EXIT; echo "kept $T"; }
 # pod-identity-check.sh: read-only, AWS CLI only (stub aws)
@@ -729,6 +763,17 @@ print(p.returncode, b'install continues' in p.stderr)
 X
 )"
 expect "redact.py: a failed log write exits 0 and keeps draining (tee never breaks the install)" '[[ "$o" == "0 True" ]]'
+
+# 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
+# /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
+EB=/bin/bash; [[ -x "$EB" ]] || EB="$(command -v bash)"
+if ERASE_TEST_BASH="$EB" "$EB" "$KIT/tests/session-erase.sh" > "$T/erase.log" 2>&1; then
+  t_ok "08-session-erase suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/erase.log")"
+else grep -E '^FAIL' "$T/erase.log"; tail -1 "$T/erase.log"; t_bad "08-session-erase suite (tests/session-erase.sh)"; fi
+# 09-upgrade.sh: its own stubbed suite (tests/upgrade.sh), the same way.
+if PATH="$ORIG_PATH" UPGRADE_TEST_BASH="$EB" "$EB" "$KIT/tests/upgrade.sh" > "$T/upgrade.log" 2>&1; then
+  t_ok "09-upgrade suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/upgrade.log")"
+else grep -E '^FAIL' "$T/upgrade.log"; tail -1 "$T/upgrade.log"; t_bad "09-upgrade suite (tests/upgrade.sh)"; fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

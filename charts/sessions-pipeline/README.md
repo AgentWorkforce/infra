@@ -260,6 +260,51 @@ Verify as the reader role inside a tenant transaction:
 `SELECT * FROM sessions.output_facts_coverage_for('<workspace>', '<from>', '<to>')`
 returns a non-null `complete_since` and `incomplete = 0`.
 
+## Transcript search v2 rollout
+
+Use a qualified services image containing relayhistory-pipeline `7ee12610` or
+a reviewed successor, and apply its transcript relevance migration before the
+new writer or reader. Keep `searchIndexer.search.backendId`, `keyPrefix`,
+`completeSince`, OpenSearch prefix and ServiceAccount stable across versions.
+The [pipeline runbook](https://github.com/AgentWorkforce/relayhistory-pipeline/blob/main/docs/transcript-search-v2.md)
+defines the backfill checks and reader qualification.
+For an existing OpenSearch domain, run `scripts/selfhost/opensearch-roles.sh`
+to add the indexer `_analyze` grant, then use its `--check` mode to verify it.
+
+1. Keep `searchIndexer.enabled=true` and the reader on v1. Set
+   `searchIndexer.search.opensearch.eraseBothVersions=true` before v2 exists.
+   When byte erasure is enabled, also set
+   `operatorSessionErase.bytes.opensearch.eraseBothVersions=true`. An explicit
+   `indexVersion=1` on each makes the rollout state visible; leaving it unset
+   retains v1.
+2. Set `searchIndexer.v2.enabled=true`, `v2.bootstrapOnly=true`, and optionally
+   `v2.numberOfShards` (default 3). The Job-first phase also requires
+   `searchIndexer.bootstrap.enabled=true` and
+   `searchIndexer.bootstrap.existingSecret` set to the owner-connection Secret.
+   Wait for the separate v2 bootstrap Job to
+   complete. Then set `v2.bootstrapOnly=false`; the Job name stays the same
+   while the v2 Deployment starts under the existing indexer ServiceAccount.
+   During overlap, the indexer preflight still probes v1; the v2 bootstrap Job
+   verifies v2 index creation, mapping, shard settings and `_analyze` under
+   that ServiceAccount. Once v1 is disabled, the indexer preflight probes v2.
+3. After v2 catches up and the reader is qualified, set
+   `sessionReadApi.search.opensearch.indexVersion=2`. Keep v1 through the
+   rollback window. To roll back, set the reader back to 1. Clients must
+   discard v2 cursors and restart pagination from the first page in exact mode.
+4. After the rollback window, set `searchIndexer.enabled=false` while keeping
+   `v2.enabled=true`. Set `operatorSessionErase.bytes.opensearch.indexVersion=2`
+   and set `operatorSessionErase.bytes.opensearch.eraseBothVersions=false`.
+   The v2 writer retains the output-facts
+   bootstrap Job when configured; change its `runId` for a new workspace.
+
+For PostgreSQL search, keep `searchIndexer.enabled=true` and
+`searchIndexer.bootstrap.enabled=true`. Set
+`searchIndexer.search.postgres.backfillFoldOrgId` and
+`backfillFoldWorkspaceId` together for each existing workspace and rerun
+the consumer bootstrap Job after the migration. These values reach only that
+Job. Change them for the next workspace, and complete the fold backfill before
+switching the reader.
+
 ## Native canonical consumer (default off)
 
 `nativeConsumer` supplies a dedicated canonical pointer/Postgres-search consumer
@@ -308,6 +353,30 @@ The edge returns `401 refresh_not_supported`; Desktop then renews its upload
 credential from its current Control sign-in. Sending this POST to the reader
 returns `405` and leaves expired uploads retrying as an outage. Descendant paths
 continue to use the reader; this adds no public internal issuer route.
+
+## Capture policy upload check
+
+`ingestEdge.capturePolicyUploads` sets the ingest edge's capture policy check on
+batch uploads (`RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS`, pipeline
+`selfhost-config.ts`):
+
+- `null` (the default): renders nothing; the ingest edge uses `report`.
+- `report`: a violating upload is logged (`capture_policy_upload_violation`)
+  and accepted.
+- `enforce`: it is refused, 409 `capture_policy_stale` (no or an older
+  `X-Agent-Relay-Capture-Policy-Revision`) or 422
+  `capture_policy_session_predates_policy` (under `sharing_mode: new`, a
+  session whose first activity predates the organization's
+  `sharing_mode_since`). Older sessions are refused on the server even when a
+  Desktop sends them.
+- Any other value fails the render. `ingestEdge.extraEnv` stays refused.
+
+Only identities whose organization policy sets a key are checked. The 422 check
+needs the organization owner to have SAVED `sharing_mode: new` on the Policies
+page: a deployment default (relay-control `sharing.defaultMode`) has no
+`sharing_mode_since`. Set relay-control `capturePolicyUploads` to the same value
+so the direct-upload credentials ask is checked too. Needs a services image from
+pipeline #532 or later; an older image ignores the variable.
 
 ## S3 upload ledger (decision 0005, default off)
 

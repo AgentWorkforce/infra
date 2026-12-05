@@ -189,6 +189,27 @@ Steps (any DNS provider; with Route 53 create the same records there):
 4. Point the four names at the ALB's DNS name (CNAMEs, unproxied, or Route 53
    alias records): `eks-proof-dns.sh alb`, then `cf-hosts`.
 
+**An existing wildcard usually doesn't cover the install.** A wildcard covers
+exactly one label. When `<domain>` is itself a subdomain (`ar.example.com`), a
+certificate for the parent zone (`*.example.com`) covers the dashboard but not
+`api.ar.example.com`, `cast.ar.example.com` or `history.ar.example.com`. The
+dashboard then loads, but the desktop app reports the server can't be reached,
+uploads stay on "Waiting to retry", and web sign-in fails with "That request
+failed". Request `<domain>` plus `*.<domain>` (or the four exact names). Check
+each host without `-k`. A hostname-mismatch error ("no alternative certificate
+subject name matches") means the name isn't covered; other TLS errors (an
+untrusted chain, an expired certificate) need their own fix:
+
+```sh
+for h in <domain> api.<domain> cast.<domain> history.<domain>; do
+  curl -sS -o /dev/null -w "$h %{http_code}\n" "https://$h/"
+done
+```
+
+The EKS recipe's `01-preflight.sh` reports each uncovered host, and
+`05-ingress.sh` refuses to apply the Ingress until the certificate covers all
+four.
+
 Why the proof's records are in Cloudflare and not in a delegated Route 53
 zone: the Pippen sandbox's agent-session policy grants ACM (tagged
 `pippen:sandbox`) but no Route 53 writes, so the sandbox cannot own a hosted
@@ -451,6 +472,86 @@ namespace, so it is a deliberate choice, not a default.
 
 For a deeper report from your own machine (Secret manifests, values lint,
 ingest pointers, S3 objects), use `scripts/support/diagnose-install.py`.
+
+## Deleting sessions (operator session erase)
+
+Operator session erase (hard delete of a session) is off by default and is
+not turned on by any install path. On an existing EKS install it is enabled in
+the three stages of
+[operator-session-erase-upgrade.md](operator-session-erase-upgrade.md): the
+fence, then byte and search deletion, then the ingest erase API with the
+Control handoff. The EKS recipe runs them, one stage per run:
+
+```bash
+cd scripts/selfhost/recipes/eks-rds-okta
+bash 08-session-erase.sh --check          # read-only: what is on, missing or half-configured
+bash 08-session-erase.sh --stage fence
+bash 08-session-erase.sh --stage bytes
+bash 08-session-erase.sh --stage api
+```
+
+Each stage refuses on unmet prerequisites, renders the chart first, and
+applies only its own keys with `helm upgrade --reuse-values`; the recipe
+README ("Optional: deleting sessions") lists what each stage changes and
+needs. What EKS installs specifically need:
+
+- **The fence refuses a stock install.** The default legacy worker components
+  (`hoopdb-indexer`, `referee`, `bob-costas`) must be scaled to zero first;
+  agree that with Agent Relay support.
+- **The eraser's S3 key is static.** EKS Pod Identity covers the ingest
+  writer, but the eraser runtime reads only
+  `SESSION_ERASE_S3_ACCESS_KEY_ID`/`SESSION_ERASE_S3_SECRET_ACCESS_KEY` from a
+  Secret. The AWS admin creates a dedicated IAM user with only
+  `s3:ListBucketVersions` (bucket, key root prefix) and
+  `s3:DeleteObjectVersion` (`<bucket>/<keyRoot>/*`);
+  `08-session-erase.sh --print-s3-policy` prints the exact policy. The bucket
+  must be versioned.
+- **Search.** OpenSearch needs fine-grained access control with the internal
+  user database and a dedicated basic-auth eraser user. An IAM/SigV4-only
+  domain cannot provide one, so byte deletion (and with it the API stage)
+  stays off there. PostgreSQL search needs the `bulls96_session_erase_search`
+  login from `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`, which
+  the dedicated-owner RDS layout cannot activate yet.
+- **Rollback** is `--stage api-off`, then `--stage bytes-off`. The fence is
+  never removed once an erase may exist.
+
+## Enforcing the capture policy on uploads
+
+The server checks every upload against the organization's capture policy.
+By default both checks are `report`: they log a violating upload
+(`capture_policy_upload_violation`) and accept it. To refuse such uploads, set
+both values to `enforce` (umbrella keys shown; `null`, the default, renders
+nothing and leaves the service on `report`; any other value fails the render):
+
+```yaml
+sessions-pipeline:
+  ingestEdge:
+    capturePolicyUploads: enforce   # RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS
+relay-control:
+  capturePolicyUploads: enforce     # SELFHOST_CAPTURE_POLICY_UPLOADS
+```
+
+- The ingest edge checks batch uploads, so the first value only takes effect
+  where `sessions-pipeline.ingestEdge.enabled: true` (the RDS-native layering,
+  `values-eks-rds-native.yaml`, enables it). Without the ingest edge nothing
+  renders and batch uploads stay unchecked. It refuses 409
+  `capture_policy_stale` when the request names no policy revision or an older
+  one (Desktop reads the policy again and retries), and 422
+  `capture_policy_session_predates_policy` when, under `sharing_mode: new`, a
+  session's first activity predates the organization's `sharing_mode_since`.
+  It refuses these sessions on the server even when a Desktop sends them.
+- Control checks the direct-upload credentials ask and refuses a stale
+  revision 409 `capture_policy_stale`.
+- **The 422 check needs a saved policy.** `sharing_mode_since` exists only
+  after an organization owner SAVES `sharing_mode: new` on the Policies page.
+  A deployment default (`relay-control.sharing.defaultMode: new`) has no
+  `sharing_mode_since`, so that check does not apply to it.
+- Both checks apply only when the organization's policy sets a key. An image
+  without the check ignores the variable; the ingest edge needs a services
+  image from pipeline #532 or later.
+- Turn on `report` first and watch for `capture_policy_upload_violation`
+  log lines before you switch to `enforce`. To roll back, set the values
+  to `null` or `report`.
 
 ## Gaps and follow-ups
 
