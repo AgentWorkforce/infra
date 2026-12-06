@@ -671,30 +671,44 @@ metadata carries only `reason: session_partial`, not session IDs or counts.
 This is not an atomic cross-store or per-hit epoch/ABA guarantee. The chart
 only selects the enum; it does not change defaults, images or backend guards.
 
-### Azure Blob data-plane roles
+### Azure Blob authentication and data-plane roles
 
-Assign each workload identity only the Blob data-plane role its path needs:
+The chart's normal Azure mode uses the storage account Shared Key. In the
+umbrella chart, the ingest edge and search indexer read it from their Locker
+Secrets, and the read API receives `LOCKER_AZURE_ACCOUNT_KEY` from a
+`secretKeyRef`. In the worker chart, Azure session analysis requires
+`sessionAnalysis.azure.accountKeySecret` (or the shared `existingSecret`) and
+mounts the key as a file. Shared Key requests are not limited by Blob RBAC role
+assignments. If Shared Key is disabled, those clients cannot authenticate no
+matter which role is assigned. The analysis runner also performs a probe write
+and exact-version erase at startup, so its account key must permit both.
 
-- The read API needs **Storage Blob Data Reader**.
-- Locker-only services that read and write objects, but do not delete exact blob
-  versions, need **Storage Blob Data Contributor**.
-- The session-analysis runner, session erase, publication GC and any Locker
-  identity that deletes exact versions need either **Storage Blob Data
-  Contributor** plus
+`azure.auth: sas-socket` is a separate chart path: supported clients consume an
+operator-delivered SAS instead of the account key. Blob data-plane roles apply
+to the Microsoft Entra principal behind an external client or SAS issuer, not
+to a chart client authenticating with Shared Key. Assign that principal only
+the role its path needs:
+
+- A read-only API or SAS issuer needs **Storage Blob Data Reader**.
+- A Locker client that reads and writes objects, but does not delete exact blob
+  versions, needs **Storage Blob Data Contributor**.
+- Session erase, publication GC and any other Entra-authorized Locker client
+  that deletes exact versions need either **Storage Blob Data Contributor** plus
   `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action`,
-  or **Storage Blob Data Owner**.
+  or **Storage Blob Data Owner**. Apply the same requirement to a future
+  Entra-authenticated session-analysis runner only after that credential path is
+  implemented and qualified; the current runner is Shared Key-only.
 
-With blob versioning enabled and Shared Key disabled, ordinary Storage Blob Data
-Contributor is not sufficient for exact-version deletion: those deletes return
-403 even though reads, writes and SAS-backed GETs can succeed. The additional
-action or Data Owner role is therefore required before qualifying any erasure
-or GC path.
+With blob versioning enabled and Shared Key disabled, live Entra qualification
+showed that ordinary Storage Blob Data Contributor was insufficient for
+exact-version deletion: those deletes returned 403 even though reads, writes
+and SAS-backed GETs succeeded. The additional action or Data Owner role is
+therefore required before qualifying an Entra-backed erasure or GC path.
 
-This role table does not enable an Azure path that the chart or selected image
+This guidance does not enable an Azure path that the chart or selected image
 otherwise refuses. The umbrella chart still refuses Azure operator session
-erase. Azure session analysis remains limited to the worker chart's qualified
-Azure provider/auth modes and image, and is default off. All existing provider
-guards and activation requirements remain in force.
+erase, and session analysis remains default off. All existing provider guards
+and activation requirements remain in force.
 
 ### Azure SAS socket stage-worker key root
 
