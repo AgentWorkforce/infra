@@ -739,6 +739,15 @@ ingestEdge:
     witness:
       existingSecret: ""
       key: upload-witness-key
+    # Hosted Cloud issuer only. Use a dedicated sessions token-verifier
+    # signing key for the read-only readiness query.
+    readinessVerifier:
+      enabled: false
+      url: ""
+      issuer: ""
+      audience: ""
+      existingSecret: ""
+      key: jwt-signing-key
   keyRoot: 96bulls
   # Create the explicitly named native consumer ServiceAccount (Pod Identity).
   createServiceAccount: false
