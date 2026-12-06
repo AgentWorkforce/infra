@@ -18,9 +18,9 @@ if [[ $(hostname -s) != "$expected_host" || $(id -un) != agent ]]; then
   exit 65
 fi
 if [[ ! "$canary_name" =~ ^staging-canary-[a-z0-9-]+$ ||
-      ! "$peer_name" =~ ^staging-canary-[a-z0-9-]+$ ||
+      ! "$peer_name" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ||
       ! "$channel" =~ ^staging-canary-[a-z0-9-]+$ ]]; then
-  echo 'all identities and channel must be staging-canary-* names' >&2
+  echo 'caller/channel must be staging-canary-*; peer must be an exact safe staging agent name' >&2
   exit 65
 fi
 
