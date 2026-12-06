@@ -9,13 +9,13 @@
 | Staging site | `https://app.public-staging.agentrelay.com` |
 | Staging organization | `bdd835f9-6de5-41c0-980a-691847c3d272` |
 | Staging Cloud workspace | `c6f63f49-89fa-4364-8345-5abb6811f006` |
-| Staging Relaycast workspace | **Unverified.** Obtain actual Relaycast ID from Cloud binding; it is distinct from the Cloud workspace ID. |
-| macOS fleet | `finn-mini`, `dogpatch-mini`, `ar-lap`, `kjg-lap`, local `SF-Mac-Mini` (the local host name must be checked). Keep `linuyc` in the communication closure; its Alpha hooks were not disabled. |
+| Staging Relaycast workspace | `cd0f3098325d4e88`, observed in Alpha's local node binding. Alpha's matching node claim names Cloud workspace `c6f63f49-89fa-4364-8345-5abb6811f006` and the staging site; `/setup/status` reports Relaycast `verified`. Confirm the same binding through Cloud's authoritative workspace endpoint before creating staging objects. |
+| macOS fleet | SSH aliases `finn-mac-mini` (the requested `finn-mini` alias does not resolve here), `dogpatch-mini`, `ar-lap`, `kjg-lap`, `sf-mac-mini`, plus this lead's local `Agent-Relay-MacBook-Pro`. The user-described SF Mac Mini is remote from this session. Keep `linuyc` in the communication closure; its Alpha hooks were not disabled. |
 | EC2 fleet | AWS profile `sessions-dev`, region `us-west-2`, OS user `agent`: `ip-10-98-0-{4,8,13,16,18,27,36,46,55}`; `ip-10-98-0-22` pending, `ip-10-98-0-53` excluded. Resolve instance IDs before SSM calls. `layered-infra-ops` runs on `ip-10-98-0-4`. |
 | Local prod Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop/run/relay.sock` |
 | Local Alpha Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock` |
-| Hook state | Alpha desired markers `off`; Alpha entries removed from Claude and Codex hook JSON on local Mac, dogpatch-mini and kjg-lap. Existing `~/.agentworkforce/backup/stgmove-hooks-*` holds the earlier Alpha entries. Other hosts require inspection. |
-| Access gaps | This Mac lacks AWS profile `sessions-dev`; `finn-mini` does not resolve; `ar-lap` has no trusted SSH host key here (observed ED25519 fingerprint `SHA256:Hi0iMVtqwX5+1Y48rrjloK3xleAsKqJjfhaJIooAB9o`; verify through an independent owner channel before trusting). |
+| Hook state | Alpha desired markers `off` and Alpha entries absent from Claude and Codex hook JSON on this Mac, Finn-Mac-Mini, dogpatch-mini, Khaliqs-MacBook-Pro and SF-Mac-Mini. `ar-lap` still requires inspection. Existing `~/.agentworkforce/backup/stgmove-hooks-*` holds the earlier Alpha entries. |
+| Access gaps | This Mac lacks AWS profile `sessions-dev`; `ar-lap` has no trusted SSH host key here (observed ED25519 fingerprint `SHA256:Hi0iMVtqwX5+1Y48rrjloK3xleAsKqJjfhaJIooAB9o`; verify through an independent owner channel before trusting). |
 
 ## Pre-window gates (read-only or isolated staging)
 
@@ -50,6 +50,6 @@
 
 ## Commands and operator notes
 
-`hook-switch.py inspect --backup "$HOME/.agentworkforce/backup/stgmove-hooks-<verified timestamp>"` is read-only. `cut --apply` and `rollback --apply` edit production-facing hook files and require the exact owner go. Invoke remotely as `ssh <verified host> 'python3 - cut --backup <verified backup> --apply' < scripts/relaycast-cutover/hook-switch.py` only after matching the host key and backup. Use `ssh` for `finn-mini`, `dogpatch-mini`, `ar-lap`, `kjg-lap`; run directly on local `SF-Mac-Mini`. For EC2, first run `aws ssm describe-instance-information --profile sessions-dev --region us-west-2` read-only, map instance IDs to hostnames, then submit a separately reviewed `AWS-RunShellScript` for each exact instance ID. Capture SSM command IDs, per-host output and exit status in the private operator log, with no credentials or customer message text.
+`hook-switch.py inspect --backup "$HOME/.agentworkforce/backup/stgmove-hooks-<verified timestamp>"` is read-only. `cut --apply` and `rollback --apply` edit production-facing hook files and require the exact owner go. Invoke remotely as `ssh <verified host> 'python3 - cut --backup <verified backup> --apply' < scripts/relaycast-cutover/hook-switch.py` only after matching the host key and backup. Use SSH aliases `finn-mac-mini`, `dogpatch-mini`, `ar-lap`, `kjg-lap`, and `sf-mac-mini`; run directly on local `Agent-Relay-MacBook-Pro`. For EC2, first run `aws ssm describe-instance-information --profile sessions-dev --region us-west-2` read-only, map instance IDs to hostnames, then submit a separately reviewed `AWS-RunShellScript` for each exact instance ID. Capture SSM command IDs, per-host output and exit status in the private operator log, with no credentials or customer message text.
 
 The proposed window is **2026-12-07 10:00–11:00 America/Los_Angeles**, subject to all pre-window gates and an explicit owner go. Reserve a rollback decision point at 10:40; if any closure member or approval path is unreachable, stop and roll back before reopening senders.
