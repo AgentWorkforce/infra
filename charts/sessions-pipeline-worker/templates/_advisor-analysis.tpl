@@ -80,9 +80,11 @@ setting on this path (azure_s3_settings_conflict), so the S3 values must stay un
 {{- if dig "s3KeysSecret" "name" "" $s }}{{ fail "sessions-pipeline-worker: sessionAnalysis.s3KeysSecret.name must be empty with locker.provider=azure; the account key comes from sessionAnalysis.azure.accountKeySecret" }}{{ end -}}
 {{- if $s.allowInClusterHttp }}{{ fail "sessions-pipeline-worker: sessionAnalysis.allowInClusterHttp must be false with locker.provider=azure (the Azure Locker endpoint is https or loopback only)" }}{{ end -}}
 {{- if eq (toString ($s.decisionRecords | default "")) "true" }}{{ fail "sessions-pipeline-worker: sessionAnalysis.decisionRecords=true is not supported with locker.provider=azure (the runner refuses it: azure_decision_records_unsupported)" }}{{ end -}}
+{{- if include "sessions-pipeline-worker.analysisAzureKeyed" . -}}
 {{- $ks := include "sessions-pipeline-worker.analysisAzureKeySecret" . | fromJson -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" $ks.name) }}{{ fail "sessions-pipeline-worker: sessionAnalysis on Azure needs the account key Secret: set sessionAnalysis.azure.accountKeySecret.name (or existingSecret)" }}{{ end -}}
 {{- if not (regexMatch "^[-._a-zA-Z0-9]{1,253}$" $ks.key) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.azure.accountKeySecret.key must be a Secret data key ([-._a-zA-Z0-9])" }}{{ end -}}
+{{- end -}}
 {{- else -}}
 {{- $creds := $s.s3Credentials | default "podIdentity" -}}
 {{- if not (has $creds (list "podIdentity" "static")) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.s3Credentials must be podIdentity or static (IRSA is not supported; role is for local tests only)" }}{{ end -}}

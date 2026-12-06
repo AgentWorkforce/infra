@@ -39,6 +39,9 @@ spec:
         {{- with $.Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" $ "mode" (dig "azure" "auth" "" $.Values.locker)) | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
       {{- with merge (dict) (include "sessions-pipeline-worker.rdsCa.podAnnotations" (dict "root" $ "ca" (include "sessions-pipeline-worker.postgresCa" $ | fromJson)) | fromJson) ($.Values.podAnnotations | default dict) }}
       annotations:
         {{- toYaml . | nindent 8 }}
