@@ -98,12 +98,15 @@ annotate the existing one yourself:
 
 The read API (`sessionReadApi`, the session-read-api chart) takes its Locker
 settings through `sessionReadApi.extraEnv` and is checked against its own
-`LOCKER_AZURE_AUTH`: `managed-identity` or `workload-identity` without
-`LOCKER_AZURE_ACCOUNT_KEY` (a key next to them is refused), `sas-socket` with the
-lease socket, `default` (key optional), or a key from a secretKeyRef. With a
-`sas-socket` ingest edge the reader must stay keyless (`sas-socket` or an
-explicit Entra mode). That chart has no pod label value yet, so read-API workload identity
-needs the label added outside the chart; managed identity works as is.
+`LOCKER_AZURE_AUTH`: `managed-identity` without `LOCKER_AZURE_ACCOUNT_KEY` (a key
+next to it is refused), `sas-socket` with the lease socket, `default` (key optional),
+or a key from a secretKeyRef. With a `sas-socket` ingest edge the reader must stay
+keyless (`sas-socket` or `managed-identity`). **`workload-identity` is refused for the
+read API** (`ingest-edge.yaml` fails the render), because the session-read-api chart
+cannot yet render the `azure.workload.identity/use` pod label or the ServiceAccount
+client-id annotation; adding them outside the chart does not change that. Use
+`managed-identity`, `shared-key` or `sas-socket` for the read API until that chart
+gains the wiring.
 
 ## RBAC
 

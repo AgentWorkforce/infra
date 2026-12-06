@@ -5,6 +5,7 @@ Runtime support is per sessions-pipeline fefbc87c (the agent-relay-2026.11.24 im
 the stage workers refuse it (src/shared/env.ts vendorBindings), so the chart refuses them.
 """
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -526,6 +527,42 @@ class AzureEntra(unittest.TestCase):
         c = self.facts_job_names({"searchIndexer": {"locker": {"azure": {"workloadIdentity": {"clientId": self.CID}}}}})
         self.assertNotEqual(a, b)
         self.assertNotEqual(a, c)
+
+    def bootstrap_jobs(self, chart, overrides):
+        return [d for d in self.render_chart(chart, [AZURE], overrides)
+                if d["kind"] == "Job" and "-bootstrap-" in d["metadata"]["name"]
+                and not any(t in d["metadata"]["name"] for t in ("-bootstrap-wait-", "-bootstrap-guard-", "output-facts"))]
+
+    def test_bootstrap_job_upgrade_from_main_is_safe(self):
+        # r4816114805 (immutable bootstrap Job on upgrade). The bootstrap Job's pod template is immutable, so on
+        # `helm upgrade` from origin/main with unchanged values it must keep BOTH its name and its pod template (no new
+        # webhook label). Shared Key plus a manual SA client-id annotation is valid on main; `default` and the Entra modes
+        # do not exist there, so reaching them changes values, which the Job name already hashes.
+        values = {"searchIndexer": {"serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.CID}}}}
+        with tempfile.TemporaryDirectory() as folder:
+            arc = subprocess.run(["bash", "-c", f"git -C {ROOT} archive origin/main charts/sessions-pipeline | tar -x -C {folder}"],
+                                 capture_output=True, text=True)
+            if arc.returncode != 0:
+                self.skipTest("origin/main is not available: " + arc.stderr.strip())
+            deps = CHART / "charts"
+            if not deps.is_dir():
+                self.skipTest("dependency charts are not built (helm dependency build)")
+            shutil.copytree(deps, Path(folder) / "charts/sessions-pipeline/charts")
+            before = self.bootstrap_jobs(Path(folder) / "charts/sessions-pipeline", values)
+        after = self.bootstrap_jobs(CHART, values)
+        self.assertTrue(before and after)
+        self.assertEqual(before[0]["metadata"]["name"], after[0]["metadata"]["name"])
+        self.assertEqual(before[0]["spec"]["template"], after[0]["spec"]["template"])
+
+    def test_bootstrap_job_name_follows_identity_wiring(self):
+        # Adding webhook wiring (here: `default` + a manual SA client-id annotation) always yields a new bootstrap Job
+        # name, never an in-place patch of an existing Job's immutable pod template.
+        plain = {"searchIndexer": {"locker": {"azure": {"auth": "default"}}}}
+        wired = self.merged(plain, {"searchIndexer": {"serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.CID}}}})
+        a, b = self.bootstrap_jobs(CHART, plain), self.bootstrap_jobs(CHART, wired)
+        self.assertNotIn("azure.workload.identity/use", a[0]["spec"]["template"]["metadata"].get("labels", {}))
+        self.assertEqual(b[0]["spec"]["template"]["metadata"]["labels"]["azure.workload.identity/use"], "true")
+        self.assertNotEqual(a[0]["metadata"]["name"], b[0]["metadata"]["name"])
 
     def test_passthrough_value_refusals(self):
         for overrides, msg in [
