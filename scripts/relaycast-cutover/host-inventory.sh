@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Read-only host inventory for the coordinated Relaycast migration.
+# Output contains no bearer material, hook command text or message content.
+set -euo pipefail
+
+if (( $# < 2 || $# > 3 )); then
+  echo 'usage: host-inventory.sh mac|linux EXPECTED_HOST [BACKUP_DIR]' >&2
+  exit 64
+fi
+platform=$1
+expected_host=$2
+backup_dir=${3:-}
+actual_host=$(hostname -s)
+if [[ "$actual_host" != "$expected_host" ]]; then
+  echo "host_mismatch expected=$expected_host actual=$actual_host" >&2
+  exit 65
+fi
+
+if [[ "$platform" == mac ]]; then
+  prod_probe="$HOME/.agentworkforce/desktop/bin/agent-relay-probe"
+  alpha_probe="$HOME/.agentworkforce/desktop/bin/agent-relay-probe-alpha"
+  prod_socket="$HOME/Library/Application Support/com.agentrelay.desktop/run/relay.sock"
+  alpha_socket="$HOME/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock"
+  alpha_state="$HOME/Library/Application Support/com.agentrelay.desktop.alpha"
+elif [[ "$platform" == linux ]]; then
+  prod_probe=/usr/lib/agent-relay/agent-relay-probe
+  alpha_probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+  prod_socket="/run/user/$(id -u)/agent-relay/relay.sock"
+  alpha_socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
+  alpha_state="$HOME/.agentworkforce/desktop"
+else
+  echo "unknown platform: $platform" >&2
+  exit 64
+fi
+
+if [[ -z "$backup_dir" ]]; then
+  backup_dir=$(find "$HOME/.agentworkforce/backup" -maxdepth 1 -type d -name 'stgmove-hooks-*' -print 2>/dev/null | sort | tail -1)
+fi
+
+echo "host=$actual_host"
+echo "platform=$platform"
+echo "user=$(id -un)"
+for name in prod_probe alpha_probe prod_socket alpha_socket; do
+  value=${!name}
+  if [[ "$name" == *_probe ]]; then
+    [[ -x "$value" ]] && state=present || state=missing
+  else
+    [[ -S "$value" ]] && state=present || state=missing
+  fi
+  echo "$name=$state"
+done
+[[ -n "$backup_dir" && -d "$backup_dir" ]] && echo backup=present || echo backup=missing
+
+python3 - "$platform" "$alpha_state" "$HOME" <<'PY'
+import json, pathlib, sys
+platform, state_dir, home = sys.argv[1:]
+home = pathlib.Path(home)
+state_dir = pathlib.Path(state_dir)
+for label, path in (("claude", home / ".claude/settings.json"),
+                    ("codex", home / ".codex/hooks.json")):
+    try:
+        data = json.loads(path.read_text())
+        commands = [hook.get("command", "") for groups in data.get("hooks", {}).values()
+                    for group in groups for hook in group.get("hooks", [])]
+        prod = sum("Agent Relay.app/Contents/Helpers/Agent Relay Helper" in command for command in commands)
+        alpha = sum("Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper" in command for command in commands)
+        print(f"{label}_prod_hooks={prod}")
+        print(f"{label}_alpha_hooks={alpha}")
+    except (OSError, ValueError, TypeError):
+        print(f"{label}_hooks=unavailable")
+for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+    path = state_dir / name
+    try:
+        value = path.read_text().strip()
+    except OSError:
+        value = "unavailable"
+    if value not in ("on", "off"):
+        value = "unavailable"
+    print(f"{name}={value}")
+for name in ("spawn-node.json", "spawn-node-claim.json"):
+    path = state_dir / name
+    try:
+        data = json.loads(path.read_text())
+        if name == "spawn-node.json":
+            print("alpha_relaycast_workspace=" + str(data.get("workspace", "unavailable")))
+        else:
+            print("alpha_cloud_workspace=" + str(data.get("workspaceID", "unavailable")))
+    except (OSError, ValueError, TypeError):
+        print(f"{name}=unavailable")
+PY
+
+# Session sockets may refuse a non-agent SSM/SSH shell. Report that gate without
+# printing the socket's error payload or any account details.
+for profile in prod alpha; do
+  probe_var="${profile}_probe"
+  socket_var="${profile}_socket"
+  probe=${!probe_var}
+  socket=${!socket_var}
+  if [[ -x "$probe" && -S "$socket" ]] &&
+     "$probe" socket-request --socket "$socket" --method GET --path /setup/status --json 2>/dev/null |
+       python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok"); p=sys.argv[1]; print(p+"_cloud_workspace="+str(d["data"].get("workspace",{}).get("id","unavailable"))); print(p+"_relaycast_status="+str(d["data"].get("relaycast","unavailable")))' "$profile" 2>/dev/null; then
+    :
+  else
+    echo "${profile}_session_status=unavailable_from_shell"
+  fi
+done

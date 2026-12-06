@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Staging-only Relaycast canary. Run inside a real coding-agent session on the
+# chosen EC2 host, as its OS user. An SSH/SSM shell alone is not a Relay session.
+# Never points at, calls, or changes the production socket or hook files.
+set -euo pipefail
+
+if (( $# != 4 )); then
+  echo 'usage: staging-session-canary.sh EXPECTED_HOST CANARY_NAME PEER_NAME CHANNEL' >&2
+  exit 64
+fi
+expected_host=$1
+canary_name=$2
+peer_name=$3
+channel=$4
+
+if [[ $(hostname -s) != "$expected_host" || $(id -un) != agent ]]; then
+  echo 'wrong host or OS user; refusing staging registration' >&2
+  exit 65
+fi
+if [[ ! "$canary_name" =~ ^staging-canary-[a-z0-9-]+$ ||
+      ! "$peer_name" =~ ^staging-canary-[a-z0-9-]+$ ||
+      ! "$channel" =~ ^staging-canary-[a-z0-9-]+$ ]]; then
+  echo 'all identities and channel must be staging-canary-* names' >&2
+  exit 65
+fi
+
+probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
+if [[ ! -x "$probe" || ! -S "$socket" ]]; then
+  echo 'Alpha helper or session socket missing' >&2
+  exit 69
+fi
+
+status=$("$probe" socket-request --socket "$socket" --method GET --path /setup/status --json) || {
+  echo 'Alpha setup status unavailable; run inside the coding-agent session, not a bare SSM shell' >&2
+  exit 77
+}
+printf '%s' "$status" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") and d["data"].get("sign_in")=="signed_in"
+assert d["data"].get("workspace",{}).get("id")=="c6f63f49-89fa-4364-8345-5abb6811f006"
+assert d["data"].get("relaycast")=="verified"
+print("alpha_site=staging")
+print("alpha_cloud_workspace=verified")
+' || { echo 'Alpha is not bound to the approved staging Cloud workspace' >&2; exit 77; }
+
+# Register only this isolated session in staging. A name conflict or an
+# unrecognized SSH/SSM shell stops here; neither case changes production.
+if ! "$probe" register --socket "$socket" --name "$canary_name" --mcp none --json >/dev/null; then
+  echo 'staging registration refused; use a real coding-agent session' >&2
+  exit 77
+fi
+who=$("$probe" whoami --socket "$socket" --json)
+printf '%s' "$who" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") and d["data"].get("name")==sys.argv[1]
+print("staging_whoami=verified")
+' "$canary_name"
+
+roster=$("$probe" agents --socket "$socket" --json)
+printf '%s' "$roster" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d.get("ok") and any(a.get("name")==sys.argv[1] for a in d["data"]["agents"])
+print("staging_peer=visible")
+' "$peer_name"
+
+# The channel is disposable and namespaced to this staging canary. A peer must
+# join and reply separately to complete the receipt/ack gate.
+"$probe" subscribe-channel --socket "$socket" --create "$channel" --json >/dev/null || {
+  echo 'staging canary channel creation/join failed' >&2; exit 1;
+}
+
+marker="staging-canary-$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
+dm=$("$probe" send --socket "$socket" --to "$peer_name" --body "$marker dm" --json)
+post=$("$probe" send --socket "$socket" --channel "$channel" --body "$marker channel" --json)
+printf '%s\n' "$dm" "$post" | python3 -c '
+import json,sys
+for label,line in zip(("dm","channel"),sys.stdin):
+    d=json.loads(line)
+    assert d.get("ok"),label
+    print(label+"_message_id="+str(d["data"].get("message_id","unavailable")))
+    print(label+"_accepted=yes")
+'
+echo 'peer_reply_ack=pending_external_peer_check'
