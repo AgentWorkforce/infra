@@ -686,10 +686,19 @@ and exact-version erase at startup, so its account key must permit both.
 `azure.auth: sas-socket` is a separate chart path: supported clients consume an
 operator-delivered SAS instead of the account key. Blob data-plane roles apply
 to the Microsoft Entra principal behind an external client or SAS issuer, not
-to a chart client authenticating with Shared Key. Assign that principal only
-the role its path needs:
+to a chart client authenticating with Shared Key. When Shared Key is disabled,
+the issuer must deliver a **user delegation SAS**: Azure permits that
+Entra-authorized SAS, but rejects service and account SAS tokens because those
+are authorized with Shared Key. See Microsoft's
+[user delegation SAS guide](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas)
+and
+[Shared Key compatibility table](https://learn.microsoft.com/en-us/azure/storage/common/shared-key-authorization-prevent#understand-how-disallowing-shared-key-affects-sas-tokens).
 
-- A read-only API or SAS issuer needs **Storage Blob Data Reader**.
+Keep data access and SAS issuance as separate RBAC scopes:
+
+- A read-only API's Entra principal needs **Storage Blob Data Reader** at the
+  container scope. A user delegation SAS cannot grant more data access than the
+  issuing principal has.
 - A Locker client that reads and writes objects, but does not delete exact blob
   versions, needs **Storage Blob Data Contributor**.
 - Session erase, publication GC and any other Entra-authorized Locker client
@@ -698,6 +707,12 @@ the role its path needs:
   or **Storage Blob Data Owner**. Apply the same requirement to a future
   Entra-authenticated session-analysis runner only after that credential path is
   implemented and qualified; the current runner is Shared Key-only.
+- The Entra SAS issuer separately needs
+  `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`
+  at the storage-account, resource-group or subscription scope. A data role
+  assigned only at container scope cannot grant this account-level operation;
+  add **Storage Blob Delegator** at storage-account scope or higher, or assign a
+  built-in role containing that action at one of those scopes.
 
 With blob versioning enabled and Shared Key disabled, live Entra qualification
 showed that ordinary Storage Blob Data Contributor was insufficient for
