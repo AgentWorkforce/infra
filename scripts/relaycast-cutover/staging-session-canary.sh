@@ -4,14 +4,15 @@
 # Never points at, calls, or changes the production socket or hook files.
 set -euo pipefail
 
-if (( $# != 4 )); then
-  echo 'usage: staging-session-canary.sh EXPECTED_HOST CANARY_NAME PEER_NAME CHANNEL' >&2
+if (( $# != 5 )); then
+  echo 'usage: staging-session-canary.sh EXPECTED_HOST CANARY_NAME PEER_NAME PEER_ADDRESS CHANNEL' >&2
   exit 64
 fi
 expected_host=$1
 canary_name=$2
 peer_name=$3
-channel=$4
+peer_address=$4
+channel=$5
 
 if [[ $(hostname -s) != "$expected_host" || $(id -un) != agent ]]; then
   echo 'wrong host or OS user; refusing staging registration' >&2
@@ -19,8 +20,10 @@ if [[ $(hostname -s) != "$expected_host" || $(id -un) != agent ]]; then
 fi
 if [[ ! "$canary_name" =~ ^staging-canary-[a-z0-9-]+$ ||
       ! "$peer_name" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ||
+      ! "$peer_address" =~ ^[A-Za-z0-9][A-Za-z0-9-]*@[A-Za-z0-9][A-Za-z0-9-]*$ ||
+      "$peer_address" != "$peer_name"@* ||
       ! "$channel" =~ ^staging-canary-[a-z0-9-]+$ ]]; then
-  echo 'caller/channel must be staging-canary-*; peer must be an exact safe staging agent name' >&2
+  echo 'caller/channel must be staging-canary-*; peer name and address must match' >&2
   exit 65
 fi
 
@@ -30,6 +33,21 @@ if [[ ! -x "$probe" || ! -S "$socket" ]]; then
   echo 'Alpha helper or session socket missing' >&2
   exit 69
 fi
+
+# Check the local Alpha node and Cloud claim without printing their tokens.
+# This check is intentionally before staging registration or any send.
+python3 - "$HOME/.local/share/com.agentrelay.desktop.alpha" <<'PY'
+import json, pathlib, sys
+state = pathlib.Path(sys.argv[1])
+node = json.loads((state / "spawn-node.json").read_text())
+claim = json.loads((state / "spawn-node-claim.json").read_text())
+assert node["workspace"] == "cd0f3098325d4e88"
+assert node["baseURL"] == "https://cast.public-staging.agentrelay.com"
+assert claim["workspaceID"] == "c6f63f49-89fa-4364-8345-5abb6811f006"
+assert claim["siteURL"] == "https://app.public-staging.agentrelay.com"
+assert node["nodeID"] == claim["nodeID"]
+print("alpha_relaycast_binding=verified")
+PY
 
 status=$("$probe" socket-request --socket "$socket" --method GET --path /setup/status --json) || {
   echo 'Alpha setup status unavailable; run inside the coding-agent session, not a bare SSM shell' >&2
@@ -63,9 +81,10 @@ roster=$("$probe" agents --socket "$socket" --json)
 printf '%s' "$roster" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-assert d.get("ok") and any(a.get("name")==sys.argv[1] for a in d["data"]["agents"])
-print("staging_peer=visible")
-' "$peer_name"
+assert d.get("ok") and any(a.get("name")==sys.argv[1] and a.get("address")==sys.argv[2] for a in d["data"]["agents"])
+print("staging_peer_address=verified")
+print("peer_agent_id=requires_workspace_inventory")
+' "$peer_name" "$peer_address"
 
 # The channel is disposable and namespaced to this staging canary. A peer must
 # join and reply separately to complete the receipt/ack gate.
@@ -74,7 +93,7 @@ print("staging_peer=visible")
 }
 
 marker="staging-canary-$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
-dm=$("$probe" send --socket "$socket" --to "$peer_name" --body "$marker dm" --json)
+dm=$("$probe" send --socket "$socket" --address "$peer_address" --body "$marker dm" --json)
 post=$("$probe" send --socket "$socket" --channel "$channel" --body "$marker channel" --json)
 printf '%s\n' "$dm" "$post" | python3 -c '
 import json,sys

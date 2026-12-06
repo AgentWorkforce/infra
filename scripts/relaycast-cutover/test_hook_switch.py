@@ -58,18 +58,28 @@ class HookSwitchTests(unittest.TestCase):
             self.assertEqual(self.hooks(path), [self.other, self.prod])
 
     def test_changed_prod_hook_blocks_cut_before_write(self):
-        before = self.codex.read_bytes()
         changed = json.loads(self.codex.read_text())
         changed["hooks"]["SessionStart"][0]["hooks"][0]["command"] += " --changed"
         self.codex.write_text(json.dumps(changed))
+        edited_bytes = self.codex.read_bytes()
         with self.assertRaisesRegex(ValueError, "differ from"):
             self.run_action("cut")
         self.assertEqual(self.hooks(self.managed), [self.prod, self.other])
-        self.assertNotEqual(self.codex.read_bytes(), before)
+        self.assertEqual(self.codex.read_bytes(), edited_bytes)
 
     def test_user_installed_alpha_helper_is_recognized(self):
-        user_helper = Path.home() / "Applications" / Path(hook_switch.ALPHA).relative_to("/Applications")
-        self.assertEqual(hook_switch.flavor({"command": f"'{user_helper}' codex-stop-hook"}), "alpha")
+        user_helper = self.home / "Applications" / Path(hook_switch.ALPHA).relative_to("/Applications")
+        self.assertEqual(hook_switch.flavor({"command": f"'{user_helper}' codex-stop-hook"}, self.home), "alpha")
+
+    def test_inspect_requires_all_live_prod_hooks(self):
+        for path in (self.managed, self.codex):
+            data = json.loads(path.read_text())
+            data["hooks"]["SessionStart"][0]["hooks"] = [self.other]
+            path.write_text(json.dumps(data))
+        with patch.object(sys, "argv", ["hook-switch.py", "inspect", "--home", str(self.home),
+                                        "--backup", str(self.backup)]):
+            with self.assertRaisesRegex(ValueError, "differ from"):
+                hook_switch.main()
 
     def test_failed_second_write_restores_first_and_markers(self):
         before = self.managed.read_bytes()

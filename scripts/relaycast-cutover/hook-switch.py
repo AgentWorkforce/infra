@@ -22,7 +22,8 @@ KINDS = {
 }
 
 
-def flavor(entry):
+def flavor(entry, home=None):
+    home = home or Path.home()
     command = entry.get("command", "")
     if not command or command[0] not in ("'", '"'):
         return None
@@ -31,28 +32,28 @@ def flavor(entry):
         return None
     executable = command[1:closing]
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
-                          (str(Path.home() / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
-                          (str(Path.home() / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
+                          (str(home / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
+                          (str(home / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
         if executable == helper:
             return label
     return None
 
 
-def hooks_of(data, label):
+def hooks_of(data, label, home=None):
     return sorted(
         (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
          json.dumps(hook, sort_keys=True))
         for event, groups in data["hooks"].items()
-        for group in groups for hook in group.get("hooks", []) if flavor(hook) == label
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) == label
     )
 
 
-def replace_hooks(current, reference, direction):
+def replace_hooks(current, reference, direction, home=None):
     if not isinstance(current.get("hooks"), dict) or not isinstance(reference.get("hooks"), dict):
         raise ValueError("settings and reference must contain hooks objects")
     source = "alpha" if direction == "cut" else "prod"
     remove = "prod" if direction == "cut" else "alpha"
-    if direction == "cut" and hooks_of(current, "prod") and hooks_of(current, "prod") != hooks_of(reference, "prod"):
+    if direction == "cut" and hooks_of(current, "prod", home) and hooks_of(current, "prod", home) != hooks_of(reference, "prod", home):
         raise ValueError("live production hooks differ from the preexisting backup; rollback would be unsafe")
     result = dict(current)
     result["hooks"] = dict(current["hooks"])
@@ -62,11 +63,11 @@ def replace_hooks(current, reference, direction):
             raise ValueError(f"{event} is not a hook list")
         kept = []
         for group in existing:
-            remaining = [hook for hook in group.get("hooks", []) if flavor(hook) != remove]
+            remaining = [hook for hook in group.get("hooks", []) if flavor(hook, home) != remove]
             if remaining:
                 kept.append({**group, "hooks": remaining})
         for group in reference["hooks"].get(event, []):
-            wanted = [hook for hook in group.get("hooks", []) if flavor(hook) == source]
+            wanted = [hook for hook in group.get("hooks", []) if flavor(hook, home) == source]
             if not wanted:
                 continue
             metadata = {key: value for key, value in group.items() if key != "hooks"}
@@ -124,16 +125,18 @@ def main():
         current_data = json.loads(current_bytes)
         reference_data = json.loads(reference.read_text())
         if args.direction == "inspect":
-            if not hooks_of(reference_data, "prod") or not hooks_of(reference_data, "alpha"):
+            if not hooks_of(reference_data, "prod", args.home) or not hooks_of(reference_data, "alpha", args.home):
                 raise ValueError(f"{reference} must contain both production and Alpha hooks")
-            replace_hooks(current_data, reference_data, "cut")  # Validate rollback compatibility without writing.
+            if hooks_of(current_data, "prod", args.home) != hooks_of(reference_data, "prod", args.home):
+                raise ValueError(f"live production hooks differ from {reference}; rollback would be unsafe")
+            replace_hooks(current_data, reference_data, "cut", args.home)  # Validate without writing.
             updated = current_data
         else:
-            updated = replace_hooks(current_data, reference_data, args.direction)
+            updated = replace_hooks(current_data, reference_data, args.direction, args.home)
             source = "alpha" if args.direction == "cut" else "prod"
-            if not hooks_of(reference_data, source):
+            if not hooks_of(reference_data, source, args.home):
                 raise ValueError(f"{reference} has no {source} hook entries")
-        count = {name: sum(flavor(hook) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
+        count = {name: sum(flavor(hook, args.home) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
                  for name in ("prod", "alpha")}
         results.append((kind, target, current_bytes, updated, count))
     if args.direction != "inspect":

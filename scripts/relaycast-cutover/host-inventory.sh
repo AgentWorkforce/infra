@@ -60,26 +60,47 @@ for label, path in (("claude", home / ".claude/settings.json"),
                     ("codex", home / ".codex/hooks.json")):
     try:
         data = json.loads(path.read_text())
+        if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
+            raise ValueError("invalid hook configuration")
         commands = [hook.get("command", "") for groups in data.get("hooks", {}).values()
                     for group in groups for hook in group.get("hooks", [])]
         def classify(command):
+            if not isinstance(command, str) or not command:
+                return None
+            if command[0] in ("'", '"'):
+                closing = command.find(command[0], 1)
+                if closing < 0:
+                    return None
+                executable = command[1:closing]
+                args = command[closing + 1:].strip().split()
+            else:
+                words = command.split()
+                executable, args = words[0], words[1:]
+            if not args or args[0] not in ("claude-question-hook", "claude-session-hook",
+                                           "claude-stop-hook", "codex-stop-hook"):
+                return None
             if platform == "mac":
-                if "Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper" in command:
+                alpha_app = "Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper"
+                prod_app = "Agent Relay.app/Contents/Helpers/Agent Relay Helper"
+                if executable in ("/Applications/" + alpha_app, str(home / "Applications" / alpha_app)):
                     return "alpha"
-                if "Agent Relay.app/Contents/Helpers/Agent Relay Helper" in command:
+                if executable in ("/Applications/" + prod_app, str(home / "Applications" / prod_app)):
                     return "prod"
             else:
-                if ("agent-relay-alpha/" in command or "--profile=alpha" in command
-                        or "desktop.alpha" in command):
+                alpha_executable = str(home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe")
+                prod_executable = "/usr/lib/agent-relay/agent-relay-probe"
+                if executable == alpha_executable:
                     return "alpha"
-                if "/usr/lib/agent-relay/agent-relay-probe" in command:
+                if executable == prod_executable and ("--profile=alpha" in args or "desktop.alpha" in command):
+                    return "alpha"
+                if executable == prod_executable:
                     return "prod"
             return None
         prod = sum(classify(command) == "prod" for command in commands)
         alpha = sum(classify(command) == "alpha" for command in commands)
         print(f"{label}_prod_hooks={prod}")
         print(f"{label}_alpha_hooks={alpha}")
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         print(f"{label}_hooks=unavailable")
 for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
     path = state_dir / name
@@ -94,11 +115,13 @@ for name in ("spawn-node.json", "spawn-node-claim.json"):
     path = state_dir / name
     try:
         data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("invalid Alpha node binding")
         if name == "spawn-node.json":
             print("alpha_relaycast_workspace=" + str(data.get("workspace", "unavailable")))
         else:
             print("alpha_cloud_workspace=" + str(data.get("workspaceID", "unavailable")))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         print(f"{name}=unavailable")
 PY
 
