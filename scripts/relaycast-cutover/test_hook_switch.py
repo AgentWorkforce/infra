@@ -1,0 +1,92 @@
+"""Synthetic checks for the production-facing hook switch helper."""
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("hook_switch", Path(__file__).with_name("hook-switch.py"))
+hook_switch = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hook_switch)
+
+
+class HookSwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name) / "home"
+        self.backup = Path(self.temp.name) / "backup"
+        self.backup.mkdir()
+        (self.home / ".claude").mkdir(parents=True)
+        (self.home / ".codex").mkdir()
+        self.markers = self.home / "Library/Application Support/com.agentrelay.desktop.alpha"
+        self.markers.mkdir(parents=True)
+        for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+            (self.markers / marker).write_text("off\n")
+        self.prod = {"command": hook_switch.PROD + " codex-stop-hook", "type": "command"}
+        self.alpha = {"command": hook_switch.ALPHA + " codex-stop-hook", "type": "command"}
+        self.other = {"command": "unrelated-hook", "type": "command"}
+        current = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.other]}]}, "keep": "yes"}
+        reference = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.alpha]}]}}
+        for name in ("claude-settings.json", "codex-hooks.json"):
+            (self.backup / name).write_text(json.dumps(reference))
+        self.managed = self.home / "managed-claude.json"
+        self.managed.write_text(json.dumps(current))
+        (self.home / ".claude/settings.json").symlink_to(self.managed)
+        self.codex = self.home / ".codex/hooks.json"
+        self.codex.write_text(json.dumps(current))
+
+    def run_action(self, action):
+        with patch.object(sys, "argv", ["hook-switch.py", action, "--home", str(self.home),
+                                        "--backup", str(self.backup), "--apply"]):
+            hook_switch.main()
+
+    def hooks(self, path):
+        return json.loads(path.read_text())["hooks"]["SessionStart"][0]["hooks"]
+
+    def test_cut_repeat_rollback_preserves_other_and_symlink(self):
+        self.run_action("cut")
+        self.assertTrue((self.home / ".claude/settings.json").is_symlink())
+        for path in (self.managed, self.codex):
+            self.assertEqual(self.hooks(path), [self.other, self.alpha])
+        self.run_action("cut")
+        self.run_action("rollback")
+        for path in (self.managed, self.codex):
+            self.assertEqual(self.hooks(path), [self.other, self.prod])
+
+    def test_changed_prod_hook_blocks_cut_before_write(self):
+        before = self.codex.read_bytes()
+        changed = json.loads(self.codex.read_text())
+        changed["hooks"]["SessionStart"][0]["hooks"][0]["command"] += " --changed"
+        self.codex.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, "differ from"):
+            self.run_action("cut")
+        self.assertEqual(self.hooks(self.managed), [self.prod, self.other])
+        self.assertNotEqual(self.codex.read_bytes(), before)
+
+    def test_failed_second_write_restores_first_and_markers(self):
+        before = self.managed.read_bytes()
+        real_write = hook_switch.write_atomic
+        calls = 0
+
+        def fail_second(path, payload):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("synthetic second-write failure")
+            return real_write(path, payload)
+
+        with patch.object(hook_switch, "write_atomic", side_effect=fail_second):
+            with self.assertRaisesRegex(OSError, "synthetic second-write failure"):
+                self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+        self.assertEqual(self.hooks(self.codex), [self.prod, self.other])
+        for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+            self.assertEqual((self.markers / marker).read_text(), "off\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

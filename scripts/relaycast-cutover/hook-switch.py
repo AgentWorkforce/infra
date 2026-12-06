@@ -23,12 +23,21 @@ KINDS = {
 
 
 def flavor(entry):
-    commands = [hook.get("command", "") for hook in entry.get("hooks", [])]
-    if any(PROD in command for command in commands):
+    command = entry.get("command", "")
+    if PROD in command:
         return "prod"
-    if any(ALPHA in command for command in commands):
+    if ALPHA in command:
         return "alpha"
     return None
+
+
+def hooks_of(data, label):
+    return sorted(
+        (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
+         json.dumps(hook, sort_keys=True))
+        for event, groups in data["hooks"].items()
+        for group in groups for hook in group.get("hooks", []) if flavor(hook) == label
+    )
 
 
 def replace_hooks(current, reference, direction):
@@ -36,17 +45,32 @@ def replace_hooks(current, reference, direction):
         raise ValueError("settings and reference must contain hooks objects")
     source = "alpha" if direction == "cut" else "prod"
     remove = "prod" if direction == "cut" else "alpha"
+    if direction == "cut" and hooks_of(current, "prod") and hooks_of(current, "prod") != hooks_of(reference, "prod"):
+        raise ValueError("live production hooks differ from the preexisting backup; rollback would be unsafe")
     result = dict(current)
     result["hooks"] = dict(current["hooks"])
     for event in set(current["hooks"]) | set(reference["hooks"]):
         existing = current["hooks"].get(event, [])
-        wanted = [entry for entry in reference["hooks"].get(event, []) if flavor(entry) == source]
         if not isinstance(existing, list):
             raise ValueError(f"{event} is not a hook list")
-        kept = [entry for entry in existing if flavor(entry) != remove]
-        for entry in wanted:
-            if entry not in kept:
-                kept.append(entry)
+        kept = []
+        for group in existing:
+            remaining = [hook for hook in group.get("hooks", []) if flavor(hook) != remove]
+            if remaining:
+                kept.append({**group, "hooks": remaining})
+        for group in reference["hooks"].get(event, []):
+            wanted = [hook for hook in group.get("hooks", []) if flavor(hook) == source]
+            if not wanted:
+                continue
+            metadata = {key: value for key, value in group.items() if key != "hooks"}
+            destination = next((item for item in kept if
+                                {key: value for key, value in item.items() if key != "hooks"} == metadata), None)
+            if destination is None:
+                destination = {**metadata, "hooks": []}
+                kept.append(destination)
+            for hook in wanted:
+                if hook not in destination["hooks"]:
+                    destination["hooks"].append(hook)
         if kept:
             result["hooks"][event] = kept
         else:
@@ -54,13 +78,13 @@ def replace_hooks(current, reference, direction):
     return result
 
 
-def write_atomic(path, data):
+def write_atomic(path, payload):
+    path = path.resolve(strict=True)  # Preserve a managed dotfile symlink.
     fd, temporary = tempfile.mkstemp(prefix=".relaycast-hook-", dir=path.parent)
     try:
         os.fchmod(fd, path.stat().st_mode & 0o777)
-        with os.fdopen(fd, "w") as stream:
-            json.dump(data, stream, indent=2, ensure_ascii=False)
-            stream.write("\n")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -89,25 +113,44 @@ def main():
     for kind, (relative, backup_name) in KINDS.items():
         target = args.home / relative
         reference = args.backup / backup_name
-        current_data = json.loads(target.read_text())
+        current_bytes = target.read_bytes()
+        current_data = json.loads(current_bytes)
         reference_data = json.loads(reference.read_text())
         if args.direction == "inspect":
             updated = current_data
         else:
             updated = replace_hooks(current_data, reference_data, args.direction)
             source = "alpha" if args.direction == "cut" else "prod"
-            if not any(flavor(item) == source for entries in reference_data["hooks"].values() for item in entries):
+            if not hooks_of(reference_data, source):
                 raise ValueError(f"{reference} has no {source} hook entries")
-        count = {name: sum(flavor(item) == name for entries in updated.get("hooks", {}).values() for item in entries)
+        count = {name: sum(flavor(hook) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
                  for name in ("prod", "alpha")}
-        results.append((kind, target, updated, count))
+        results.append((kind, target, current_bytes, updated, count))
     if args.direction != "inspect":
-        for _, target, updated, _ in results:
-            write_atomic(target, updated)
+        originals = [(target, original) for _, target, original, _, _ in results]
+        originals.extend((marker, marker.read_bytes()) for marker in markers)
         desired = "on" if args.direction == "cut" else "off"
-        for marker in markers:
-            marker.write_text(desired + "\n")
-    for kind, _, _, count in results:
+        try:
+            for _, target, _, updated, _ in results:
+                write_atomic(target, (json.dumps(updated, indent=2, ensure_ascii=False) + "\n").encode())
+            for marker in markers:
+                write_atomic(marker, (desired + "\n").encode())
+            for _, target, _, updated, _ in results:
+                if json.loads(target.read_text()) != updated:
+                    raise ValueError(f"post-write verification failed: {target}")
+            if any(marker.read_text() != desired + "\n" for marker in markers):
+                raise ValueError("post-write Alpha marker verification failed")
+        except Exception:
+            failures = []
+            for target, original in reversed(originals):
+                try:
+                    write_atomic(target, original)
+                except Exception as exc:
+                    failures.append(f"{target}: {exc}")
+            if failures:
+                raise ValueError("cut failed; manual repair needed for " + "; ".join(failures))
+            raise
+    for kind, _, _, _, count in results:
         print(f"{kind}: prod={count['prod']} alpha={count['alpha']}")
     print(f"direction={args.direction} applied={args.direction != 'inspect'}")
 
