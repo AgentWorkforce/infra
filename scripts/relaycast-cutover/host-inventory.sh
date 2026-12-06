@@ -27,14 +27,14 @@ elif [[ "$platform" == linux ]]; then
   alpha_probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
   prod_socket="/run/user/$(id -u)/agent-relay/relay.sock"
   alpha_socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
-  alpha_state="$HOME/.agentworkforce/desktop"
+  alpha_state="$HOME/.local/share/com.agentrelay.desktop.alpha"
 else
   echo "unknown platform: $platform" >&2
   exit 64
 fi
 
 if [[ -z "$backup_dir" ]]; then
-  backup_dir=$(find "$HOME/.agentworkforce/backup" -maxdepth 1 -type d -name 'stgmove-hooks-*' -print 2>/dev/null | sort | tail -1)
+  backup_dir=$(find "$HOME/.agentworkforce/backup" -maxdepth 1 -type d -name 'stgmove-hooks-*' -print 2>/dev/null | sort | tail -1) || backup_dir=
 fi
 
 echo "host=$actual_host"
@@ -62,8 +62,21 @@ for label, path in (("claude", home / ".claude/settings.json"),
         data = json.loads(path.read_text())
         commands = [hook.get("command", "") for groups in data.get("hooks", {}).values()
                     for group in groups for hook in group.get("hooks", [])]
-        prod = sum("Agent Relay.app/Contents/Helpers/Agent Relay Helper" in command for command in commands)
-        alpha = sum("Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper" in command for command in commands)
+        def classify(command):
+            if platform == "mac":
+                if "Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper" in command:
+                    return "alpha"
+                if "Agent Relay.app/Contents/Helpers/Agent Relay Helper" in command:
+                    return "prod"
+            else:
+                if ("agent-relay-alpha/" in command or "--profile=alpha" in command
+                        or "desktop.alpha" in command):
+                    return "alpha"
+                if "/usr/lib/agent-relay/agent-relay-probe" in command:
+                    return "prod"
+            return None
+        prod = sum(classify(command) == "prod" for command in commands)
+        alpha = sum(classify(command) == "alpha" for command in commands)
         print(f"{label}_prod_hooks={prod}")
         print(f"{label}_alpha_hooks={alpha}")
     except (OSError, ValueError, TypeError):
