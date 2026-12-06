@@ -46,6 +46,24 @@ the webhook injects AZURE_CLIENT_ID only when it admits a pod (context: locker).
 {{- with include "sessions-pipeline.azureAuth.clientId" . }}agentworkforce.dev/azure-workload-identity-client-id: {{ . | quote }}{{ end -}}
 {{- end -}}
 
+{{- /* The locker values with workloadIdentity.clientId filled from a manual
+azure.workload.identity/client-id ServiceAccount annotation when the value is
+empty, so the pod label and rollout annotation follow the effective client id.
+Usage: include ... (dict "locker" $c.locker "saAnnotations" map) | fromJson.
+Use it for pods only; the ServiceAccount renders the explicit value. */ -}}
+{{- define "sessions-pipeline.azureAuth.effectiveLocker" -}}
+{{- $l := deepCopy (.locker | default dict) -}}
+{{- $manual := get (.saAnnotations | default dict) "azure.workload.identity/client-id" | default "" -}}
+{{- if and (eq ($l.provider | default "s3") "azure") $manual (not (dig "azure" "workloadIdentity" "clientId" "" $l)) -}}
+{{- $az := get $l "azure" | default dict -}}
+{{- $wi := get $az "workloadIdentity" | default dict -}}
+{{- $_ := set $wi "clientId" $manual -}}
+{{- $_ := set $az "workloadIdentity" $wi -}}
+{{- $_ := set $l "azure" $az -}}
+{{- end -}}
+{{- toJson $l -}}
+{{- end -}}
+
 {{- /* LOCKER_AZURE_AUTH (Entra, shared-key, default) and the optional passthrough
 (context: locker). sas-socket renders its own lines. */ -}}
 {{- define "sessions-pipeline.azureAuth.env" -}}
@@ -80,11 +98,12 @@ the webhook injects AZURE_CLIENT_ID only when it admits a pod (context: locker).
 {{- if and $clientId (not (has $mode (list "workload-identity" "default"))) }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId requires %s.locker.azure.auth=workload-identity or default" .name .name) }}{{ end -}}
 {{- if and (eq $mode "default") $clientId (not .saName) }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId requires a named ServiceAccount with a federated credential" .name) }}{{ end -}}
 {{- range $k := list "tokenScope" "authorityHost" "selfCheck" }}{{ if not (kindIs "string" (dig "azure" $k "" $l)) }}{{ fail (printf "%s.locker.azure.%s must be a string (quote it: an unquoted off is YAML false)" $.name $k) }}{{ end }}{{ end -}}
+{{- $has := hasKey (.saAnnotations | default dict) "azure.workload.identity/client-id" -}}
+{{- /* Any mode: a chart-rendered client id would overwrite a manual annotation. */ -}}
+{{- if and $clientId $has }}{{ fail (printf "%s: set the workload identity client id once, in locker.azure.workloadIdentity.clientId or the ServiceAccount annotations" .name) }}{{ end -}}
 {{- if eq $mode "workload-identity" -}}
 {{- if not .saName }}{{ fail (printf "%s.locker.azure.auth=workload-identity requires a named ServiceAccount with a federated credential (%s)" .name (ternary "serviceAccount.name" "serviceAccountName" (eq .name "searchIndexer"))) }}{{ end -}}
-{{- $has := hasKey (.saAnnotations | default dict) "azure.workload.identity/client-id" -}}
 {{- if and .createSa (not $clientId) (not $has) }}{{ fail (printf "%s.locker.azure.auth=workload-identity needs %s.locker.azure.workloadIdentity.clientId (the azure.workload.identity/client-id ServiceAccount annotation)" .name .name) }}{{ end -}}
-{{- if and $clientId $has }}{{ fail (printf "%s: set the workload identity client id once, in locker.azure.workloadIdentity.clientId or the ServiceAccount annotations" .name) }}{{ end -}}
 {{- end -}}
 {{- with dig "azure" "tokenScope" "" $l }}{{ if not (regexMatch "^https://[^\\s?#@]+/\\.default$" (toString .)) }}{{ fail (printf "%s.locker.azure.tokenScope must be an https resource ending /.default (AZURE_STORAGE_TOKEN_SCOPE)" $.name) }}{{ end }}{{ end -}}
 {{- with dig "azure" "authorityHost" "" $l }}{{ $port := regexFind ":[0-9]+/?$" (toString .) | trimPrefix ":" | trimSuffix "/" }}{{ if or (not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?/?$" (toString .))) (and $port (or (lt (atoi $port) 1) (gt (atoi $port) 65535))) }}{{ fail (printf "%s.locker.azure.authorityHost must be a bare https origin (AZURE_AUTHORITY_HOST)" $.name) }}{{ end }}{{ end -}}

@@ -74,9 +74,17 @@ The chart then annotates each ServiceAccount it creates with
 client id as the pod annotation
 `agentworkforce.dev/azure-workload-identity-client-id`, so a client id change
 rolls the pods (the webhook injects `AZURE_CLIENT_ID` only at admission). The
-same applies to `default` with a `workloadIdentity.clientId` set: that opts a
-keyless `default` pod into the webhook. `default` without a client id gets no
-label and resolves to a key or managed identity only. The AKS webhook
+same applies to `default` with a client id (`workloadIdentity.clientId`, or for
+the search indexer a manual `azure.workload.identity/client-id` in
+`serviceAccount.annotations`): the pod is opted into the webhook. In `default`
+the services still try a configured key first (key, then SAS socket, then
+workload identity, then managed identity), so with a key configured the webhook
+wiring is inert; the chart does not refuse that combination. `default` without a
+client id gets no label and resolves to a key, a SAS socket or managed identity
+only. The rollout annotation always carries the effective client id (the value,
+else the manual ServiceAccount annotation), and the output-facts Job name hashes
+it. Setting both the value and a manual annotation is refused in every mode, so
+the chart never overwrites a manual annotation. The AKS webhook
 injects `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and
 `AZURE_AUTHORITY_HOST`; the chart never renders the first three, renders
 `AZURE_AUTHORITY_HOST` only when you set `authorityHost` (sovereign clouds), and
@@ -119,8 +127,8 @@ propagating, and remove it once access works. To roll back from Entra, set
 `locker.azure.auth` back to `""` (or `shared-key`) and restore the key Secret
 settings in the same change. Also remove `workloadIdentity.clientId` (and any
 `azure.workload.identity/client-id` ServiceAccount annotation you added): the
-chart refuses a client id unless the mode is `workload-identity` or a keyless
-`default`, so a rollback that keeps it fails to render.
+chart refuses `workloadIdentity.clientId` unless the mode is `workload-identity`
+or `default`, so a rollback to `""`/`shared-key` that keeps it fails to render.
 
 ## NetworkPolicy
 
