@@ -105,8 +105,9 @@ keyless (`sas-socket` or `managed-identity`). **`workload-identity` is refused f
 read API** (`ingest-edge.yaml` fails the render), because the session-read-api chart
 cannot yet render the `azure.workload.identity/use` pod label or the ServiceAccount
 client-id annotation; adding them outside the chart does not change that. Use
-`managed-identity`, `shared-key` or `sas-socket` for the read API until that chart
-gains the wiring.
+`managed-identity`, `sas-socket`, or `shared-key` with the account key from a
+`secretKeyRef` (`LOCKER_AZURE_ACCOUNT_KEY`; `shared-key` without it fails the
+render) for the read API until that chart gains the wiring.
 
 ## RBAC
 
