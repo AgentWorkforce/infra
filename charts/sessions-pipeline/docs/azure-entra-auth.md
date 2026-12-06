@@ -78,8 +78,9 @@ same applies to `default` with a `workloadIdentity.clientId` set: that opts a
 keyless `default` pod into the webhook. `default` without a client id gets no
 label and resolves to a key or managed identity only. The AKS webhook
 injects `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and
-`AZURE_AUTHORITY_HOST`; the chart never renders them and refuses them in the
-search indexer's `extraEnv`. The pod label never enters a Deployment selector.
+`AZURE_AUTHORITY_HOST`; the chart never renders the first three, renders
+`AZURE_AUTHORITY_HOST` only when you set `authorityHost` (sovereign clouds), and
+refuses all four in the search indexer's `extraEnv`. The pod label never enters a Deployment selector.
 
 When the chart does not create the ServiceAccount
 (`ingestEdge.createServiceAccount: false`, `searchIndexer.serviceAccount.create: false`),
@@ -116,7 +117,10 @@ The services run a storage self-check at startup. `locker.azure.selfCheck: "off"
 escape hatch, for example while a private endpoint or role assignment is still
 propagating, and remove it once access works. To roll back from Entra, set
 `locker.azure.auth` back to `""` (or `shared-key`) and restore the key Secret
-settings in the same change.
+settings in the same change. Also remove `workloadIdentity.clientId` (and any
+`azure.workload.identity/client-id` ServiceAccount annotation you added): the
+chart refuses a client id unless the mode is `workload-identity` or a keyless
+`default`, so a rollback that keeps it fails to render.
 
 ## NetworkPolicy
 

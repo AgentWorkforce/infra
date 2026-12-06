@@ -490,12 +490,14 @@ class AzureEntra(unittest.TestCase):
         reader = AzureBlob.enabled_reader()
         reader["extraEnv"] = [e for e in reader["extraEnv"] if e["name"] not in ("LOCKER_AZURE_AUTH", "LOCKER_AZURE_SAS_SOCKET")]
         values["sessionReadApi"] = reader
-        for mode in ("managed-identity", "workload-identity"):
-            with self.subTest(mode=mode):
-                v = yaml.safe_load(yaml.safe_dump(values))
-                v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_AUTH", "value": mode})
-                services = self.locker_env(self.azure(v))
-                self.assertEqual(services["session-read-api"]["LOCKER_AZURE_AUTH"], mode)
+        v = yaml.safe_load(yaml.safe_dump(values))
+        v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_AUTH", "value": "managed-identity"})
+        services = self.locker_env(self.azure(v))
+        self.assertEqual(services["session-read-api"]["LOCKER_AZURE_AUTH"], "managed-identity")
+        # workload-identity is refused for the read API until its chart can render the webhook wiring.
+        v = yaml.safe_load(yaml.safe_dump(values))
+        v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_AUTH", "value": "workload-identity"})
+        self.azure(v, fail="LOCKER_AZURE_AUTH=workload-identity is not supported yet")
         v = yaml.safe_load(yaml.safe_dump(values))
         v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_ACCOUNT_KEY", "valueFrom": {"secretKeyRef": {"name": "r", "key": "k"}}})
         self.azure(v, fail="requires sessionReadApi.extraEnv on the same store")
@@ -508,8 +510,11 @@ class AzureEntra(unittest.TestCase):
         services = self.locker_env(self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "managed-identity"}]}}))
         self.assertEqual(services["session-read-api"]["LOCKER_AZURE_AUTH"], "managed-identity")
         key = {"name": "LOCKER_AZURE_ACCOUNT_KEY", "valueFrom": {"secretKeyRef": {"name": "read-store", "key": "account-key"}}}
-        self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "workload-identity"}, key]}},
+        self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "managed-identity"}, key]}},
                     fail="refuses LOCKER_AZURE_ACCOUNT_KEY")
+        # The session-read-api chart cannot render the workload identity pod label or SA annotation yet: refused.
+        self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "workload-identity"}]}},
+                    fail="LOCKER_AZURE_AUTH=workload-identity is not supported yet")
         self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "shared-key"}]}},
                     fail="requires sessionReadApi.extraEnv on the same store")
 
