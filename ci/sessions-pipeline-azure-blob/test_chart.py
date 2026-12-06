@@ -425,48 +425,118 @@ class AzureEntra(unittest.TestCase):
         self.assertEqual(pods["hoopdb-migrate"][1]["LOCKER_AZURE_AUTH"], "managed-identity")
         self.assertNotIn("azure.workload.identity/use", pods["hoopdb-migrate"][0])
 
-    def test_review_followups(self):
-        cid = "00000000-0000-0000-0000-0000000000c1"
-        # default + clientId opts keyless pods into the webhook (label, SA and pod annotation).
+    CID = "00000000-0000-0000-0000-0000000000c1"
+    MANUAL = "00000000-0000-0000-0000-0000000000d4"
+    ROLL = "agentworkforce.dev/azure-workload-identity-client-id"
+    FACTS = {"searchIndexer": {"outputFacts": {"enabled": True, "bootstrap": {"enabled": True}}, "bootstrap": {"existingSecret": "o"}}}
+
+    @staticmethod
+    def merged(*parts):
+        out = {}
+        for part in parts:
+            merge(out, yaml.safe_load(yaml.safe_dump(part)))
+        return out
+
+    def facts_job_names(self, overrides):
+        return [d["metadata"]["name"] for d in self.render([WI], self.merged(self.FACTS, overrides))
+                if d["kind"] == "Job" and "output-facts" in d["metadata"]["name"]]
+
+    def test_default_with_client_id_opts_into_webhook(self):
         docs = self.render([MI], {"ingestEdge": {"createServiceAccount": True, "serviceAccountName": "session-ingest-edge",
-                                                 "locker": {"azure": {"auth": "default", "workloadIdentity": {"clientId": cid}}}}})
+                                                 "locker": {"azure": {"auth": "default", "workloadIdentity": {"clientId": self.CID}}}}})
         ingest = next(d for d in docs if d["kind"] == "Deployment" and "ingest-edge" in d["metadata"]["name"])
         tpl = ingest["spec"]["template"]["metadata"]
         self.assertEqual(tpl["labels"]["azure.workload.identity/use"], "true")
-        self.assertEqual(tpl["annotations"]["agentworkforce.dev/azure-workload-identity-client-id"], cid)
+        self.assertEqual(tpl["annotations"][self.ROLL], self.CID)
         sa = next(d for d in docs if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "session-ingest-edge")
-        self.assertEqual(sa["metadata"]["annotations"]["azure.workload.identity/client-id"], cid)
-        # default without a client id: no label.
+        self.assertEqual(sa["metadata"]["annotations"]["azure.workload.identity/client-id"], self.CID)
+
+    def test_default_without_client_id_has_no_label(self):
         docs = self.render([MI], {"ingestEdge": {"locker": {"azure": {"auth": "default"}}}})
         ingest = next(d for d in docs if d["kind"] == "Deployment" and "ingest-edge" in d["metadata"]["name"])
         self.assertNotIn("azure.workload.identity/use", ingest["spec"]["template"]["metadata"]["labels"])
-        # The client id rolls Deployments (pod annotation) in workload-identity.
+
+    def test_client_id_rolls_deployments(self):
         for d in self.render([WI]):
             if d["kind"] == "Deployment" and d["spec"]["template"]["metadata"].get("labels", {}).get("azure.workload.identity/use"):
-                self.assertIn("agentworkforce.dev/azure-workload-identity-client-id", d["spec"]["template"]["metadata"].get("annotations", {}))
-        wdocs = self.render_chart(WORKER, [WORKER_WI])
-        for d in wdocs:
+                self.assertIn(self.ROLL, d["spec"]["template"]["metadata"].get("annotations", {}))
+        for d in self.render_chart(WORKER, [WORKER_WI]):
             if d["kind"] == "Deployment":
-                self.assertIn("agentworkforce.dev/azure-workload-identity-client-id", d["spec"]["template"]["metadata"]["annotations"])
+                self.assertIn(self.ROLL, d["spec"]["template"]["metadata"]["annotations"])
+
+    def test_worker_client_id_renames_jobs(self):
+        def migrate(overrides):
+            docs = self.render_chart(WORKER, [WORKER_WI], overrides)
+            job = next(d for d in docs if d["kind"] == "Job" and "migrate" in d["metadata"]["name"])
+            return job["metadata"]["name"], job["spec"]["template"]["metadata"].get("annotations", {})
+        name_a, ann_a = migrate(None)
+        name_b, ann_b = migrate({"locker": {"azure": {"workloadIdentity": {"clientId": self.CID}}}})
+        self.assertEqual(ann_a[self.ROLL], "00000000-0000-0000-0000-0000000000a1")
+        self.assertEqual(ann_b[self.ROLL], self.CID)
+        self.assertNotEqual(name_a, name_b)
+
+    def test_effective_client_id_from_manual_annotation(self):
+        manual = {"searchIndexer": {"locker": {"azure": {"workloadIdentity": {"clientId": ""}}},
+                                    "serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.MANUAL}}}}
+        docs = self.render([WI], manual)
+        indexer = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("search-indexer"))
+        tpl = indexer["spec"]["template"]["metadata"]
+        self.assertEqual(tpl["annotations"][self.ROLL], self.MANUAL)
+        self.assertEqual(tpl["labels"]["azure.workload.identity/use"], "true")
+        # default + a manual annotation also opts the indexer in.
+        docs = self.render([MI], self.merged(manual, {"searchIndexer": {"locker": {"azure": {"auth": "default"}}}}))
+        indexer = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("search-indexer"))
+        self.assertEqual(indexer["spec"]["template"]["metadata"]["annotations"][self.ROLL], self.MANUAL)
+        # Worker: a manual worker or runner ServiceAccount annotation is the effective id.
+        wdocs = self.render_chart(WORKER, [WORKER_WI], {
+            "locker": {"azure": {"workloadIdentity": {"clientId": ""}}},
+            "serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.MANUAL}},
+            "sessionAnalysis": {"azure": {"workloadIdentity": {"clientId": ""}},
+                                "serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.CID}}}})
+        anns = {e.get("SERVICE"): d["spec"]["template"]["metadata"]["annotations"][self.ROLL]
+                for d in wdocs if d["kind"] in ("Deployment", "Job")
+                for c in d["spec"]["template"]["spec"]["containers"]
+                for e in [{x["name"]: x.get("value") for x in c.get("env", [])}]}
+        self.assertEqual(anns["session-analysis"], self.CID)
+        self.assertEqual(anns["hoopdb-migrate"], self.MANUAL)
+
+    def test_client_id_set_once_in_every_mode(self):
+        for mode in ("workload-identity", "default"):
+            with self.subTest(chart="sessions-pipeline", mode=mode):
+                self.render([WI], {"searchIndexer": {"locker": {"azure": {"auth": mode}},
+                                                     "serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.MANUAL}}}},
+                            fail="set the workload identity client id once")
+            with self.subTest(chart="worker", mode=mode):
+                self.render_chart(WORKER, [WORKER_WI], {"locker": {"azure": {"auth": mode}},
+                                                         "serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.MANUAL}}},
+                                  fail="set the workload identity client id once")
+                self.render_chart(WORKER, [WORKER_WI], {"locker": {"azure": {"auth": mode}},
+                                                         "sessionAnalysis": {"serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.MANUAL}}}},
+                                  fail="set the session-analysis workload identity client id once")
+
+    def test_podidentity_accepted_without_key(self):
         # Managed-identity ingest in podIdentity needs no named ServiceAccount; keyless default
         # search indexer accepts podIdentity.
         self.render([MI], {"ingestEdge": {"locker": {"credentials": {"mode": "podIdentity"}}},
                            "searchIndexer": {"locker": {"credentials": {"mode": "podIdentity"}, "azure": {"auth": "default"}}}})
-        # The output-facts Job name follows the workload identity label.
-        facts = {"searchIndexer": {"outputFacts": {"enabled": True, "bootstrap": {"enabled": True}}, "bootstrap": {"existingSecret": "o"}}}
-        names = []
-        for label in (True, False):
-            v = yaml.safe_load(yaml.safe_dump(facts))
-            v["searchIndexer"]["locker"] = {"azure": {"workloadIdentity": {"podLabel": label}}}
-            names.append([d["metadata"]["name"] for d in self.render([WI], v) if d["kind"] == "Job" and "output-facts" in d["metadata"]["name"]])
-        self.assertNotEqual(names[0], names[1])
-        for files, overrides, msg in [
-            ([MI], {"ingestEdge": {"locker": {"azure": {"selfCheck": False}}}}, "selfCheck must be a string"),
-            ([MI], {"ingestEdge": {"locker": {"azure": {"authorityHost": "https://login.example:0"}}}}, "authorityHost must be a bare https origin"),
-            ([MI], {"searchIndexer": {"locker": {"azure": {"authorityHost": "https://login.example:99999"}}}}, "authorityHost must be a bare https origin"),
+
+    def test_output_facts_job_name_follows_identity(self):
+        a = self.facts_job_names({"searchIndexer": {"locker": {"azure": {"workloadIdentity": {"podLabel": True}}}}})
+        b = self.facts_job_names({"searchIndexer": {"locker": {"azure": {"workloadIdentity": {"podLabel": False}}}}})
+        c = self.facts_job_names({"searchIndexer": {"locker": {"azure": {"workloadIdentity": {"clientId": self.CID}}}}})
+        self.assertNotEqual(a, b)
+        self.assertNotEqual(a, c)
+
+    def test_passthrough_value_refusals(self):
+        for overrides, msg in [
+            ({"ingestEdge": {"locker": {"azure": {"selfCheck": False}}}}, "selfCheck must be a string"),
+            ({"ingestEdge": {"locker": {"azure": {"authorityHost": "https://login.example:0"}}}}, "authorityHost must be a bare https origin"),
+            ({"searchIndexer": {"locker": {"azure": {"authorityHost": "https://login.example:99999"}}}}, "authorityHost must be a bare https origin"),
         ]:
             with self.subTest(msg=msg, o=overrides):
-                self.render(files, overrides, fail=msg)
+                self.render([MI], overrides, fail=msg)
+
+    def test_worker_env_and_label_refusals(self):
         for overrides, msg in [
             ({"podLabels": {"azure.workload.identity/use": "false"}}, 'podLabels azure.workload.identity/use must be'),
             ({"components": {"coordination-advisor": {"env": [{"name": "LOCKER_AZURE_AUTH", "value": "shared-key"}]}}}, "components.coordination-advisor.env must not set LOCKER_AZURE_AUTH"),
@@ -476,7 +546,9 @@ class AzureEntra(unittest.TestCase):
         ]:
             with self.subTest(msg=msg):
                 self.render_chart(WORKER, [WORKER_WI], overrides, fail=msg)
-        # External Secrets: keyless Entra needs no account-key mapping.
+
+    def test_worker_external_secrets_key_mapping(self):
+        # Keyless Entra needs no account-key mapping; Shared Key still does.
         es = {"externalSecrets": {"enabled": True, "secretStoreRef": {"name": "store"},
                                   "data": {"HOOPDB_URL": {"key": "k", "property": "url"}}}}
         for f in (WORKER_WI, WORKER_MI):

@@ -10,6 +10,7 @@
 {{- $azureMode := ternary (include "sessions-pipeline-worker.analysisAzureAuth" .) "" $azure }}
 {{- $azureKeyed := and $azure (include "sessions-pipeline-worker.analysisAzureKeyed" .) }}
 {{- $azureClientId := include "sessions-pipeline-worker.azureClientId" (dict "mode" $azureMode "clientId" (dig "azure" "workloadIdentity" "clientId" "" $s | default (dig "azure" "workloadIdentity" "clientId" "" .Values.locker))) }}
+{{- $azureEffectiveClientId := $azureClientId | default (include "sessions-pipeline-worker.azureClientId" (dict "mode" $azureMode "clientId" (get ($s.serviceAccount.annotations | default dict) "azure.workload.identity/client-id"))) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -45,10 +46,10 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" . "mode" $azureMode "clientId" $azureClientId) | trim }}
+        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" . "mode" $azureMode "clientId" $azureEffectiveClientId) | trim }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- with merge (dict) (.Values.podAnnotations | default dict) (include "sessions-pipeline-worker.azureClientIdAnnotation" (dict "mode" $azureMode "clientId" $azureClientId) | fromJson) }}
+      {{- with merge (dict) (.Values.podAnnotations | default dict) (include "sessions-pipeline-worker.azureClientIdAnnotation" (dict "mode" $azureMode "clientId" $azureEffectiveClientId) | fromJson) }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

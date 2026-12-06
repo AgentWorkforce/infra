@@ -76,8 +76,10 @@ when the webhook does not set it) and `locker.azure.selfCheck: "off"`
          clientId: <runner client id>  # optional; defaults to the one above
    ```
 
-In `workload-identity` mode (or `default` with a `workloadIdentity.clientId`,
-which opts a keyless `default` pod into the webhook) the chart adds
+In `workload-identity` mode (or `default` with a client id, which opts the pod
+into the webhook; in `default` the services still try a configured key first:
+key, then SAS socket, then workload identity, then managed identity, so with a
+key the webhook wiring is inert, and the chart does not refuse it) the chart adds
 `azure.workload.identity/client-id` to the ServiceAccounts it creates
 (`serviceAccount.create`, and the session-analysis ServiceAccount) and the label
 `azure.workload.identity/use: "true"` to those pod templates
@@ -85,9 +87,13 @@ which opts a keyless `default` pod into the webhook) the chart adds
 enters a selector, and a `podLabels` value other than `"true"` is refused). In
 `default` without a client id no label is added, so `default` then resolves to a
 key or managed identity only. The client id is also rendered as the pod
-annotation `agentworkforce.dev/azure-workload-identity-client-id`, so changing it
-rolls the Deployments (the webhook injects `AZURE_CLIENT_ID` only at pod
-admission). With `serviceAccount.create: false`, annotate the existing
+annotation `agentworkforce.dev/azure-workload-identity-client-id` (the effective
+client id: the value, else a manual `azure.workload.identity/client-id` in
+`serviceAccount.annotations` / `sessionAnalysis.serviceAccount.annotations`), so
+changing it rolls the Deployments and renames the content-addressed Jobs (the
+webhook injects `AZURE_CLIENT_ID` only at pod admission). Setting both the value
+and a manual annotation on a chart-created ServiceAccount is refused in every
+mode, so the chart never overwrites a manual annotation. With `serviceAccount.create: false`, annotate the existing
 ServiceAccount yourself. The AKS webhook injects `AZURE_CLIENT_ID`,
 `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and `AZURE_AUTHORITY_HOST`; the
 chart never renders the first three, renders `AZURE_AUTHORITY_HOST` only when you

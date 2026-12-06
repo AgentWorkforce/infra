@@ -39,10 +39,10 @@ spec:
         {{- with $.Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" $ "mode" (dig "azure" "auth" "" $.Values.locker) "clientId" (dig "azure" "workloadIdentity" "clientId" "" $.Values.locker)) | trim }}
+        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" $ "mode" (dig "azure" "auth" "" $.Values.locker) "clientId" (include "sessions-pipeline-worker.lockerClientId" $)) | trim }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- with merge (dict) (include "sessions-pipeline-worker.rdsCa.podAnnotations" (dict "root" $ "ca" (include "sessions-pipeline-worker.postgresCa" $ | fromJson)) | fromJson) ($.Values.podAnnotations | default dict) (include "sessions-pipeline-worker.azureClientIdAnnotation" (dict "mode" (dig "azure" "auth" "" $.Values.locker) "clientId" (dig "azure" "workloadIdentity" "clientId" "" $.Values.locker)) | fromJson) }}
+      {{- with merge (dict) (include "sessions-pipeline-worker.rdsCa.podAnnotations" (dict "root" $ "ca" (include "sessions-pipeline-worker.postgresCa" $ | fromJson)) | fromJson) ($.Values.podAnnotations | default dict) (include "sessions-pipeline-worker.azureClientIdAnnotation" (dict "mode" (dig "azure" "auth" "" $.Values.locker) "clientId" (include "sessions-pipeline-worker.lockerClientId" $)) | fromJson) }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

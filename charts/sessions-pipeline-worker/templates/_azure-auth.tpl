@@ -36,6 +36,12 @@ webhook's env). Usage: (dict "mode" $mode "clientId" $id); "" when none. */ -}}
 {{- if or (eq (.mode | default "") "workload-identity") (and (eq (.mode | default "") "default") .clientId) }}{{ .clientId | default "" }}{{ end -}}
 {{- end }}
 
+{{- /* The worker pods' effective client id: locker.azure.workloadIdentity.clientId,
+else a manual serviceAccount.annotations azure.workload.identity/client-id. */ -}}
+{{- define "sessions-pipeline-worker.lockerClientId" -}}
+{{- dig "azure" "workloadIdentity" "clientId" "" .Values.locker | default (get (.Values.serviceAccount.annotations | default dict) "azure.workload.identity/client-id") | default "" -}}
+{{- end }}
+
 {{- /* "true" when the pod opts into the AKS workload identity webhook. */ -}}
 {{- define "sessions-pipeline-worker.azureUsesWorkloadIdentity" -}}
 {{- if or (eq (.mode | default "") "workload-identity") (and (eq (.mode | default "") "default") .clientId) }}true{{ end -}}
@@ -106,14 +112,15 @@ identity client id. Usage: (dict "annotations" map "clientId" string) */ -}}
 {{- $analysisWi := and $s.enabled (include "sessions-pipeline-worker.azureUsesWorkloadIdentity" (dict "mode" $analysisMode "clientId" ($analysisClientId | default $clientId))) -}}
 {{- $useLabel := get ($v.podLabels | default dict) "azure.workload.identity/use" -}}
 {{- if and (or $lockerWi $analysisWi) (hasKey ($v.podLabels | default dict) "azure.workload.identity/use") (ne (toString $useLabel) "true") }}{{ fail "sessions-pipeline-worker: podLabels azure.workload.identity/use must be \"true\" with workload identity (the AKS webhook skips the pod otherwise)" }}{{ end -}}
+{{- /* In any mode a chart-rendered client id would overwrite a manual annotation: refuse both. */ -}}
+{{- if and $clientId $v.serviceAccount.create (include "sessions-pipeline-worker.azureClientId" (dict "mode" $auth "clientId" $clientId)) (hasKey ($v.serviceAccount.annotations | default dict) "azure.workload.identity/client-id") }}{{ fail "sessions-pipeline-worker: set the workload identity client id once: locker.azure.workloadIdentity.clientId or serviceAccount.annotations, not both" }}{{ end -}}
 {{- if eq $auth "workload-identity" -}}
 {{- if and $v.serviceAccount.create (not $clientId) (not (hasKey ($v.serviceAccount.annotations | default dict) "azure.workload.identity/client-id")) }}{{ fail "sessions-pipeline-worker: locker.azure.auth=workload-identity needs locker.azure.workloadIdentity.clientId (the azure.workload.identity/client-id ServiceAccount annotation)" }}{{ end -}}
-{{- if and $clientId (hasKey ($v.serviceAccount.annotations | default dict) "azure.workload.identity/client-id") }}{{ fail "sessions-pipeline-worker: set the workload identity client id once: locker.azure.workloadIdentity.clientId or serviceAccount.annotations, not both" }}{{ end -}}
 {{- end -}}
-{{- if and $s.enabled (eq $analysisMode "workload-identity") -}}
+{{- if $s.enabled -}}
 {{- $saAnn := dig "serviceAccount" "annotations" dict $s | default dict -}}
-{{- if and (not ($analysisClientId | default $clientId)) (not (hasKey $saAnn "azure.workload.identity/client-id")) }}{{ fail "sessions-pipeline-worker: session-analysis in workload-identity needs sessionAnalysis.azure.workloadIdentity.clientId (or locker.azure.workloadIdentity.clientId)" }}{{ end -}}
-{{- if and ($analysisClientId | default $clientId) (hasKey $saAnn "azure.workload.identity/client-id") }}{{ fail "sessions-pipeline-worker: set the session-analysis workload identity client id once: workloadIdentity.clientId or sessionAnalysis.serviceAccount.annotations, not both" }}{{ end -}}
+{{- if and (include "sessions-pipeline-worker.azureClientId" (dict "mode" $analysisMode "clientId" ($analysisClientId | default $clientId))) (hasKey $saAnn "azure.workload.identity/client-id") }}{{ fail "sessions-pipeline-worker: set the session-analysis workload identity client id once: workloadIdentity.clientId or sessionAnalysis.serviceAccount.annotations, not both" }}{{ end -}}
+{{- if and (eq $analysisMode "workload-identity") (not ($analysisClientId | default $clientId)) (not (hasKey $saAnn "azure.workload.identity/client-id")) }}{{ fail "sessions-pipeline-worker: session-analysis in workload-identity needs sessionAnalysis.azure.workloadIdentity.clientId (or locker.azure.workloadIdentity.clientId)" }}{{ end -}}
 {{- end -}}
 {{- range $k := list "tokenScope" "authorityHost" "selfCheck" }}{{ if not (kindIs "string" (dig "azure" $k "" $v.locker)) }}{{ fail (printf "sessions-pipeline-worker: locker.azure.%s must be a string (quote it: an unquoted off is YAML false)" $k) }}{{ end }}{{ end -}}
 {{- with dig "azure" "tokenScope" "" $v.locker }}{{ if not (regexMatch "^https://[^\\s?#@]+/\\.default$" (toString .)) }}{{ fail "sessions-pipeline-worker: locker.azure.tokenScope must be an https resource ending /.default (AZURE_STORAGE_TOKEN_SCOPE)" }}{{ end }}{{ end -}}
