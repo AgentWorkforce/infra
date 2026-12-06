@@ -437,6 +437,11 @@ searchIndexer:
     # content-addressed bootstrap Job name do not change):
     # azure:
     #   account: <storage account>
+    #   # Same modes and keys as ingestEdge.locker.azure (auth, workloadIdentity
+    #   # {clientId, podLabel}, tokenScope, authorityHost, selfCheck).
+    #   # workload-identity/managed-identity: leave existingSecret unset; with
+    #   # serviceAccount.create the clientId becomes the SA annotation.
+    #   auth: workload-identity
     # accountKeyKey: <existingSecret key holding the Shared Key>
     # Empty uses the AWS S3 endpoint for the region (Pod Identity credentials).
     endpoint: ""
@@ -819,6 +824,23 @@ ingestEdge:
     # provider=azure only: the storage account and the existingSecret key holding its Shared Key.
     azure:
       account: ""
+      # LOCKER_AZURE_AUTH: "" (Shared Key from existingSecret, no mode rendered),
+      # shared-key, workload-identity, managed-identity, default or sas-socket.
+      # workload-identity and managed-identity take no key: existingSecret must be
+      # "" (a configured key is refused). workload-identity needs
+      # serviceAccountName; with createServiceAccount the chart annotates it with
+      # workloadIdentity.clientId, otherwise annotate it yourself. Guide:
+      # https://github.com/AgentWorkforce/infra/blob/main/charts/sessions-pipeline/docs/azure-entra-auth.md
+      auth: ""
+      workloadIdentity:
+        clientId: ""
+        # azure.workload.identity/use: "true" on the ingest pod.
+        podLabel: true
+      # Optional AZURE_STORAGE_TOKEN_SCOPE (https resource ending /.default),
+      # AZURE_AUTHORITY_HOST (sovereign clouds) and AZURE_STORAGE_SELF_CHECK (off).
+      tokenScope: ""
+      authorityHost: ""
+      selfCheck: ""
     accountKeyKey: account-key
   # Serves the per-session erase on POST /v1/delivery/sessions/selection
   # (RELAYHISTORY_SELFHOST_SESSION_SELECTION). Needs pipeline migration 043910.

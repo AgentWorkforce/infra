@@ -16,6 +16,9 @@ template:
       {{- with $.Values.podLabels }}
       {{- toYaml . | nindent 6 }}
       {{- end }}
+      {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" $ "mode" (dig "azure" "auth" "" $.Values.locker)) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
     {{- with $.Values.podAnnotations }}
     annotations:
       {{- toYaml . | nindent 6 }}

@@ -94,8 +94,10 @@
 {{- $provider := $c.locker.provider -}}
 {{- if not (has $provider (list "s3" "gcs" "azure")) }}{{ fail "ingestEdge.locker.provider must be s3, gcs or azure" }}{{ end -}}
 {{- $auth := dig "azure" "auth" "" $c.locker -}}
-{{- if not (has $auth (list "" "sas-socket")) }}{{ fail "unexpected Azure authentication mode" }}{{ end -}}
+{{- include "sessions-pipeline.azureAuth.validate" (dict "name" "ingestEdge" "locker" $c.locker "createSa" $c.createServiceAccount "saAnnotations" dict "saName" $c.serviceAccountName) -}}
 {{- $socket := eq $auth "sas-socket" -}}
+{{- $entra := has $auth (list "workload-identity" "managed-identity") -}}
+{{- $keyed := and (eq $provider "azure") (include "sessions-pipeline.azureAuth.keyed" $c.locker) -}}
 {{- if and (eq .Values.worker.locker.provider "azure") (eq (dig "azure" "auth" "" .Values.worker.locker) "sas-socket") -}}
 {{- $stageActive := false -}}
 {{- range $name := list "bob-costas" "referee" "hoopdb-indexer" -}}
@@ -124,7 +126,7 @@ conditional writes, both provider-neutral, as of sessions-pipeline fefbc87c): Sh
 locker.existingSecret, no S3 keys. The S3 ledger, S3 tenant limit, multi-replica ingest, direct
 upload, the re-arm sweeper and the operator session erase use S3-only code there and stay refused. */ -}}
 {{- if $azure -}}
-{{- if $podIdentity }}{{ fail "ingestEdge.locker.provider=azure requires locker.credentials.mode=secret (Shared Key from locker.existingSecret; Entra workload identity is not supported by the services yet)" }}{{ end -}}
+{{- if and $podIdentity (not $entra) }}{{ fail "ingestEdge.locker.provider=azure requires locker.credentials.mode=secret unless ingestEdge.locker.azure.auth is workload-identity or managed-identity" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9]{3,24}$" (dig "azure" "account" "" $c.locker)) }}{{ fail "ingestEdge.locker.provider=azure requires ingestEdge.locker.azure.account (the storage account: 3-24 lowercase letters or digits)" }}{{ end -}}
 {{- if or (not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)*$" ($c.locker.bucket | default ""))) (lt (len ($c.locker.bucket | default "")) 3) (gt (len ($c.locker.bucket | default "")) 63) }}{{ fail "ingestEdge.locker.provider=azure requires ingestEdge.locker.bucket to be an Azure container name (3-63 lowercase letters, digits and single hyphens)" }}{{ end -}}
 {{- with $c.locker.endpoint }}{{ $_ := include "sessions-pipeline.ingestEdge.endpoint" (dict "name" "ingestEdge.locker.endpoint" "url" . "allowHttp" false) }}{{ end -}}
@@ -150,7 +152,9 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- $rv := dict -}}
 {{- range $k := list "LOCKER_PROVIDER" "LOCKER_AZURE_ACCOUNT" "LOCKER_ENDPOINT" }}{{ $_ := set $rv $k (toString (dig "value" "" (get $re $k | default dict))) }}{{ end -}}
 {{- $readKeyRef := dig "valueFrom" "secretKeyRef" "name" "" (get $re "LOCKER_AZURE_ACCOUNT_KEY" | default dict) -}}
-{{- if or (ne (get $rv "LOCKER_PROVIDER") "azure") (ne (get $rv "LOCKER_AZURE_ACCOUNT") $account) (or (and $socket (or (hasKey $re "LOCKER_AZURE_ACCOUNT_KEY") (ne (dig "value" "" (get $re "LOCKER_AZURE_AUTH" | default dict)) "sas-socket") (ne (dig "value" "" (get $re "LOCKER_AZURE_SAS_SOCKET" | default dict)) "/lease/socket/lease.sock"))) (and (not $socket) (not $readKeyRef))) (ne (trimSuffix "/" ((get $rv "LOCKER_ENDPOINT") | default $publicEp)) $ingestEp) }}{{ fail "ingestEdge.locker.provider=azure requires sessionReadApi.extraEnv on the same store: LOCKER_PROVIDER=azure, LOCKER_AZURE_ACCOUNT equal to ingestEdge.locker.azure.account, LOCKER_AZURE_ACCOUNT_KEY from a secretKeyRef, and the same effective LOCKER_ENDPOINT" }}{{ end -}}
+{{- $readAuth := toString (dig "value" "" (get $re "LOCKER_AZURE_AUTH" | default dict)) -}}
+{{- if and (has $readAuth (list "workload-identity" "managed-identity")) (hasKey $re "LOCKER_AZURE_ACCOUNT_KEY") }}{{ fail (printf "sessionReadApi.extraEnv LOCKER_AZURE_AUTH=%s refuses LOCKER_AZURE_ACCOUNT_KEY (azure_auth_conflict): remove the key" $readAuth) }}{{ end -}}
+{{- if or (ne (get $rv "LOCKER_PROVIDER") "azure") (ne (get $rv "LOCKER_AZURE_ACCOUNT") $account) (or (and $socket (or (hasKey $re "LOCKER_AZURE_ACCOUNT_KEY") (ne (dig "value" "" (get $re "LOCKER_AZURE_AUTH" | default dict)) "sas-socket") (ne (dig "value" "" (get $re "LOCKER_AZURE_SAS_SOCKET" | default dict)) "/lease/socket/lease.sock"))) (and (not $socket) (not $readKeyRef) (not (has $readAuth (list "workload-identity" "managed-identity" "default"))))) (ne (trimSuffix "/" ((get $rv "LOCKER_ENDPOINT") | default $publicEp)) $ingestEp) }}{{ fail "ingestEdge.locker.provider=azure requires sessionReadApi.extraEnv on the same store: LOCKER_PROVIDER=azure, LOCKER_AZURE_ACCOUNT equal to ingestEdge.locker.azure.account, LOCKER_AZURE_ACCOUNT_KEY from a secretKeyRef, and the same effective LOCKER_ENDPOINT" }}{{ end -}}
 {{- range $k := list "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" }}{{ if hasKey $re $k }}{{ fail (printf "ingestEdge.locker.provider=azure requires sessionReadApi.extraEnv without %s (the services refuse S3 keys on Azure)" $k) }}{{ end }}{{ end -}}
 {{- end -}}
 {{- /* The native consumer's Locker slot is S3/MinIO only. */ -}}
@@ -173,7 +177,7 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- $region := required "ingestEdge.locker.region is required" $c.locker.region -}}
 {{- $runtimeSecret := required "ingestEdge.config.existingSecret is required" $c.config.existingSecret -}}
 {{- $storeSecret := "" -}}
-{{- if and (not $podIdentity) (not $socket) -}}
+{{- if and (not $podIdentity) (not $socket) (or (not $azure) $keyed) -}}
 {{- $storeSecret = required "ingestEdge.locker.existingSecret is required" $c.locker.existingSecret -}}
 {{- end -}}
 {{- $tls := $c.postgres.tlsProfile | default "custom-ca" -}}
@@ -191,7 +195,7 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- if or (gt (len $ref) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $ref)) }}{{ fail "ingestEdge Secret and ConfigMap names must be Kubernetes DNS subdomains" }}{{ end -}}
 {{- end -}}
 {{- $secretKeys := list $c.config.databaseUrlKey $c.config.introspectSecretKey $c.postgres.caKey -}}
-{{- if and $azure (not $socket) }}{{ $secretKeys = append $secretKeys ($c.locker.accountKeyKey | default "") }}{{ else if and (not $azure) (not $podIdentity) }}{{ $secretKeys = concat $secretKeys (list $c.locker.accessKeyIdKey $c.locker.secretAccessKeyKey) }}{{ end -}}
+{{- if $keyed }}{{ $secretKeys = append $secretKeys ($c.locker.accountKeyKey | default "") }}{{ else if and (not $azure) (not $podIdentity) }}{{ $secretKeys = concat $secretKeys (list $c.locker.accessKeyIdKey $c.locker.secretAccessKeyKey) }}{{ end -}}
 {{- range $key := $secretKeys -}}
 {{- if or (not $key) (not (regexMatch "^[A-Za-z0-9._-]+$" $key)) }}{{ fail "ingestEdge Secret/CA keys must be nonempty Kubernetes key names" }}{{ end -}}
 {{- end -}}
@@ -206,6 +210,10 @@ kind: ServiceAccount
 metadata:
   name: {{ $c.serviceAccountName | quote }}
   namespace: {{ .Release.Namespace | quote }}
+  {{- with include "sessions-pipeline.azureAuth.clientId" $c.locker }}
+  annotations:
+    azure.workload.identity/client-id: {{ . | quote }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 {{- end }}
@@ -240,6 +248,9 @@ spec:
         app.kubernetes.io/component: ingest-edge
         {{- if $c.analytics.enabled }}
         agentworkforce.dev/analytics-producer: "true"
+        {{- end }}
+        {{- with include "sessions-pipeline.azureAuth.podLabel" $c.locker }}
+        {{ . }}
         {{- end }}
       {{- $uaSum := include "sessions-pipeline.upstreamAssertion.checksum" . }}
       {{- if or $c.podAnnotations $uaSum }}
@@ -325,10 +336,13 @@ spec:
             {{- if $socket }}
             - { name: LOCKER_AZURE_AUTH, value: sas-socket }
             - { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
-            {{- else }}
+            {{- else if $keyed }}
             - name: LOCKER_AZURE_ACCOUNT_KEY
               valueFrom:
                 secretKeyRef: { name: {{ $storeSecret | quote }}, key: {{ $c.locker.accountKeyKey | quote }} }
+            {{- end }}
+            {{- with include "sessions-pipeline.azureAuth.env" $c.locker | trim }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- else if not $podIdentity }}
             - name: LOCKER_ACCESS_KEY_ID
