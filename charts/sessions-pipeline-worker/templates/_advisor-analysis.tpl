@@ -61,7 +61,7 @@
 {{- if $s.enabled -}}
 {{- if not (kindIs "bool" $s.run) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.run must be true or false" }}{{ end -}}
 {{- if ne (int $s.replicas) 1 }}{{ fail "sessions-pipeline-worker: sessionAnalysis.replicas must be 1" }}{{ end -}}
-{{- $workspaceId := $s.workspaceId | default "" -}}
+{{- $workspaceId := get $s "workspaceId" -}}
 {{- if not (kindIs "string" $workspaceId) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.workspaceId must be a UUID string or empty" }}{{ end -}}
 {{- if and $workspaceId (not (regexMatch "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-8][0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$" $workspaceId)) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.workspaceId must be a UUID string or empty" }}{{ end -}}
 {{- $image := $s.image | default dict -}}

@@ -141,7 +141,9 @@ class AdvisorAnalysis(unittest.TestCase):
         workspace = "50587328-ABCD-4ABC-8ABC-0123456789AB"
         e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=workspace)}), "session-analysis")
         self.assertEqual(e["SESSION_ANALYSIS_WORKSPACE_ID"], workspace.lower())
-        for invalid in ("not-a-uuid", "", 50587328):
+        # Helm treats an explicit null as deletion and restores the chart's empty
+        # default; every representable non-string value must fail closed.
+        for invalid in ("not-a-uuid", "", 50587328, False, 0, [], {}):
             if invalid == "":
                 e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}), "session-analysis")
                 self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
