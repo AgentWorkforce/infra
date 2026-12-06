@@ -626,6 +626,9 @@ class AzureEntra(unittest.TestCase):
                     fail="LOCKER_AZURE_AUTH=workload-identity is not supported yet")
         self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "shared-key"}]}},
                     fail="requires sessionReadApi.extraEnv on the same store")
+        # shared-key is valid for the read API only with the account key from a secretKeyRef (documented as such).
+        keyed = self.locker_env(self.render(read, {"sessionReadApi": {"extraEnv": base + [{"name": "LOCKER_AZURE_AUTH", "value": "shared-key"}, key]}}))
+        self.assertEqual(keyed["session-read-api"]["LOCKER_AZURE_AUTH"], "shared-key")
 
 
 if __name__ == "__main__":
