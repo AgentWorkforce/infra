@@ -671,6 +671,31 @@ metadata carries only `reason: session_partial`, not session IDs or counts.
 This is not an atomic cross-store or per-hit epoch/ABA guarantee. The chart
 only selects the enum; it does not change defaults, images or backend guards.
 
+### Azure Blob data-plane roles
+
+Assign each workload identity only the Blob data-plane role its path needs:
+
+- The read API needs **Storage Blob Data Reader**.
+- Locker-only services that read and write objects, but do not delete exact blob
+  versions, need **Storage Blob Data Contributor**.
+- The session-analysis runner, session erase, publication GC and any Locker
+  identity that deletes exact versions need either **Storage Blob Data
+  Contributor** plus
+  `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action`,
+  or **Storage Blob Data Owner**.
+
+With blob versioning enabled and Shared Key disabled, ordinary Storage Blob Data
+Contributor is not sufficient for exact-version deletion: those deletes return
+403 even though reads, writes and SAS-backed GETs can succeed. The additional
+action or Data Owner role is therefore required before qualifying any erasure
+or GC path.
+
+This role table does not enable an Azure path that the chart or selected image
+otherwise refuses. The umbrella chart still refuses Azure operator session
+erase. Azure session analysis remains limited to the worker chart's qualified
+Azure provider/auth modes and image, and is default off. All existing provider
+guards and activation requirements remain in force.
+
 ### Azure SAS socket stage-worker key root
 
 For a qualified services image with Node Locker custom-stage handlers,
