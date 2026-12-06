@@ -118,6 +118,7 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertEqual(e["SESSION_ANALYSIS_S3_REGION"], "us-east-1")
         self.assertEqual(e["PIPELINE_ORG_FROM_PREFIX"], "true")
         self.assertEqual(e["SESSION_ANALYSIS_OPENAI_API_KEY_FILE"], "/var/run/session-analysis/model/key")
+        self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
         self.assertNotIn("SESSION_ANALYSIS_ASSUME_NO_LEGACY_TURNS", e)
         self.assertNotIn("SESSION_ANALYSIS_OPENAI_API_KEY", e)
         self.assertNotIn("HOOPDB_URL", e)
@@ -135,6 +136,17 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertEqual(e["SESSION_ANALYSIS_TICK_MS"], "60000")
         self.assertEqual(e["SESSION_POSTGRES_TLS_PROFILE"], "custom-ca")
         self.assertEqual(e["SESSION_POSTGRES_CA_SHA256"], "a" * 64)
+
+    def test_analysis_workspace_canary_fence(self):
+        workspace = "50587328-ABCD-4ABC-8ABC-0123456789AB"
+        e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=workspace)}), "session-analysis")
+        self.assertEqual(e["SESSION_ANALYSIS_WORKSPACE_ID"], workspace.lower())
+        for invalid in ("not-a-uuid", "", 50587328):
+            if invalid == "":
+                e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}), "session-analysis")
+                self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
+            else:
+                self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}, fail="sessionAnalysis.workspaceId must be a UUID string or empty")
 
     def test_analysis_dedicated_image_does_not_change_sibling_workers(self):
         shared = "ghcr.io/agentworkforce/96bulls-services@sha256:" + "1" * 64

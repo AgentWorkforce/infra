@@ -503,6 +503,11 @@ sessionAnalysis:
   # SESSION_ANALYSIS_ENABLED. run=false ships the pod dormant first.
   run: false
   replicas: 1
+  # Optional SESSION_ANALYSIS_WORKSPACE_ID canary fence. Empty preserves the
+  # existing queue-wide behavior. A UUID limits expiry, job claims and
+  # publication-ticket sweeps to that workspace; it needs a services image
+  # carrying relayhistory-pipeline 1b40cb971 or later.
+  workspaceId: ""
   # SESSION_ANALYSIS_TICK_MS (1000..600000) and SESSION_ANALYSIS_BATCH (1..20);
   # null keeps the image defaults (30000, 2).
   tickMs: null
