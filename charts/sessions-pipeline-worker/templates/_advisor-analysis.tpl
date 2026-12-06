@@ -61,11 +61,22 @@
 {{- if $s.enabled -}}
 {{- if not (kindIs "bool" $s.run) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.run must be true or false" }}{{ end -}}
 {{- if ne (int $s.replicas) 1 }}{{ fail "sessions-pipeline-worker: sessionAnalysis.replicas must be 1" }}{{ end -}}
+{{- $workspaceId := get $s "workspaceId" -}}
+{{- if not (kindIs "string" $workspaceId) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.workspaceId must be a UUID string or empty" }}{{ end -}}
+{{- if and $workspaceId (not (regexMatch "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-8][0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$" $workspaceId)) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.workspaceId must be a UUID string or empty" }}{{ end -}}
 {{- $image := $s.image | default dict -}}
 {{- if and (hasKey $image "tag") (not (kindIs "string" $image.tag)) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.image.tag must be a string (quote numeric tags or use --set-string)" }}{{ end -}}
 {{- if and $image.repository (not (or $image.tag $image.digest)) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.image.repository needs image.tag or image.digest (pin the dedicated runner image)" }}{{ end -}}
 {{- if and (not $image.repository) (or $image.tag $image.digest) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.image.tag or image.digest needs image.repository" }}{{ end -}}
 {{- if and $image.pullPolicy (not (has $image.pullPolicy (list "Always" "IfNotPresent" "Never"))) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.image.pullPolicy must be Always, IfNotPresent, Never or empty" }}{{ end -}}
+{{- if and $s.run $workspaceId -}}
+{{- if not (and (kindIs "string" $image.repository) $image.repository (kindIs "string" $image.digest) $image.digest) }}{{ fail "sessions-pipeline-worker: an active workspace-scoped sessionAnalysis run requires explicit sessionAnalysis.image.repository and image.digest" }}{{ end -}}
+{{- if $image.tag }}{{ fail "sessions-pipeline-worker: an active workspace-scoped sessionAnalysis run does not allow sessionAnalysis.image.tag" }}{{ end -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $image.digest) }}{{ fail "sessions-pipeline-worker: sessionAnalysis.image.digest must be sha256:<64 lowercase hex characters> for an active workspace-scoped run" }}{{ end -}}
+{{- $effectiveImage := include "sessions-pipeline-worker.analysisImage" . -}}
+{{- $qualifiedImages := include "sessions-pipeline-worker.workspaceFenceQualifiedImages" . | fromJsonArray -}}
+{{- if not (has $effectiveImage $qualifiedImages) }}{{ fail (printf "sessions-pipeline-worker: active workspace-scoped image %s is not chart-qualified for SESSION_ANALYSIS_WORKSPACE_ID" $effectiveImage) }}{{ end -}}
+{{- end -}}
 {{- $provider := .Values.locker.provider | default "s3" -}}
 {{- if not (has $provider (list "s3" "azure")) }}{{ fail "sessions-pipeline-worker: sessionAnalysis reads canonical evidence from S3 or Azure Blob; it requires locker.provider=s3 or azure" }}{{ end -}}
 {{- $azure := eq $provider "azure" -}}

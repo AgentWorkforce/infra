@@ -503,6 +503,14 @@ sessionAnalysis:
   # SESSION_ANALYSIS_ENABLED. run=false ships the pod dormant first.
   run: false
   replicas: 1
+  # Optional SESSION_ANALYSIS_WORKSPACE_ID canary fence. Empty preserves the
+  # existing queue-wide behavior. A UUID limits expiry, job claims and
+  # publication-ticket sweeps to that workspace. The chart's currently pinned
+  # services image predates the fence and ignores this value. run=true with a
+  # workspaceId therefore fails closed until the chart carries an independently
+  # reviewed repository@digest qualification for a relayhistory-pipeline
+  # 1b40cb971-or-later artifact; values cannot self-attest that qualification.
+  workspaceId: ""
   # SESSION_ANALYSIS_TICK_MS (1000..600000) and SESSION_ANALYSIS_BATCH (1..20);
   # null keeps the image defaults (30000, 2).
   tickMs: null

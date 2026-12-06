@@ -118,6 +118,7 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertEqual(e["SESSION_ANALYSIS_S3_REGION"], "us-east-1")
         self.assertEqual(e["PIPELINE_ORG_FROM_PREFIX"], "true")
         self.assertEqual(e["SESSION_ANALYSIS_OPENAI_API_KEY_FILE"], "/var/run/session-analysis/model/key")
+        self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
         self.assertNotIn("SESSION_ANALYSIS_ASSUME_NO_LEGACY_TURNS", e)
         self.assertNotIn("SESSION_ANALYSIS_OPENAI_API_KEY", e)
         self.assertNotIn("HOOPDB_URL", e)
@@ -132,9 +133,36 @@ class AdvisorAnalysis(unittest.TestCase):
         e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, run=True, tickMs=60000, batch=1,
                                   postgresTls={"profile": "custom-ca", "caConfigMap": "pg-ca", "sha256": "a" * 64})}), "session-analysis")
         self.assertEqual(e["SESSION_ANALYSIS_ENABLED"], "true")
+        self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
         self.assertEqual(e["SESSION_ANALYSIS_TICK_MS"], "60000")
         self.assertEqual(e["SESSION_POSTGRES_TLS_PROFILE"], "custom-ca")
         self.assertEqual(e["SESSION_POSTGRES_CA_SHA256"], "a" * 64)
+
+    def test_analysis_workspace_canary_fence(self):
+        workspace = "50587328-ABCD-4ABC-8ABC-0123456789AB"
+        e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=workspace)}), "session-analysis")
+        self.assertEqual(e["SESSION_ANALYSIS_WORKSPACE_ID"], workspace.lower())
+        # Helm treats an explicit null as deletion and restores the chart's empty
+        # default; every representable non-string value must fail closed.
+        for invalid in ("not-a-uuid", "", 50587328, False, 0, [], {}):
+            if invalid == "":
+                e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}), "session-analysis")
+                self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
+            else:
+                self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}, fail="sessionAnalysis.workspaceId must be a UUID string or empty")
+
+    def test_analysis_active_workspace_rejects_unqualified_images(self):
+        workspace = "50587328-abcd-4abc-8abc-0123456789ab"
+        old_default = "sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2"
+        cases = [
+            ({}, "requires explicit sessionAnalysis.image.repository and image.digest"),
+            ({"repository": "agentworkforce/96bulls-services", "digest": old_default}, "is not chart-qualified"),
+            ({"repository": "registry.example.com/analysis/runner", "digest": "sha256:" + "2" * 64}, "is not chart-qualified"),
+            ({"repository": "registry.example.com/analysis/runner", "tag": "candidate", "digest": "sha256:" + "2" * 64}, "does not allow sessionAnalysis.image.tag"),
+        ]
+        for image, message in cases:
+            with self.subTest(image=image):
+                self.render({"sessionAnalysis": dict(ANALYSIS, run=True, workspaceId=workspace, image=image)}, fail=message)
 
     def test_analysis_dedicated_image_does_not_change_sibling_workers(self):
         shared = "ghcr.io/agentworkforce/96bulls-services@sha256:" + "1" * 64
