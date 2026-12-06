@@ -13,8 +13,10 @@
 # It deletes nothing; what remains billing after it fires is the EKS control plane
 # ($0.10/h), stopped-RDS storage and S3. Full teardown is still cluster.sh down.
 #
-# Cost Explorer lags by hours, so the Budget is the slow backstop. The agent's local meter
-# (estimated from running instance and RDS hours at list price) stays the primary trigger.
+# Cost Explorer lags by hours, so the Budget is the slow backstop. A one-time EventBridge
+# Scheduler trigger fires the same Lambda at BACKSTOP_HOURS after `up` (default 16 h, which is
+# about $80 at the bench's ~$5/h), with no lag. The agent's local meter, estimated from running
+# instance and RDS hours at list price, stays the primary trigger.
 #
 # down: deletes the Budget, topic, Lambda and its role. Run before cluster.sh down's audit.
 set -euo pipefail
@@ -22,6 +24,7 @@ export TMPDIR="${TMPDIR:-$HOME/.agent-tmp}"; mkdir -p "$TMPDIR"
 REGION="${AWS_REGION:-us-west-2}"
 NAME="${BENCH_NAME:?BENCH_NAME}"
 USD="${BACKSTOP_USD:-85}"
+HOURS="${BACKSTOP_HOURS:-16}"
 ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
 [[ "$ACCOUNT" == 805532413586 ]] || { echo "refusing: not the sandbox account" >&2; exit 2; }
 FN="${NAME}-cost-backstop"; TOPIC="${NAME}-cost-backstop"; ROLE="${NAME}-cost-backstop"; BUDGET="${NAME}-run"
@@ -70,8 +73,19 @@ case "${1:?up|down|status}" in
     aws budgets create-budget --account-id "$ACCOUNT" \
       --budget "$(printf '{"BudgetName":"%s","BudgetLimit":{"Amount":"%s","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST","CostFilters":{"TagKeyValue":["user:purpose$%s"]}}' "$BUDGET" "$USD" "$NAME")" \
       --notifications-with-subscribers "$(printf '[{"Notification":{"NotificationType":"ACTUAL","ComparisonOperator":"GREATER_THAN","Threshold":100,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"SNS","Address":"%s"}]},{"Notification":{"NotificationType":"FORECASTED","ComparisonOperator":"GREATER_THAN","Threshold":100,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"SNS","Address":"%s"}]}]' "$topic" "$topic")"
-    echo "backstop armed: budget $BUDGET at \$$USD -> $topic -> $FN" ;;
+    aws iam create-role --role-name "${ROLE}-scheduler" --tags "Key=purpose,Value=$NAME" \
+      --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
+    aws iam put-role-policy --role-name "${ROLE}-scheduler" --policy-name invoke --policy-document "$(printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s"}]}' "$fn")"
+    sleep 10
+    at="$(date -u -d "+${HOURS} hours" +%Y-%m-%dT%H:%M:%S)"
+    aws_ scheduler create-schedule --name "$FN" --schedule-expression "at(${at})" --flexible-time-window Mode=OFF \
+      --action-after-completion DELETE \
+      --target "$(printf '{"Arn":"%s","RoleArn":"arn:aws:iam::%s:role/%s-scheduler"}' "$fn" "$ACCOUNT" "$ROLE")" >/dev/null
+    echo "backstop armed: budget $BUDGET at \$$USD and a one-time trigger at ${at}Z -> $FN" ;;
   down)
+    aws_ scheduler delete-schedule --name "$FN" 2>/dev/null || true
+    aws iam delete-role-policy --role-name "${ROLE}-scheduler" --policy-name invoke 2>/dev/null || true
+    aws iam delete-role --role-name "${ROLE}-scheduler" 2>/dev/null || true
     aws budgets delete-budget --account-id "$ACCOUNT" --budget-name "$BUDGET" 2>/dev/null || true
     aws_ lambda delete-function --function-name "$FN" 2>/dev/null || true
     aws iam delete-role-policy --role-name "$ROLE" --policy-name scale-down 2>/dev/null || true
