@@ -90,7 +90,9 @@ rolls the Deployments (the webhook injects `AZURE_CLIENT_ID` only at pod
 admission). With `serviceAccount.create: false`, annotate the existing
 ServiceAccount yourself. The AKS webhook injects `AZURE_CLIENT_ID`,
 `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and `AZURE_AUTHORITY_HOST`; the
-chart never renders them and refuses them in `extraEnv` and `components.*.env`.
+chart never renders the first three, renders `AZURE_AUTHORITY_HOST` only when you
+set `locker.azure.authorityHost`, and refuses all four in `extraEnv` and
+`components.*.env` under workload identity.
 
 With `networkPolicy.enabled`, an Entra mode requires
 `networkPolicy.workloadIdentity.to`: the Entra authority (workload identity,
