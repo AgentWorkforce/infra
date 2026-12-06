@@ -1,0 +1,58 @@
+# session-analysis (and the migrate Job) on native Azure Blob through
+# Microsoft Entra AKS workload identity (locker.azure.auth=workload-identity).
+# Synthetic values only. No account key anywhere: secretKeys.lockerAzureAccountKey
+# is cleared (an explicit Entra mode refuses a configured key) and
+# sessionAnalysis mounts no key file. The chart annotates both ServiceAccounts
+# with the client id and labels the pods azure.workload.identity/use=true; the
+# AKS webhook injects AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_FEDERATED_TOKEN_FILE.
+# existingSecret still carries HOOPDB_URL.
+existingSecret: sessions-pipeline
+secretKeys:
+  lockerAzureAccountKey: ""
+locker:
+  provider: azure
+  bucket: sessions-ci
+  azure:
+    account: exampleciacct
+    auth: workload-identity
+    workloadIdentity:
+      clientId: 00000000-0000-0000-0000-0000000000a1
+    tokenScope: https://storage.azure.com/.default
+tenant:
+  orgId: org_ci
+migrations:
+  databaseMode: selfhosted
+  supabaseShim: true
+  runtimeRole: sessions_pipeline_runtime
+  runtimeRoleLogin: true
+  functionBoundaryMode: global-default-revoke
+lockerInit:
+  enabled: false
+# The services refuse LOCKER_PROVIDER=azure in the stage workers and session-brief
+# (vendorBindings, sessions-pipeline fefbc87c); only session-analysis and
+# coordination-advisor read Azure Blob.
+components:
+  bob-costas: { enabled: false }
+  referee: { enabled: false }
+  hoopdb-indexer: { enabled: false }
+  session-brief: { enabled: false }
+sessionAnalysis:
+  enabled: true
+  azure:
+    # The runner deletes blob versions: a separate identity with Storage Blob
+    # Data Owner (or Contributor plus deleteBlobVersion).
+    workloadIdentity:
+      clientId: 00000000-0000-0000-0000-0000000000a2
+  run: false
+  keyPrefix: 96bulls
+  # The agent-relay-2026.11.24 sessions-pipeline image (releases/agent-relay-2026.11.24/pins.json),
+  # built from AgentWorkforce/relayhistory-pipeline fefbc87c, which carries the Azure runner (10d27ff4).
+  image:
+    repository: ghcr.io/agentworkforce/sessions-pipeline
+    digest: sha256:84495b4d90c6b0a605ba545a7f4b01b42cb6f1cbd2db21a535ab05b21f49b57f
+  modelKeySecret:
+    name: agent-relay-llm
+    key: OPENAI_API_KEY
+  databaseSecret:
+    name: session-analysis-db
+    key: url
