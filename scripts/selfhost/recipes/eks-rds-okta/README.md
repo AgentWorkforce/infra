@@ -18,6 +18,41 @@ whatever branch you have checked out. Every script writes what it saw to
 `evidence/` with credentials redacted on a best-effort basis (`redact.py`);
 treat `evidence/` as confidential (it holds hostnames).
 
+## Upgrading an existing install
+
+Take a manual RDS snapshot first (database migrations are forward-only), then:
+
+```sh
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5
+# also refuse uploads that break the organization's capture policy:
+RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
+```
+
+`09-upgrade.sh` refuses a version that is not a published release (its
+`release-manifest.json` and its chart in the OCI registry) and any downgrade,
+renders the new chart with `VALUES` before anything changes, shows the Helm
+revision, chart and image digests before and after, and asks you to confirm
+(`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
+revision, digests and copies of `env.sh` and `VALUES` under
+`$STATE_DIR/upgrades/`, writes `RELEASE_VERSION` and `CHART_VERSION` into
+`env.sh` (so every later `03`, `06`, `07` and `08` run stays on the new
+release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
+through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
+but 03 exited non-zero: read its table) or `FAIL`, plus the exact
+`helm rollback` command to the recorded revision. If 03 stops before Helm
+changes anything (Helm history still shows the same latest revision),
+`env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
+09 leaves them as written and prints the `cp` commands to restore them.
+
+`--enforce-capture-policy` (or `--capture-policy report`, which only logs
+violations; the docs suggest it first) adds
+`sessions-pipeline.ingestEdge.capturePolicyUploads` and
+`relay-control.capturePolicyUploads` to `VALUES` and checks both render
+(chart 0.7.115 / release 2026.12.5 or later, ingest edge on). An organization
+owner must then choose **only new sessions** on the Policies page and **save**
+it: until then the "session predates the policy" check has no start time. See
+[Enforcing the capture policy on uploads](../../../../docs/self-hosted-eks.md#enforcing-the-capture-policy-on-uploads).
+
 ## Check Pod Identity first (read-only, AWS CLI only)
 
 Before install day, the AWS admin can run this without the rest of the recipe:
@@ -55,13 +90,20 @@ password at a hidden prompt, stores it in Secrets Manager
 
 ## Steps
 
-1. **Settings.** `cp env.example.sh env.sh` and fill it in. `VALUES` is your
-   filled-in values file. No passwords go in `env.sh`.
+1. **Settings.** `bash autoenv.sh <app domain>` writes `env.sh` from the
+   cluster and AWS (read-only). It asks for the first admin's email, plus the
+   RDS endpoint and master user when there is not exactly one PostgreSQL 16+
+   database, and the OpenSearch domain when there is more than one. Set
+   `NAMESPACE`/`RELEASE` for a non-default install; both go into `env.sh`.
+   Review what it prints and fill in any placeholder it lists. Or `cp env.example.sh env.sh` and fill it in. `VALUES` is your filled-in
+   values file. No passwords go in `env.sh`.
 2. **Look first (read-only).**
    `bash 00-collect.sh`, `bash 01-preflight.sh`, and if the search indexer is
    failing, `bash 04-indexer-triage.sh`.
 3. **OpenSearch roles** (only if FGAC is on): `bash 02-opensearch-roles.sh`
    with the OpenSearch admin (`OS_AUTH=basic` for an internal master user).
+   With `ERASER_ROLE_ARN` set it also creates the `relayhistory_eraser` role
+   (delete-by-query on the index prefix) and maps the session eraser role.
 4. **Install or repair:** `bash 03-install.sh` (about 15 minutes). It backs up
    every install Secret first, creates the database logins, writes the
    Secrets, upgrades the chart and waits for migrations. Rerun after a failure
@@ -210,15 +252,32 @@ workers; agree it with the install owner and Agent Relay support, set
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 
-**S3 key.** The eraser runtime only reads a static key
-(`SESSION_ERASE_S3_ACCESS_KEY_ID`/`SECRET_ACCESS_KEY`); it has no Pod Identity
-or IRSA path, and the ingest writer's identity must not be reused. The AWS
-admin creates an IAM user with only the policy from
-`bash 08-session-erase.sh --print-s3-policy` (`s3:ListBucketVersions` on the
-bucket for the key root prefix, `s3:DeleteObjectVersion` on
-`<bucket>/<keyRoot>/*`) and one access key. The script never creates IAM.
-Give the key to `--stage bytes` at its hidden prompt, as two lines on stdin
-with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+**S3 key or eraser role.** The eraser never reuses the ingest writer's
+identity. Pick one:
+- *Static key* (default): the AWS admin creates an IAM user with only the
+  policy from `bash 08-session-erase.sh --print-s3-policy`
+  (`s3:ListBucketVersions` on the bucket for the key root prefix,
+  `s3:DeleteObjectVersion` on `<bucket>/<keyRoot>/*`) and one access key. Give
+  the key to `--stage bytes` at its hidden prompt, as two lines on stdin with
+  `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
+- *Eraser role* (ingest on EKS Pod Identity): set `ERASE_AWS_ROLE_ARN` to a
+  dedicated IAM role. The eraser uses the ingest pod's Pod Identity
+  credentials only to call STS `AssumeRole` on that role (900 s sessions) and
+  signs every S3 and OpenSearch request with the role's credentials. The AWS
+  admin creates the role from `bash 08-session-erase.sh --print-iam-policy`:
+  its permissions (`eraserRolePermissions`), its trust policy
+  (`eraserRoleTrust`: `sts:AssumeRole` and `sts:TagSession` for the ingest
+  Pod Identity role) and the statement the ingest role needs
+  (`ingestRoleStatement`: `sts:AssumeRole` on the eraser role). Set
+  `ERASE_INGEST_ROLE_ARN` if this login cannot read the Pod Identity
+  association. No S3 Secret is created. IRSA is not supported. To move an
+  install from a static key to a role: `--stage api-off` (if the API is on),
+  `--stage bytes-off`, then `--stage bytes` again with `ERASE_AWS_ROLE_ARN`
+  set, then `--stage api`. `--stage bytes` and `--stage api` refuse until the
+  ingest logs that it assumed the role (`session_erase_aws_role assumed`).
+  A release that already uses the role for only one store keeps that split.
+
+The script never creates IAM.
 
 **Search identity.**
 - OpenSearch with fine-grained access control and the internal user database:
@@ -226,9 +285,17 @@ with `ERASE_S3_FROM_STDIN=1`, or as an existing Secret (`ERASE_S3_SECRET`).
   session documents under the index prefix; put it in a Secret (keys
   `SESSION_ERASE_OPENSEARCH_USERNAME`, `SESSION_ERASE_OPENSEARCH_PASSWORD`)
   and set `ERASE_OPENSEARCH_SECRET`.
-- OpenSearch with IAM/SigV4 only (no FGAC, or no internal user database):
-  `--stage bytes` refuses. The runtime needs a username/password; there is no
-  reviewed SigV4 eraser. Byte deletion, and so the API stage, stays off.
+- OpenSearch with IAM/SigV4 (an IAM master role, no internal user
+  database): use the eraser role above; `--stage bytes` sets
+  `opensearch.auth: sigv4`. The domain access policy must allow the role
+  (`es:ESHttpPost` on `<domain>/<prefix>-*/_delete_by_query` only). With FGAC on, the OpenSearch
+  admin maps the role to the `relayhistory_eraser` FGAC role by rerunning
+  `02-opensearch-roles.sh` with `ERASER_ROLE_ARN` (it records
+  `$STATE_DIR/opensearch-eraser-mapping`; set `ERASE_OPENSEARCH_ROLE_MAPPED=yes`
+  if the mapping was made another way, which a non-default index prefix
+  needs: 02 scopes the role to `relayhistory-*`). 02 refuses to add the role
+  to a `relayhistory_eraser` mapping that already names anyone else. Without the role, `--stage bytes`
+  refuses on an IAM-only domain and byte deletion stays off.
 - PostgreSQL search: `rds-setup.sh post` with `PROVISION_ERASE_SEARCH_LOGIN=1`
   writes the `bulls96_session_erase_search` URL to
   `$STATE_DIR/secret-files/session-erase-search-runtime/`; `--stage bytes`
@@ -251,5 +318,5 @@ only with fence-capable images and values.
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
 `helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
-for `08-session-erase.sh` under `/bin/bash`. CI runs it in `lint.yml`. Run it
-after any edit.
+for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, both
+under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.

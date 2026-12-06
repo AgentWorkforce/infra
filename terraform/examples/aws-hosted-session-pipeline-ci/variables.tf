@@ -92,11 +92,31 @@ variable "tags" {
 }
 
 variable "apply_scope" {
-  description = "adoption (default): the apply role may write state only, which is all the import-only adoption needs. full: changes to every resource the hosted root manages (for later reviewed changes)."
+  description = "Apply role scope. adoption (default) writes state only. indexer-mapping adds one exact event source mapping update. full allows later reviewed writes across the hosted root."
   type        = string
   default     = "adoption"
   validation {
-    condition     = contains(["adoption", "full"], var.apply_scope)
-    error_message = "apply_scope: adoption or full."
+    condition     = contains(["adoption", "indexer-mapping", "full"], var.apply_scope)
+    error_message = "apply_scope must be adoption, indexer-mapping, or full."
+  }
+  validation {
+    condition     = var.apply_scope != "indexer-mapping" || var.indexer_mapping_uuid != null
+    error_message = "indexer-mapping requires the exact verified indexer_mapping_uuid."
+  }
+  validation {
+    condition     = var.apply_scope == "indexer-mapping" || var.indexer_mapping_uuid == null
+    error_message = "indexer_mapping_uuid may be set only with indexer-mapping scope."
+  }
+}
+
+variable "indexer_mapping_uuid" {
+  description = "Exact session-events event source mapping UUID. Supply from the reviewed private binding when using indexer-mapping scope."
+  type        = string
+  default     = null
+  sensitive   = true
+
+  validation {
+    condition     = var.indexer_mapping_uuid == null || can(regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", var.indexer_mapping_uuid))
+    error_message = "indexer_mapping_uuid must be one literal lowercase Lambda mapping UUID."
   }
 }

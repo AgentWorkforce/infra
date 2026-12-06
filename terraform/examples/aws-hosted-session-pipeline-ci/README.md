@@ -21,6 +21,26 @@ Both are scoped by name to what the hosted root manages: `<name_prefix>-session-
 pipeline function's policy and its event source mappings; the pipeline role; the secret's metadata; and the
 transcripts bucket's policy and notification and key policy.
 
+## Indexer mapping scope
+
+For a separately approved cap change or rollback, set `apply_scope = "indexer-mapping"` and supply
+`indexer_mapping_uuid` from the privately verified session-events mapping. In adoption mode the apply role
+can write its Terraform state. Indexer mapping mode adds only `lambda:UpdateEventSourceMapping` for the
+one mapping. Verify that its UUID matches the adopted mapping and that the
+mapping already targets the intended function. The function condition applies
+when AWS supplies that context key. The AWS provider omits `FunctionName` from
+cap-only updates. Terraform's exact saved-plan gate limits the update to the
+cap field. [AWS Lambda IAM actions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html) and
+[AWS provider update implementation](https://github.com/hashicorp/terraform-provider-aws/blob/v6.73.0/internal/service/lambda/event_source_mapping.go).
+
+After the transition is approved, the protected bootstrap gate can add the single
+`UpdateIndexerMapping` statement to the apply role using its privately calculated digest. Keep the existing
+shared state-write, lock, deny, and read statements. Verify that the saved policy plan contains only that
+addition. The reverse policy transition returns to adoption scope and clears
+the private mapping pin once the change and rollback window are complete. The
+saved plan for that transition removes the same statement. State adoption,
+writer transfer, and production workflow approval are separate prerequisites.
+
 ## Run once (#owner-decisions 252479780496695296 and 252481389935652864: one hand run, by infra-expert)
 
 The only change to this root outside CI. It creates the bootstrap role along with everything else, so every later
@@ -44,7 +64,10 @@ Then, once:
   - `hosted-session-pipeline`: branch `main`, required reviewers, with `APPLY_ROLE_ARN`.
   - `hosted-session-pipeline-bootstrap-plan`: branch `main`, with `BOOTSTRAP_PLAN_ROLE_ARN`.
   - `hosted-session-pipeline-bootstrap`: branch `main`, required reviewer Khaliq, with `BOOTSTRAP_ROLE_ARN`.
-  - Each gets its output's variables, plus `GATE_ALLOW`, which is empty unless an approved change names it.
+  - Each gets its output's variables. The bootstrap environments also use
+    `GATE_ALLOW` for reviewed policy changes. The pipeline workflow pins its
+    gate by operation in code. Leave the pipeline environment's `GATE_ALLOW`
+    empty for adoption.
 - **Private inputs, as SecureStrings with the state key:**
   - the hosted root's tfvars JSON to the `TFVARS_PARAMETER` of the first two environments;
   - this root's own `private.tfvars`, as JSON, to `/<name>/bootstrap-tfvars`.
@@ -118,12 +141,13 @@ decision.
 | pipeline | What the hosted root manages, so both roles are scoped to it and nothing else. | ```object({ name_prefix = string # 96bulls-<stage> function_name = string role_name = string bucket_name = string kms_key_arn = string secret_name = string # 96bulls/<stage>/session-pipeline log_group_names = optional(list(string), []) })``` | n/a | yes |
 | region | The hosted sessions region. | `string` | n/a | yes |
 | apply\_environment | GitHub environment of the apply job (protected: required reviewers, main only). | `string` | `"hosted-session-pipeline"` | no |
-| apply\_scope | adoption (default): the apply role may write state only, which is all the import-only adoption needs. full: changes to every resource the hosted root manages (for later reviewed changes). | `string` | `"adoption"` | no |
+| apply\_scope | Apply role scope. adoption (default) writes state only. indexer-mapping adds one exact event source mapping update. full allows later reviewed writes across the hosted root. | `string` | `"adoption"` | no |
 | bootstrap\_environment | GitHub environment of the bootstrap-root workflow's apply job (hosted-session-pipeline-bootstrap.yml). Protected: required reviewer Khaliq, main only. Its role may edit only the plan and apply roles' inline policies. | `string` | `"hosted-session-pipeline-bootstrap"` | no |
 | bootstrap\_plan\_environment | GitHub environment of the bootstrap-root workflow's plan job (main only). Its role reads and plans; it never writes state or a policy. | `string` | `"hosted-session-pipeline-bootstrap-plan"` | no |
 | bootstrap\_state\_key | State key of this bootstrap root in the state bucket (migrated there after the one hand-run apply). | `string` | `"hosted/ci-bootstrap.tfstate"` | no |
 | create\_oidc\_provider | Create the GitHub OIDC provider. false when the account already has one. | `bool` | `true` | no |
 | github\_subject\_repository | Owner and repository exactly as GitHub's OIDC subject carries them. A repository with immutable subjects uses owner@ownerID/repo@repoID: sub\_claim\_prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`, without repo:. The ids are public. | `string` | `"AgentWorkforce@252050005/infra@1330523622"` | no |
+| indexer\_mapping\_uuid | Exact session-events event source mapping UUID. Supply from the reviewed private binding when using indexer-mapping scope. | `string` | `null` | no |
 | name | Prefix for the CI resources (roles, state bucket, key alias, parameter). | `string` | `"hosted-session-pipeline-ci"` | no |
 | plan\_environment | GitHub environment of the plan job (its OIDC subject). | `string` | `"hosted-session-pipeline-plan"` | no |
 | state\_key | Object key of the hosted root's state. | `string` | `"hosted/session-pipeline.tfstate"` | no |

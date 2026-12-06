@@ -1,15 +1,17 @@
 name: Terraform modules
 
-# Static checks for terraform/**: no cloud credentials, no state, no apply.
+# Static Terraform and hosted workflow checks use no cloud credentials or state.
 on:
   pull_request:
     paths:
       - "terraform/**"
+      - "scripts/hosted/**"
       - ".github/workflows/terraform.yml"
   push:
     branches: [main]
     paths:
       - "terraform/**"
+      - "scripts/hosted/**"
       - ".github/workflows/terraform.yml"
   workflow_dispatch:
 

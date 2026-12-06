@@ -40,7 +40,7 @@
 {{- if and (not (kindIs "invalid" $c.readerMaxRuleset)) (not (has (toString $c.readerMaxRuleset) (list "8" "9" "10"))) }}{{ fail "nativeConsumer.readerMaxRuleset must be one of 8, 9, or 10" }}{{ end -}}
 {{- if $c.enabled -}}
 {{- if or (hasKey $c "extraEnv") (hasKey $c "envFrom") (hasKey $c "extraVolumes") (hasKey $c "extraVolumeMounts") (hasKey $c "command") }}{{ fail "nativeConsumer does not accept extraEnv/envFrom/command/extra volumes; use managed configuration and Secret references" }}{{ end -}}
-{{- if .Values.searchIndexer.enabled }}{{ fail "nativeConsumer requires searchIndexer.enabled=false; only one canonical/search writer may run" }}{{ end -}}
+{{- if or .Values.searchIndexer.enabled .Values.searchIndexer.v2.enabled }}{{ fail "nativeConsumer requires searchIndexer.enabled=false and searchIndexer.v2.enabled=false; only one canonical/search writer may run" }}{{ end -}}
 {{- $indexer := index .Values.worker.components "hoopdb-indexer" -}}
 {{- if or (not (kindIs "bool" $indexer.enabled)) $indexer.enabled }}{{ fail "nativeConsumer requires worker.components.hoopdb-indexer.enabled=false" }}{{ end -}}
 {{- if not $c.legacyIndexerDrained }}{{ fail "nativeConsumer requires legacyIndexerDrained=true after the installed old indexer has been stopped" }}{{ end -}}

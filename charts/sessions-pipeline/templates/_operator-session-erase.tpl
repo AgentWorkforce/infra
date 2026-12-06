@@ -20,6 +20,11 @@
 {{- if not (kindIs "map" $erase) }}{{ fail "operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.api) }}{{ fail "operatorSessionErase.api must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.bytes) }}{{ fail "operatorSessionErase.bytes must be an object" }}{{ end -}}
+{{- $eraseOs := $erase.bytes.opensearch -}}
+{{- if not (kindIs "map" $eraseOs) }}{{ fail "operatorSessionErase.bytes.opensearch must be an object" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $eraseOs.indexVersion)) (not (has (toString $eraseOs.indexVersion) (list "1" "2"))) }}{{ fail "operatorSessionErase.bytes.opensearch.indexVersion must be 1 or 2" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $eraseOs.eraseBothVersions)) (not (kindIs "bool" $eraseOs.eraseBothVersions)) }}{{ fail "operatorSessionErase.bytes.opensearch.eraseBothVersions must be a boolean" }}{{ end -}}
+{{- if and (eq $eraseOs.eraseBothVersions true) (eq (toString ($eraseOs.indexVersion | default 1)) "2") }}{{ fail "operatorSessionErase.bytes.opensearch.eraseBothVersions is only for v1" }}{{ end -}}
 {{- range $name, $flag := dict "api.enabled" $erase.api.enabled "bytes.enabled" $erase.bytes.enabled -}}
 {{- if not (kindIs "bool" $flag) }}{{ fail (printf "operatorSessionErase.%s must be a boolean" $name) }}{{ end -}}
 {{- end -}}
@@ -40,12 +45,16 @@
 {{- end -}}
 {{- if dig "sessionAnalysis" "enabled" false .Values.worker }}{{ fail "operator session erase requires worker.sessionAnalysis.enabled=false; session-analysis writes create-only results to canonical storage and has no writer-drain or erase obligation yet" }}{{ end -}}
 {{- $native := .Values.nativeConsumer.enabled -}}
-{{- $indexer := .Values.searchIndexer.enabled -}}
+{{- $indexer := or .Values.searchIndexer.enabled .Values.searchIndexer.v2.enabled -}}
 {{- if eq $native $indexer }}{{ fail "operator session erase requires exactly one enabled consumer: nativeConsumer or searchIndexer" }}{{ end -}}
 {{- if and $native .Values.nativeConsumer.bootstrap.enabled (eq .Values.nativeConsumer.bootstrap.phase "prepare") }}{{ fail "operator session erase requires the nativeConsumer runtime Deployment; bootstrap.phase=prepare renders only the owner Job" }}{{ end -}}
 
 {{- $consumer := ternary .Values.nativeConsumer .Values.searchIndexer $native -}}
 {{- $backend := ternary "postgres" .Values.searchIndexer.search.backend $native -}}
+{{- if and (ne $backend "opensearch") (or (not (kindIs "invalid" $eraseOs.indexVersion)) (not (kindIs "invalid" $eraseOs.eraseBothVersions))) }}{{ fail "operatorSessionErase.bytes.opensearch v2 values require backend=opensearch" }}{{ end -}}
+{{- $v2Active := or .Values.searchIndexer.v2.enabled (and .Values.searchIndexer.enabled (eq (toString (.Values.searchIndexer.search.opensearch.indexVersion | default 1)) "2")) (eq (toString (.Values.sessionReadApi.search.opensearch.indexVersion | default 1)) "2") -}}
+{{- $eraserCoversV2 := or (eq (toString ($eraseOs.indexVersion | default 1)) "2") (eq $eraseOs.eraseBothVersions true) -}}
+{{- if and $erase.bytes.enabled (eq $backend "opensearch") $v2Active (not $eraserCoversV2) }}{{ fail "operatorSessionErase.bytes.opensearch must select v2 or eraseBothVersions=true while a v2 writer or reader is active" }}{{ end -}}
 {{- $backendId := ternary .Values.nativeConsumer.backendId .Values.searchIndexer.search.backendId $native -}}
 {{- $completeSince := ternary .Values.nativeConsumer.completeSince .Values.searchIndexer.completeSince $native -}}
 {{- $keyRoot := ternary .Values.nativeConsumer.keyPrefix .Values.searchIndexer.keyPrefix $native -}}
@@ -96,13 +105,38 @@
 {{- if lt (int .Values.ingestEdge.postgres.poolMax) 2 }}{{ fail "operatorSessionErase.bytes requires ingestEdge.postgres.poolMax at least 2" }}{{ end -}}
 {{- $s3 := $erase.bytes.s3Credentials -}}
 {{- if not (kindIs "map" $s3) }}{{ fail "operatorSessionErase.bytes.s3Credentials must be an object" }}{{ end -}}
-{{- $s3Secret := include "sessions-pipeline.operatorSessionErase.ref" (dict "name" "operatorSessionErase.bytes.s3Credentials.existingSecret" "value" $s3.existingSecret) -}}
+{{- $backend := ternary "postgres" .Values.searchIndexer.search.backend .Values.nativeConsumer.enabled -}}
+{{- /* Eraser role auth (EKS Pod Identity): the ingest pod's own role only calls STS and assumes aws.roleArn, whose
+session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opensearch.auth=sigv4) requests. */ -}}
+{{- $s3Mode := $s3.mode | default "secret" -}}
+{{- if not (has $s3Mode (list "secret" "role")) }}{{ fail "operatorSessionErase.bytes.s3Credentials.mode must be secret or role" }}{{ end -}}
+{{- $osErase := $erase.bytes.opensearch | default dict -}}
+{{- if not (kindIs "map" $osErase) }}{{ fail "operatorSessionErase.bytes.opensearch must be an object" }}{{ end -}}
+{{- $osAuth := $osErase.auth | default "basic" -}}
+{{- if not (has $osAuth (list "basic" "sigv4")) }}{{ fail "operatorSessionErase.bytes.opensearch.auth must be basic or sigv4" }}{{ end -}}
+{{- if and (eq $osAuth "sigv4") (ne $backend "opensearch") }}{{ fail "operatorSessionErase.bytes.opensearch.auth=sigv4 requires the opensearch search backend" }}{{ end -}}
+{{- $aws := $erase.bytes.aws | default dict -}}
+{{- if not (kindIs "map" $aws) }}{{ fail "operatorSessionErase.bytes.aws must be an object" }}{{ end -}}
+{{- $roleArn := $aws.roleArn | default "" -}}
+{{- $usesRole := or (eq $s3Mode "role") (eq $osAuth "sigv4") -}}
+{{- if $usesRole -}}
+{{- if or (not (kindIs "string" $roleArn)) (not (regexMatch "^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]{1,510}/)?[A-Za-z0-9_+=,.@-]{1,64}$" $roleArn)) }}{{ fail "operatorSessionErase.bytes.aws.roleArn must be the dedicated eraser IAM role ARN (s3Credentials.mode=role or opensearch.auth=sigv4)" }}{{ end -}}
+{{- if ne (dig "credentials" "mode" "secret" .Values.ingestEdge.locker) "podIdentity" }}{{ fail "operatorSessionErase.bytes.aws.roleArn is assumed from the ingest pod's EKS Pod Identity: it requires ingestEdge.locker.credentials.mode=podIdentity" }}{{ end -}}
+{{- else if $roleArn -}}
+{{- fail "operatorSessionErase.bytes.aws.roleArn is set but neither s3Credentials.mode=role nor opensearch.auth=sigv4 uses it" -}}
+{{- end -}}
+{{- $s3Secret := "" -}}
+{{- if eq $s3Mode "role" -}}
+{{- if $s3.existingSecret }}{{ fail "operatorSessionErase.bytes.s3Credentials.mode=role uses no static key: existingSecret must stay empty" }}{{ end -}}
+{{- if .Values.ingestEdge.locker.endpoint }}{{ fail "operatorSessionErase.bytes.s3Credentials.mode=role requires AWS S3 (ingestEdge.locker.endpoint empty)" }}{{ end -}}
+{{- else -}}
+{{- $s3Secret = include "sessions-pipeline.operatorSessionErase.ref" (dict "name" "operatorSessionErase.bytes.s3Credentials.existingSecret" "value" $s3.existingSecret) -}}
 {{- $s3Access := include "sessions-pipeline.operatorSessionErase.key" (dict "name" "operatorSessionErase.bytes.s3Credentials.accessKeyIdKey" "value" $s3.accessKeyIdKey) -}}
 {{- $s3Key := include "sessions-pipeline.operatorSessionErase.key" (dict "name" "operatorSessionErase.bytes.s3Credentials.secretAccessKeyKey" "value" $s3.secretAccessKeyKey) -}}
 {{- if eq $s3Access $s3Key }}{{ fail "operatorSessionErase.bytes.s3Credentials requires distinct access and secret keys" }}{{ end -}}
 {{- if or (eq $s3Secret .Values.ingestEdge.config.existingSecret) (eq $s3Secret .Values.ingestEdge.locker.existingSecret) (and .Values.nativeConsumer.enabled (eq $s3Secret .Values.nativeConsumer.locker.existingSecret)) }}{{ fail "operatorSessionErase.bytes.s3Credentials requires a dedicated eraser Secret, never ingest or consumer writer credentials" }}{{ end -}}
 {{- if and $erase.api.enabled (eq $s3Secret $erase.api.existingSecret) }}{{ fail "operatorSessionErase API and S3 eraser credentials require separate Secrets" }}{{ end -}}
-{{- $backend := ternary "postgres" .Values.searchIndexer.search.backend .Values.nativeConsumer.enabled -}}
+{{- end -}}
 {{- if eq $backend "postgres" -}}
 {{- $search := $erase.bytes.postgresSearch -}}
 {{- if not (kindIs "map" $search) }}{{ fail "operatorSessionErase.bytes.postgresSearch must be an object" }}{{ end -}}
@@ -110,9 +144,12 @@
 {{- $_ := include "sessions-pipeline.operatorSessionErase.key" (dict "name" "operatorSessionErase.bytes.postgresSearch.urlKey" "value" $search.urlKey) -}}
 {{- if eq $searchSecret $s3Secret }}{{ fail "operatorSessionErase Postgres search and S3 eraser credentials require separate Secrets" }}{{ end -}}
 {{- if $erase.bytes.opensearch.existingSecret }}{{ fail "operatorSessionErase.bytes.opensearch must stay empty with the postgres search backend" }}{{ end -}}
+{{- else if and (eq $backend "opensearch") (eq $osAuth "sigv4") -}}
+{{- if $osErase.existingSecret }}{{ fail "operatorSessionErase.bytes.opensearch.auth=sigv4 uses no basic-auth user: existingSecret must stay empty" }}{{ end -}}
+{{- if not .Values.searchIndexer.search.opensearch.region }}{{ fail "operatorSessionErase.bytes.opensearch.auth=sigv4 requires searchIndexer.search.opensearch.region (the signing region)" }}{{ end -}}
+{{- if $erase.bytes.postgresSearch.existingSecret }}{{ fail "operatorSessionErase.bytes.postgresSearch must stay empty with the opensearch backend" }}{{ end -}}
 {{- else if eq $backend "opensearch" -}}
 {{- $search := $erase.bytes.opensearch -}}
-{{- if not (kindIs "map" $search) }}{{ fail "operatorSessionErase.bytes.opensearch must be an object" }}{{ end -}}
 {{- $searchSecret := include "sessions-pipeline.operatorSessionErase.ref" (dict "name" "operatorSessionErase.bytes.opensearch.existingSecret" "value" $search.existingSecret) -}}
 {{- $username := include "sessions-pipeline.operatorSessionErase.key" (dict "name" "operatorSessionErase.bytes.opensearch.usernameKey" "value" $search.usernameKey) -}}
 {{- $password := include "sessions-pipeline.operatorSessionErase.key" (dict "name" "operatorSessionErase.bytes.opensearch.passwordKey" "value" $search.passwordKey) -}}
@@ -153,12 +190,19 @@
 - { name: SESSION_ERASE_S3_ENDPOINT, value: {{ . | quote }} }
 {{- end }}
 - { name: SESSION_ERASE_KEY_ROOT, value: {{ .Values.ingestEdge.keyRoot | quote }} }
+{{- with (dig "aws" "roleArn" "" $erase.bytes) }}
+- { name: SESSION_ERASE_AWS_ROLE_ARN, value: {{ . | quote }} }
+{{- end }}
+{{- if eq ($erase.bytes.s3Credentials.mode | default "secret") "role" }}
+- { name: SESSION_ERASE_S3_AUTH, value: role }
+{{- else }}
 - name: SESSION_ERASE_S3_ACCESS_KEY_ID
   valueFrom:
     secretKeyRef: { name: {{ $erase.bytes.s3Credentials.existingSecret | quote }}, key: {{ $erase.bytes.s3Credentials.accessKeyIdKey | quote }} }
 - name: SESSION_ERASE_S3_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef: { name: {{ $erase.bytes.s3Credentials.existingSecret | quote }}, key: {{ $erase.bytes.s3Credentials.secretAccessKeyKey | quote }} }
+{{- end }}
 {{- $backend := ternary "postgres" .Values.searchIndexer.search.backend .Values.nativeConsumer.enabled }}
 - { name: SEARCH_INDEX_BACKEND, value: {{ $backend | quote }} }
 {{- if eq $backend "postgres" }}
@@ -167,15 +211,26 @@
     secretKeyRef: { name: {{ $erase.bytes.postgresSearch.existingSecret | quote }}, key: {{ $erase.bytes.postgresSearch.urlKey | quote }} }
 {{- else }}
 - { name: SEARCH_INDEX_OPENSEARCH_URL, value: {{ .Values.searchIndexer.search.opensearch.url | quote }} }
+{{- with .Values.operatorSessionErase.bytes.opensearch.indexVersion }}
+- { name: SEARCH_INDEX_OPENSEARCH_INDEX_VERSION, value: {{ . | toString | quote }} }
+{{- end }}
+{{- if eq .Values.operatorSessionErase.bytes.opensearch.eraseBothVersions true }}
+- { name: SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS, value: "true" }
+{{- end }}
 {{- with .Values.searchIndexer.search.opensearch.indexPrefix }}
 - { name: SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX, value: {{ . | quote }} }
 {{- end }}
+{{- if eq ($erase.bytes.opensearch.auth | default "basic") "sigv4" }}
+- { name: SESSION_ERASE_OPENSEARCH_AUTH, value: sigv4 }
+- { name: SEARCH_INDEX_OPENSEARCH_AWS_REGION, value: {{ .Values.searchIndexer.search.opensearch.region | quote }} }
+{{- else }}
 - name: SESSION_ERASE_OPENSEARCH_USERNAME
   valueFrom:
     secretKeyRef: { name: {{ $erase.bytes.opensearch.existingSecret | quote }}, key: {{ $erase.bytes.opensearch.usernameKey | quote }} }
 - name: SESSION_ERASE_OPENSEARCH_PASSWORD
   valueFrom:
     secretKeyRef: { name: {{ $erase.bytes.opensearch.existingSecret | quote }}, key: {{ $erase.bytes.opensearch.passwordKey | quote }} }
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end -}}

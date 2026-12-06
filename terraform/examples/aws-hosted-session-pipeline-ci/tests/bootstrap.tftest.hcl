@@ -60,6 +60,64 @@ run "adoption_scope_is_minimal" {
   }
 }
 
+run "indexer_mapping_scope" {
+  command = plan
+
+  variables {
+    apply_scope          = "indexer-mapping"
+    indexer_mapping_uuid = "00000000-0000-0000-0000-000000000024"
+  }
+
+  assert {
+    condition     = !issensitive(aws_iam_role_policy.ci["plan"].policy) && issensitive(aws_iam_role_policy.ci["apply"].policy)
+    error_message = "The private mapping pin must not mark the unchanged plan policy sensitive and create an extra plan action."
+  }
+
+  assert {
+    condition = toset([
+      for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s.Sid
+      if s.Effect == "Allow" && !contains([for c in jsondecode(aws_iam_role_policy.ci["plan"].policy).Statement : c.Sid], s.Sid)
+    ]) == toset(["WriteState", "UpdateIndexerMapping"])
+    error_message = "The exact indexer scope adds only state and mapping updates."
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_role_policy.ci["apply"].policy).Statement : s
+      if s.Sid == "UpdateIndexerMapping"
+      ]) == {
+      Sid       = "UpdateIndexerMapping"
+      Effect    = "Allow"
+      Action    = "lambda:UpdateEventSourceMapping"
+      Resource  = "arn:aws:lambda:us-east-1:111111111111:event-source-mapping:00000000-0000-0000-0000-000000000024"
+      Condition = { ArnEqualsIfExists = { "lambda:FunctionArn" = "arn:aws:lambda:us-east-1:111111111111:function:96bulls-test-session-pipeline" } }
+    }
+    error_message = "Only UpdateEventSourceMapping on one exact indexer mapping, without tag or other writes."
+  }
+}
+
+run "indexer_mapping_scope_requires_a_pin" {
+  command = plan
+  variables { apply_scope = "indexer-mapping" }
+  expect_failures = [var.apply_scope]
+}
+
+run "indexer_mapping_scope_rejects_a_wildcard_pin" {
+  command = plan
+  variables {
+    apply_scope          = "indexer-mapping"
+    indexer_mapping_uuid = "*"
+  }
+  expect_failures = [var.indexer_mapping_uuid]
+}
+
+run "adoption_scope_rejects_an_indexer_mapping_pin" {
+  command = plan
+
+  variables { indexer_mapping_uuid = "00000000-0000-0000-0000-000000000024" }
+  expect_failures = [var.apply_scope]
+}
+
 run "full_scope" {
   command = apply
   variables { apply_scope = "full" }

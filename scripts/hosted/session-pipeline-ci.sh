@@ -16,6 +16,8 @@
 # Pinned by the workflow, not by environment variables: IMPORT_ONLY (required, true or false; true runs the gate
 #   --import-only and refuses any GATE_ALLOW) and GATE_EXPECT (space-separated ADDRESS:PATH=VALUE imports the
 #   adoption plan must contain with exactly those live values).
+# QUEUE_DELAY_TARGET selects the exact queue delay transition for saved plan creation and validation.
+# INDEXER_MAX_CONCURRENCY selects the exact mapping cap change for saved plan creation and validation.
 # Apply also needs GITHUB_SHA, GITHUB_REPOSITORY and GH_TOKEN (actions: read): the plan run must be a successful run of
 # this workflow on main at this same commit, for the same CI_TARGET.
 # CI_ENVIRONMENT (in CI): the job's GitHub environment. `check-environment plan|apply` runs as a step before AWS
@@ -40,6 +42,27 @@ TF=${TF_BIN:-terraform}
 [ "$IMPORT_ONLY" = true ] || [ -z "${GATE_INCREMENTAL:-}" ] || die "GATE_INCREMENTAL is only for IMPORT_ONLY=true"
 for v in AWS_REGION STATE_BUCKET STATE_KEY STATE_KMS_KEY_ARN TFVARS_PARAMETER; do [ -n "${!v:-}" ] || die "$v is not set"; done
 TARGET=${CI_TARGET:-pipeline}
+case "${QUEUE_DELAY_TARGET:-}" in
+  "") ;;
+  10) queue_delay_before=30 ;;
+  30) queue_delay_before=10 ;;
+  *) die "unsupported queue delay target" ;;
+esac
+if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] || die "queue delay requires post-adoption pipeline mode"
+  GATE_ALLOW="module.pipeline.aws_sqs_queue.events:delay_seconds=${queue_delay_before}->${QUEUE_DELAY_TARGET}"
+fi
+if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+  [ -z "${QUEUE_DELAY_TARGET:-}" ] || die "select one hosted operation per run"
+  [ "$TARGET" = pipeline ] && [ "$IMPORT_ONLY" = false ] \
+    || die "indexer cap requires the reviewed post-adoption pipeline target"
+  case "$INDEXER_MAX_CONCURRENCY" in
+    25) indexer_cap_before=20 ;;
+    20) indexer_cap_before=25 ;;
+    *) die "unsupported indexer cap target" ;;
+  esac
+  GATE_ALLOW="module.pipeline.aws_lambda_event_source_mapping.events:scaling_config.0.maximum_concurrency=${indexer_cap_before}->${INDEXER_MAX_CONCURRENCY}"
+fi
 
 check_environment() {  # plan|apply. Run as its own step BEFORE AWS credentials are assumed, and again inside each mode.
   [ "${GITHUB_ACTIONS:-}" = true ] || [ -n "${CI_ENVIRONMENT:-}" ] || return 0   # local runs (tests without CI) skip
@@ -92,6 +115,35 @@ fetch_tfvars() {  # out [version]
     | while IFS= read -r s; do echo "::add-mask::$s"; done
 }
 
+write_plan_failure_summary() {
+  python3 -I "$ROOT/scripts/hosted/summarize-plan-failure.py" "$1" "$2" >"$WORK/summary.md" 2>/dev/null \
+    || printf '## Hosted session-pipeline plan failed\n\nCategory: other. Resource: unavailable.\n' >"$WORK/summary.md"
+}
+
+plan_identity_failure() {
+  if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+    printf '## Hosted session-pipeline plan failed\n\n| Category | Resource address or block |\n| --- | --- |\n| %s | `unavailable` |\n' "$1" >"$WORK/summary.md"
+  fi
+  die "plan identity precheck failed ($1)"
+}
+
+check_plan_identity() {
+  # Compare the backend's runner region and caller with the inputs the AWS
+  # provider will use. Keep both bindings and AWS CLI output out of the report.
+  local expected_account expected_region caller_account
+  local account_filter='select(type == "string" and length == 12 and test("^[0-9]{12}$"))'
+  if ! expected_account=$(jq -er ".account_id | tostring | $account_filter" "$VARS" 2>/dev/null) ||
+     ! expected_region=$(jq -er '.region | select(type == "string" and length > 0 and (test("[[:cntrl:]]") | not))' "$VARS" 2>/dev/null); then
+    plan_identity_failure "identity inputs invalid"
+  fi
+  [ "$AWS_REGION" = "$expected_region" ] || plan_identity_failure "identity mismatch"
+  if ! caller_account=$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output json 2>/dev/null |
+    jq -er "$account_filter" 2>/dev/null); then
+    plan_identity_failure "identity check failed"
+  fi
+  [ "$caller_account" = "$expected_account" ] || plan_identity_failure "identity mismatch"
+}
+
 init() {
   # Backend/provider errors can include private bucket, key and account identifiers. Terraform may
   # write them to stdout as well as stderr; retain both privately instead of discarding the diagnosis.
@@ -99,6 +151,9 @@ init() {
     -backend-config="bucket=$STATE_BUCKET" -backend-config="key=$STATE_KEY" -backend-config="region=$AWS_REGION" \
     -backend-config="encrypt=true" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN" -backend-config="use_lockfile=true" \
     >"$WORK/init.err" 2>&1 || {
+      if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+        write_plan_failure_summary /dev/null "$WORK/init.err"
+      fi
       (put_once "$RUN/init.err" "$WORK/init.err") 2>"$WORK/init-upload.err" \
         || die "terraform init failed; private diagnostic upload failed for run $RUN"
       echo "terraform init failed; details are stored privately under run $RUN"
@@ -131,11 +186,34 @@ case "${1:-}" in
   plan)
     [ $# = 3 ] || die "usage: plan <work> <run id>"
     WORK=$2; RUN=$3; mkdir -p "$WORK"; VARS=$WORK/hosted.tfvars.json
+    plan_vars=(-var-file="$VARS")
+    plan_output=/dev/null
+    if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+      plan_vars+=(-json)
+      plan_output="$WORK/plan-ui.jsonl"
+    fi
+    if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+      plan_vars+=("-var=delivery_delay_seconds=$QUEUE_DELAY_TARGET")
+    fi
+    if [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+      plan_vars+=("-var=max_concurrency=$INDEXER_MAX_CONCURRENCY")
+    fi
     check_environment plan
     fetch_tfvars "$VARS"
+    if [ "$TARGET" = pipeline ]; then
+      check_plan_identity
+    fi
     init
-    "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s -var-file="$VARS" -out="$WORK/tfplan" >/dev/null 2>"$WORK/plan.err" \
-      || { echo "terraform plan failed; the error (masked) is in the plan store"; put_once "$RUN/plan.err" "$WORK/plan.err"; exit 1; }
+    if ! "$TF" -chdir="$STACK" plan -input=false -no-color -lock-timeout=120s "${plan_vars[@]}" -out="$WORK/tfplan" >"$plan_output" 2>"$WORK/plan.err"; then
+      if [ "${REPORT_PLAN_FAILURE:-false}" = true ]; then
+        write_plan_failure_summary "$plan_output" "$WORK/plan.err"
+        cat "$plan_output" >>"$WORK/plan.err"
+      fi
+      (put_once "$RUN/plan.err" "$WORK/plan.err") 2>"$WORK/plan-upload.err" \
+        || die "terraform plan failed; private diagnostic upload failed"
+      echo "terraform plan failed; the diagnostic is stored privately"
+      exit 1
+    fi
     "$TF" -chdir="$STACK" show -no-color "$WORK/tfplan" > "$WORK/plan.txt"
     status=0; gate "$WORK/tfplan" "$WORK/gate.txt" || status=$?
     plan_sha=$(sha256 "$WORK/tfplan")
@@ -154,7 +232,17 @@ case "${1:-}" in
       summary "$WORK/tfplan"; echo
       sed -E 's/^(REFUSED|PASS)/- \1/' "$WORK/gate.txt"; echo
       echo "Full plan text: in the plan store under run \`$RUN\` (reviewers with plan-store read)."
-      [ $status = 0 ] && echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
+      if [ $status = 0 ]; then
+        if [ -n "${QUEUE_DELAY_TARGET:-}" ]; then
+          printf 'Session-events queue `delay_seconds`: %s → %s. Return this saved-plan receipt for owner review.\n' \
+            "$queue_delay_before" "$QUEUE_DELAY_TARGET"
+        elif [ -n "${INDEXER_MAX_CONCURRENCY:-}" ]; then
+          printf 'Session-events mapping maximum concurrency: %s → %s. Return this saved-plan receipt for owner review.\n' \
+            "$indexer_cap_before" "$INDEXER_MAX_CONCURRENCY"
+        else
+          echo "Apply exactly this plan: dispatch mode \`apply\`, plan_run_id \`$RUN\`, plan_sha256 \`$plan_sha\`."
+        fi
+      fi
     } > "$WORK/summary.md"
     exit $status
     ;;

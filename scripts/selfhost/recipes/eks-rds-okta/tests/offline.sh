@@ -4,6 +4,7 @@
 # Set CHART_TGZ_DIR to an untarred chart 0.7.91 (agent-relay/) to include the
 # Okta on/off render tests (otherwise they pull it from ghcr.io).
 set -uo pipefail
+ORIG_PATH="$PATH"   # the suites below bring their own stubs
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$KIT/../../../.." && pwd)"
 # The release scripts are fetched on first real use; offline, seed any missing
@@ -17,11 +18,11 @@ t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 # 1 syntax ---------------------------------------------------------------------
-for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh; do
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
-  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh; do
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh "$KIT"/tests/upgrade.sh; do
     "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
 python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
 
@@ -211,6 +212,43 @@ expect "02 readback accepts analyze grant in a separate unrestricted entry" '[[ 
 MISSING_ANALYZE="$(jq -c '.relayhistory_indexer.index_permissions |= .[:1]' <<<"$SPLIT_ROLE")"
 o="$(role_check "$MISSING_ANALYZE")"
 expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
+# The eraser's FGAC role (role mode of 08): exact, delete-only, identical in 02 and 08.
+eval "$(sed -n '/^ER_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
+eval "$(sed -n '/^ERASER_FGAC_ROLE=/p' "$KIT/08-session-erase.sh")"
+expect "02 and 08 define the same eraser FGAC role" '[[ "$(jq -cS . <<<"$ER_ROLE")" == "$(jq -cS . <<<"${ERASER_FGAC_ROLE//__PREFIX__/relayhistory}")" ]]'
+expect "the eraser FGAC role has no write-all, index creation, mapping or admin grant" '! jq -e "[.. | strings] | any(. == \"write\" or . == \"create_index\" or test(\"mapping|admin/(create|delete)|cluster_all|indices_all\"))" <<<"$ER_ROLE" >/dev/null'
+expect "the eraser FGAC role writes only by delete (delete-by-query, delete, and the bulk it runs them through)" '[[ "$(jq -c "[.. | strings | select(startswith(\"indices:data/write/\"))] | unique - [\"indices:data/write/delete/byquery\", \"indices:data/write/delete\", \"indices:data/write/bulk\", \"indices:data/write/bulk*\"]" <<<"$ER_ROLE")" == "[]" ]]'
+eraser_check() ( # role JSON -> check_role_exact output
+  eval "$(sed -n '/^check_role_exact() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  ok() { echo "OK $*"; }
+  bad() { echo "BAD $*"; }
+  os() { printf '%s' "$ROLE_BODY"; }
+  ROLE_BODY="$1"
+  check_role_exact relayhistory_eraser "$ER_ROLE"
+)
+o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: $r}')")"
+expect "02 readback accepts the exact eraser role" '[[ "$o" == OK* ]]'
+o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | .index_permissions[0].allowed_actions += ["write"])}')")"
+expect "02 readback refuses an eraser role with an extra permission" '[[ "$o" == BAD* ]]'
+o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | .index_permissions += [{"index_patterns":["*"],"allowed_actions":["indices:data/write/delete/byquery"]}])}')")"
+expect "02 readback refuses an eraser role with another index pattern" '[[ "$o" == BAD* ]]'
+o="$(eraser_check "$(jq -cn --argjson r "$ER_ROLE" '{relayhistory_eraser: ($r | .index_permissions[0].dls = "{\"term\":{\"org\":\"x\"}}")}')")"
+expect "02 readback refuses an eraser role with a document filter (dls)" '[[ "$o" == BAD* ]]'
+eraser_map_check() ( # mapping JSON -> check_map_only output
+  eval "$(sed -n '/^arns() {/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^check_map_only() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  ok() { echo "OK $*"; }
+  bad() { echo "BAD $*"; }
+  os() { printf '%s' "$MAP_BODY"; }
+  MAP_BODY="$1"
+  check_map_only relayhistory_eraser arn:aws:iam::123456789012:role/session-eraser
+)
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser"],"users":[],"hosts":[]}}')"
+expect "02 readback accepts a mapping of only the eraser role" '[[ "$o" == OK* ]]'
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser","arn:aws:iam::123456789012:role/other"],"users":[],"hosts":[]}}')"
+expect "02 readback refuses an eraser mapping that also names another role" '[[ "$o" == BAD* ]]'
+o="$(eraser_map_check '{"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/session-eraser"],"users":["admin"],"hosts":[]}}')"
+expect "02 readback refuses an eraser mapping that also names a user" '[[ "$o" == BAD* ]]'
 expect "05 parses inline backends (M9)" 'grep -q "edge-deny" "$KIT/05-ingress.sh" && grep -q "describe-target-health" "$KIT/05-ingress.sh"'
 expect "06 restarts relay-control on a changed secret (M8)" 'grep -q "rollout restart" "$KIT/06-okta.sh"'
 expect "06 handles an existing app (orphan)" 'grep -q "OKTA_EXISTING" "$KIT/06-okta.sh"'
@@ -522,6 +560,25 @@ expect "M5 a good read keeps existing grants (other role + user) in the PUT" 'gr
 rm -f "$T/k.env" "$T/curl.log"
 o="$(unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; STUB_MAP_GET=404 OS_AUTH=sigv4 fk bash 02-opensearch-roles.sh)"; rc=$?
 expect "review: 02 sigv4 never exports signing keys into later kubectl calls" '[[ -s "$T/k.log" ]] && ! grep -q AWS_ "$T/k.env" 2>/dev/null && grep -q "^PUT" "$T/curl.log"'
+# 02 with ERASER_ROLE_ARN: the delete-only eraser role and its mapping, nothing without it
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/session-eraser fk bash 02-opensearch-roles.sh)"
+expect "02 ERASER_ROLE_ARN: PUTs relayhistory_eraser (delete-by-query) and maps the role" 'grep "^PUT .*/roles/relayhistory_eraser" "$T/curl.log" | grep -q "indices:data/write/delete/byquery" && grep "^PUT .*rolesmapping/relayhistory_eraser" "$T/curl.log" | grep -q "role/session-eraser"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh)"
+expect "02 without ERASER_ROLE_ARN writes no eraser role or mapping" '! grep -q "relayhistory_eraser" "$T/curl.log"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=200 STUB_MAP_BODY='{"relayhistory_indexer":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_reader":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/someone"],"users":[],"hosts":[]}}' OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/session-eraser fk bash 02-opensearch-roles.sh 2>&1)"; rc=$?
+expect "02 ERASER_ROLE_ARN: an eraser mapping naming another principal is refused before any PUT" '[[ $rc != 0 ]] && grep -q "already names other principals" <<<"$o" && ! grep -q "^PUT" "$T/curl.log"'
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:user/x fk bash 02-opensearch-roles.sh)"; rc=$?
+expect "02 refuses an ERASER_ROLE_ARN that is not a role" '[[ $rc != 0 ]] && grep -q "ERASER_ROLE_ARN must be an IAM role ARN" <<<"$o"'
+cp "$FK/env.sh" "$FK/env.sh.keep"; printf '%s\n' 'export INDEXER_ROLE_ARN=arn:aws:iam::123456789012:role/a' >> "$FK/env.sh"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/path/a fk bash 02-opensearch-roles.sh)"; rc=$?
+mv "$FK/env.sh.keep" "$FK/env.sh"
+expect "02 refuses the indexer role as the eraser (same account and name, any path)" '[[ $rc != 0 ]] && grep -q "must be its own role" <<<"$o"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::222222222222:role/a fk bash 02-opensearch-roles.sh 2>&1)"; rc=$?
+expect "02 accepts an eraser role with the indexer role's name in another account" '! grep -q "must be its own role" <<<"$o" && grep -q "^PUT .*rolesmapping/relayhistory_eraser" "$T/curl.log"'
 # 06: a reused app with extra assignments stops before anything changes in the cluster
 APPS='[{"id":"app1","label":"Agent Relay","status":"ACTIVE","created":"x","credentials":{"oauthClient":{"client_id":"cid1"}},"settings":{"oauthClient":{"redirect_uris":["https://ar.example.org/login/oidc/callback"]}}}]'
 OK6() { OKTA_MODE=api OKTA_GROUP=g OKTA_API_TOKEN_CMD='echo tok' OKTA_EXISTING=r STUB_OKTA_APPS="$APPS" "$@"; }
@@ -753,12 +810,110 @@ expect "pod-identity-check: no add-on, no Auto Mode -> agent MISSING, exit 1" '[
 o="$(PI_LISTFAIL=1 pic)"; rc=$?
 expect "pod-identity-check: list denied -> exit 2, never a false OK" '[[ $rc == 2 ]] && ! grep -q "^OK  *agent-relay-" <<<"$o"'
 
+# autoenv.sh ---------------------------------------------------------------------
+AE="$T/ae"; mkdir -p "$AE/kit" "$AE/bin" "$AE/home"; cp "$KIT/autoenv.sh" "$KIT/env.example.sh" "$AE/kit/"
+cat > "$AE/bin/kubectl" <<'X'
+#!/bin/bash
+case "$*" in *current-context*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; *cluster.server*) echo https://ABC.gr7.us-west-2.eks.amazonaws.com;; *context.cluster*) echo arn:aws:eks:us-west-2:111122223333:cluster/demo-eks;; esac
+X
+# AE_ASSOC=1: the indexer ServiceAccount is linked (Pod Identity) to a role under a path.
+cat > "$AE/bin/aws" <<'X'
+#!/bin/bash
+case "$*" in *get-caller-identity*) echo 111122223333;;
+  *describe-db-instances*) printf '15.8\told.example.rds.amazonaws.com\tpostgres\n17.9\tnew.example.rds.amazonaws.com\tpgadmin\n';;
+  *describe-db-clusters*) :;;
+  *list-certificates*) [[ "$*" == *ISSUED* ]] && printf 'arn:aws:acm:us-west-2:111122223333:certificate/parent\tarn:aws:acm:us-west-2:111122223333:certificate/abc\n';;
+  *describe-certificate*certificate/parent*) printf 'example.com\t*.example.com\n';;
+  *describe-certificate*certificate/abc*) printf 'agent-relay.example.com\tagent-relay.example.com\t*.agent-relay.example.com\n';;
+  *list-domain-names*) echo demo-os;;
+  *list-pod-identity-associations*) [[ -n "${AE_ASSOC:-}" && "$*" == *"--namespace ${AE_NS:-agent-relay}"* ]] && printf '%s-search-indexer\ta-1\n' "${AE_REL:-agent-relay}";;
+  *describe-pod-identity-association*a-1*) echo arn:aws:iam::111122223333:role/team/linked-indexer;;
+  *get-role*-session-indexer*) while [[ "$1" != --role-name ]]; do shift; done; echo "arn:aws:iam::111122223333:role/ops/$2";;
+  *get-role*) exit 254;; esac
+X
+cat > "$AE/bin/helm" <<'X'
+#!/bin/bash
+a64="$(printf 'a%.0s' {1..64})"
+printf 'relay-control:\n  image:\n    digest: sha256:%s\n    pullPolicy: IfNotPresent\n    repository: ghcr.io/agentworkforce/relay-webapp\n  replicas: 1\nx-pins:\n  services-image:\n    digest: sha256:%s\n    repository: ghcr.io/agentworkforce/sessions-pipeline\n' "$a64" "$a64"
+X
+chmod +x "$AE/bin/"*
+ae() { (cd "$AE/kit" && printf '%s\n' "${1:-admin@example.com}" | HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1); }
+o="$(ae)"; rc=$?
+E="$AE/kit/env.sh"; VC="$AE/home/agent-relay/values-current-demo-eks+agent-relay+agent-relay.yaml"
+expect "autoenv: writes env.sh, exit 0" '[[ $rc == 0 && -f $E ]]'
+expect "autoenv: picks the only PostgreSQL 16+ instance and its master user" 'grep -q "RDS_HOST='"'"'new.example.rds.amazonaws.com'"'"'" "$E" && grep -q "RDS_ADMIN_USER='"'"'pgadmin'"'"'" "$E"'
+expect "autoenv: cluster, region, OpenSearch, allowed domain, default namespace/release" 'grep -q "EKS_CLUSTER='"'"'demo-eks'"'"'" "$E" && grep -q "AWS_REGION='"'"'us-west-2'"'"'" "$E" && grep -q "OPENSEARCH_DOMAIN='"'"'demo-os'"'"'" "$E" && grep -q "ALLOWED_DOMAIN='"'"'example.com'"'"'" "$E" && grep -q "^export NAMESPACE='"'"'agent-relay'"'"'" "$E"'
+expect "autoenv: the ISSUED cert covering api./cast./history., not the one-level parent wildcard" 'grep -q "CERT_ARN=.*certificate/abc'"'"'" "$E"'
+expect "autoenv: role ARN exactly as IAM shows it (path kept); none found -> placeholder" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/ops/agent-relay-session-indexer'"'"'" "$E" && grep -q "READER_ROLE_ARN='"'"'<IAM role ARN" "$E" && grep -q "Still to fill in" <<<"$o"'
+expect "autoenv: exported services-image folded to the one line configure-rds.sh reads" 'grep -qE "^  services-image: \{ repository: ghcr.io/agentworkforce/sessions-pipeline, digest: \"sha256:a{64}\" \}$" "$VC"'
+expect "autoenv: every exported image map has repository right above digest (configure-rds.sh pin update finds it)" 'grep -A1 "^    repository: ghcr.io/agentworkforce/relay-webapp$" "$VC" | grep -qE "^    digest: sha256:a{64}$" && grep -q "^    pullPolicy: IfNotPresent$" "$VC" && grep -q "^  replicas: 1$" "$VC"'
+expect "autoenv: env.sh and the values file are mode 600" '[[ "$(stat -c %a "$E" 2>/dev/null || stat -f %Lp "$E")" == 600 && "$(stat -c %a "$VC" 2>/dev/null || stat -f %Lp "$VC")" == 600 ]]'
+expect "autoenv: env.sh sources cleanly and only Okta and role placeholders remain" '( set +u; source "$E" ) && ! grep -E "^export [A-Z_]+=.*<" "$E" | grep -v OKTA_ | grep -qv READER_ROLE_ARN'
+sed -i.tmp -e "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION='2099.1.1'/" -e "s/^export CHART_VERSION=.*/export CHART_VERSION='9.9.9'  # after 09/" -e "s|^export OKTA_ORG=.*|export OKTA_ORG='https://org.example.okta.com'|" "$E" && rm -f "$E.tmp"
+cp "$E" "$T/ae-prev"; echo "# my edit" >> "$VC"
+o="$(ae "o'connor@example.org")"; rc=$?
+bak="$(ls "$AE/kit"/env.sh.bak.* 2>/dev/null | head -n1)"
+expect "autoenv: rerun keeps the previous env.sh byte for byte as a backup" '[[ $rc == 0 && -n "$bak" ]] && cmp -s "$bak" "$T/ae-prev"'
+expect "autoenv: rerun reuses the earlier values export (local edits kept)" 'grep -q "^# my edit" "$VC" && grep -q "Reusing" <<<"$o"'
+expect "autoenv: rerun keeps settings it does not discover (09's release/chart versions, Okta)" 'grep -qx "export RELEASE_VERSION='"'"'2099.1.1'"'"'" "$E" && grep -qx "export CHART_VERSION='"'"'9.9.9'"'"'  # after 09" "$E" && grep -qx "export OKTA_ORG='"'"'https://org.example.okta.com'"'"'" "$E"'
+expect "autoenv: an apostrophe in a value round-trips and later settings survive" '( set +u; source "$E"; [[ "$ADMIN_EMAIL" == "o'"'"'connor@example.org" && "$RDS_HOST" == new.example.rds.amazonaws.com && "$OPENSEARCH_DOMAIN" == demo-os ]] )'
+rm -f "$VC"; cp "$E" "$T/ae-prev2"; printf '#!/bin/bash\nexit 1\n' > "$AE/bin/helm"
+o="$(ae)"; rc=$?
+expect "autoenv: no release to read -> exit 1, no values file left behind, env.sh unchanged" '[[ $rc == 1 && ! -e "$VC" ]] && ! ls "$AE/home/agent-relay"/.values-current.* >/dev/null 2>&1 && cmp -s "$E" "$T/ae-prev2"'
+printf '#!/bin/bash\nprintf "relay-control: {}\\n"\n' > "$AE/bin/helm"
+o="$(ae)"; rc=$?
+expect "autoenv: export without a services-image pin -> exit 1, nothing written" '[[ $rc == 1 && ! -e "$VC" ]] && grep -q "services-image" <<<"$o"'
+cat > "$AE/bin/helm" <<'X'
+#!/bin/bash
+[[ "$*" == *"-n custom-ns get values custom-rel"* ]] || exit 1
+printf 'x-pins:\n  services-image: { repository: r.example/s, digest: "sha256:%s" }\n' "$(printf 'b%.0s' {1..64})"
+X
+o="$(cd "$AE/kit" && echo admin@example.com | AE_ASSOC=1 AE_NS=custom-ns AE_REL=custom-rel NAMESPACE=custom-ns RELEASE=custom-rel HOME="$AE/home" PATH="$AE/bin:$PATH" bash autoenv.sh agent-relay.example.com 2>&1)"; rc=$?
+expect "autoenv: NAMESPACE/RELEASE overrides read that release and are written into env.sh" '[[ $rc == 0 ]] && grep -q "^export NAMESPACE='"'"'custom-ns'"'"'" "$E" && grep -q "^export RELEASE='"'"'custom-rel'"'"'" "$E" && VC2="$AE/home/agent-relay/values-current-demo-eks+custom-ns+custom-rel.yaml" && grep -q "b\{64\}" "$VC2" && grep -q "VALUES=.*custom-rel.yaml" "$E"'
+expect "autoenv: the role linked to the ServiceAccount wins over a name guess" 'grep -q "INDEXER_ROLE_ARN='"'"'arn:aws:iam::111122223333:role/team/linked-indexer'"'"'" "$E"'
+
+# redactor and a failing log write ------------------------------------------------
+# Opt-in (03's tee branch): exits 0 and drains all of stdin, so tee never breaks
+# the install. Default (synchronous callers): exits nonzero. Both with and
+# without -u. The writer fails if the redactor stops reading early.
+cat > "$T/redact-fail.py" <<'X'
+import subprocess, os, sys
+kit, flags = sys.argv[1], sys.argv[2:]
+for unbuf in (['-u'], []):
+    r, w = os.pipe(); os.close(r)
+    p = subprocess.Popen([sys.executable] + unbuf + [kit] + flags, stdin=subprocess.PIPE, stdout=w, stderr=subprocess.PIPE)
+    os.close(w)
+    payload = memoryview(b'line\n' * 200000); sent = 0; drained = True
+    try:
+        while sent < len(payload):
+            sent += os.write(p.stdin.fileno(), payload[sent:])
+    except OSError:
+        drained = False
+    try:
+        p.stdin.close()
+    except OSError:
+        pass
+    err = p.stderr.read(); p.wait()
+    print(p.returncode, drained, b'install continues' in err)
+X
+o="$(python3 "$T/redact-fail.py" "$KIT/redact.py" --drain-on-write-error)"
+expect "redact.py --drain-on-write-error: a failed log write exits 0, warns, drains all input (-u and buffered)" '[[ "$o" == $'"'"'0 True True\n0 True True'"'"' ]]'
+teeline="$(grep -F 'tee >(' "$KIT/03-install.sh")"
+o="$(seq 1 300000 | tee >({ python3 -u "$KIT/redact.py" --drain-on-write-error > "$T/no-such-dir/install.log" || cat > /dev/null; } 2>/dev/null) | tail -n1; echo "rc=${PIPESTATUS[0]}${PIPESTATUS[1]}")"
+expect "03: the install log cannot even be opened -> tee still drains (no SIGPIPE to the installer)" '[[ "$teeline" == *"--drain-on-write-error > \"\$EVID/install.log\" || cat > /dev/null"* && "$o" == $'"'"'300000\nrc=00'"'"' ]]'
+o="$(python3 "$T/redact-fail.py" "$KIT/redact.py")"
+expect "redact.py default: a failed write exits nonzero (06/07 still see it)" '[[ "$(grep -cE "^[0-9]+ (True|False) (True|False)$" <<<"$o")" == 2 ]] && ! grep -q "^0 " <<<"$o"'
+
 # 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
 # /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
 EB=/bin/bash; [[ -x "$EB" ]] || EB="$(command -v bash)"
 if ERASE_TEST_BASH="$EB" "$EB" "$KIT/tests/session-erase.sh" > "$T/erase.log" 2>&1; then
   t_ok "08-session-erase suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/erase.log")"
 else grep -E '^FAIL' "$T/erase.log"; tail -1 "$T/erase.log"; t_bad "08-session-erase suite (tests/session-erase.sh)"; fi
+# 09-upgrade.sh: its own stubbed suite (tests/upgrade.sh), the same way.
+if PATH="$ORIG_PATH" UPGRADE_TEST_BASH="$EB" "$EB" "$KIT/tests/upgrade.sh" > "$T/upgrade.log" 2>&1; then
+  t_ok "09-upgrade suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/upgrade.log")"
+else grep -E '^FAIL' "$T/upgrade.log"; tail -1 "$T/upgrade.log"; t_bad "09-upgrade suite (tests/upgrade.sh)"; fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

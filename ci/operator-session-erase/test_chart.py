@@ -114,7 +114,7 @@ class OperatorSessionErase(unittest.TestCase):
             for container in job["spec"]["template"]["spec"].get("containers", []):
                 self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(container))
 
-    def test_full_opensearch_contract_uses_dedicated_basic_auth(self):
+    def opensearch_values(self):
         values = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/search-indexer-values.yaml").read_text())
         search = values["searchIndexer"]
         search["locker"]["endpoint"] = "https://s3.us-west-2.amazonaws.com"
@@ -136,12 +136,53 @@ class OperatorSessionErase(unittest.TestCase):
         self.enable_pipeline(values)
         values["operatorSessionErase"]["bytes"]["postgresSearch"]["existingSecret"] = ""
         values["operatorSessionErase"]["bytes"]["opensearch"]["existingSecret"] = "erase-opensearch"
+        return values, search
+
+    def ingest_env(self, docs):
+        ingest_doc = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        return self.env(ingest_doc["spec"]["template"]["spec"]["containers"][0])
+
+    def test_full_opensearch_contract_uses_dedicated_basic_auth(self):
+        values, search = self.opensearch_values()
         docs = self.render("sessions-pipeline", values)
         ingest_doc = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
         env = self.env(ingest_doc["spec"]["template"]["spec"]["containers"][0])
         self.assertEqual(env["SESSION_ERASE_OPENSEARCH_USERNAME"]["valueFrom"]["secretKeyRef"], {"name": "erase-opensearch", "key": "username"})
         self.assertEqual(env["SESSION_ERASE_OPENSEARCH_PASSWORD"]["valueFrom"]["secretKeyRef"], {"name": "erase-opensearch", "key": "password"})
         self.assertEqual(env["SEARCH_INDEX_OPENSEARCH_URL"]["value"], search["search"]["opensearch"]["url"])
+
+        parallel = copy.deepcopy(values)
+        parallel["searchIndexer"]["v2"] = {"enabled": True}
+        parallel["searchIndexer"]["search"]["opensearch"]["eraseBothVersions"] = True
+        self.render("sessions-pipeline", parallel, fail="must select v2 or eraseBothVersions=true")
+        parallel["operatorSessionErase"]["bytes"]["opensearch"]["eraseBothVersions"] = True
+        dual_docs = self.render("sessions-pipeline", parallel)
+        dual_ingest = next(d for d in self.deployments(dual_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        self.assertEqual(self.env(dual_ingest["spec"]["template"]["spec"]["containers"][0])["SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS"]["value"], "true")
+        v2_eraser = copy.deepcopy(parallel)
+        v2_eraser["operatorSessionErase"]["bytes"]["opensearch"].update(indexVersion=2, eraseBothVersions=False)
+        v2_eraser_docs = self.render("sessions-pipeline", v2_eraser)
+        v2_eraser_ingest = next(d for d in self.deployments(v2_eraser_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        v2_eraser_env = self.env(v2_eraser_ingest["spec"]["template"]["spec"]["containers"][0])
+        self.assertEqual(v2_eraser_env["SEARCH_INDEX_OPENSEARCH_INDEX_VERSION"]["value"], "2")
+        self.assertNotIn("SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS", v2_eraser_env)
+        parallel["sessionReadApi"]["search"]["opensearch"]["indexVersion"] = 2
+        self.render("sessions-pipeline", parallel)
+        retired = copy.deepcopy(parallel)
+        retired["searchIndexer"]["enabled"] = False
+        retired["operatorSessionErase"]["bytes"]["opensearch"].update(indexVersion=2, eraseBothVersions=False)
+        retired_docs = self.render("sessions-pipeline", retired)
+        retired_names = {d["metadata"]["name"] for d in self.deployments(retired_docs)}
+        self.assertNotIn("test-search-indexer", retired_names)
+        self.assertIn("test-search-indexer-v2", retired_names)
+        retired_ingest = next(d for d in self.deployments(retired_docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge")
+        retired_env = self.env(retired_ingest["spec"]["template"]["spec"]["containers"][0])
+        self.assertEqual(retired_env["SEARCH_INDEX_OPENSEARCH_INDEX_VERSION"]["value"], "2")
+        self.assertNotIn("SEARCH_INDEX_OPENSEARCH_ERASE_BOTH_VERSIONS", retired_env)
+
+        primary_v2 = copy.deepcopy(values)
+        primary_v2["searchIndexer"]["search"]["opensearch"]["indexVersion"] = 2
+        self.render("sessions-pipeline", primary_v2, fail="must select v2 or eraseBothVersions=true")
 
         mismatch = copy.deepcopy(values)
         mismatch["ingestEdge"]["locker"]["provider"] = "gcs"
@@ -151,6 +192,81 @@ class OperatorSessionErase(unittest.TestCase):
         mismatch["ingestEdge"]["locker"]["endpoint"] = ""
         mismatch["searchIndexer"]["locker"]["endpoint"] = ""
         self.render("sessions-pipeline", mismatch, fail="LOCKER_ENDPOINT empty or absent")
+
+    ROLE = "arn:aws:iam::123456789012:role/session-eraser"
+
+    def role_values(self):
+        """EKS Pod Identity + IAM-only OpenSearch: the eraser role signs S3 and OpenSearch, no static Secret."""
+        values, search = self.opensearch_values()
+        for locker in (values["ingestEdge"]["locker"], values["searchIndexer"]["locker"]):
+            locker["endpoint"] = ""
+        values["ingestEdge"]["locker"].update(credentials={"mode": "podIdentity"}, existingSecret="")
+        values["ingestEdge"]["serviceAccountName"] = "sessions-ingest"
+        values["sessionReadApi"]["extraEnv"] = [e for e in values["sessionReadApi"]["extraEnv"] if e["name"] != "LOCKER_ENDPOINT"]
+        bytes_ = values["operatorSessionErase"]["bytes"]
+        bytes_["aws"] = {"roleArn": self.ROLE}
+        bytes_["s3Credentials"].update(mode="role", existingSecret="")
+        bytes_["opensearch"].update(auth="sigv4", existingSecret="")
+        return values, search
+
+    def test_eraser_role_renders_no_static_secret(self):
+        values, search = self.role_values()
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        self.assertEqual(env["SESSION_ERASE_AWS_ROLE_ARN"]["value"], self.ROLE)
+        self.assertEqual(env["SESSION_ERASE_S3_AUTH"]["value"], "role")
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_AUTH"]["value"], "sigv4")
+        self.assertEqual(env["SEARCH_INDEX_OPENSEARCH_AWS_REGION"]["value"], search["search"]["opensearch"]["region"])
+        for name in ("SESSION_ERASE_S3_ACCESS_KEY_ID", "SESSION_ERASE_S3_SECRET_ACCESS_KEY", "SESSION_ERASE_OPENSEARCH_USERNAME", "SESSION_ERASE_OPENSEARCH_PASSWORD"):
+            self.assertNotIn(name, env)
+        self.assertFalse(any("secretKeyRef" in item.get("valueFrom", {}) for name, item in env.items()
+                             if name.startswith("SESSION_ERASE_") and not name.startswith("SESSION_ERASE_API_SECRET")))
+        # Either mode alone: the other store keeps its static identity.
+        s3_only = copy.deepcopy(values)
+        s3_only["operatorSessionErase"]["bytes"]["opensearch"].update(auth="basic", existingSecret="erase-opensearch")
+        env = self.ingest_env(self.render("sessions-pipeline", s3_only))
+        self.assertEqual(env["SESSION_ERASE_S3_AUTH"]["value"], "role")
+        self.assertNotIn("SESSION_ERASE_OPENSEARCH_AUTH", env)
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_USERNAME"]["valueFrom"]["secretKeyRef"]["name"], "erase-opensearch")
+        os_only = copy.deepcopy(values)
+        os_only["operatorSessionErase"]["bytes"]["s3Credentials"].update(mode="secret", existingSecret="erase-s3")
+        env = self.ingest_env(self.render("sessions-pipeline", os_only))
+        self.assertNotIn("SESSION_ERASE_S3_AUTH", env)
+        self.assertEqual(env["SESSION_ERASE_S3_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"], "erase-s3")
+        self.assertEqual(env["SESSION_ERASE_OPENSEARCH_AUTH"]["value"], "sigv4")
+        # The default (secret / basic) render carries none of the role settings.
+        values, _ = self.opensearch_values()
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        for name in ("SESSION_ERASE_AWS_ROLE_ARN", "SESSION_ERASE_S3_AUTH", "SESSION_ERASE_OPENSEARCH_AUTH"):
+            self.assertNotIn(name, env)
+
+    def test_eraser_role_fail_closed(self):
+        bytes_ = lambda v: v["operatorSessionErase"]["bytes"]
+        cases = [
+            (lambda v: bytes_(v)["s3Credentials"].update(existingSecret="erase-s3"), "mode=role uses no static key"),
+            (lambda v: bytes_(v)["opensearch"].update(existingSecret="erase-opensearch"), "auth=sigv4 uses no basic-auth user"),
+            (lambda v: bytes_(v)["aws"].update(roleArn=""), "aws.roleArn must be the dedicated eraser IAM role ARN"),
+            (lambda v: bytes_(v)["aws"].update(roleArn="arn:aws:iam::123456789012:user/eraser"), "aws.roleArn must be the dedicated eraser IAM role ARN"),
+            (lambda v: v["ingestEdge"]["locker"].update(credentials={"mode": "secret"}, existingSecret="ingest-store"), "credentials.mode=podIdentity"),
+            (lambda v: bytes_(v)["s3Credentials"].update(mode="ambient"), "mode must be secret or role"),
+            (lambda v: bytes_(v)["opensearch"].update(auth="iam"), "auth must be basic or sigv4"),
+            (lambda v: ([c.setdefault("locker", {}).update(endpoint="https://objects.example.test")
+                         for c in (v["ingestEdge"], v["searchIndexer"])],
+                        v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_ENDPOINT", "value": "https://objects.example.test"})),
+             "mode=role requires AWS S3"),
+            (lambda v: (bytes_(v)["s3Credentials"].update(mode="secret", existingSecret="erase-s3"),
+                        bytes_(v)["opensearch"].update(auth="basic", existingSecret="erase-opensearch")), "neither s3Credentials.mode=role nor opensearch.auth=sigv4 uses it"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values, _ = self.role_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # sigv4 on the PostgreSQL backend, and the S3 role against a custom endpoint, are refused.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        values["operatorSessionErase"]["bytes"]["opensearch"]["auth"] = "sigv4"
+        values["operatorSessionErase"]["bytes"]["aws"] = {"roleArn": self.ROLE}
+        self.render("sessions-pipeline", values, fail="requires the opensearch search backend")
 
     def test_fail_closed_guards(self):
         cases = [
@@ -181,6 +297,9 @@ class OperatorSessionErase(unittest.TestCase):
             (lambda v: v["operatorSessionErase"]["bytes"]["s3Credentials"].update(existingSecret="erase-api"), "API and S3 eraser credentials"),
             (lambda v: v["operatorSessionErase"]["bytes"]["postgresSearch"].update(existingSecret="erase-s3"), "Postgres search and S3 eraser credentials"),
             (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(existingSecret="stale-opensearch"), "opensearch must stay empty"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions=False), "v2 values require backend=opensearch"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions=True), "v2 values require backend=opensearch"),
+            (lambda v: v["operatorSessionErase"]["bytes"]["opensearch"].update(eraseBothVersions="true"), "eraseBothVersions must be a boolean"),
             (lambda v: v["sessionReadApi"].update(extraEnv=[]), "literal sessionReadApi.extraEnv"),
         ]
         for mutate, message in cases:

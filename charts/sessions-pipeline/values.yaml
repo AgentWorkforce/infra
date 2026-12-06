@@ -367,6 +367,15 @@ sessionReadApi:
 # default. Run it with exactly one replica. Its ServiceAccount must carry the
 # Pod Identity association Terraform creates for the search indexer role.
 searchIndexer:
+  # A second consumer and bootstrap Job for the v2 OpenSearch index. It shares
+  # the v1 consumer's object prefix, backend ID, Secret and ServiceAccount.
+  # While v1 is enabled, its eraseBothVersions must be true before v2 starts.
+  v2:
+    enabled: false
+    # First rollout phase: create the v2 bootstrap Job before starting its writer.
+    bootstrapOnly: false
+    # Unset creates the v2 index with 3 primary shards; integer 1..1024.
+    numberOfShards: null
   # Runtime consumer only; requires a qualified bounded-repair services image.
   # This does not enable committed discovery or qualify native latency.
   boundedRepair:
@@ -403,12 +412,20 @@ searchIndexer:
   search:
     backend: opensearch
     # Projection-state id; must equal the read API's SEARCH_INDEX_POSTGRES_BACKEND_ID.
+    # For OpenSearch v2: 1..125 ASCII letters, digits, dot, underscore or hyphen.
     backendId: ""
     opensearch:
       # https endpoint without path. Requests are signed with Pod Identity credentials.
       url: ""
       region: ""
       indexPrefix: relayhistory
+      # Unset keeps the image's v1 default and the existing Pod template.
+      indexVersion: null
+      numberOfShards: null
+      eraseBothVersions: null
+    postgres:
+      backfillFoldOrgId: ""
+      backfillFoldWorkspaceId: ""
   locker:
     # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
     # Blob, Shared Key from existingSecret[accountKeyKey], credentials.mode
@@ -610,7 +627,20 @@ operatorSessionErase:
     # SESSION_ERASE_BYTES_ENABLED=1 on ingestEdge. S3 identity settings are
     # derived from ingestEdge.locker and ingestEdge.keyRoot, never duplicated.
     enabled: false
+    # EKS Pod Identity installs without a static eraser key or an OpenSearch
+    # internal user: the dedicated eraser IAM role. The ingest pod's own Pod
+    # Identity role (the writer) only calls STS to assume it; its session signs
+    # the eraser's S3 (s3Credentials.mode: role) and OpenSearch
+    # (opensearch.auth: sigv4) requests. Required by either mode, refused
+    # otherwise; needs ingestEdge.locker.credentials.mode podIdentity and a
+    # sessions-pipeline image with the eraser role (SESSION_ERASE_AWS_ROLE_ARN).
+    # Policies: docs/operator-session-erase-upgrade.md.
+    aws:
+      roleArn: ""
     s3Credentials:
+      # secret (default): the static key below. role: no key, aws.roleArn's
+      # session (AWS S3 only; existingSecret must stay empty).
+      mode: secret
       # Dedicated ListBucketVersions/DeleteObjectVersion credentials. The
       # ingest writer Secret is explicitly refused.
       existingSecret: ""
@@ -622,9 +652,17 @@ operatorSessionErase:
       existingSecret: ""
       urlKey: SESSION_ERASE_SEARCH_POSTGRES_URL
     opensearch:
+      # basic (default): the dedicated basic-auth eraser identity below.
+      # sigv4: requests signed with aws.roleArn's session in
+      # searchIndexer.search.opensearch.region (an IAM fine-grained access
+      # control domain maps that role to a delete-only role; existingSecret
+      # must stay empty).
+      auth: basic
       # Dedicated basic-auth eraser identity. Used only when the active search
       # consumer and reader use OpenSearch.
       existingSecret: ""
+      indexVersion: null
+      eraseBothVersions: null
       usernameKey: SESSION_ERASE_OPENSEARCH_USERNAME
       passwordKey: SESSION_ERASE_OPENSEARCH_PASSWORD
 
