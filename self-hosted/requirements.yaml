@@ -499,7 +499,7 @@ compatibility:
         - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
       notes: 'Carries 0.8.83 and sessions-pipeline-worker 0.7.23. Optional worker.sessionAnalysis.workspaceId renders SESSION_ANALYSIS_WORKSPACE_ID only for a valid UUID, fencing expiry, job claims and publication-ticket sweeps to one workspace on a qualified relayhistory-pipeline 1b40cb971-or-later image. Empty remains queue-wide and renders no variable. No image pin, workload default, IAM, Secret or NetworkPolicy changes.'
     - id: sessions-pipeline-0.8.83
-      status: shipped
+      status: planned
       charts: { sessions-pipeline: 0.8.83, sessions-pipeline-worker: 0.7.22, session-ingest-api: 0.4.6, session-read-api: 0.2.22 }
       depends:
         sessions-pipeline: { worker: 0.7.22, alleyoop: 0.4.6, sessionReadApi: 0.2.22, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
