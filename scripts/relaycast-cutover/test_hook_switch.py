@@ -26,8 +26,8 @@ class HookSwitchTests(unittest.TestCase):
         self.markers.mkdir(parents=True)
         for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
             (self.markers / marker).write_text("off\n")
-        self.prod = {"command": hook_switch.PROD + " codex-stop-hook", "type": "command"}
-        self.alpha = {"command": hook_switch.ALPHA + " codex-stop-hook", "type": "command"}
+        self.prod = {"command": "'" + hook_switch.PROD + "' codex-stop-hook", "type": "command"}
+        self.alpha = {"command": "'" + hook_switch.ALPHA + "' codex-stop-hook", "type": "command"}
         self.other = {"command": "unrelated-hook", "type": "command"}
         current = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.other]}]}, "keep": "yes"}
         reference = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.alpha]}]}}
@@ -66,6 +66,10 @@ class HookSwitchTests(unittest.TestCase):
             self.run_action("cut")
         self.assertEqual(self.hooks(self.managed), [self.prod, self.other])
         self.assertNotEqual(self.codex.read_bytes(), before)
+
+    def test_user_installed_alpha_helper_is_recognized(self):
+        user_helper = Path.home() / "Applications" / Path(hook_switch.ALPHA).relative_to("/Applications")
+        self.assertEqual(hook_switch.flavor({"command": f"'{user_helper}' codex-stop-hook"}), "alpha")
 
     def test_failed_second_write_restores_first_and_markers(self):
         before = self.managed.read_bytes()

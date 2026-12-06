@@ -24,8 +24,16 @@ KINDS = {
 
 def flavor(entry):
     command = entry.get("command", "")
-    for helper, label in ((PROD, "prod"), (ALPHA, "alpha")):
-        if command == f"'{helper}'" or command.startswith(f"'{helper}' ") or command.startswith(helper + " "):
+    if not command or command[0] not in ("'", '"'):
+        return None
+    closing = command.find(command[0], 1)
+    if closing < 0 or (len(command) > closing + 1 and command[closing + 1] != " "):
+        return None
+    executable = command[1:closing]
+    for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
+                          (str(Path.home() / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
+                          (str(Path.home() / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
+        if executable == helper:
             return label
     return None
 
@@ -116,6 +124,9 @@ def main():
         current_data = json.loads(current_bytes)
         reference_data = json.loads(reference.read_text())
         if args.direction == "inspect":
+            if not hooks_of(reference_data, "prod") or not hooks_of(reference_data, "alpha"):
+                raise ValueError(f"{reference} must contain both production and Alpha hooks")
+            replace_hooks(current_data, reference_data, "cut")  # Validate rollback compatibility without writing.
             updated = current_data
         else:
             updated = replace_hooks(current_data, reference_data, args.direction)
