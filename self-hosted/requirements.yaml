@@ -276,6 +276,10 @@ ci_only_values:
     why: Render-only search indexer fixture with a fake image identity; never install it.
   - file: ci/azure-blob-values.yaml
     why: Render-only ingest edge, search indexer and worker on native Azure Blob (synthetic account and container); never install it.
+  - file: ci/azure-blob-workload-identity-values.yaml
+    why: Render-only azure-blob-values.yaml on Microsoft Entra AKS workload identity (no account key, synthetic client ids); never install it.
+  - file: ci/azure-blob-managed-identity-values.yaml
+    why: Render-only azure-blob-values.yaml on a Microsoft Entra managed identity (no account key); never install it.
 
   - file: ci/native-consumer-values.yaml
     why: Render-only native canonical consumer with synthetic image/CA identities and disabled legacy writers; never install it.
@@ -5569,6 +5573,9 @@ internal_env:
   - { name: PREFLIGHT_SCRIPT, chart: sessions-pipeline, why: "Search preflight plumbing: the helm test Pod's copy of files/search-preflight.mjs (no ConfigMap, so a filtered helm test creates nothing else); never a credential." }
   - { name: PREFLIGHT_RELEASE, chart: sessions-pipeline, why: "Search preflight plumbing: the release name for the printed helm test line; never a credential." }
   - { name: SESSION_BRIEF_QUEUE_URL, chart: sessions-pipeline, why: "Hosted-only push-brief queue (T130). Reserved on the native session-brief worker so extraEnv/env cannot inject it; self-host uses the PostgreSQL wakeup table, never this." }
+  - { name: AZURE_CLIENT_ID, chart: sessions-pipeline, why: "Owned by the AKS workload identity webhook (injected at pod admission from the ServiceAccount's azure.workload.identity/client-id); the charts never render it and refuse it in extraEnv; never a credential." }
+  - { name: AZURE_TENANT_ID, chart: sessions-pipeline, why: "Owned by the AKS workload identity webhook; the charts never render it and refuse it in extraEnv; never a credential." }
+  - { name: AZURE_FEDERATED_TOKEN_FILE, chart: sessions-pipeline, why: "Owned by the AKS workload identity webhook (path of the projected service account token it mounts); the charts never render it and refuse it in extraEnv." }
   - { name: SEARCH_BOOTSTRAP_WAIT_FOR_RUNTIME_ROLE_LOGIN, chart: sessions-pipeline, why: "Provider-profile switch that waits for the post-migration runtime LOGIN before search bootstrap; never a credential." }
   - { name: SEARCH_BOOTSTRAP_RUNTIME_ROLE_WAIT_SECONDS, chart: sessions-pipeline, why: "Bounded provider post-migration wait derived from searchIndexer.bootstrap.roleWaitSeconds; never a credential." }
   - { name: SEARCH_BOOTSTRAP_RUNTIME_ROLE_POLL_SECONDS, chart: sessions-pipeline, why: "Bounded provider post-migration poll interval derived from searchIndexer.bootstrap.rolePollSeconds; never a credential." }
@@ -6701,7 +6708,7 @@ entries:
       (session-ingest-api) must be off because the services refuse Azure there.
     chart: sessions-pipeline
     values: [worker.locker.provider, worker.locker.azure.account, worker.secretKeys.lockerAzureAccountKey, ingestEdge.locker.provider, ingestEdge.locker.azure.account, ingestEdge.locker.accountKeyKey, searchIndexer.locker.provider, alleyoop.locker.provider, worker.extraEnv, alleyoop.extraEnv]
-    env: [LOCKER_AZURE_AUTH, LOCKER_AZURE_SAS_SOCKET, LOCKER_PROVIDER, PIPELINE_RAW_PROVIDER, LOCKER_AZURE_ACCOUNT, LOCKER_AZURE_ACCOUNT_KEY, CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT, REDIS_AUTH_ENABLED, REDIS_TRANSIT_ENCRYPTION, REDIS_TLS_CA_PEM, PUBSUB_TOPIC, PUBSUB_SUBSCRIPTION]
+    env: [LOCKER_AZURE_AUTH, LOCKER_AZURE_SAS_SOCKET, AZURE_AUTHORITY_HOST, AZURE_STORAGE_TOKEN_SCOPE, AZURE_STORAGE_SELF_CHECK, LOCKER_PROVIDER, PIPELINE_RAW_PROVIDER, LOCKER_AZURE_ACCOUNT, LOCKER_AZURE_ACCOUNT_KEY, CLOUD_SQL_CONNECTION_NAME, REDIS_HOST, REDIS_PORT, REDIS_AUTH_ENABLED, REDIS_TRANSIT_ENCRYPTION, REDIS_TLS_CA_PEM, PUBSUB_TOPIC, PUBSUB_SUBSCRIPTION]
     profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, aws-rds-native, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql]
     status: shipped
     provided_by: operator
@@ -7264,7 +7271,7 @@ entries:
       rendered. Operator session erase refuses to render while it is enabled
       (it writes create-only results with no erase obligation yet).
     values: [worker.sessionAnalysis.*]
-    env: [SESSION_ANALYSIS_ENABLED, SESSION_ANALYSIS_OPENAI_API_KEY_FILE, SESSION_ANALYSIS_DATABASE_URL_FILE, SESSION_ANALYSIS_S3_BUCKET, SESSION_ANALYSIS_S3_REGION, SESSION_ANALYSIS_S3_CREDENTIALS, SESSION_ANALYSIS_S3_ACCESS_KEY_ID_FILE, SESSION_ANALYSIS_S3_SECRET_ACCESS_KEY_FILE, SESSION_ANALYSIS_S3_ENDPOINT, ALLOW_IN_CLUSTER_HTTP, SESSION_ANALYSIS_S3_VERSIONING_CHECK, PIPELINE_KEY_PREFIX, PIPELINE_ORG_FROM_PREFIX, SESSION_ANALYSIS_TICK_MS, SESSION_ANALYSIS_BATCH, SESSION_ANALYSIS_PG_POOL_MAX, SESSION_POSTGRES_TLS_PROFILE, SESSION_POSTGRES_CA_FILE, SESSION_POSTGRES_CA_SHA256, SUMMARY_DECISION_RECORDS_ENABLED, SESSION_ANALYSIS_CUTOVER_PROOF, LOCKER_PROVIDER, SESSION_ANALYSIS_AZURE_ACCOUNT, SESSION_ANALYSIS_AZURE_CONTAINER, SESSION_ANALYSIS_AZURE_ENDPOINT, SESSION_ANALYSIS_AZURE_ACCOUNT_KEY_FILE]
+    env: [SESSION_ANALYSIS_ENABLED, SESSION_ANALYSIS_OPENAI_API_KEY_FILE, SESSION_ANALYSIS_DATABASE_URL_FILE, SESSION_ANALYSIS_S3_BUCKET, SESSION_ANALYSIS_S3_REGION, SESSION_ANALYSIS_S3_CREDENTIALS, SESSION_ANALYSIS_S3_ACCESS_KEY_ID_FILE, SESSION_ANALYSIS_S3_SECRET_ACCESS_KEY_FILE, SESSION_ANALYSIS_S3_ENDPOINT, ALLOW_IN_CLUSTER_HTTP, SESSION_ANALYSIS_S3_VERSIONING_CHECK, PIPELINE_KEY_PREFIX, PIPELINE_ORG_FROM_PREFIX, SESSION_ANALYSIS_TICK_MS, SESSION_ANALYSIS_BATCH, SESSION_ANALYSIS_PG_POOL_MAX, SESSION_POSTGRES_TLS_PROFILE, SESSION_POSTGRES_CA_FILE, SESSION_POSTGRES_CA_SHA256, SUMMARY_DECISION_RECORDS_ENABLED, SESSION_ANALYSIS_CUTOVER_PROOF, LOCKER_PROVIDER, SESSION_ANALYSIS_AZURE_ACCOUNT, SESSION_ANALYSIS_AZURE_CONTAINER, SESSION_ANALYSIS_AZURE_ENDPOINT, SESSION_ANALYSIS_AZURE_ACCOUNT_KEY_FILE, SESSION_ANALYSIS_AZURE_AUTH]
     profiles: [aws-cnpg, aws-rds-native, external-rds]
     provided_by: operator
     default: false
