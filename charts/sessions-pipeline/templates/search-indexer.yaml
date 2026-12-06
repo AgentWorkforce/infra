@@ -340,6 +340,11 @@ spec:
 {{- end -}}
 {{- if and (empty $bootstrapConfig.search.postgres.backfillFoldOrgId) (empty $bootstrapConfig.search.postgres.backfillFoldWorkspaceId) }}{{- $_ := unset $bootstrapConfig.search "postgres" }}{{- end -}}
 {{- $bootstrapInputs := dict "searchIndexer" $bootstrapConfig "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
+{{- /* The effective workload-identity wiring (pod label and client-id rollout annotation) is part of the Job's
+pod template, which is immutable: hash it into the name so a change (e.g. a manual SA client-id annotation in
+`default`) creates a new Job instead of patching the old one. Added only when set, so existing names are unchanged. */ -}}
+{{- $bootstrapIdentity := trim (printf "%s\n%s" (include "sessions-pipeline.azureAuth.podLabel" $podLocker) (include "sessions-pipeline.azureAuth.podAnnotation" $podLocker)) }}
+{{- if $bootstrapIdentity }}{{ $_ := set $bootstrapInputs "azureIdentity" $bootstrapIdentity }}{{ end }}
 ---
 apiVersion: v1
 kind: ConfigMap
