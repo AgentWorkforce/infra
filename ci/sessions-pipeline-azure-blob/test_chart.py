@@ -348,7 +348,7 @@ class AzureEntra(unittest.TestCase):
                 self.assertNotIn("azure.workload.identity/client-id", d["metadata"].get("annotations") or {})
 
     def test_worker_fixtures(self):
-        docs = self.render_chart(WORKER, [WORKER_WI])
+        docs = self.render_chart(WORKER, [WORKER_WI], {"locker": {"azure": {"selfCheck": "off"}}})
         pods = self.assert_entra(docs, "workload-identity")
         analysis = [e for n, l, e in pods if e.get("SERVICE") == "session-analysis"][0]
         self.assertEqual(analysis["AZURE_STORAGE_TOKEN_SCOPE"], "https://storage.azure.com/.default")
@@ -386,7 +386,7 @@ class AzureEntra(unittest.TestCase):
             ([WI], {"ingestEdge": {"locker": {"azure": {"workloadIdentity": {"clientId": ""}}}}}, "ingestEdge.locker.azure.auth=workload-identity needs ingestEdge.locker.azure.workloadIdentity.clientId"),
             ([WI], {"ingestEdge": {"createServiceAccount": False, "serviceAccountName": ""}}, "requires a named ServiceAccount"),
             ([WI], {"searchIndexer": {"serviceAccount": {"annotations": {"azure.workload.identity/client-id": "00000000-0000-0000-0000-0000000000b3"}}}}, "set the workload identity client id once"),
-            ([MI], {"ingestEdge": {"locker": {"azure": {"workloadIdentity": {"clientId": "00000000-0000-0000-0000-0000000000b2"}}}}}, "workloadIdentity.clientId requires ingestEdge.locker.azure.auth=workload-identity"),
+            ([MI], {"ingestEdge": {"locker": {"azure": {"workloadIdentity": {"clientId": "00000000-0000-0000-0000-0000000000b2"}}}}}, "workloadIdentity.clientId requires ingestEdge.locker.azure.auth=workload-identity or default"),
             ([WI], {"ingestEdge": {"locker": {"azure": {"workloadIdentity": {"clientId": "not-a-guid"}}}}}, "must be the managed identity or app registration client id"),
             ([MI], {"ingestEdge": {"locker": {"azure": {"auth": "entra"}}}}, "unexpected Azure authentication mode"),
             ([MI], {"searchIndexer": {"locker": {"azure": {"tokenScope": "https://storage.azure.com"}}}}, "tokenScope must be an https resource ending /.default"),
@@ -411,7 +411,7 @@ class AzureEntra(unittest.TestCase):
             ([WORKER_MI], {"sessionAnalysis": {"azure": {"auth": "sas-socket"}}}, "the runner refuses sas-socket"),
             ([WORKER_WI], {"locker": {"azure": {"workloadIdentity": {"clientId": ""}}}}, "locker.azure.auth=workload-identity needs locker.azure.workloadIdentity.clientId"),
             ([WORKER_WI], {"components": {"coordination-advisor": {"env": [{"name": "AZURE_TENANT_ID", "value": "x"}]}}}, "components.coordination-advisor.env must not set AZURE_TENANT_ID"),
-            ([WORKER_MI], {"sessionAnalysis": {"azure": {"workloadIdentity": {"clientId": "00000000-0000-0000-0000-0000000000a2"}}}}, "requires session-analysis in workload-identity"),
+            ([WORKER_MI], {"sessionAnalysis": {"azure": {"workloadIdentity": {"clientId": "00000000-0000-0000-0000-0000000000a2"}}}}, "requires session-analysis in workload-identity or default"),
             ([WORKER_MI], {"locker": {"azure": {"auth": "shared-key"}}}, "secretKeys.lockerAzureAccountKey is required"),
             ([WORKER_MI], {"networkPolicy": {"enabled": True, "dns": {"to": [{"ipBlock": {"cidr": "10.0.0.10/32"}}]}, "database": {"to": [{"ipBlock": {"cidr": "10.0.0.0/8"}}]}, "objectStorage": {"to": [{"ipBlock": {"cidr": "10.1.0.0/16"}}]}}}, "networkPolicy.workloadIdentity.to must list destinations"),
         ]:
@@ -424,6 +424,81 @@ class AzureEntra(unittest.TestCase):
         self.assertEqual(pods["session-analysis"][0]["azure.workload.identity/use"], "true")
         self.assertEqual(pods["hoopdb-migrate"][1]["LOCKER_AZURE_AUTH"], "managed-identity")
         self.assertNotIn("azure.workload.identity/use", pods["hoopdb-migrate"][0])
+
+    def test_review_followups(self):
+        cid = "00000000-0000-0000-0000-0000000000c1"
+        # default + clientId opts keyless pods into the webhook (label, SA and pod annotation).
+        docs = self.render([MI], {"ingestEdge": {"createServiceAccount": True, "serviceAccountName": "session-ingest-edge",
+                                                 "locker": {"azure": {"auth": "default", "workloadIdentity": {"clientId": cid}}}}})
+        ingest = next(d for d in docs if d["kind"] == "Deployment" and "ingest-edge" in d["metadata"]["name"])
+        tpl = ingest["spec"]["template"]["metadata"]
+        self.assertEqual(tpl["labels"]["azure.workload.identity/use"], "true")
+        self.assertEqual(tpl["annotations"]["agentworkforce.dev/azure-workload-identity-client-id"], cid)
+        sa = next(d for d in docs if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "session-ingest-edge")
+        self.assertEqual(sa["metadata"]["annotations"]["azure.workload.identity/client-id"], cid)
+        # default without a client id: no label.
+        docs = self.render([MI], {"ingestEdge": {"locker": {"azure": {"auth": "default"}}}})
+        ingest = next(d for d in docs if d["kind"] == "Deployment" and "ingest-edge" in d["metadata"]["name"])
+        self.assertNotIn("azure.workload.identity/use", ingest["spec"]["template"]["metadata"]["labels"])
+        # The client id rolls Deployments (pod annotation) in workload-identity.
+        for d in self.render([WI]):
+            if d["kind"] == "Deployment" and d["spec"]["template"]["metadata"].get("labels", {}).get("azure.workload.identity/use"):
+                self.assertIn("agentworkforce.dev/azure-workload-identity-client-id", d["spec"]["template"]["metadata"].get("annotations", {}))
+        wdocs = self.render_chart(WORKER, [WORKER_WI])
+        for d in wdocs:
+            if d["kind"] == "Deployment":
+                self.assertIn("agentworkforce.dev/azure-workload-identity-client-id", d["spec"]["template"]["metadata"]["annotations"])
+        # Managed-identity ingest in podIdentity needs no named ServiceAccount; keyless default
+        # search indexer accepts podIdentity.
+        self.render([MI], {"ingestEdge": {"locker": {"credentials": {"mode": "podIdentity"}}},
+                           "searchIndexer": {"locker": {"credentials": {"mode": "podIdentity"}, "azure": {"auth": "default"}}}})
+        # The output-facts Job name follows the workload identity label.
+        facts = {"searchIndexer": {"outputFacts": {"enabled": True, "bootstrap": {"enabled": True}}, "bootstrap": {"existingSecret": "o"}}}
+        names = []
+        for label in (True, False):
+            v = yaml.safe_load(yaml.safe_dump(facts))
+            v["searchIndexer"]["locker"] = {"azure": {"workloadIdentity": {"podLabel": label}}}
+            names.append([d["metadata"]["name"] for d in self.render([WI], v) if d["kind"] == "Job" and "output-facts" in d["metadata"]["name"]])
+        self.assertNotEqual(names[0], names[1])
+        for files, overrides, msg in [
+            ([MI], {"ingestEdge": {"locker": {"azure": {"selfCheck": False}}}}, "selfCheck must be a string"),
+            ([MI], {"ingestEdge": {"locker": {"azure": {"authorityHost": "https://login.example:0"}}}}, "authorityHost must be a bare https origin"),
+            ([MI], {"searchIndexer": {"locker": {"azure": {"authorityHost": "https://login.example:99999"}}}}, "authorityHost must be a bare https origin"),
+        ]:
+            with self.subTest(msg=msg, o=overrides):
+                self.render(files, overrides, fail=msg)
+        for overrides, msg in [
+            ({"podLabels": {"azure.workload.identity/use": "false"}}, 'podLabels azure.workload.identity/use must be'),
+            ({"components": {"coordination-advisor": {"env": [{"name": "LOCKER_AZURE_AUTH", "value": "shared-key"}]}}}, "components.coordination-advisor.env must not set LOCKER_AZURE_AUTH"),
+            ({"locker": {"azure": {"selfCheck": False}}}, "selfCheck must be a string"),
+            ({"locker": {"azure": {"authorityHost": "https://login.example:0"}}}, "authorityHost must be a bare https origin"),
+            ({"extraEnv": [{"name": "AZURE_AUTHORITY_HOST", "value": "https://x"}]}, "extraEnv must not set AZURE_AUTHORITY_HOST"),
+        ]:
+            with self.subTest(msg=msg):
+                self.render_chart(WORKER, [WORKER_WI], overrides, fail=msg)
+        # External Secrets: keyless Entra needs no account-key mapping.
+        es = {"externalSecrets": {"enabled": True, "secretStoreRef": {"name": "store"},
+                                  "data": {"HOOPDB_URL": {"key": "k", "property": "url"}}}}
+        for f in (WORKER_WI, WORKER_MI):
+            docs = self.render_chart(WORKER, [f], es)
+            self.assertTrue([d for d in docs if d["kind"] == "ExternalSecret"])
+        self.render_chart(WORKER, [WORKER / "ci/session-analysis-azure-blob-values.yaml"], es,
+                          fail="externalSecrets.data must map LOCKER_AZURE_ACCOUNT_KEY")
+
+    def test_socket_ingest_reader_modes(self):
+        values = AzureBlob.socket_values()
+        reader = AzureBlob.enabled_reader()
+        reader["extraEnv"] = [e for e in reader["extraEnv"] if e["name"] not in ("LOCKER_AZURE_AUTH", "LOCKER_AZURE_SAS_SOCKET")]
+        values["sessionReadApi"] = reader
+        for mode in ("managed-identity", "workload-identity"):
+            with self.subTest(mode=mode):
+                v = yaml.safe_load(yaml.safe_dump(values))
+                v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_AUTH", "value": mode})
+                services = self.locker_env(self.azure(v))
+                self.assertEqual(services["session-read-api"]["LOCKER_AZURE_AUTH"], mode)
+        v = yaml.safe_load(yaml.safe_dump(values))
+        v["sessionReadApi"]["extraEnv"].append({"name": "LOCKER_AZURE_ACCOUNT_KEY", "valueFrom": {"secretKeyRef": {"name": "r", "key": "k"}}})
+        self.azure(v, fail="requires sessionReadApi.extraEnv on the same store")
 
     def test_read_api_entra(self):
         read = [AZURE, CI / "read-api-values.yaml"]

@@ -28,9 +28,10 @@ unset, `worker.secretKeys.lockerAzureAccountKey: ""`, no
 `worker.sessionAnalysis.azure.accountKeySecret`). Do not keep the key "just in
 case" next to an Entra mode.
 
-With `workload-identity` or `managed-identity` the component's
-`locker.credentials.mode` may be `secret` or `podIdentity`; no storage Secret is
-read either way.
+With `workload-identity`, `managed-identity` or keyless `default` the
+component's `locker.credentials.mode` may be `secret` or `podIdentity`; no
+storage Secret is read either way. A `managed-identity` ingest edge in
+`podIdentity` mode needs no named ServiceAccount (IMDS uses the node identity).
 
 Optional passthrough, rendered only when set: `locker.azure.tokenScope`
 (`AZURE_STORAGE_TOKEN_SCOPE`, an https resource ending `/.default`),
@@ -67,9 +68,15 @@ the webhook does not set it) and `locker.azure.selfCheck: "off"`
    ```
 
 The chart then annotates each ServiceAccount it creates with
-`azure.workload.identity/client-id` and labels the pods
+`azure.workload.identity/client-id`, labels the pods
 `azure.workload.identity/use: "true"` (turn the label off with
-`workloadIdentity.podLabel: false` if you add it yourself). The AKS webhook
+`workloadIdentity.podLabel: false` if you add it yourself) and renders the
+client id as the pod annotation
+`agentworkforce.dev/azure-workload-identity-client-id`, so a client id change
+rolls the pods (the webhook injects `AZURE_CLIENT_ID` only at admission). The
+same applies to `default` with a `workloadIdentity.clientId` set: that opts a
+keyless `default` pod into the webhook. `default` without a client id gets no
+label and resolves to a key or managed identity only. The AKS webhook
 injects `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and
 `AZURE_AUTHORITY_HOST`; the chart never renders them and refuses them in the
 search indexer's `extraEnv`. The pod label never enters a Deployment selector.
@@ -81,10 +88,12 @@ annotate the existing one yourself:
 `workload-identity` always needs a named ServiceAccount.
 
 The read API (`sessionReadApi`, the session-read-api chart) takes its Locker
-settings through `sessionReadApi.extraEnv`. The ingest edge cross-check accepts
-`LOCKER_AZURE_AUTH` = `managed-identity`, `workload-identity` or `default`
-there without `LOCKER_AZURE_ACCOUNT_KEY` (and refuses a key next to an explicit
-Entra mode). That chart has no pod label value yet, so read-API workload identity
+settings through `sessionReadApi.extraEnv` and is checked against its own
+`LOCKER_AZURE_AUTH`: `managed-identity` or `workload-identity` without
+`LOCKER_AZURE_ACCOUNT_KEY` (a key next to them is refused), `sas-socket` with the
+lease socket, `default` (key optional), or a key from a secretKeyRef. With a
+`sas-socket` ingest edge the reader must stay keyless (`sas-socket` or an
+explicit Entra mode). That chart has no pod label value yet, so read-API workload identity
 needs the label added outside the chart; managed identity works as is.
 
 ## RBAC

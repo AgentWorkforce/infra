@@ -36,7 +36,9 @@ from Shared Key to Entra means removing the key settings in the same change;
 never pin Entra while the key remains.
 
 Entra modes accept `locker.credentials.mode` `secret` (existingSecret then only
-carries `HOOPDB_URL`) or `podIdentity` (with `hoopdb.existingSecret`). As with
+carries `HOOPDB_URL`) or `podIdentity` (with `hoopdb.existingSecret`). With
+`externalSecrets.enabled`, the account key mapping is required only when a key
+is actually read (`""`, `shared-key`, or `default` with a key). As with
 Shared Key, the services still refuse Azure in the stage workers (bob-costas,
 referee, hoopdb-indexer) and session-brief outside `sas-socket`; only
 coordination-advisor, session-analysis and migrate run on Azure.
@@ -74,11 +76,18 @@ when the webhook does not set it) and `locker.azure.selfCheck: "off"`
          clientId: <runner client id>  # optional; defaults to the one above
    ```
 
-The chart adds `azure.workload.identity/client-id` to the ServiceAccounts it
-creates (`serviceAccount.create`, and the session-analysis ServiceAccount) and
-the label `azure.workload.identity/use: "true"` to every pod template
+In `workload-identity` mode (or `default` with a `workloadIdentity.clientId`,
+which opts a keyless `default` pod into the webhook) the chart adds
+`azure.workload.identity/client-id` to the ServiceAccounts it creates
+(`serviceAccount.create`, and the session-analysis ServiceAccount) and the label
+`azure.workload.identity/use: "true"` to those pod templates
 (`locker.azure.workloadIdentity.podLabel: false` to manage it yourself; it never
-enters a selector). With `serviceAccount.create: false`, annotate the existing
+enters a selector, and a `podLabels` value other than `"true"` is refused). In
+`default` without a client id no label is added, so `default` then resolves to a
+key or managed identity only. The client id is also rendered as the pod
+annotation `agentworkforce.dev/azure-workload-identity-client-id`, so changing it
+rolls the Deployments (the webhook injects `AZURE_CLIENT_ID` only at pod
+admission). With `serviceAccount.create: false`, annotate the existing
 ServiceAccount yourself. The AKS webhook injects `AZURE_CLIENT_ID`,
 `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` and `AZURE_AUTHORITY_HOST`; the
 chart never renders them and refuses them in `extraEnv` and `components.*.env`.
@@ -97,8 +106,9 @@ The chart creates no role assignments.
 | session-analysis runner (deletes blob versions) | Storage Blob Data Owner, or Contributor plus a custom role with `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action` |
 
 Contributor alone gets 403 `OperationNotAllowedOnAutomaticSnapshot` on version
-deletes (verified 2026-12-06). The same applies to the operator erase and
-publication GC in the sessions-pipeline chart.
+deletes (verified 2026-12-06). The operator erase and publication GC need the
+same role once they are wired for Azure; the sessions-pipeline chart does not
+wire them yet.
 
 ### Self-check and escape hatch
 

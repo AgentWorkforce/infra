@@ -1,11 +1,13 @@
 # RENDER ONLY, synthetic; never deploy this fixture. azure-blob-values.yaml
-# with every Locker reader and writer on Microsoft Entra AKS workload identity
+# with the ingest edge, search indexer and worker migrate Job on Microsoft Entra AKS workload identity
 # (locker.azure.auth=workload-identity) instead of the Shared Key. No account
 # key anywhere: the ingest edge and search indexer storage Secrets are unset
 # and worker.secretKeys.lockerAzureAccountKey is cleared (an explicit Entra mode
 # refuses a configured key). The chart-created ServiceAccounts carry
 # azure.workload.identity/client-id and the pods azure.workload.identity/use=true;
 # the AKS webhook injects AZURE_CLIENT_ID/TENANT_ID/FEDERATED_TOKEN_FILE.
+# sessionReadApi stays disabled here: read-API Entra is covered by
+# ci/sessions-pipeline-azure-blob/test_chart.py (test_read_api_entra).
 global:
   tenant:
     orgId: org_ci
