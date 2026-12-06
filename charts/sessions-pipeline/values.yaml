@@ -806,9 +806,10 @@ ingestEdge:
     poolMax: 4
   locker:
     # s3 (AWS/MinIO), gcs (GKE Workload Identity; no HMAC keys) or azure (Azure
-    # Blob with the account Shared Key from existingSecret[accountKeyKey];
+    # Blob with the account Shared Key from existingSecret[accountKeyKey], or
+    # Microsoft Entra without a key: see azure.auth below;
     # bucket is the container; endpoint empty = https://<account>.blob.core.windows.net;
-    # credentials.mode secret; ledger sql only; no uploadDirect, re-arm sweeper or
+    # credentials.mode secret (Entra: secret or podIdentity); ledger sql only; no uploadDirect, re-arm sweeper or
     # operator session erase; needs sessions-pipeline 10d27ff4 or later).
     provider: s3
     bucket: ""
@@ -833,6 +834,7 @@ ingestEdge:
       # https://github.com/AgentWorkforce/infra/blob/main/charts/sessions-pipeline/docs/azure-entra-auth.md
       auth: ""
       workloadIdentity:
+        # workload-identity, or default (opts the pod into the AKS webhook).
         clientId: ""
         # azure.workload.identity/use: "true" on the ingest pod.
         podLabel: true

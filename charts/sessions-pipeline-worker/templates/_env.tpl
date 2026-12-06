@@ -127,6 +127,7 @@ throw at startup ("not available to the vendored pipeline routes"), so refuse th
 {{- end }}
 {{- range $name := list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY" "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s with locker.provider=azure: use locker.azure and secretKeys" $name) }}{{ end }}{{ end -}}
 {{- if has "LOCKER_AZURE_AUTH" $extraEnvNames }}{{ fail "sessions-pipeline-worker: extraEnv must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" }}{{ end -}}
+{{- range $n, $c := $.Values.components }}{{ range ($c.env | default list) }}{{ if eq (.name | default "") "LOCKER_AZURE_AUTH" }}{{ fail (printf "sessions-pipeline-worker: components.%s.env must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" $n) }}{{ end }}{{ end }}{{ end -}}
 {{- end }}
 {{- range $name := list "LOCKER_PROVIDER" "PIPELINE_RAW_PROVIDER" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s: use locker.provider" $name) }}{{ end }}{{ end -}}
 {{- end }}

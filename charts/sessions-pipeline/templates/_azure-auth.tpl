@@ -5,7 +5,8 @@ Azure Blob authentication for the ingest edge and the search indexer
   shared-key         the same key, mode pinned
   workload-identity  Microsoft Entra through AKS workload identity; no key (a key is refused)
   managed-identity   Entra through IMDS; no key (a key is refused)
-  default            the services choose: key if configured, then workload identity env, then managed identity
+  default            the services choose: a configured key, then a SAS socket, then workload identity env, then
+                     managed identity; workloadIdentity.clientId opts the pod into the AKS webhook
   sas-socket         an operator-delivered SAS lease socket; no key
 The AKS webhook injects AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_FEDERATED_TOKEN_FILE and
 AZURE_AUTHORITY_HOST; the chart never renders them. The full guide:
@@ -22,14 +23,27 @@ charts/sessions-pipeline/docs/azure-entra-auth.md.
 {{- if or (has $mode (list "" "shared-key")) (and (eq $mode "default") .existingSecret) }}true{{ end -}}
 {{- end -}}
 
+{{- /* "true" when the pod opts into the AKS workload identity webhook: explicit
+workload-identity, or default with a client id (context: locker). */ -}}
+{{- define "sessions-pipeline.azureAuth.workloadIdentity" -}}
+{{- $mode := dig "azure" "auth" "" . -}}
+{{- if or (eq $mode "workload-identity") (and (eq $mode "default") (dig "azure" "workloadIdentity" "clientId" "" .)) }}true{{ end -}}
+{{- end -}}
+
 {{- /* The workload identity client id for the ServiceAccount annotation (context: locker). */ -}}
 {{- define "sessions-pipeline.azureAuth.clientId" -}}
-{{- if eq (dig "azure" "auth" "" .) "workload-identity" }}{{ dig "azure" "workloadIdentity" "clientId" "" . }}{{ end -}}
+{{- if include "sessions-pipeline.azureAuth.workloadIdentity" . }}{{ dig "azure" "workloadIdentity" "clientId" "" . }}{{ end -}}
 {{- end -}}
 
 {{- /* The pod label the AKS workload identity webhook selects on (context: locker). */ -}}
 {{- define "sessions-pipeline.azureAuth.podLabel" -}}
-{{- if and (eq (dig "azure" "auth" "" .) "workload-identity") (dig "azure" "workloadIdentity" "podLabel" true .) }}azure.workload.identity/use: "true"{{ end -}}
+{{- if and (include "sessions-pipeline.azureAuth.workloadIdentity" .) (dig "azure" "workloadIdentity" "podLabel" true .) }}azure.workload.identity/use: "true"{{ end -}}
+{{- end -}}
+
+{{- /* Pod annotation carrying the client id, so a client id change rolls the pods:
+the webhook injects AZURE_CLIENT_ID only when it admits a pod (context: locker). */ -}}
+{{- define "sessions-pipeline.azureAuth.podAnnotation" -}}
+{{- with include "sessions-pipeline.azureAuth.clientId" . }}agentworkforce.dev/azure-workload-identity-client-id: {{ . | quote }}{{ end -}}
 {{- end -}}
 
 {{- /* LOCKER_AZURE_AUTH (Entra, shared-key, default) and the optional passthrough
@@ -63,7 +77,9 @@ charts/sessions-pipeline/docs/azure-entra-auth.md.
 {{- if and (has $mode (list "workload-identity" "managed-identity")) $l.existingSecret }}{{ fail (printf "%s.locker.azure.auth=%s refuses a configured account key (the services fail with azure_auth_conflict): remove the key by setting %s.locker.existingSecret to \"\"" .name $mode .name) }}{{ end -}}
 {{- if not (kindIs "bool" (dig "podLabel" true $wi)) }}{{ fail (printf "%s.locker.azure.workloadIdentity.podLabel must be true or false" .name) }}{{ end -}}
 {{- if and $clientId (not (regexMatch "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" (toString $clientId))) }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId must be the managed identity or app registration client id (a GUID)" .name) }}{{ end -}}
-{{- if and $clientId (ne $mode "workload-identity") }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId requires %s.locker.azure.auth=workload-identity" .name .name) }}{{ end -}}
+{{- if and $clientId (not (has $mode (list "workload-identity" "default"))) }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId requires %s.locker.azure.auth=workload-identity or default" .name .name) }}{{ end -}}
+{{- if and (eq $mode "default") $clientId (not .saName) }}{{ fail (printf "%s.locker.azure.workloadIdentity.clientId requires a named ServiceAccount with a federated credential" .name) }}{{ end -}}
+{{- range $k := list "tokenScope" "authorityHost" "selfCheck" }}{{ if not (kindIs "string" (dig "azure" $k "" $l)) }}{{ fail (printf "%s.locker.azure.%s must be a string (quote it: an unquoted off is YAML false)" $.name $k) }}{{ end }}{{ end -}}
 {{- if eq $mode "workload-identity" -}}
 {{- if not .saName }}{{ fail (printf "%s.locker.azure.auth=workload-identity requires a named ServiceAccount with a federated credential (%s)" .name (ternary "serviceAccount.name" "serviceAccountName" (eq .name "searchIndexer"))) }}{{ end -}}
 {{- $has := hasKey (.saAnnotations | default dict) "azure.workload.identity/client-id" -}}
@@ -71,6 +87,6 @@ charts/sessions-pipeline/docs/azure-entra-auth.md.
 {{- if and $clientId $has }}{{ fail (printf "%s: set the workload identity client id once, in locker.azure.workloadIdentity.clientId or the ServiceAccount annotations" .name) }}{{ end -}}
 {{- end -}}
 {{- with dig "azure" "tokenScope" "" $l }}{{ if not (regexMatch "^https://[^\\s?#@]+/\\.default$" (toString .)) }}{{ fail (printf "%s.locker.azure.tokenScope must be an https resource ending /.default (AZURE_STORAGE_TOKEN_SCOPE)" $.name) }}{{ end }}{{ end -}}
-{{- with dig "azure" "authorityHost" "" $l }}{{ if not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?/?$" (toString .)) }}{{ fail (printf "%s.locker.azure.authorityHost must be a bare https origin (AZURE_AUTHORITY_HOST)" $.name) }}{{ end }}{{ end -}}
+{{- with dig "azure" "authorityHost" "" $l }}{{ $port := regexFind ":[0-9]+/?$" (toString .) | trimPrefix ":" | trimSuffix "/" }}{{ if or (not (regexMatch "^https://[a-z0-9.-]+(:[0-9]{1,5})?/?$" (toString .))) (and $port (or (lt (atoi $port) 1) (gt (atoi $port) 65535))) }}{{ fail (printf "%s.locker.azure.authorityHost must be a bare https origin (AZURE_AUTHORITY_HOST)" $.name) }}{{ end }}{{ end -}}
 {{- with dig "azure" "selfCheck" "" $l }}{{ if ne (toString .) "off" }}{{ fail (printf "%s.locker.azure.selfCheck must be empty or off (AZURE_STORAGE_SELF_CHECK)" $.name) }}{{ end }}{{ end -}}
 {{- end -}}

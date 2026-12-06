@@ -1,4 +1,4 @@
-# session-analysis and coordination-advisor on native Azure Blob through a
+# session-analysis (and the migrate Job) on native Azure Blob through a
 # Microsoft Entra managed identity (IMDS; locker.azure.auth=managed-identity).
 # Synthetic values only. No account key: secretKeys.lockerAzureAccountKey is
 # cleared and sessionAnalysis mounts no key file. existingSecret still carries

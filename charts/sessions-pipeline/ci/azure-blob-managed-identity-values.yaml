@@ -1,8 +1,10 @@
 # RENDER ONLY, synthetic; never deploy this fixture. azure-blob-values.yaml
-# with every Locker reader and writer on a Microsoft Entra managed identity
+# with the ingest edge, search indexer and worker migrate Job on a Microsoft Entra managed identity
 # (IMDS; locker.azure.auth=managed-identity) instead of the Shared Key. No
 # account key anywhere: the storage Secrets are unset and
 # worker.secretKeys.lockerAzureAccountKey is cleared.
+# sessionReadApi stays disabled here: read-API Entra is covered by
+# ci/sessions-pipeline-azure-blob/test_chart.py (test_read_api_entra).
 global:
   tenant:
     orgId: org_ci

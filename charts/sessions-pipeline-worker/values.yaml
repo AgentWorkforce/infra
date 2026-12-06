@@ -122,7 +122,8 @@ locker:
       # chart's ServiceAccount (serviceAccount.create) and, unless
       # sessionAnalysis.azure.workloadIdentity.clientId is set, on the
       # session-analysis ServiceAccount. With serviceAccount.create=false,
-      # annotate the existing ServiceAccount yourself.
+      # annotate the existing ServiceAccount yourself. With auth=default, setting
+      # it opts the pods into the webhook too (label and annotation).
       clientId: ""
       # Add the azure.workload.identity/use: "true" pod label the webhook selects on.
       podLabel: true

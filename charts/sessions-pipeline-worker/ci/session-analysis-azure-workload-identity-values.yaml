@@ -1,4 +1,4 @@
-# session-analysis and coordination-advisor on native Azure Blob through
+# session-analysis (and the migrate Job) on native Azure Blob through
 # Microsoft Entra AKS workload identity (locker.azure.auth=workload-identity).
 # Synthetic values only. No account key anywhere: secretKeys.lockerAzureAccountKey
 # is cleared (an explicit Entra mode refuses a configured key) and
@@ -18,7 +18,6 @@ locker:
     workloadIdentity:
       clientId: 00000000-0000-0000-0000-0000000000a1
     tokenScope: https://storage.azure.com/.default
-    selfCheck: "off"
 tenant:
   orgId: org_ci
 migrations:
