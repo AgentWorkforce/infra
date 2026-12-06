@@ -31,6 +31,16 @@ or is "localhost") is already fully qualified: never prefix it. */ -}}
 {{- end -}}
 {{- end }}
 
+{{/*
+Exact repository@digest references independently qualified to enforce
+SESSION_ANALYSIS_WORKSPACE_ID. This is chart-owned release evidence, never a
+value an installer can self-attest. It stays empty until a reviewed artifact is
+published and qualified; active workspace-scoped runs therefore fail closed.
+*/}}
+{{- define "sessions-pipeline-worker.workspaceFenceQualifiedImages" -}}
+{{- list | toJson -}}
+{{- end }}
+
 {{- define "sessions-pipeline-worker.pullSecrets" -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:

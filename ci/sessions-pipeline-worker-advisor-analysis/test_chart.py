@@ -133,6 +133,7 @@ class AdvisorAnalysis(unittest.TestCase):
         e = self.env(self.render({"sessionAnalysis": dict(ANALYSIS, run=True, tickMs=60000, batch=1,
                                   postgresTls={"profile": "custom-ca", "caConfigMap": "pg-ca", "sha256": "a" * 64})}), "session-analysis")
         self.assertEqual(e["SESSION_ANALYSIS_ENABLED"], "true")
+        self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
         self.assertEqual(e["SESSION_ANALYSIS_TICK_MS"], "60000")
         self.assertEqual(e["SESSION_POSTGRES_TLS_PROFILE"], "custom-ca")
         self.assertEqual(e["SESSION_POSTGRES_CA_SHA256"], "a" * 64)
@@ -149,6 +150,19 @@ class AdvisorAnalysis(unittest.TestCase):
                 self.assertNotIn("SESSION_ANALYSIS_WORKSPACE_ID", e)
             else:
                 self.render({"sessionAnalysis": dict(ANALYSIS, workspaceId=invalid)}, fail="sessionAnalysis.workspaceId must be a UUID string or empty")
+
+    def test_analysis_active_workspace_rejects_unqualified_images(self):
+        workspace = "50587328-abcd-4abc-8abc-0123456789ab"
+        old_default = "sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2"
+        cases = [
+            ({}, "requires explicit sessionAnalysis.image.repository and image.digest"),
+            ({"repository": "agentworkforce/96bulls-services", "digest": old_default}, "is not chart-qualified"),
+            ({"repository": "registry.example.com/analysis/runner", "digest": "sha256:" + "2" * 64}, "is not chart-qualified"),
+            ({"repository": "registry.example.com/analysis/runner", "tag": "candidate", "digest": "sha256:" + "2" * 64}, "does not allow sessionAnalysis.image.tag"),
+        ]
+        for image, message in cases:
+            with self.subTest(image=image):
+                self.render({"sessionAnalysis": dict(ANALYSIS, run=True, workspaceId=workspace, image=image)}, fail=message)
 
     def test_analysis_dedicated_image_does_not_change_sibling_workers(self):
         shared = "ghcr.io/agentworkforce/96bulls-services@sha256:" + "1" * 64
