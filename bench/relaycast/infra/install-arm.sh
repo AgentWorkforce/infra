@@ -29,7 +29,7 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 ARM="${1:?pg|actors}"; CMD="${2:?prereqs|install|post|status|uninstall}"
 [[ "$ARM" == pg || "$ARM" == actors ]] || { echo "arm must be pg or actors" >&2; exit 2; }
 REGION="${AWS_REGION:-us-west-2}"
-NAME=relaycast-actors-bench
+NAME="${BENCH_NAME:-relaycast-actors-bench}"
 NS="arm-${ARM}"
 RELEASE=agent-relay
 SANDBOX_NS="${NS}-${RELEASE}"

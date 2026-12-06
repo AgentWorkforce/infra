@@ -40,7 +40,9 @@ export TMPDIR="${TMPDIR:-$HOME/.agent-tmp}"; mkdir -p "$TMPDIR"
 REGION="${AWS_REGION:-us-west-2}"
 NAME="${BENCH_NAME:-relaycast-actors-bench}"
 TAG_KEY=purpose
-TAG_VAL=relaycast-actors-bench
+# The lifecycle tag is the run's name, so down and audit select only this run's resources
+# (unchanged for the default name).
+TAG_VAL="$NAME"
 K8S_VERSION="${BENCH_K8S_VERSION:-1.34}"
 API_CIDR="${BENCH_API_CIDR:-}"
 VPC_CIDR=10.91.0.0/16
@@ -425,7 +427,7 @@ cmd_down() {
     aws_ eks wait cluster-deleted --name "$NAME"; deleted "eks-cluster $NAME"
   fi
   # Volumes kept by helm.sh/resource-policy: keep (relaycast-data) outlive the cluster.
-  for id in $(aws_ ec2 describe-volumes --filters "Name=tag:${TAG_KEY},Values=${TAG_VAL}" "Name=status,Values=available" --query 'Volumes[].VolumeId' --output text); do
+  for id in $(aws_ ec2 describe-volumes --filters "Name=tag:${TAG_KEY},Values=${TAG_VAL}" "Name=tag-key,Values=kubernetes.io/cluster/${NAME}" "Name=status,Values=available" --query 'Volumes[].VolumeId' --output text); do
     aws_ ec2 delete-volume --volume-id "$id"; deleted "ebs-volume $id"
   done
   cmd_db_down pg

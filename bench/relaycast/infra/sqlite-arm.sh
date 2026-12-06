@@ -12,7 +12,7 @@ export TMPDIR="${TMPDIR:-$HOME/.agent-tmp}"; mkdir -p "$TMPDIR"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export NS=arm-actors AWS_REGION="${AWS_REGION:-us-west-2}"
 export SQLITE_HOSTS="${SQLITE_HOSTS:-2}" SQLITE_DURABILITY="${SQLITE_DURABILITY:-sync}"
-export KUBECONFIG="${BENCH_KUBECONFIG:-$HOME/.agent-tmp/relaycast-actors-bench.kubeconfig}"
+export KUBECONFIG="${BENCH_KUBECONFIG:-$HOME/.agent-tmp/${BENCH_NAME:-relaycast-actors-bench}.kubeconfig}"
 SANDBOX_NS="${NS}-agent-relay"
 case "${1:?up|down}" in
   up)
