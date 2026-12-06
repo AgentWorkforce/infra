@@ -24,10 +24,9 @@ KINDS = {
 
 def flavor(entry):
     command = entry.get("command", "")
-    if PROD in command:
-        return "prod"
-    if ALPHA in command:
-        return "alpha"
+    for helper, label in ((PROD, "prod"), (ALPHA, "alpha")):
+        if command == f"'{helper}'" or command.startswith(f"'{helper}' ") or command.startswith(helper + " "):
+            return label
     return None
 
 
