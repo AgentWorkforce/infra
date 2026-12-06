@@ -41,17 +41,64 @@ FN="${NAME}-cost-backstop"; TOPIC="${NAME}-cost-backstop"; ROLE="${NAME}-cost-ba
 aws_() { aws --region "$REGION" "$@"; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-# Lists every backstop resource that still exists; returns 1 if any does.
+TOPIC_ARN="arn:aws:sns:${REGION}:${ACCOUNT}:${TOPIC}"
+FN_ARN="arn:aws:lambda:${REGION}:${ACCOUNT}:function:${FN}"
+
+# probe <label> <not-found pattern> <command...>: prints "present", "absent" or "unreadable".
+# Absence is only a successful command or a service's own not-found error; any other failure
+# (AccessDenied, throttling, a network error) is "unreadable", never treated as gone.
+probe() {
+  local label="$1" missing="$2" err; shift 2
+  if err="$("$@" 2>&1 >/dev/null)"; then echo present; return; fi
+  if grep -Eq "$missing" <<<"$err"; then echo absent; return; fi
+  echo "unreadable: ${err//$'\n'/ }" >&2
+  echo unreadable
+}
+
+# Reports every backstop resource still present or unreadable; returns 1 if any is.
 residual() {
-  local left=0
-  aws budgets describe-budget --account-id "$ACCOUNT" --budget-name "$BUDGET" >/dev/null 2>&1 && { echo "residual budget $BUDGET"; left=1; }
-  aws_ lambda get-function --function-name "$FN" >/dev/null 2>&1 && { echo "residual lambda $FN"; left=1; }
-  aws_ scheduler get-schedule --name "$FN" >/dev/null 2>&1 && { echo "residual schedule $FN"; left=1; }
-  aws_ sns get-topic-attributes --topic-arn "arn:aws:sns:${REGION}:${ACCOUNT}:${TOPIC}" >/dev/null 2>&1 && { echo "residual sns-topic $TOPIC"; left=1; }
-  aws iam get-role --role-name "$ROLE" >/dev/null 2>&1 && { echo "residual iam-role $ROLE"; left=1; }
-  aws iam get-role --role-name "${ROLE}-scheduler" >/dev/null 2>&1 && { echo "residual iam-role ${ROLE}-scheduler"; left=1; }
-  [[ -n "$(aws_ logs describe-log-groups --log-group-name-prefix "/aws/lambda/$FN" --query 'logGroups[].logGroupName' --output text)" ]] && { echo "residual log-group /aws/lambda/$FN"; left=1; }
+  local left=0 state groups err
+  check() {
+    state="$(probe "$@")"
+    case "$state" in
+      absent) ;;
+      present) echo "residual $1"; left=1 ;;
+      *) echo "UNREADABLE $1 (cannot confirm it is gone)"; left=1 ;;
+    esac
+  }
+  check "budget $BUDGET" 'NotFoundException' aws budgets describe-budget --account-id "$ACCOUNT" --budget-name "$BUDGET"
+  check "lambda $FN" 'ResourceNotFoundException' aws_ lambda get-function --function-name "$FN"
+  check "schedule $FN" 'ResourceNotFoundException' aws_ scheduler get-schedule --name "$FN"
+  check "sns-topic $TOPIC" '\(NotFound\)|NotFoundException' aws_ sns get-topic-attributes --topic-arn "$TOPIC_ARN"
+  check "iam-role $ROLE" 'NoSuchEntity' aws iam get-role --role-name "$ROLE"
+  check "iam-role ${ROLE}-scheduler" 'NoSuchEntity' aws iam get-role --role-name "${ROLE}-scheduler"
+  # A log group listing is absent only when it succeeds and comes back empty.
+  if groups="$(aws_ logs describe-log-groups --log-group-name-prefix "/aws/lambda/$FN" --query 'logGroups[].logGroupName' --output text 2>&1)"; then
+    [[ -z "$groups" || "$groups" == None ]] || { echo "residual log-group /aws/lambda/$FN"; left=1; }
+  else
+    echo "UNREADABLE log-group /aws/lambda/$FN (cannot confirm it is gone)"; left=1
+  fi
   return "$left"
+}
+
+# Readback after up: each piece exists and is wired to the exact expected target.
+verify() {
+  local ok=1 kind sub state target expr endpoints
+  for kind in ACTUAL FORECASTED; do
+    sub="$(aws budgets describe-subscribers-for-notification --account-id "$ACCOUNT" --budget-name "$BUDGET" \
+      --notification "NotificationType=$kind,ComparisonOperator=GREATER_THAN,Threshold=100,ThresholdType=PERCENTAGE" \
+      --query "Subscribers[?SubscriptionType=='SNS'].Address" --output text 2>/dev/null)" || sub=""
+    [[ "$sub" == "$TOPIC_ARN" ]] || { echo "budget $kind notification does not publish to $TOPIC_ARN (got: ${sub:-none})"; ok=0; }
+  done
+  endpoints="$(aws_ sns list-subscriptions-by-topic --topic-arn "$TOPIC_ARN" --query "Subscriptions[?Protocol=='lambda'].Endpoint" --output text 2>/dev/null)" || endpoints=""
+  [[ " ${endpoints//$'\t'/ } " == *" $FN_ARN "* ]] || { echo "sns topic does not deliver to $FN_ARN (got: ${endpoints:-none})"; ok=0; }
+  state="$(aws_ lambda get-function --function-name "$FN" --query 'Configuration.State' --output text 2>/dev/null)" || state=""
+  [[ "$state" == Active ]] || { echo "lambda $FN not Active (got: ${state:-unreadable})"; ok=0; }
+  read -r state target expr < <(aws_ scheduler get-schedule --name "$FN" --query '[State,Target.Arn,ScheduleExpression]' --output text 2>/dev/null || echo "- - -")
+  [[ "$state" == ENABLED ]] || { echo "schedule $FN not ENABLED (got: $state)"; ok=0; }
+  [[ "$target" == "$FN_ARN" ]] || { echo "schedule $FN targets $target, not $FN_ARN"; ok=0; }
+  [[ "$expr" == at\(* ]] || { echo "schedule $FN is not a one-time at() schedule (got: $expr)"; ok=0; }
+  ((ok)) && echo "backstop verified" || { echo "backstop NOT armed" >&2; return 1; }
 }
 
 case "${1:?up|verify|down|status}" in
@@ -94,19 +141,11 @@ case "${1:?up|verify|down|status}" in
     aws_ lambda delete-function --function-name "$FN" 2>/dev/null || true
     aws iam delete-role-policy --role-name "$ROLE" --policy-name scale-down 2>/dev/null || true
     aws iam delete-role --role-name "$ROLE" 2>/dev/null || true
-    topic="arn:aws:sns:${REGION}:${ACCOUNT}:${TOPIC}"
-    aws_ sns delete-topic --topic-arn "$topic" 2>/dev/null || true
+    aws_ sns delete-topic --topic-arn "$TOPIC_ARN" 2>/dev/null || true
     aws_ logs delete-log-group --log-group-name "/aws/lambda/$FN" 2>/dev/null || true
     # Deletes above tolerate "already gone"; the readback is what decides.
     if residual; then echo "backstop removed: no residuals"; else echo "backstop teardown INCOMPLETE (see residuals above)" >&2; exit 1; fi ;;
-  verify)
-    # Readback after up, before any billable launch: every piece must exist and be wired.
-    ok=1
-    aws budgets describe-notifications-for-budget --account-id "$ACCOUNT" --budget-name "$BUDGET" --query 'length(Notifications)' --output text | grep -qx 2 || { echo "budget notifications missing"; ok=0; }
-    aws_ sns list-subscriptions-by-topic --topic-arn "arn:aws:sns:${REGION}:${ACCOUNT}:${TOPIC}" --query "Subscriptions[?Protocol=='lambda'].Endpoint" --output text | grep -q "$FN" || { echo "sns -> lambda subscription missing"; ok=0; }
-    [[ "$(aws_ lambda get-function --function-name "$FN" --query 'Configuration.State' --output text 2>/dev/null)" == Active ]] || { echo "lambda not Active"; ok=0; }
-    aws_ scheduler get-schedule --name "$FN" --query ScheduleExpression --output text 2>/dev/null || { echo "schedule missing"; ok=0; }
-    ((ok)) && echo "backstop verified" || { echo "backstop NOT armed" >&2; exit 1; } ;;
+  verify) verify ;;
   status)
     aws budgets describe-budget --account-id "$ACCOUNT" --budget-name "$BUDGET" --query 'Budget.[BudgetLimit.Amount,CalculatedSpend.ActualSpend.Amount,CalculatedSpend.ForecastedSpend.Amount]' --output text ;;
   *) echo "up|down|status" >&2; exit 2 ;;
