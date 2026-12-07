@@ -79,8 +79,13 @@ class McpEvents(Base):
             for name in NAMES:
                 self.assertNotIn(name, container)
         self.assertNotIn(KEY, keys)
-        # Explicit false is the chart default: byte-identical.
+        # Explicit false, null and an empty map are the chart default: byte-identical.
         self.assertEqual(base, helm("relay-control", self.values(False, False)).stdout)
+        for unset in ({"enabled": None, "pump": {"enabled": None}}, {"pump": None}, {}, None):
+            with self.subTest(mcpEvents=unset):
+                v = self.values()
+                v["mcpEvents"] = unset
+                self.assertEqual(base, helm("relay-control", v).stdout)
 
     def test_enabled_renders_events_on_the_api_only(self):
         base = helm("relay-control", self.values()).stdout.splitlines()
@@ -118,7 +123,7 @@ class McpEvents(Base):
                 self.refused(self.values(events, key=KEY), "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled")
 
     def test_non_boolean_refused(self):
-        for bad in ("on", "true", "yes", 1, ["on"]):
+        for bad in ("on", "true", "yes", "", 0, 1, ["on"], {"x": 1}):
             with self.subTest(value=bad):
                 self.refused(self.values(bad), "mcpEvents.enabled must be true or false")
                 self.refused(self.values(True, bad), "mcpEvents.pump.enabled must be true or false")
@@ -129,6 +134,26 @@ class McpEvents(Base):
         for other in ("databaseMigrationsUrl", "databaseUrl"):
             with self.subTest(collides_with=other):
                 self.refused(self.values(True, key=defaults[other]), "every secretKeys value must be distinct")
+
+    def test_pump_must_be_a_map(self):
+        v = self.values(True)
+        v["mcpEvents"]["pump"] = True
+        self.refused(v, "mcpEvents.pump must be a map with enabled: true or false")
+
+    def test_public_ingress_denies_internal_with_the_provider_key(self):
+        def deny(values):
+            values["ingress"] = {"enabled": True, "hosts": ["control.agentrelay.dev"]}
+            for k in ("internalToken", "introspectSecret"):
+                values.setdefault("secretKeys", {})[k] = ""
+            values.setdefault("introspection", {})["existingSecret"] = ""
+            rendered = self.ok(values)
+            ing = next(d for d in rendered if d["kind"] == "Ingress")
+            paths = [p["path"] for r in ing["spec"]["rules"] for p in r["http"]["paths"]]
+            svc = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-internal-deny")]
+            return "/internal" in paths, bool(svc)
+        self.assertEqual(deny(self.values()), (False, False))
+        self.assertEqual(deny(self.values(True)), (False, False))
+        self.assertEqual(deny(self.values(True, key=KEY)), (True, True))
 
     def test_extra_env_cannot_set_the_names(self):
         for name in (EVENTS, PUMP, TOKEN_FILE, "SELFHOST_MCP_PROVIDER_EVENTS_TOKEN"):

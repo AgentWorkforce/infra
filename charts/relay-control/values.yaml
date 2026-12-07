@@ -418,6 +418,10 @@ capturePolicyUploads: null
 # and SELFHOST_MCP_PROVIDER_EVENTS_TOKEN(_FILE) are reserved from extraEnv.
 # Needs hosted MCP OAuth (on by default) and an HTTPS publicUrl. Grok Bot
 # routines do not need these: they use /cloud/api/v1/mcp/shared-sessions.
+# Needs a relay-control image built from source 35bb2bf (relay-control #420)
+# or later, which mounts the relay-events resource and carries migration
+# 0108_chatgpt_events; the pinned default digest predates it. With the
+# provider key, the chart Ingress denies /internal: run the publisher in-cluster.
 mcpEvents:
   # SELFHOST_MCP_EVENTS=on: expose the OAuth resource
   # /cloud/api/v1/mcp/relay-events (relay_events_status, relay.message

@@ -2976,7 +2976,7 @@ compatibility:
         sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9 }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
-      notes: 'Carries 0.7.119 with relay-control 0.4.29: optional mcpEvents values for hosted MCP Relay message wake-ups (ChatGPT relay-events resource), false by default (nothing renders). mcpEvents.enabled renders SELFHOST_MCP_EVENTS=on, mcpEvents.pump.enabled renders SELFHOST_MCP_EVENTS_PUMP=on and secretKeys.mcpProviderEventsToken mounts SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE on the API pod; all three names are reserved from extraEnv. 0.7.120 and 0.7.121 are claimed by open #689, #690 and #618. No runtime image or enabled-default change.'
+      notes: 'Carries 0.7.119 with relay-control 0.4.29: optional mcpEvents values for hosted MCP Relay message wake-ups (ChatGPT relay-events resource), false by default (nothing renders). mcpEvents.enabled renders SELFHOST_MCP_EVENTS=on, mcpEvents.pump.enabled renders SELFHOST_MCP_EVENTS_PUMP=on and secretKeys.mcpProviderEventsToken mounts SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE on the API pod; all three names are reserved from extraEnv. 0.7.120 and 0.7.121 are claimed by open #689, #690 and #618. No runtime image or enabled-default change: the pinned relay-control digest predates the relay-events resource (source 35bb2bf), and no image from that source is published yet.'
     - id: agent-relay-0.7.119
       status: planned
       charts: { agent-relay: 0.7.119, relay-control: 0.4.28, relay-webapp: 0.2.8 }
@@ -7182,8 +7182,13 @@ entries:
       nothing and Control keeps both off. Non-boolean values, or the pump or
       key without mcpEvents.enabled, fail the render. The names are reserved
       from extraEnv. Needs hosted MCP OAuth (on by default) and an HTTPS
-      publicUrl. Grok Bot routines use /cloud/api/v1/mcp/shared-sessions and
-      do not need this option.
+      publicUrl, and a relay-control image built from source 35bb2bf
+      (relay-control #420) or later, which mounts the relay-events resource and
+      carries migration 0108_chatgpt_events; the release's pinned relay-control
+      digest predates it, so set image.digest to such a build first. With the
+      provider key, the chart Ingress denies /internal, so the publisher calls
+      the in-cluster Service. Grok Bot routines use
+      /cloud/api/v1/mcp/shared-sessions and do not need this option.
     values: [mcpEvents.enabled, mcpEvents.pump.enabled, secretKeys.mcpProviderEventsToken]
     env: [SELFHOST_MCP_EVENTS, SELFHOST_MCP_EVENTS_PUMP, SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE]
     profiles: [relay-control, agent-relay, agent-relay-aks-native]
