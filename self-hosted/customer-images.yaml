@@ -464,15 +464,15 @@ images:
       - Deployment/relay-control:relay-control
     current:
       repository: ghcr.io/agentworkforce/relay-control
-      digest: sha256:78fb81fbee1aea517cdeabb2d48250f60e2faeeb517d1f24cf34ea6cb69aaea0
+      digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-control
-      revision: d915df700caaaa4cb96dc4d4499abadc601c049f
+      revision: 02c0c82a7cd683a7db3f67dab325e2147baa12d1
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        Relay Control 0.5.43 (d915df7). Adds migrations 0078-0110 over 0.5.35
+        Relay Control 0.5.45 (02c0c82). Adds migrations 0078-0110 over 0.5.35
         (32 files; 0090 and 0091 do not exist, 0102 has two), forward-only, in
         one transaction: no backfills or data rewrites, every new column is
         nullable or has a constant default, the constraints validated on
@@ -489,23 +489,26 @@ images:
         MCP provider management is opt-in (#421): clients reconnect with
         ?tool_profile=provider-management on the MCP URL to list the Amp,
         Factory, Replicas and Capy tools.
+        Provider sign-in started on a host other than the OIDC/Microsoft
+        redirect URL's host restarts on that host (#429), so MCP OAuth
+        connectors no longer fail with Sign-in expired on split-host installs.
         The image Cmd is unchanged (node node_modules/relay-control/dist/server.js),
         so the chart's server.js and migrate-cli.js args still apply.
     license:
       status: approved
       spdx: FSL-1.1-ALv2
-      evidence: https://github.com/AgentWorkforce/relay-control/blob/d915df700caaaa4cb96dc4d4499abadc601c049f/LICENSE
+      evidence: https://github.com/AgentWorkforce/relay-control/blob/02c0c82a7cd683a7db3f67dab325e2147baa12d1/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relay-control/blob/d915df700caaaa4cb96dc4d4499abadc601c049f/.github/workflows/release-relay-control-image.yml
-      run: https://github.com/AgentWorkforce/relay-control/actions/runs/47765179281
+      workflow: https://github.com/AgentWorkforce/relay-control/blob/02c0c82a7cd683a7db3f67dab325e2147baa12d1/.github/workflows/release-relay-control-image.yml
+      run: https://github.com/AgentWorkforce/relay-control/actions/runs/47867646799
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: ["0.5.43", sha-d915df700caaaa4cb96dc4d4499abadc601c049f]
+      publishedTags: ["0.5.45", sha-02c0c82a7cd683a7db3f67dab325e2147baa12d1]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -515,7 +518,7 @@ images:
     approval:
       status: approved
       basis: >-
-        Public digest from the successful reviewed 0.5.43 release workflow at
+        Public digest from the successful reviewed 0.5.45 release workflow at
         the recorded revision (validate and build/publish jobs green), with
         SBOM, max-mode provenance, a GitHub build-provenance attestation
         verified with gh attestation verify, and amd64+arm64 verified

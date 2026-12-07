@@ -509,7 +509,7 @@ at `cast.<domain>`. Gate-only closes both.
 ### Hosted MCP participants
 
 On a gate-only install, relay-control 0.5.36 and later (the chart default is
-0.5.43 from agent-relay 0.7.125) enrols every hosted MCP participant at
+0.5.45 from agent-relay 0.7.125) enrols every hosted MCP participant at
 relaygate: chats in ChatGPT, Grok Bot, Muse, Cursor cloud agents and any other
 MCP client that joins through relay-control's hosted MCP endpoint. Each one
 registers with a one-time hosted credential that relaygate maps only through

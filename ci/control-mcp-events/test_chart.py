@@ -113,7 +113,7 @@ class McpEvents(Base):
                 self.assertNotIn(TOKEN_FILE, container, name)
 
     def test_older_image_override_without_the_route_is_refused(self):
-        # relay-control 0.5.35 (the chart default before 0.5.43) predates 35bb2bf (#420): enabling the flag on it
+        # relay-control 0.5.35 (the chart default before 0.5.45) predates 35bb2bf (#420): enabling the flag on it
         # would render SELFHOST_MCP_EVENTS=on and still serve 404 on /cloud/api/v1/mcp/relay-events.
         old = "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9"
         v = self.values(True)
@@ -124,7 +124,7 @@ class McpEvents(Base):
         self.ok(v)
 
     def test_default_image_serves_the_route(self):
-        # The chart default (0.5.43, built after 35bb2bf) renders the flag with no image override.
+        # The chart default (0.5.45, built after 35bb2bf) renders the flag with no image override.
         default_digest = yaml.safe_load((ROOT / "charts/relay-control/values.yaml").read_text())["image"]["digest"]
         self.assertNotEqual(default_digest, "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9")
         v = self.values(True)
