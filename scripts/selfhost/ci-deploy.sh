@@ -297,28 +297,59 @@ wait_release_jobs(){
   done
 }
 
+# dur_seconds <Helm/Go duration, e.g. 25m, 90s, 1h30m>: whole seconds (20m when unparseable).
+dur_seconds(){ python3 -c 'import re, sys
+n = sum(int(v) * {"h": 3600, "m": 60, "s": 1}[u] for v, u in re.findall(r"(\d+)([hms])", sys.argv[1]))
+print(n or 1200)' "$1"; }
+
+# ready_count <ns> <kind> <name>: "ready/desired" for a workload, by kind (DaemonSets count scheduled pods).
+ready_count(){
+  kubectl -n "$1" get "${2,,}/$3" -o json 2>/dev/null | jq -r 'if .kind == "DaemonSet"
+    then "\(.status.numberReady // 0)/\(.status.desiredNumberScheduled // 0)"
+    else "\(.status.readyReplicas // 0)/\(.spec.replicas // 1)" end' 2>/dev/null || echo "?"
+}
+
 # wait_release_workloads <release> <ns> <timeout>: used instead of helm --wait when the release lists
-# "waitExclude" in deploy.json. Waits (kubectl rollout status) for every Deployment, StatefulSet and DaemonSet
-# of the release except the excluded names; an excluded workload is only logged with its ready count, so a
-# workload that is broken independently of this change cannot time out every upgrade of the release.
+# "waitExclude" in deploy.json. The wait set is what the upgraded release renders (helm get manifest), with
+# the readiness Helm --wait checks: Deployments, StatefulSets and DaemonSets (rollout complete), standalone
+# Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalancer Services without externalIPs (an ingress
+# address). Every item shares one deadline, the release timeout. An excluded name is skipped and only logged
+# with its ready count, so a workload broken independently of this change cannot time out every upgrade.
 wait_release_workloads(){
-  local r=$1 ns=$2 timeout=$3 excl objs o failed=""
+  local r=$1 ns=$2 deadline items excl kind name left out failed=""
+  deadline=$((SECONDS + $(dur_seconds "$3")))
   excl=$(rel "$r" '(.waitExclude // []) | join(" ")')
-  objs=$(kubectl -n "$ns" get deploy,statefulset,daemonset -o json | jq -r --arg r "$r" '.items[]
-    | select(.metadata.annotations["meta.helm.sh/release-name"] == $r)
-    | "\(.kind | ascii_downcase)/\(.metadata.name)"') || return 1
+  items=$(helm get manifest "$r" -n "$ns" | python3 -c 'import sys, yaml
+for d in yaml.safe_load_all(sys.stdin):
+    if not isinstance(d, dict): continue
+    k, n, s = d.get("kind"), (d.get("metadata") or {}).get("name"), d.get("spec") or {}
+    if k in ("Deployment", "StatefulSet", "DaemonSet", "Pod", "PersistentVolumeClaim") or (
+            k == "Service" and s.get("type") == "LoadBalancer" and not s.get("externalIPs")):
+        print(k, n)') || return 1
   for x in $excl; do
-    printf '%s\n' "$objs" | grep -qE "/${x}$" || log "waitExclude: $x is not a workload of $r (ignored)"
+    grep -qE "^(Deployment|StatefulSet|DaemonSet) ${x}$" <<<"$items" || log "waitExclude: $x is not a workload of $r (ignored)"
   done
-  for o in $objs; do
-    if [[ " $excl " == *" ${o#*/} "* ]]; then
-      log "waitExclude: not waiting for $o ($(kubectl -n "$ns" get "$o" -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null || echo '?') ready)"
-      continue
+  out="$REPORT_DIR/helm-$r.txt"
+  while read -r kind name; do
+    [ -n "$kind" ] || continue
+    if [[ " $excl " == *" $name "* && "$kind" =~ ^(Deployment|StatefulSet|DaemonSet)$ ]]; then
+      log "waitExclude: not waiting for ${kind,,}/$name ($(ready_count "$ns" "$kind" "$name") ready)"; continue
     fi
-    kubectl -n "$ns" rollout status "$o" --timeout="$timeout" >> "$REPORT_DIR/helm-$r.txt" 2>&1 ||
-      { log "rollout of $o did not complete within $timeout"; failed+=" $o"; }
-  done
-  [ -z "$failed" ]
+    left=$((deadline - SECONDS))
+    if [ "$left" -le 0 ]; then failed+=" ${kind,,}/$name"; continue; fi
+    case $kind in
+      Deployment|StatefulSet|DaemonSet) kubectl -n "$ns" rollout status "${kind,,}/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      Pod) kubectl -n "$ns" wait --for=condition=Ready "pod/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      PersistentVolumeClaim) kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Bound "pvc/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      Service)
+        until [ -n "$(kubectl -n "$ns" get "service/$name" -o jsonpath='{.status.loadBalancer.ingress[0]}' 2>/dev/null)" ]; do
+          [ $SECONDS -lt $deadline ] || break
+          sleep "${POLL_SECONDS:-10}"
+        done
+        [ -n "$(kubectl -n "$ns" get "service/$name" -o jsonpath='{.status.loadBalancer.ingress[0]}' 2>/dev/null)" ] ;;
+    esac || { log "${kind,,}/$name not ready within the release timeout"; failed+=" ${kind,,}/$name"; }
+  done <<<"$items"
+  [ -z "$failed" ] || { log "not ready at the release timeout:$failed"; return 1; }
 }
 
 # sync_secrets: copy each deploy.json "secrets" entry from AWS Secrets Manager into Kubernetes Secret keys, so

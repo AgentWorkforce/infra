@@ -131,10 +131,13 @@ case "$*" in
   *"logs job/"*) [ -f "$FAKE/logs-fail" ] && { echo "error: logs unavailable" >&2; exit 1; }
     printf 'applied 0049_x\n{"applied":["0074_exchange_tokens.sql"]}\nconnecting postgresql://u:JOBSECRET@h/db\nDB_PASSWORD=JOBPW2\nDB_PASSWORD = JOBPW3\ntoken : JOBPW4\n"secret": "JOBPW5"\nmigrations done, exit 0\n' ;;
   *"get pods"*) echo '{"items": [{"metadata": {"name": "web-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}], "containerStatuses": [{"restartCount": 2, "imageID": "img@sha256:abc"}]}}]}' ;;
-  *"get deploy,statefulset,daemonset -o json"*)
-    [ -f "$FAKE/workloads.json" ] && cat "$FAKE/workloads.json" || echo '{"items": []}' ;;
-  *"rollout status"*)
-    for o in ${FAKE_ROLLOUT_FAIL:-}; do [[ " $* " == *" $o "* ]] && { echo "error: timed out waiting for $o"; exit 1; }; done ;;
+  *"rollout status"*|*" wait --for="*)
+    for o in ${FAKE_NOT_READY:-}; do [[ " $* " == *" $o "* ]] && { echo "error: timed out waiting for $o"; exit 1; }; done ;;
+  *"loadBalancer.ingress"*)
+    for o in ${FAKE_NOT_READY:-}; do [[ " $* " == *" $o "* ]] && exit 0; done; echo '{"hostname": "lb.example"}' ;;
+  *" get deployment/"*|*" get statefulset/"*|*" get daemonset/"*)
+    case "$*" in *daemonset/*) echo '{"kind": "DaemonSet", "status": {"desiredNumberScheduled": 3}}' ;;
+      *) echo '{"kind": "Deployment", "spec": {"replicas": 2}, "status": {}}' ;; esac ;;
   *"get deploy,statefulset"*) echo '{"items": [{"kind": "Deployment", "metadata": {"name": "web"}, "spec": {"template": {"spec": {"containers": [{"image": "img:1"}]}}}}]}' ;;
   *"apply --server-side --field-manager=ci-deploy-secret-"*)
     echo "$*" | grep -o 'field-manager=[^ ]*' >> "$FAKE/managers"; cat >> "$FAKE/applied-secrets" ;;
@@ -294,47 +297,72 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual((report / "orphans-agent-relay.txt").read_text(), "")
         self.assertNotIn("delete job", self.log())
 
-    def workloads(self, *names, release="agent-relay"):
-        (self.fake / "workloads.json").write_text(json.dumps({"items": [
-            {"kind": "Deployment", "metadata": {"name": n, "annotations": {"meta.helm.sh/release-name": release}}}
-            for n in names]}))
+    @staticmethod
+    def manifest(*objs):
+        out = []
+        for kind, name, *spec in objs:
+            api = "v1" if kind in ("Service", "Pod", "PersistentVolumeClaim") else "apps/v1"
+            out.append(f"apiVersion: {api}\nkind: {kind}\nmetadata: {{name: {name}, namespace: ns}}\n"
+                       + (f"spec: {spec[0]}\n" if spec else ""))
+        return "---\n".join(out)
 
-    def changed_apply(self, **env):
-        self.render({"a": 2}, DEPLOY)
+    def changed_apply(self, *objs, **env):
+        if objs and not any(o[:2] == ("Deployment", "web") for o in objs):
+            objs = (("Deployment", "web"),) + objs  # keep the live Deployment, or the plan refuses the drop
+        self.render({"a": 2}, self.manifest(*objs) if objs else DEPLOY)
         return self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", **env)
+
+    def upgrade_line(self):
+        return [l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l][0]
 
     def test_default_apply_keeps_helm_wait(self):
         p, _ = self.changed_apply()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("--wait --timeout 5m", self.log())
+        self.assertIn("--wait --timeout 5m", self.upgrade_line())
         self.assertNotIn("rollout status", self.log())
 
-    def test_wait_exclude_waits_per_workload_except_the_excluded(self):
+    def test_wait_exclude_gates_every_kind_except_the_excluded(self):
         self.config({"type": "none"}, waitExclude=["summary"])
-        self.workloads("web", "summary")
-        p, _ = self.changed_apply()
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), ("StatefulSet", "db"),
+                                  ("DaemonSet", "agent"), ("Pod", "boot"), ("PersistentVolumeClaim", "data"),
+                                  ("Service", "lb", "{type: LoadBalancer}"), ("Service", "plain", "{type: ClusterIP}"),
+                                  ("ConfigMap", "cfg"))
         self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--wait", self.upgrade_line())
+        self.assertIn("--timeout 5m", self.upgrade_line())
         log = self.log()
-        upgrade = [l for l in log.splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l]
-        self.assertTrue(upgrade and "--wait" not in upgrade[0] and "--timeout 5m" in upgrade[0])
-        self.assertIn("kubectl -n ns rollout status deployment/web --timeout=5m", log)
-        self.assertNotIn("rollout status deployment/summary", log)
-        self.assertIn("waitExclude: not waiting for deployment/summary", p.stderr)
+        for o in ("deployment/web", "statefulset/db", "daemonset/agent"):
+            self.assertIn(f"rollout status {o} --timeout=", log)
+        self.assertIn("wait --for=condition=Ready pod/boot", log)
+        self.assertIn("pvc/data", log)
+        self.assertIn("get service/lb", log)
+        self.assertNotIn("service/plain", log)
+        self.assertNotIn("deployment/summary --timeout", log)
+        self.assertIn("waitExclude: not waiting for deployment/summary (0/2 ready)", p.stderr)
 
-    def test_wait_exclude_still_fails_on_a_gated_workload(self):
-        self.config({"type": "none"}, waitExclude=["summary"])
-        self.workloads("web", "summary")
-        p, _ = self.changed_apply(FAKE_ROLLOUT_FAIL="deployment/web")
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+    def test_wait_exclude_daemonset_ready_count(self):
+        self.config({"type": "none"}, waitExclude=["agent"])
+        p, _ = self.changed_apply(("Deployment", "web"), ("DaemonSet", "agent"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("waitExclude: not waiting for daemonset/agent (0/3 ready)", p.stderr)
 
-    def test_wait_exclude_ignores_other_releases_and_flags_unknown_names(self):
+    def test_wait_exclude_still_fails_on_any_gated_item(self):
+        for kind, name, ref, spec in (("Deployment", "web", "deployment/web", None), ("StatefulSet", "db", "statefulset/db", None),
+                                      ("DaemonSet", "agent", "daemonset/agent", None),
+                                      ("PersistentVolumeClaim", "data", "pvc/data", None),
+                                      ("Service", "lb", "service/lb", "{type: LoadBalancer}")):
+            with self.subTest(ref=ref):
+                self.state({"a": 1}, DEPLOY)
+                self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")  # a short release deadline
+                obj = (kind, name, spec) if spec else (kind, name)
+                p, _ = self.changed_apply(obj, ("Deployment", "summary"), FAKE_NOT_READY=ref)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn(f"{ref.replace('pvc/', 'persistentvolumeclaim/')} not ready", p.stderr.replace("pvc/", "persistentvolumeclaim/"))
+                self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def test_wait_set_is_the_upgraded_manifest_and_unknown_names_are_flagged(self):
         self.config({"type": "none"}, waitExclude=["typo"])
-        self.workloads("web")
-        (self.fake / "workloads.json").write_text(json.dumps({"items": [
-            {"kind": "Deployment", "metadata": {"name": "web", "annotations": {"meta.helm.sh/release-name": "agent-relay"}}},
-            {"kind": "Deployment", "metadata": {"name": "other", "annotations": {"meta.helm.sh/release-name": "other-release"}}}]}))
-        p, _ = self.changed_apply()
+        p, _ = self.changed_apply(("Deployment", "web"))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("rollout status deployment/web", self.log())
         self.assertNotIn("deployment/other", self.log())

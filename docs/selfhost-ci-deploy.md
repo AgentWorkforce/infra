@@ -108,12 +108,15 @@ refuses if any release's revision moved since the reviewed plan, snapshots, appl
 the release, so one workload that is unhealthy for reasons unrelated to the change (for example a worker whose
 fix is still in review) times out every upgrade of the release and leaves it `failed`. A release may list such
 workloads by name in `"waitExclude": ["<name>", ...]`. The apply then runs `helm upgrade --install` without
-`--wait` (the `timeout` still bounds hooks), waits with `kubectl rollout status` for every other Deployment,
-StatefulSet and DaemonSet of the release (matched by its `meta.helm.sh/release-name` annotation), still fails on
-any failed Job, and only logs each excluded workload's ready count. A name that matches no workload of the
-release is logged and ignored. The tradeoff: an excluded workload can roll out broken without failing the
-apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is healthy again.
-Unset or empty keeps the release-wide `--wait`.
+`--wait` (the `timeout` still bounds hooks) and waits itself for what the upgraded release renders
+(`helm get manifest`), with the readiness Helm checks: Deployments, StatefulSets and DaemonSets (rollout
+complete), standalone Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalancer Services without
+`externalIPs` (an ingress address). Everything shares one deadline, the release `timeout`; any item not ready by
+then fails the apply, as does any failed Job. Each excluded workload is skipped and logged with its ready count
+(`readyReplicas/replicas`, or `numberReady/desiredNumberScheduled` for a DaemonSet). A name that matches no
+workload of the release is logged and ignored. The tradeoff: an excluded workload can roll out broken without
+failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
+healthy again. Unset or empty keeps the release-wide `--wait`.
 
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm
 ownership for the release, for example a hash-named bootstrap Job someone ran by hand. List such Jobs, after
