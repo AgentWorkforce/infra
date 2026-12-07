@@ -11,7 +11,8 @@
 #
 # Environment: REPORT_DIR (reports, uploaded by the job), RUN_ID. apply: EXPECT_REVISIONS
 # ("release=revision ..." from the reviewed plan; the apply refuses if anything was upgraded since).
-# apply with no changes does nothing unless FORCE_UPGRADE=1. Secret values are never printed.
+# apply with no changes does nothing unless FORCE_UPGRADE=1 (every release) or FORCE_UPGRADE_RELEASE=<name>
+# (that release only, which must be in deploy.json). Secret values are never printed.
 set -euo pipefail
 
 MODE=${1:?usage: ci-deploy.sh plan|apply|rollback <bundle>}
@@ -85,6 +86,23 @@ helm_args(){ # release -> chart and values flags
 }
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
+
+# hook_failure_noop <release> <ns> <target revision>: 0 when <target> is still the release's deployed revision and
+# every revision after it failed in a pre-upgrade hook. Helm runs pre-upgrade hooks before it changes any resource,
+# so the live resources are still the target's, and there is nothing to roll back. One later revision that failed any
+# other way (a --wait timeout, a failed post-upgrade hook) may have left its changes live, so it keeps the rollback. A helm rollback there would also
+# fail: the failed revision's manifest lacks the target's completed, content-named Jobs, so Helm 3 treats them as
+# new, finds them in the cluster and patches them, which Kubernetes refuses (immutable Job selector/template).
+hook_failure_noop(){
+  local h
+  h=$(helm history "$1" -n "$2" -o json 2>/dev/null) || return 1
+  jq -e --arg t "$3" '
+    ($t | tonumber) as $target
+    | [.[] | select(.revision > $target)] as $after
+    | ($after | length) > 0
+    and all($after[]; .status == "failed" and (.description // "" | test("pre-upgrade hooks failed")))
+    and any(.[]; .status == "deployed" and .revision == $target)' <<<"$h" >/dev/null
+}
 
 # release_exists <release> <ns>: 0 exists, 1 not found; any other error (API down, access denied) stops the run.
 release_exists(){
@@ -276,11 +294,16 @@ record_state(){ # versions now running, for the run record
 # wait_release_jobs <release> <ns> <RFC3339 start> <timeout seconds>: helm --wait does not wait for plain Jobs
 # (migrations). Wait until every Job of this release created since the upgrade started has succeeded; fail as
 # soon as one fails, or at the timeout.
+# With a 5th argument "existing", also Jobs Helm itself rendered for the release before the upgrade (annotated with
+# the release name, not created by a CronJob): a forced re-upgrade leaves a hash-named migration Job from an
+# earlier failed or unfinished attempt in place, so it must still finish here.
 wait_release_jobs(){
-  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) jobs failed active
+  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) existing=${5:-} jobs failed active
   while :; do
-    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" '[.items[]
-      | select(.metadata.creationTimestamp >= $t)
+    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" --arg e "$existing" '[.items[]
+      | select((.metadata.creationTimestamp >= $t) or ($e == "existing"
+          and .metadata.annotations["meta.helm.sh/release-name"] == $r
+          and ([.metadata.ownerReferences[]? | select(.kind == "CronJob")] | length) == 0))
       | select(.metadata.annotations["meta.helm.sh/release-name"] == $r or .metadata.labels["app.kubernetes.io/instance"] == $r)
       | {name: .metadata.name, failed: ((.status.conditions // []) | any(.type == "Failed" and .status == "True")),
          done: ((.status.conditions // []) | any(.type == "Complete" and .status == "True"))}]') || return 1
@@ -418,14 +441,19 @@ case "$MODE" in
     expect=${EXPECT_REVISIONS:?EXPECT_REVISIONS from the reviewed plan is required}
     now=$(tr '\n' ' ' < "$REPORT_DIR/revisions" | sed 's/ $//')
     [ "$now" = "$expect" ] || die "live revisions changed since the plan: planned [$expect], now [$now]. Re-run the plan."
-    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+    force_r=${FORCE_UPGRADE_RELEASE:-}
+    if [ -n "$force_r" ]; then
+      [ -n "$(rel "$force_r" .name)" ] || die "FORCE_UPGRADE_RELEASE=$force_r is not a release in deploy.json"
+      log "apply: forcing an upgrade of $force_r (FORCE_UPGRADE_RELEASE)"
+    fi
+    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ -z "$force_r" ]; then
       log "apply: no changes; nothing to do"; record_state; health; exit 0
     fi
     snapshot
     sync_secrets
     if [ -f "$B/env/plan-rbac.yaml" ]; then kubectl apply -f "$B/env/plan-rbac.yaml" >/dev/null; log "plan RBAC applied"; fi
     for r in $(releases); do
-      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ "$r" != "$force_r" ]; then
         log "apply $r: no changes, skipped"; continue
       fi
       args=(); while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")
@@ -437,13 +465,16 @@ case "$MODE" in
       if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
       if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
+        if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then
+          die "helm upgrade $r failed in a pre-upgrade hook, before Helm changed any resource: the Helm release is unchanged and needs no rollback (orphan Jobs listed for replacement may already have been deleted). Fix the hook's cause and apply again."
+        fi
         die "helm upgrade $r failed. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
       if [ ${#wait[@]} = 0 ] && ! wait_release_workloads "$r" "$ns" "$timeout"; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
-      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
+      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" "$([ "$r" = "$force_r" ] && echo existing)" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       record_jobs "$r" "$ns" >> "$REPORT_DIR/state.jsonl"
       log "apply $r: now revision $(live_revision "$r" "$ns")"
@@ -453,6 +484,10 @@ case "$MODE" in
     r=${ROLLBACK_RELEASE:?}; rev=${ROLLBACK_REVISION:?}
     [[ "$rev" =~ ^[0-9]+$ ]] || die "ROLLBACK_REVISION must be a number"
     ns=$(rel "$r" .namespace); [ -n "$ns" ] || die "release $r is not in deploy.json"
+    if hook_failure_noop "$r" "$ns" "$rev"; then
+      log "rollback $r: the latest revision failed in a pre-upgrade hook before changing any resource; revision $rev is still deployed, so there is nothing to roll back. Fix the hook's cause and apply again."
+      record_state; health; log "$MODE done"; exit 0
+    fi
     log "rollback $r from revision $(live_revision "$r" "$ns") to $rev"
     helm rollback "$r" "$rev" -n "$ns" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-rollback.txt" 2>&1 ||
       { tail -20 "$REPORT_DIR/helm-rollback.txt" >&2; die "helm rollback failed"; }

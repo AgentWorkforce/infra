@@ -38,10 +38,12 @@ never pin Entra while the key remains.
 Entra modes accept `locker.credentials.mode` `secret` (existingSecret then only
 carries `HOOPDB_URL`) or `podIdentity` (with `hoopdb.existingSecret`). With
 `externalSecrets.enabled`, the account key mapping is required only when a key
-is actually read (`""`, `shared-key`, or `default` with a key). As with
-Shared Key, the services still refuse Azure in the stage workers (bob-costas,
-referee, hoopdb-indexer) and session-brief outside `sas-socket`; only
-coordination-advisor, session-analysis and migrate run on Azure.
+is actually read (`""`, `shared-key`, or `default` with a key). Every worker
+component reads Azure Blob in every auth mode (chart 0.7.25 and later, services
+from relayhistory-pipeline `64d79341` and later): the stage workers (bob-costas,
+referee, hoopdb-indexer) get `PIPELINE_KEY_PREFIX` from `locker.azure.keyPrefix`
+(the writer's bare key root) and are refused on the chart's default image, which
+predates that support; session-brief also needs `nativeBrief`.
 
 Optional passthrough, rendered only when set: `locker.azure.tokenScope`
 (`AZURE_STORAGE_TOKEN_SCOPE`, an https resource ending `/.default`),

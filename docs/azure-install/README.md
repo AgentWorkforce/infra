@@ -513,17 +513,28 @@ identity rule is needed.
 
 **Done when:** the rollout finishes with `run: true` and the pod stays Ready.
 
-### 13b. Native Azure Blob for session objects (preview)
+### 13b. Native Azure Blob for session objects
 
 The charts can put the Locker (session objects) on native Azure Blob Storage
 instead of the bundled MinIO. The ingest edge, the search indexer, the read
-API, the worker's session analysis and coordination-advisor then read and
-write one container with the storage account's Shared Key, with no S3
-settings. This is preview: no live Blob write and read has been run from this
-guide yet, and the services do not support every component on Azure (below).
+API and every worker component then read and write one container, with no S3
+settings.
 
-What the services support on Azure, checked against sessions-pipeline
-`fefbc87c` (the agent-relay-2026.11.24 image):
+**Proven once, live, on 2026-12-07** (AKS, East US 2), following this guide's
+steps 1 to 8 with the block below and a storage account with Shared Key on and
+blob versioning on: agent-relay chart 0.7.125 (sessions-pipeline 0.8.87,
+worker 0.7.25) with the services image `sha256:5abdf255…` (relayhistory-pipeline
+`64d79341`). `scripts/selfhost/e2e-gcp-proof.sh --edge alb` passed session
+delivery (durable receipt, identical retry), dashboard list/replay/search and
+the read API, workspace isolation, restart durability, token verification,
+erasure (gone from list, replay, search and turns) and the sessions API; the
+summary worker wrote extractive summaries (no model key) and the metadata
+indexer reconciled. Two edge checks of that script expect `404`/`403`/`502`
+on denied `/internal` and Relaycast paths, and this guide's Traefik edge
+answers `503`: still denied, a different code. A namespace move (rebind) was
+not exercised.
+
+What the services support on Azure (relayhistory-pipeline `64d79341` and later):
 
 | Component | On Azure Blob |
 |---|---|
@@ -531,11 +542,13 @@ What the services support on Azure, checked against sessions-pipeline
 | search indexer (`session-pipeline-consumer`) | yes |
 | read API | yes, configured through `extraEnv`, as today |
 | worker: session analysis, coordination-advisor | yes |
-| worker: summary (`bob-costas`), status (`referee`), metadata index (`hoopdb-indexer`), `session-brief` | **no**: they refuse `LOCKER_PROVIDER=azure` at startup (`src/shared/env.ts` vendorBindings). The chart requires them off, so this install has no session summaries, status or metadata index |
-| `alleyoop` (session-ingest-api) | **no**, for the same reason. This guide already turns it off |
+| worker: summary (`bob-costas`), status (`referee`), metadata index (`hoopdb-indexer`) | yes, with worker chart 0.7.25 or later (agent-relay 0.7.125 or later) and a services image from `64d79341` or later. The chart renders their `PIPELINE_KEY_PREFIX` (the writer key root, `locker.azure.keyPrefix`, default `96bulls`; without it they refuse to start) and refuses them on the chart's default image, which predates this support |
+| worker: `session-brief` | admitted on Azure; it also needs `nativeBrief` (not Azure-specific) |
+| `alleyoop` (session-ingest-api) | **no**: its chart takes only s3 or gcs. This guide already turns it off |
 
 The chart rejects these values at render time, before anything reaches the
-cluster: a component the services refuse, an S3-only option, or a reader
+cluster: a stage worker on the chart's default (too old) image, an S3-only
+option, or a reader
 (worker, search indexer, read API) on a different account, container or
 endpoint than the ingest edge. An empty endpoint means the account's public
 endpoint.
@@ -548,8 +561,12 @@ Before you start:
   session history, those transcripts would stop opening even with MinIO still
   running. Do not apply this to an existing install: a MinIO-to-Blob migration
   is not part of this guide.
-- **Image.** The Azure Locker and the Azure runner need sessions-pipeline
-  `10d27ff4` or later in every component above. The first release that pins
+- **Image.** The summary, status and metadata-index workers on Azure need a
+  services image from relayhistory-pipeline `64d79341` or later (published as
+  `sha256:5abdf255…`), pinned by the first agent-relay release with chart
+  0.7.125 or later. On an older release, keep those three workers off, as before.
+  Every other component above (the Azure Locker and the Azure runner) needs
+  sessions-pipeline `10d27ff4` or later. The first release that pins
   such an image is agent-relay-2026.11.21: 2026.11.21 through 2026.11.24 all
   pin the same services image, built from `fefbc87c`
   (`sha256:84495b4d…`). On an older release,
@@ -569,7 +586,19 @@ Before you start:
 - **Key.** Add the account key to the existing `sessions-pipeline-locker`
   Secret under `azure-account-key`. If you only have a connection string, the
   key is its `AccountKey=` part. The charts take the Secret name and key only.
-  Entra workload identity and SAS are not supported yet.
+  This guide's proven path is Shared Key. Microsoft Entra (workload identity or
+  managed identity, with Shared Key disabled on the account) is supported by the
+  same charts: see the worker chart README's *Azure Blob authentication* and the
+  sessions-pipeline `docs/azure-blob-credentials.md`. Its identities need
+  Storage Blob Data Contributor plus the
+  `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/deleteBlobVersion/action`
+  data action (a custom role) or Storage Blob Data Owner, because the runner,
+  the erase jobs and publication GC delete exact blob versions. The storage
+  paths were proven live with workload identity and Shared Key disabled on
+  2026-12-06; the full data path above was proven with Shared Key.
+- **Migrations and roles.** Nothing extra: the release's migrate Job applies the
+  Azure schema steps with everything else, and `postgres-setup.sh finalize`
+  printed `owner createrole: false` on the proven install (no manual CREATEROLE).
 
 Values under `sessions-pipeline` (placeholders). Lists such as
 `sessionReadApi.extraEnv` replace the whole list, so this block repeats the
@@ -622,11 +651,11 @@ sessions-pipeline:
       credentials: { mode: secret }
     secretKeys:
       lockerAzureAccountKey: azure-account-key
-    components:                          # the services refuse Azure in these workers
-      bob-costas: { enabled: false }
-      referee: { enabled: false }
-      hoopdb-indexer: { enabled: false }
-      session-brief: { enabled: false }
+    components:                          # agent-relay 0.7.125+ and a 64d79341+ image (above)
+      bob-costas: { enabled: true }      # summaries (extractive unless a model is configured)
+      referee: { enabled: true }         # status
+      hoopdb-indexer: { enabled: true }  # metadata index
+      session-brief: { enabled: false }  # needs nativeBrief
     sessionAnalysis:                     # optional; as step 13, without the S3 settings
       enabled: true
       run: false

@@ -113,9 +113,10 @@ case "$1" in
     case "$2" in values) jq .values "$st" ;; manifest) jq -r .manifest "$st" ;; hooks) echo "" ;; esac ;;
   upgrade)
     if [[ " $* " == *" --dry-run=server "* ]]; then jq '{config: .values, manifest: .manifest, hooks: []}' "$FAKE/render.json"; exit 0; fi
-    [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "upgrade failed"; exit 1; }
+    [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"; exit 1; }
     jq --slurpfile r "$FAKE/render.json" '.revision += 1 | .values = $r[0].values | .manifest = $r[0].manifest' "$st" > "$st.new" && mv "$st.new" "$st" ;;
   rollback) jq --arg v "$3" '.revision += 1' "$st" > "$st.new" && mv "$st.new" "$st" ;;
+  history) if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
 esac
 """
 
@@ -401,6 +402,51 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("waitExclude: sum.ary is not a workload of agent-relay", p.stderr)
         self.assertIn("rollout status deployment/summary", self.log())
 
+    def test_force_upgrade_release_upgrades_an_unchanged_release(self):
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="agent-relay")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("forcing an upgrade of agent-relay", p.stderr)
+        self.assertTrue([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def test_force_upgrade_release_refuses_an_unknown_release(self):
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="nope")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("FORCE_UPGRADE_RELEASE=nope is not a release in deploy.json", p.stderr)
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def two_releases(self):
+        (self.bundle / "env/deploy.json").write_text(json.dumps({
+            "environment": "test",
+            "releases": [{"name": n, "namespace": "ns", "chart": "infra/charts/c", "values": ["env/values.yaml"],
+                          "timeout": "5m"} for n in ("agent-relay", "other")],
+            "snapshot": {"type": "none"}, "health": ["https://example.test/readyz"]}))
+
+    def upgrades(self):
+        return [l.split()[3] for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l]
+
+    def test_force_upgrade_release_upgrades_only_that_release(self):
+        self.two_releases()
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7 other=7", FORCE_UPGRADE_RELEASE="other")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.upgrades(), ["other"])
+        self.assertIn("apply agent-relay: no changes, skipped", p.stderr)
+
+    def test_forced_release_waits_for_an_existing_failed_helm_job(self):
+        job = lambda name, owner=None: {"metadata": {
+            "name": name, "creationTimestamp": "2000-01-01T00:00:00Z",
+            "annotations": {"meta.helm.sh/release-name": "agent-relay"},
+            "ownerReferences": [{"kind": owner, "name": "x"}] if owner else []},
+            "status": {"conditions": [{"type": "Failed", "status": "True"}]}}
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [job("migrate-abc")]}))
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="agent-relay")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("jobs failed: migrate-abc", p.stderr)
+        # A failed Job created by a CronJob is not this release's migration: it does not block the forced apply.
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [job("sweeper-1", owner="CronJob")]}))
+        self.state({"a": 1}, DEPLOY)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="agent-relay")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_apply_noop_does_not_upgrade(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -454,6 +500,60 @@ class ScriptTest(unittest.TestCase):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", CI_DEPLOY_NAME="env-deploy")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("rds create-db-snapshot --db-instance-identifier pg --db-snapshot-identifier env-deploy-123-1", self.log())
+
+    def test_pre_upgrade_hook_failure_says_no_rollback(self):
+        self.render({"a": 2}, DEPLOY)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_UPGRADE_FAIL="1",
+                               FAKE_UPGRADE_OUTPUT="Error: UPGRADE FAILED: pre-upgrade hooks failed: job x failed: BackoffLimitExceeded")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("needs no rollback", p.stderr)
+        self.assertNotIn("mode=rollback", p.stderr)
+
+    def history(self, entries):
+        (self.fake / "history.json").write_text(json.dumps(entries))
+
+    def test_rollback_after_a_pre_upgrade_hook_failure_changes_nothing(self):
+        # Revision 8 failed in a pre-upgrade hook; 7 is still deployed and its resources are live. helm rollback would
+        # patch 7's completed content-named Jobs, which Kubernetes refuses (immutable selector/template).
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: 1 error occurred:\n\t* job preflight failed: BackoffLimitExceeded"}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("helm rollback", self.log())
+        self.assertIn("nothing to roll back", p.stderr)
+
+    def test_rollback_after_an_applied_failure_still_rolls_back(self):
+        for desc, target in (("Upgrade \"agent-relay\" failed: context deadline exceeded", "7"),
+                             ("Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x", "6")):
+            (self.fake / "log").write_text("")
+            self.history([{"revision": 6, "status": "superseded", "description": "Upgrade complete"},
+                          {"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                          {"revision": 8, "status": "failed", "description": desc}])
+            p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION=target)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"helm rollback agent-relay {target} -n ns --wait", self.log())
+
+    def test_rollback_after_an_applied_then_a_hook_failure_still_rolls_back(self):
+        # Revision 8 changed workloads and timed out; revision 9 then failed in a
+        # pre-upgrade hook. 7 is still "deployed" but 8's changes are live.
+        (self.fake / "log").write_text("")
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": "Upgrade \"agent-relay\" failed: context deadline exceeded"},
+                      {"revision": 9, "status": "failed", "description": "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x"}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("helm rollback agent-relay 7 -n ns --wait", self.log())
+
+    def test_rollback_after_repeated_hook_failures_changes_nothing(self):
+        (self.fake / "log").write_text("")
+        hook = "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x"
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": hook},
+                      {"revision": 9, "status": "failed", "description": hook}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("helm rollback", self.log())
+        self.assertIn("nothing to roll back", p.stderr + p.stdout)
 
     def test_failed_upgrade_names_rollback(self):
         self.render({"a": 2}, DEPLOY)

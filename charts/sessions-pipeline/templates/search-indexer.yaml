@@ -163,7 +163,7 @@ with the Shared Key from locker.existingSecret. */ -}}
 {{- end -}}
 {{- if and (not $c.bootstrap.enabled) (ne (toString $c.bootstrap.acknowledgeRunByOperator) "true") }}{{ fail "searchIndexer.bootstrap.enabled=false requires bootstrap.acknowledgeRunByOperator=true" }}{{ end -}}
 {{- if $c.bootstrap.enabled -}}
-{{- if ne (toString $c.bootstrap.backoffLimit) "0" }}{{ fail "searchIndexer.bootstrap.backoffLimit must be 0: catalog races retry inside one Pod and other failures require inspection" }}{{ end -}}
+{{- if ne (toString $c.bootstrap.backoffLimit) "0" }}{{ fail "searchIndexer.bootstrap.backoffLimit must be 0: catalog races and deadlocks retry inside one Pod and other failures require inspection" }}{{ end -}}
 {{- if not (kindIs "bool" $c.bootstrap.waitForRuntimeRoleLogin) }}{{ fail "searchIndexer.bootstrap.waitForRuntimeRoleLogin must be a boolean" }}{{ end -}}
 {{- range $field, $limit := dict "maxAttempts" 10 "delaySeconds" 60 -}}
 {{- $value := index $c.bootstrap.catalogRetry $field -}}
@@ -374,7 +374,8 @@ metadata:
     app.kubernetes.io/component: search-indexer-bootstrap
     helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 spec:
-  # The guard retries only the known PostgreSQL catalog race in this Pod. A
+  # The guard retries only the known PostgreSQL catalog race and deadlocks
+  # (40P01) in this Pod. A
   # Kubernetes retry would leave an Error Pod and would retry unrelated faults.
   backoffLimit: 0
   activeDeadlineSeconds: {{ $c.bootstrap.activeDeadlineSeconds }}

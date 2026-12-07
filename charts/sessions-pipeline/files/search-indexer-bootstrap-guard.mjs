@@ -9,6 +9,18 @@ export function isRetryableCatalogRace(output) {
   return /\bXX000\b/u.test(output) && CATALOG_RACE.test(output);
 }
 
+/** On an upgrade the bootstrap's DDL and grants run while the previous release's
+ * indexer and consumers still hold locks on the same tables, so PostgreSQL can
+ * pick the bootstrap as a deadlock victim (40P01, "deadlock detected"). It rolls
+ * that transaction back, and the bootstrap is idempotent, so retry it. */
+export function isRetryableDeadlock(output) {
+  return /\b40P01\b/u.test(output) || /\bdeadlock detected\b/iu.test(output);
+}
+
+export function isRetryableConcurrency(output) {
+  return isRetryableCatalogRace(output) || isRetryableDeadlock(output);
+}
+
 function positiveInteger(name, maximum) {
   const raw = process.env[name] ?? "";
   if (!/^[1-9][0-9]*$/u.test(raw)) throw new Error(`${name} must be a positive integer`);
@@ -217,13 +229,14 @@ export async function executeBootstrapGuard(client, config) {
     for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
       const result = await config.runBootstrap();
       if (result.code === 0) return 0;
-      if (!isRetryableCatalogRace(result.output) || attempt === config.maxAttempts) {
+      if (!isRetryableConcurrency(result.output) || attempt === config.maxAttempts) {
         const cause = failureCause(result.output ?? "", config.opensearchUrl);
         config.log(cause);
         config.recordCause?.(cause);
         return result.code || 1;
       }
-      config.log(`search-indexer bootstrap: retrying PostgreSQL catalog race (attempt ${attempt + 1}/${config.maxAttempts})`);
+      const kind = isRetryableDeadlock(result.output) ? "deadlock" : "catalog race";
+      config.log(`search-indexer bootstrap: retrying PostgreSQL ${kind} (attempt ${attempt + 1}/${config.maxAttempts})`);
       await config.sleep(config.delaySeconds * 1000);
     }
     return 1;
