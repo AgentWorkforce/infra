@@ -100,7 +100,8 @@ while time.monotonic() < deadline:
         peer_address = matches[0]["address"]
         try:
             members = get("/v1/channels/" + urllib.parse.quote(channel, safe="") + "/members")
-            names = {member.get("name") for member in members}
+            # The live staging endpoint returns membership rows with agent_name.
+            names = {member.get("agent_name") or member.get("name") for member in members}
             if own_name in names and peer_name in names:
                 break
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
