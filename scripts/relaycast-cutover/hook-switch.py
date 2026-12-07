@@ -16,6 +16,7 @@ import tempfile
 
 PROD = "/Applications/Agent Relay.app/Contents/Helpers/Agent Relay Helper"
 ALPHA = "/Applications/Agent Relay Alpha.app/Contents/Helpers/Agent Relay Alpha Helper"
+HOOK_COMMANDS = {"claude-question-hook", "claude-session-hook", "claude-stop-hook", "codex-stop-hook"}
 KINDS = {
     "claude": (".claude/settings.json", "claude-settings.json"),
     "codex": (".codex/hooks.json", "codex-hooks.json"),
@@ -31,6 +32,9 @@ def flavor(entry, home=None):
     if closing < 0 or (len(command) > closing + 1 and command[closing + 1] != " "):
         return None
     executable = command[1:closing]
+    arguments = command[closing + 1:].strip().split()
+    if not arguments or arguments[0] not in HOOK_COMMANDS:
+        return None
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
                           (str(home / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
                           (str(home / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
@@ -52,9 +56,14 @@ def replace_hooks(current, reference, direction, home=None):
     if not isinstance(current.get("hooks"), dict) or not isinstance(reference.get("hooks"), dict):
         raise ValueError("settings and reference must contain hooks objects")
     source = "alpha" if direction == "cut" else "prod"
-    remove = "prod" if direction == "cut" else "alpha"
-    if direction == "cut" and hooks_of(current, "prod", home) and hooks_of(current, "prod", home) != hooks_of(reference, "prod", home):
+    current_prod = hooks_of(current, "prod", home)
+    current_alpha = hooks_of(current, "alpha", home)
+    reference_prod = hooks_of(reference, "prod", home)
+    reference_alpha = hooks_of(reference, "alpha", home)
+    if direction == "cut" and current_prod != reference_prod and not (not current_prod and current_alpha == reference_alpha):
         raise ValueError("live production hooks differ from the preexisting backup; rollback would be unsafe")
+    if direction == "rollback" and not current_alpha and current_prod != reference_prod:
+        raise ValueError("no Alpha hooks and live production hooks differ from the rollback baseline")
     result = dict(current)
     result["hooks"] = dict(current["hooks"])
     for event in set(current["hooks"]) | set(reference["hooks"]):
@@ -63,7 +72,7 @@ def replace_hooks(current, reference, direction, home=None):
             raise ValueError(f"{event} is not a hook list")
         kept = []
         for group in existing:
-            remaining = [hook for hook in group.get("hooks", []) if flavor(hook, home) != remove]
+            remaining = [hook for hook in group.get("hooks", []) if flavor(hook, home) not in ("prod", "alpha")]
             if remaining:
                 kept.append({**group, "hooks": remaining})
         for group in reference["hooks"].get(event, []):

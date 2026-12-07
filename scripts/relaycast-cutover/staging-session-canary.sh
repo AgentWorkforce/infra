@@ -41,11 +41,12 @@ import json, pathlib, sys
 state = pathlib.Path(sys.argv[1])
 node = json.loads((state / "spawn-node.json").read_text())
 claim = json.loads((state / "spawn-node-claim.json").read_text())
-assert node["workspace"] == "cd0f3098325d4e88"
-assert node["baseURL"] == "https://cast.public-staging.agentrelay.com"
-assert claim["workspaceID"] == "c6f63f49-89fa-4364-8345-5abb6811f006"
-assert claim["siteURL"] == "https://app.public-staging.agentrelay.com"
-assert node["nodeID"] == claim["nodeID"]
+if (node.get("workspace") != "cd0f3098325d4e88" or
+        node.get("baseURL") != "https://cast.public-staging.agentrelay.com" or
+        claim.get("workspaceID") != "c6f63f49-89fa-4364-8345-5abb6811f006" or
+        claim.get("siteURL") != "https://app.public-staging.agentrelay.com" or
+        not node.get("nodeID") or node.get("nodeID") != claim.get("nodeID")):
+    raise SystemExit("Alpha node and Cloud claim do not map to the target staging workspace")
 print("alpha_relaycast_binding=verified")
 PY
 
@@ -92,9 +93,11 @@ status=$("$probe" socket-request --socket "$socket" --method GET --path /setup/s
 printf '%s' "$status" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-assert d.get("ok") and d["data"].get("sign_in")=="signed_in"
-assert d["data"].get("workspace",{}).get("id")=="c6f63f49-89fa-4364-8345-5abb6811f006"
-assert d["data"].get("relaycast")=="verified"
+data=d.get("data") or {}
+if (not d.get("ok") or data.get("sign_in")!="signed_in" or
+        data.get("workspace",{}).get("id")!="c6f63f49-89fa-4364-8345-5abb6811f006" or
+        data.get("relaycast")!="verified"):
+    raise SystemExit("Alpha setup status does not match staging")
 print("alpha_site=staging")
 print("alpha_cloud_workspace=verified")
 ' || { echo 'Alpha is not bound to the approved staging Cloud workspace' >&2; exit 77; }
@@ -110,7 +113,8 @@ check_credential_workspace "$canary_name" || exit 77
 printf '%s' "$who" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-assert d.get("ok") and d["data"].get("name")==sys.argv[1]
+if not d.get("ok") or (d.get("data") or {}).get("name")!=sys.argv[1]:
+    raise SystemExit("Alpha whoami does not match canary identity")
 print("staging_whoami=verified")
 ' "$canary_name"
 
@@ -118,7 +122,9 @@ roster=$("$probe" agents --socket "$socket" --json)
 printf '%s' "$roster" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-assert d.get("ok") and any(a.get("name")==sys.argv[1] and a.get("address")==sys.argv[2] for a in d["data"]["agents"])
+agents=(d.get("data") or {}).get("agents") or []
+if not d.get("ok") or not any(a.get("name")==sys.argv[1] and a.get("address")==sys.argv[2] for a in agents):
+    raise SystemExit("Approved peer name and address are absent from Alpha roster")
 print("staging_peer_address=verified")
 print("peer_agent_id=requires_workspace_inventory")
 ' "$peer_name" "$peer_address"
@@ -130,14 +136,23 @@ print("peer_agent_id=requires_workspace_inventory")
 }
 
 marker="staging-canary-$(date -u +%Y%m%dT%H%M%SZ)-$RANDOM"
+echo "canary_marker=$marker"
 dm=$("$probe" send --socket "$socket" --address "$peer_address" --body "$marker dm" --json)
-post=$("$probe" send --socket "$socket" --channel "$channel" --body "$marker channel" --json)
-printf '%s\n' "$dm" "$post" | python3 -c '
+printf '%s' "$dm" | python3 -c '
 import json,sys
-for label,line in zip(("dm","channel"),sys.stdin):
-    d=json.loads(line)
-    assert d.get("ok"),label
-    print(label+"_message_id="+str(d["data"].get("message_id","unavailable")))
-    print(label+"_accepted=yes")
+d=json.load(sys.stdin)
+if not d.get("ok") or not (d.get("data") or {}).get("message_id"):
+    raise SystemExit("DM send was not accepted")
+print("dm_message_id="+str(d["data"]["message_id"]))
+print("dm_accepted=yes")
+'
+post=$("$probe" send --socket "$socket" --channel "$channel" --body "$marker channel" --json)
+printf '%s' "$post" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+if not d.get("ok") or not (d.get("data") or {}).get("message_id"):
+    raise SystemExit("Channel send was not accepted")
+print("channel_message_id="+str(d["data"]["message_id"]))
+print("channel_accepted=yes")
 '
 echo 'peer_reply_ack=pending_external_peer_check'

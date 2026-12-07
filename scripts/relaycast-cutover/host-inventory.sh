@@ -60,7 +60,7 @@ for label, path in (("claude", home / ".claude/settings.json"),
                     ("codex", home / ".codex/hooks.json")):
     try:
         data = json.loads(path.read_text())
-        if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
+        if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             raise ValueError("invalid hook configuration")
         commands = [hook.get("command", "") for groups in data.get("hooks", {}).values()
                     for group in groups for hook in group.get("hooks", [])]
@@ -75,6 +75,8 @@ for label, path in (("claude", home / ".claude/settings.json"),
                 args = command[closing + 1:].strip().split()
             else:
                 words = command.split()
+                if not words:
+                    return None
                 executable, args = words[0], words[1:]
             if not args or args[0] not in ("claude-question-hook", "claude-session-hook",
                                            "claude-stop-hook", "codex-stop-hook"):
@@ -111,18 +113,28 @@ for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired
     if value not in ("on", "off"):
         value = "unavailable"
     print(f"{name}={value}")
+bindings = {}
 for name in ("spawn-node.json", "spawn-node-claim.json"):
     path = state_dir / name
     try:
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("invalid Alpha node binding")
+        bindings[name] = data
         if name == "spawn-node.json":
             print("alpha_relaycast_workspace=" + str(data.get("workspace", "unavailable")))
         else:
             print("alpha_cloud_workspace=" + str(data.get("workspaceID", "unavailable")))
     except (OSError, ValueError, TypeError, AttributeError):
         print(f"{name}=unavailable")
+node = bindings.get("spawn-node.json") or {}
+claim = bindings.get("spawn-node-claim.json") or {}
+mapped = (bool(node) and bool(claim) and node.get("nodeID") == claim.get("nodeID") and
+          node.get("workspace") == "cd0f3098325d4e88" and
+          node.get("baseURL") == "https://cast.public-staging.agentrelay.com" and
+          claim.get("workspaceID") == "c6f63f49-89fa-4364-8345-5abb6811f006" and
+          claim.get("siteURL") == "https://app.public-staging.agentrelay.com")
+print("alpha_node_claim_mapping=" + ("verified" if mapped else "mismatch_or_unavailable"))
 
 # Resolve the *credential* binding as well as the node claim. These can differ.
 # Never print a key, response body, or registration metadata.

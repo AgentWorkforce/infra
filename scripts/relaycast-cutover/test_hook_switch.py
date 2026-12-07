@@ -81,6 +81,26 @@ class HookSwitchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ from"):
                 hook_switch.main()
 
+    def test_cut_refuses_missing_production_baseline(self):
+        for path in (self.managed, self.codex):
+            data = json.loads(path.read_text())
+            data["hooks"]["SessionStart"][0]["hooks"] = [self.other]
+            path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "differ from"):
+            self.run_action("cut")
+        self.assertEqual(self.hooks(self.managed), [self.other])
+
+    def test_rollback_replaces_changed_managed_hook(self):
+        self.run_action("cut")
+        for path in (self.managed, self.codex):
+            data = json.loads(path.read_text())
+            data["hooks"]["SessionStart"][0]["hooks"].append(
+                {"command": "'" + hook_switch.PROD + "' codex-stop-hook --changed", "type": "command"})
+            path.write_text(json.dumps(data))
+        self.run_action("rollback")
+        for path in (self.managed, self.codex):
+            self.assertEqual(self.hooks(path), [self.other, self.prod])
+
     def test_failed_second_write_restores_first_and_markers(self):
         before = self.managed.read_bytes()
         real_write = hook_switch.write_atomic
