@@ -1,6 +1,7 @@
 """scripts/selfhost/ci-deploy.sh and ci_deploy_plan.py, offline: helm, kubectl, aws and curl are fakes."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,13 @@ case "$*" in
   *"logs job/"*) [ -f "$FAKE/logs-fail" ] && { echo "error: logs unavailable" >&2; exit 1; }
     printf 'applied 0049_x\n{"applied":["0074_exchange_tokens.sql"]}\nconnecting postgresql://u:JOBSECRET@h/db\nDB_PASSWORD=JOBPW2\nDB_PASSWORD = JOBPW3\ntoken : JOBPW4\n"secret": "JOBPW5"\nmigrations done, exit 0\n' ;;
   *"get pods"*) echo '{"items": [{"metadata": {"name": "web-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}], "containerStatuses": [{"restartCount": 2, "imageID": "img@sha256:abc"}]}}]}' ;;
+  *"rollout status"*|*" wait --for="*)
+    for o in ${FAKE_NOT_READY:-}; do [[ " $* " == *" $o "* ]] && { echo "error: timed out waiting for $o"; exit 1; }; done ;;
+  *"loadBalancer.ingress"*)
+    for o in ${FAKE_NOT_READY:-}; do [[ " $* " == *" $o "* ]] && exit 0; done; echo '{"hostname": "lb.example"}' ;;
+  *" get deployment/"*|*" get statefulset/"*|*" get daemonset/"*)
+    case "$*" in *daemonset/*) echo '{"kind": "DaemonSet", "status": {"desiredNumberScheduled": 3}}' ;;
+      *) echo '{"kind": "Deployment", "spec": {"replicas": 2}, "status": {}}' ;; esac ;;
   *"get deploy,statefulset"*) echo '{"items": [{"kind": "Deployment", "metadata": {"name": "web"}, "spec": {"template": {"spec": {"containers": [{"image": "img:1"}]}}}}]}' ;;
   *"apply --server-side --field-manager=ci-deploy-secret-"*)
     echo "$*" | grep -o 'field-manager=[^ ]*' >> "$FAKE/managers"; cat >> "$FAKE/applied-secrets" ;;
@@ -186,11 +194,11 @@ class ScriptTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def config(self, snapshot):
+    def config(self, snapshot, **release):
         (self.bundle / "env/deploy.json").write_text(json.dumps({
             "environment": "test",
             "releases": [{"name": "agent-relay", "namespace": "ns", "chart": "infra/charts/c",
-                          "values": ["env/values.yaml"], "timeout": "5m"}],
+                          "values": ["env/values.yaml"], "timeout": "5m", **release}],
             "snapshot": snapshot, "health": ["https://example.test/readyz"]}))
 
     def state(self, values, manifest, revision=7):
@@ -289,6 +297,109 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((report / "orphans-agent-relay.txt").read_text(), "")
         self.assertNotIn("delete job", self.log())
+
+    @staticmethod
+    def manifest(*objs):
+        out = []
+        for kind, name, *spec in objs:
+            api = "v1" if kind in ("Service", "Pod", "PersistentVolumeClaim") else "apps/v1"
+            out.append(f"apiVersion: {api}\nkind: {kind}\nmetadata: {{name: {name}, namespace: ns}}\n"
+                       + (f"spec: {spec[0]}\n" if spec else ""))
+        return "---\n".join(out)
+
+    def changed_apply(self, *objs, **env):
+        if objs and not any(o[:2] == ("Deployment", "web") for o in objs):
+            objs = (("Deployment", "web"),) + objs  # keep the live Deployment, or the plan refuses the drop
+        self.render({"a": 2}, self.manifest(*objs) if objs else DEPLOY)
+        return self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", **env)
+
+    def upgrade_line(self):
+        return [l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l][0]
+
+    def test_default_apply_keeps_helm_wait(self):
+        p, _ = self.changed_apply()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--wait --timeout 5m", self.upgrade_line())
+        self.assertNotIn("rollout status", self.log())
+
+    def test_wait_exclude_gates_every_kind_except_the_excluded(self):
+        self.config({"type": "none"}, waitExclude=["summary"])
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), ("StatefulSet", "db"),
+                                  ("DaemonSet", "agent"), ("Pod", "boot"), ("PersistentVolumeClaim", "data"),
+                                  ("Service", "lb", "{type: LoadBalancer}"), ("Service", "plain", "{type: ClusterIP}"),
+                                  ("ConfigMap", "cfg"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("--wait", self.upgrade_line())
+        self.assertIn("--timeout 5m", self.upgrade_line())
+        log = self.log()
+        for o in ("deployment/web", "statefulset/db", "daemonset/agent"):
+            self.assertIn(f"rollout status {o} --timeout=", log)
+        self.assertIn("wait --for=condition=Ready pod/boot", log)
+        self.assertIn("pvc/data", log)
+        self.assertIn("get service/lb", log)
+        self.assertNotIn("service/plain", log)
+        self.assertNotIn("deployment/summary --timeout", log)
+        self.assertIn("waitExclude: not waiting for deployment/summary (0/2 ready)", p.stderr)
+
+    def test_wait_exclude_daemonset_ready_count(self):
+        self.config({"type": "none"}, waitExclude=["agent"])
+        p, _ = self.changed_apply(("Deployment", "web"), ("DaemonSet", "agent"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("waitExclude: not waiting for daemonset/agent (0/3 ready)", p.stderr)
+
+    def test_wait_exclude_still_fails_on_any_gated_item(self):
+        for kind, name, ref, spec in (("Deployment", "web", "deployment/web", None), ("StatefulSet", "db", "statefulset/db", None),
+                                      ("DaemonSet", "agent", "daemonset/agent", None),
+                                      ("PersistentVolumeClaim", "data", "pvc/data", None),
+                                      ("Service", "lb", "service/lb", "{type: LoadBalancer}")):
+            with self.subTest(ref=ref):
+                self.state({"a": 1}, DEPLOY)
+                self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")  # a short release deadline
+                obj = (kind, name, spec) if spec else (kind, name)
+                p, _ = self.changed_apply(obj, ("Deployment", "summary"), FAKE_NOT_READY=ref)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn(f"{ref.replace('pvc/', 'persistentvolumeclaim/')} not ready", p.stderr.replace("pvc/", "persistentvolumeclaim/"))
+                self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def test_wait_set_is_the_upgraded_manifest_and_unknown_names_are_flagged(self):
+        self.config({"type": "none"}, waitExclude=["typo"])
+        p, _ = self.changed_apply(("Deployment", "web"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("rollout status deployment/web", self.log())
+        self.assertNotIn("deployment/other", self.log())
+        self.assertIn("waitExclude: typo is not a workload of agent-relay", p.stderr)
+
+    def test_wait_exclude_parses_go_durations(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="1.5m")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        t = re.search(r"rollout status deployment/web --timeout=(\d+)s", self.log())
+        self.assertTrue(t and 0 < int(t.group(1)) <= 90, self.log())  # 90s less elapsed time (exact: test_dur_seconds)
+
+    def test_dur_seconds(self):
+        fn = subprocess.run(["sed", "-n", "/^dur_seconds()/,/; }$/p", str(SELFHOST / "ci-deploy.sh")],
+                            capture_output=True, text=True, check=True).stdout
+        for value, want in (("25m", "1500"), ("90s", "90"), ("1h30m", "5400"), ("1.5m", "90"), ("500ms", "1"), ("2h", "7200")):
+            with self.subTest(value=value):
+                p = subprocess.run(["bash", "-c", fn + '\ndur_seconds "$1"', "_", value], capture_output=True, text=True)
+                self.assertEqual((p.returncode, p.stdout.strip()), (0, want), p.stderr)
+        for bad in ("", "5x", "5 minutes", "m"):
+            with self.subTest(bad=bad):
+                p = subprocess.run(["bash", "-c", fn + '\ndur_seconds "$1"', "_", bad], capture_output=True, text=True)
+                self.assertNotEqual(p.returncode, 0)
+
+    def test_wait_exclude_refuses_a_timeout_that_is_not_a_duration(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="5 minutes")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("is not a duration", p.stderr)
+
+    def test_wait_exclude_names_match_exactly(self):
+        self.config({"type": "none"}, waitExclude=["sum.ary"])
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("waitExclude: sum.ary is not a workload of agent-relay", p.stderr)
+        self.assertIn("rollout status deployment/summary", self.log())
 
     def test_apply_noop_does_not_upgrade(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")

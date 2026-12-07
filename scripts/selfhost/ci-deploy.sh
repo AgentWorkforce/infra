@@ -297,6 +297,66 @@ wait_release_jobs(){
   done
 }
 
+# dur_seconds <Helm/Go duration, e.g. 25m, 90s, 1h30m, 1.5m, 500ms>: whole seconds, rounded up (at least 1).
+# A value that is not a Go duration is an error, so a typo never becomes a different deadline.
+dur_seconds(){ python3 -c 'import math, re, sys
+t = sys.argv[1].strip()
+unit = {"ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
+parts = re.findall(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|\u00b5s|ms|s|m|h)", t)
+if not parts or "".join(v + u for v, u in parts) != t: sys.exit("not a duration: " + t)
+print(max(1, math.ceil(sum(float(v) * unit[u] for v, u in parts))))' "$1"; }
+
+# ready_count <ns> <kind> <name>: "ready/desired" for a workload, by kind (DaemonSets count scheduled pods).
+ready_count(){
+  kubectl -n "$1" get "${2,,}/$3" -o json 2>/dev/null | jq -r 'if .kind == "DaemonSet"
+    then "\(.status.numberReady // 0)/\(.status.desiredNumberScheduled // 0)"
+    else "\(.status.readyReplicas // 0)/\(.spec.replicas // 1)" end' 2>/dev/null || echo "?"
+}
+
+# wait_release_workloads <release> <ns> <timeout>: used instead of helm --wait when the release lists
+# "waitExclude" in deploy.json. The wait set is what the upgraded release renders (helm get manifest), with
+# the readiness Helm --wait checks: Deployments, StatefulSets and DaemonSets (rollout complete), standalone
+# Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalancer Services without externalIPs (an ingress
+# address). Every item shares one deadline, the release timeout. An excluded name is skipped and only logged
+# with its ready count, so a workload broken independently of this change cannot time out every upgrade.
+wait_release_workloads(){
+  local r=$1 ns=$2 deadline items excl kind name left out failed=""
+  left=$(dur_seconds "$3") || { log "release $r: timeout $3 is not a duration"; return 1; }
+  deadline=$((SECONDS + left))
+  excl=$(rel "$r" '(.waitExclude // []) | join(" ")')
+  items=$(helm get manifest "$r" -n "$ns" | python3 -c 'import sys, yaml
+for d in yaml.safe_load_all(sys.stdin):
+    if not isinstance(d, dict): continue
+    k, n, s = d.get("kind"), (d.get("metadata") or {}).get("name"), d.get("spec") or {}
+    if k in ("Deployment", "StatefulSet", "DaemonSet", "Pod", "PersistentVolumeClaim") or (
+            k == "Service" and s.get("type") == "LoadBalancer" and not s.get("externalIPs")):
+        print(k, n)') || return 1
+  for x in $excl; do
+    grep -qxF -e "Deployment $x" -e "StatefulSet $x" -e "DaemonSet $x" <<<"$items" || log "waitExclude: $x is not a workload of $r (ignored)"
+  done
+  out="$REPORT_DIR/helm-$r.txt"
+  while read -r kind name; do
+    [ -n "$kind" ] || continue
+    if [[ " $excl " == *" $name "* && "$kind" =~ ^(Deployment|StatefulSet|DaemonSet)$ ]]; then
+      log "waitExclude: not waiting for ${kind,,}/$name ($(ready_count "$ns" "$kind" "$name") ready)"; continue
+    fi
+    left=$((deadline - SECONDS))
+    if [ "$left" -le 0 ]; then failed+=" ${kind,,}/$name"; continue; fi
+    case $kind in
+      Deployment|StatefulSet|DaemonSet) kubectl -n "$ns" rollout status "${kind,,}/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      Pod) kubectl -n "$ns" wait --for=condition=Ready "pod/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      PersistentVolumeClaim) kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Bound "pvc/$name" --timeout="${left}s" >> "$out" 2>&1 ;;
+      Service)
+        until [ -n "$(kubectl -n "$ns" get "service/$name" -o jsonpath='{.status.loadBalancer.ingress[0]}' 2>/dev/null)" ]; do
+          [ $SECONDS -lt $deadline ] || break
+          sleep "${POLL_SECONDS:-10}"
+        done
+        [ -n "$(kubectl -n "$ns" get "service/$name" -o jsonpath='{.status.loadBalancer.ingress[0]}' 2>/dev/null)" ] ;;
+    esac || { log "${kind,,}/$name not ready within the release timeout"; failed+=" ${kind,,}/$name"; }
+  done <<<"$items"
+  [ -z "$failed" ] || { log "not ready at the release timeout:$failed"; return 1; }
+}
+
 # sync_secrets: copy each deploy.json "secrets" entry from AWS Secrets Manager into Kubernetes Secret keys, so
 # Secret values live in one durable store and never pass through a laptop, git or a log. An entry with
 # "generate": "base64url-32" is created in Secrets Manager the first time (32 random bytes, unpadded base64url).
@@ -372,9 +432,16 @@ case "$MODE" in
       ns=$(rel "$r" .namespace); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       log "apply $r (was revision $(live_revision "$r" "$ns"))"
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
-      if ! helm upgrade --install "$r" "${args[@]}" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
+      timeout=$(rel "$r" '.timeout // "20m"')
+      # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
+      if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
+      if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         die "helm upgrade $r failed. Roll back: dispatch mode=rollback release=$r revision=<previous>"
+      fi
+      if [ ${#wait[@]} = 0 ] && ! wait_release_workloads "$r" "$ns" "$timeout"; then
+        tail -20 "$REPORT_DIR/helm-$r.txt" >&2
+        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
       wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
