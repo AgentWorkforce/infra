@@ -374,7 +374,7 @@ class ScriptTest(unittest.TestCase):
         p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
         self.assertEqual(p.returncode, 0, p.stderr)
         t = re.search(r"rollout status deployment/web --timeout=(\d+)s", self.log())
-        self.assertTrue(t and 80 <= int(t.group(1)) <= 90, self.log())
+        self.assertTrue(t and int(t.group(1)) in (89, 90), self.log())  # 90s, less at most 1s elapsed
 
     def test_wait_exclude_refuses_a_timeout_that_is_not_a_duration(self):
         self.config({"type": "none"}, waitExclude=["summary"], timeout="5 minutes")
