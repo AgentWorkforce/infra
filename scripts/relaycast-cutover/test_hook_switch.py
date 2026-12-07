@@ -226,6 +226,10 @@ class LinuxHookSwitchTests(unittest.TestCase):
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --socket /run/user/1001/agent-relay-alpha/relay.sock"}, home), "alpha")
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --socket=/run/user/1001/agent-relay-alpha/relay.sock"}, home), "alpha")
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile=alphax"}, home), "prod")
+                other_version = {"command": str(home / ".local/opt/agent-relay-alpha/2026.12.2/usr/lib/agent-relay/agent-relay-probe") + " codex-stop-hook"}
+                self.assertIsNone(hook_switch.flavor(other_version, home))
+                with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
+                    hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [other_version]}]}}, home)
                 self.assertIsNone(hook_switch.flavor({"command": prod_path + " codex-stop-hook && touch /tmp/x"}, home))
                 for action, expected in (("inspect", [prod, other]), ("cut", [other, alpha]),
                                          ("cut", [other, alpha]), ("rollback", [other, prod])):
