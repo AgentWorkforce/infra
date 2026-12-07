@@ -7,6 +7,10 @@
 {{- $azure := eq (.Values.locker.provider | default "s3") "azure" }}
 {{- $static := and (not $azure) (eq ($s.s3Credentials | default "podIdentity") "static") }}
 {{- $azureKey := include "sessions-pipeline-worker.analysisAzureKeySecret" . | fromJson }}
+{{- $azureMode := ternary (include "sessions-pipeline-worker.analysisAzureAuth" .) "" $azure }}
+{{- $azureKeyed := and $azure (include "sessions-pipeline-worker.analysisAzureKeyed" .) }}
+{{- $azureClientId := include "sessions-pipeline-worker.azureClientId" (dict "mode" $azureMode "clientId" (dig "azure" "workloadIdentity" "clientId" "" $s | default (dig "azure" "workloadIdentity" "clientId" "" .Values.locker))) }}
+{{- $azureEffectiveClientId := $azureClientId | default (include "sessions-pipeline-worker.azureClientId" (dict "mode" $azureMode "clientId" (get ($s.serviceAccount.annotations | default dict) "azure.workload.identity/client-id"))) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,9 +18,9 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "sessions-pipeline-worker.componentLabels" (dict "context" . "component" $component) | nindent 4 }}
-  {{- with $s.serviceAccount.annotations }}
+  {{- with include "sessions-pipeline-worker.azureSaAnnotations" (dict "annotations" $s.serviceAccount.annotations "clientId" $azureClientId) }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- . | nindent 4 }}
   {{- end }}
 automountServiceAccountToken: false
 ---
@@ -42,7 +46,10 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
+        {{- with include "sessions-pipeline-worker.azureWorkloadLabel" (dict "root" . "mode" $azureMode "clientId" $azureEffectiveClientId) | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with merge (dict) (.Values.podAnnotations | default dict) (include "sessions-pipeline-worker.azureClientIdAnnotation" (dict "mode" $azureMode "clientId" $azureEffectiveClientId) | fromJson) }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -92,7 +99,15 @@ spec:
             {{- with .Values.locker.endpoint }}
             - { name: SESSION_ANALYSIS_AZURE_ENDPOINT, value: {{ . | quote }} }
             {{- end }}
+            {{- with $azureMode }}
+            - { name: SESSION_ANALYSIS_AZURE_AUTH, value: {{ . | quote }} }
+            {{- end }}
+            {{- if $azureKeyed }}
             - { name: SESSION_ANALYSIS_AZURE_ACCOUNT_KEY_FILE, value: /var/run/session-analysis/azure/account-key }
+            {{- end }}
+            {{- with include "sessions-pipeline-worker.azurePassthroughEnv" .Values.locker | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- else }}
             - { name: SESSION_ANALYSIS_S3_BUCKET, value: {{ $s.bucket | quote }} }
             - { name: SESSION_ANALYSIS_S3_REGION, value: {{ $s.bucketRegion | quote }} }
@@ -161,7 +176,7 @@ spec:
             {{- if $static }}
             - { name: s3-keys, mountPath: /var/run/session-analysis/s3, readOnly: true }
             {{- end }}
-            {{- if $azure }}
+            {{- if $azureKeyed }}
             - { name: azure-account-key, mountPath: /var/run/session-analysis/azure, readOnly: true }
             {{- end }}
             {{- if eq $t.profile "custom-ca" }}
@@ -185,7 +200,7 @@ spec:
               - { key: {{ $s.s3KeysSecret.accessKeyIdKey | quote }}, path: access-key-id }
               - { key: {{ $s.s3KeysSecret.secretAccessKeyKey | quote }}, path: secret-access-key }
         {{- end }}
-        {{- if $azure }}
+        {{- if $azureKeyed }}
         - name: azure-account-key
           secret:
             secretName: {{ $azureKey.name | quote }}

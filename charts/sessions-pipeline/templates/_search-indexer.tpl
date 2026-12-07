@@ -72,11 +72,12 @@
 {{- if (eq (dig "azure" "auth" "" $c.locker) "sas-socket") }}
 - { name: LOCKER_AZURE_AUTH, value: sas-socket }
 - { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
-{{- else }}
+{{- else if include "sessions-pipeline.azureAuth.keyed" $c.locker }}
 - name: LOCKER_AZURE_ACCOUNT_KEY
   valueFrom:
     secretKeyRef: { name: {{ $c.locker.existingSecret | quote }}, key: {{ $c.locker.accountKeyKey | quote }} }
 {{- end }}
+{{- include "sessions-pipeline.azureAuth.env" $c.locker }}
 {{- else if eq (dig "credentials" "mode" "podIdentity" $c.locker) "secret" }}
 - name: LOCKER_ACCESS_KEY_ID
   valueFrom:
