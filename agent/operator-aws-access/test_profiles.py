@@ -23,6 +23,9 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(len(self.data["accounts"]), 12)
         self.assertEqual(sum(row["provision"] == "new" for row in self.data["accounts"]), 10)
         self.assertEqual(sum(row["provision"] == "existing" for row in self.data["accounts"]), 1)
+        management = next(row for row in self.data["accounts"] if row["profile"] == "pippen-mgmt")
+        self.assertEqual(management["access_level"], "read_only")
+        self.assertEqual(sum(row["provision"] == "new" and row["access_level"] == "administrator" for row in self.data["accounts"]), 9)
 
     def test_render_has_no_host_direct_trust_or_static_credentials(self):
         result = profiles.parse(profiles.render(self.data))

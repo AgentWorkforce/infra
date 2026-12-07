@@ -9,7 +9,10 @@ excluded. Future accounts require an explicit inventory update and review.
 The lead already assumes its platform-owned administrator role in sessions-dev
 from EC2 metadata. Agentrelay-prod already has a trusted `layered-infra-ops` role;
 reuse it without importing or replacing its existing trust. The other ten accounts
-need a target role and AdministratorAccess. This capability does not change the
+need a target role. Nine use AdministratorAccess for environment operations;
+the organization-management account (`pippen-mgmt`) uses ReadOnlyAccess. Access to
+all environments does not itself request organization-governance administration.
+This capability does not change the
 lead's approval requirements for deployments, IAM, secrets or production actions.
 
 Each new role trusts the exact existing infra-ops administrator role using an
@@ -42,7 +45,8 @@ AWS_PROFILE=sessions-prod terraform -chdir=agent/operator-aws-access/terraform a
 ```
 
 Review that the plan contains only one new `layered-infra-ops` role and its
-AdministratorAccess attachment. `allowed_account_ids` refuses the wrong account.
+explicit manifest permission set: ReadOnlyAccess for management, AdministratorAccess
+for the other nine new environment roles. `allowed_account_ids` refuses the wrong account.
 If that role already exists, stop and inspect its ownership and trust; do not
 import, replace it or widen its trust automatically. Do not apply this module to
 sessions-dev or agentrelay-prod. The former's administrator role belongs to

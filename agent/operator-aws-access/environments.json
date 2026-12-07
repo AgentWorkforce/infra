@@ -6,73 +6,85 @@
       "profile": "agentrelay-dev",
       "account_id": "154551280135",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "agentrelay-prod",
       "account_id": "786098391924",
       "region": "us-west-2",
-      "provision": "existing"
+      "provision": "existing",
+      "access_level": "administrator"
     },
     {
       "profile": "agentrelay-staging",
       "account_id": "299324001577",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "m5lxqm2osk-dev",
       "account_id": "805532413586",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "m5lxqm2osk-staging",
       "account_id": "822999269219",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "pippen-mgmt",
       "account_id": "904260146565",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "read_only"
     },
     {
       "profile": "pippen-tooling",
       "account_id": "537987988201",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "relaycast-dev",
       "account_id": "564612156107",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "sandbox-aa-manual",
       "account_id": "466396287358",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "sandbox-automation-resources",
       "account_id": "380254366376",
       "region": "us-west-2",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     },
     {
       "profile": "sessions-dev",
       "account_id": "500268966557",
       "region": "us-west-2",
-      "provision": "source"
+      "provision": "source",
+      "access_level": "administrator"
     },
     {
       "profile": "sessions-prod",
       "account_id": "941433935742",
       "region": "us-east-1",
-      "provision": "new"
+      "provision": "new",
+      "access_level": "administrator"
     }
   ]
 }

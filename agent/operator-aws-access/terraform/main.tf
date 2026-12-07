@@ -26,6 +26,14 @@ variable "region" {
   default = "us-west-2"
 }
 
+variable "access_level" {
+  type = string
+  validation {
+    condition     = contains(["administrator", "read_only"], var.access_level)
+    error_message = "Choose the reviewed administrator or read_only permission set explicitly."
+  }
+}
+
 provider "aws" {
   region              = var.region
   allowed_account_ids = [var.target_account_id]
@@ -63,9 +71,9 @@ resource "aws_iam_role" "operator" {
   }
 }
 
-resource "aws_iam_role_policy_attachment" "administrator" {
+resource "aws_iam_role_policy_attachment" "operator" {
   role       = aws_iam_role.operator.name
-  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+  policy_arn = "arn:aws:iam::aws:policy/${var.access_level == "administrator" ? "AdministratorAccess" : "ReadOnlyAccess"}"
 }
 
 output "role_arn" { value = aws_iam_role.operator.arn }

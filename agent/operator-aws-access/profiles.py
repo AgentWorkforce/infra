@@ -31,6 +31,8 @@ def inventory(path):
             raise ValueError("invalid_region")
         if row["provision"] not in ("source", "existing", "new"):
             raise ValueError("invalid_provision_mode")
+        if row["access_level"] not in ("administrator", "read_only"):
+            raise ValueError("invalid_access_level")
         if (row["provision"] == "source") != (account == match[1]):
             raise ValueError("source_account_mismatch")
         names.add(name)
@@ -153,7 +155,7 @@ def main():
         args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         for row in data["accounts"]:
             if row["provision"] == "new":
-                atomic(args.output_dir / (row["profile"] + ".tfvars.json"), json.dumps(dict(target_account_id=row["account_id"], source_admin_role_arn=data["source_admin_role_arn"], region=row["region"]), indent=2) + "\n")
+                atomic(args.output_dir / (row["profile"] + ".tfvars.json"), json.dumps(dict(target_account_id=row["account_id"], source_admin_role_arn=data["source_admin_role_arn"], region=row["region"], access_level=row["access_level"]), indent=2) + "\n")
         return
     config, local = args.aws_dir / "config", args.aws_dir / "config.local"
     if config.is_symlink() or local.is_symlink():
