@@ -401,6 +401,18 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("waitExclude: sum.ary is not a workload of agent-relay", p.stderr)
         self.assertIn("rollout status deployment/summary", self.log())
 
+    def test_force_upgrade_release_upgrades_an_unchanged_release(self):
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="agent-relay")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("forcing an upgrade of agent-relay", p.stderr)
+        self.assertTrue([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def test_force_upgrade_release_refuses_an_unknown_release(self):
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="nope")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("FORCE_UPGRADE_RELEASE=nope is not a release in deploy.json", p.stderr)
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
     def test_apply_noop_does_not_upgrade(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
         self.assertEqual(p.returncode, 0, p.stderr)

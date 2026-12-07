@@ -11,7 +11,8 @@
 #
 # Environment: REPORT_DIR (reports, uploaded by the job), RUN_ID. apply: EXPECT_REVISIONS
 # ("release=revision ..." from the reviewed plan; the apply refuses if anything was upgraded since).
-# apply with no changes does nothing unless FORCE_UPGRADE=1. Secret values are never printed.
+# apply with no changes does nothing unless FORCE_UPGRADE=1 (every release) or FORCE_UPGRADE_RELEASE=<name>
+# (that release only, which must be in deploy.json). Secret values are never printed.
 set -euo pipefail
 
 MODE=${1:?usage: ci-deploy.sh plan|apply|rollback <bundle>}
@@ -418,14 +419,19 @@ case "$MODE" in
     expect=${EXPECT_REVISIONS:?EXPECT_REVISIONS from the reviewed plan is required}
     now=$(tr '\n' ' ' < "$REPORT_DIR/revisions" | sed 's/ $//')
     [ "$now" = "$expect" ] || die "live revisions changed since the plan: planned [$expect], now [$now]. Re-run the plan."
-    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+    force_r=${FORCE_UPGRADE_RELEASE:-}
+    if [ -n "$force_r" ]; then
+      [ -n "$(rel "$force_r" .name)" ] || die "FORCE_UPGRADE_RELEASE=$force_r is not a release in deploy.json"
+      log "apply: forcing an upgrade of $force_r (FORCE_UPGRADE_RELEASE)"
+    fi
+    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ -z "$force_r" ]; then
       log "apply: no changes; nothing to do"; record_state; health; exit 0
     fi
     snapshot
     sync_secrets
     if [ -f "$B/env/plan-rbac.yaml" ]; then kubectl apply -f "$B/env/plan-rbac.yaml" >/dev/null; log "plan RBAC applied"; fi
     for r in $(releases); do
-      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ "$r" != "$force_r" ]; then
         log "apply $r: no changes, skipped"; continue
       fi
       args=(); while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")

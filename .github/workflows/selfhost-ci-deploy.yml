@@ -30,6 +30,7 @@ on:
       log-group: { type: string, required: true }
       rollback-release: { type: string, default: "" }
       rollback-revision: { type: string, default: "" }
+      force-upgrade-release: { description: "apply only: upgrade this one release (a deploy.json name) even when the plan shows no changes, e.g. to reconcile a release left failed. Empty: only changed releases.", type: string, default: "" }
       runs-on: { description: "JSON runner labels.", type: string, default: '["ubuntu-latest"]' }
     outputs:
       changes: { value: "${{ jobs.plan.outputs.changes }}" }
@@ -121,7 +122,7 @@ jobs:
 
   apply:
     needs: plan
-    if: inputs.mode == 'apply' && needs.plan.outputs.changes == 'true'
+    if: inputs.mode == 'apply' && (needs.plan.outputs.changes == 'true' || inputs.force-upgrade-release != '')
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     environment: ${{ inputs.approval-environment }}
     concurrency: { group: "ci-deploy-${{ inputs.apply-project }}", cancel-in-progress: false }
@@ -149,11 +150,17 @@ jobs:
           PROJECT: ${{ inputs.apply-project }}
           BUCKET: ${{ inputs.bucket }}
           REVISIONS: ${{ needs.plan.outputs.revisions }}
+          FORCE_RELEASE: ${{ inputs.force-upgrade-release }}
         run: |
           set -uo pipefail
           rc=0
+          force=()
+          if [ -n "$FORCE_RELEASE" ]; then
+            [[ "$FORCE_RELEASE" =~ ^[a-z0-9]([a-z0-9-]{0,51}[a-z0-9])?$ ]] || { echo "::error::force-upgrade-release must be a release name"; exit 1; }
+            force=("FORCE_UPGRADE_RELEASE=$FORCE_RELEASE")
+          fi
           tools/scripts/selfhost/ci-deploy-run.sh start "$PROJECT" "$BUCKET" "apply-bundles/$RUN_ID.tgz" \
-            "$RUNNER_TEMP/bundle.tgz" "$RUNNER_TEMP/report" MODE=apply "EXPECT_REVISIONS=$REVISIONS" || rc=$?
+            "$RUNNER_TEMP/bundle.tgz" "$RUNNER_TEMP/report" MODE=apply "EXPECT_REVISIONS=$REVISIONS" "${force[@]}" || rc=$?
           r="$RUNNER_TEMP/report"
           { echo "## Apply (run $RUN_ID)"; echo; echo "Snapshot: \`$(tr '\n' ' ' < "$r/snapshot" 2>/dev/null)\`"; echo;
             echo '```'; cat "$r/state.jsonl" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

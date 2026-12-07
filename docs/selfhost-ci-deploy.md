@@ -74,7 +74,7 @@ witness is minted inside AWS and written to every consumer from the same value:
 The module's `secrets_manager_prefix` (e.g. `agentrelay-dev/`) is the only Secrets Manager scope the apply job
 can read or create; the plan job has none, and its report lists the mappings without values.
 
-Secrets are synced only when an apply runs, that is when the plan has changes (or with `FORCE_UPGRADE=1`). Pods
+Secrets are synced only when an apply runs, that is when the plan has changes (or with `FORCE_UPGRADE=1`, or `force-upgrade-release` for that release). Pods
 read a value when they start: the upgrade that first references a secret restarts its consumers, but after
 rotating a value in Secrets Manager, restart the consumers (or ship the rotation with a values change).
 Each data key is written with its own field manager, so mappings that share a Secret never remove each other's
@@ -118,6 +118,13 @@ workload of the release is logged and ignored. The tradeoff: an excluded workloa
 failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
 healthy again. Unset or empty keeps the release-wide `--wait`.
 
+**Forcing one release.** An apply with no changes does nothing, so a release left `failed` (for example after a
+Helm timeout whose change is nevertheless live) stays `failed` until its next real change. To reconcile it on
+purpose, dispatch `mode=apply` with the reusable workflow input `force-upgrade-release: <release name>`: the apply
+job runs even though the plan shows no changes, and `ci-deploy.sh` upgrades exactly that release
+(`FORCE_UPGRADE_RELEASE`), with the same snapshot, revision check, Job checks, `waitExclude` and health checks as
+any apply. A name that is not in `deploy.json` refuses the apply. Other unchanged releases are skipped.
+
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm
 ownership for the release, for example a hash-named bootstrap Job someone ran by hand. List such Jobs, after
 review, in `replace-orphans.txt` (`job <release> <namespace>/<name>  # why, who approved`). For a release with
@@ -160,6 +167,7 @@ jobs:
       log-group: <log_group>
       rollback-release: ${{ inputs.rollback_release }}
       rollback-revision: ${{ inputs.rollback_revision }}
+      force-upgrade-release: ${{ inputs.force_upgrade_release }}   # optional; see "Forcing one release"
 ```
 
 5. Dispatch `plan`. The first plan must show no changes: that proves the committed values are what is live.
