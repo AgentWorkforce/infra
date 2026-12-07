@@ -16,6 +16,9 @@ SPEC.loader.exec_module(hook_switch)
 
 class HookSwitchTests(unittest.TestCase):
     def setUp(self):
+        platform_patch = patch.object(sys, "platform", "darwin")
+        platform_patch.start()
+        self.addCleanup(platform_patch.stop)
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name) / "home"

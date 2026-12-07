@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -51,9 +52,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 opener = urllib.request.build_opener(NoRedirect())
-def get(path):
+def get(path, credential=key):
     request = urllib.request.Request(base + path, headers={
-        "Authorization": "Bearer " + key, "Accept": "application/json",
+        "Authorization": "Bearer " + credential, "Accept": "application/json",
         "User-Agent": "AgentRelay/2026.12.1"})
     with opener.open(request, timeout=12) as response:
         payload = json.load(response)
@@ -79,6 +80,13 @@ probe_call("register", "--name", own_name, "--mcp", "none")
 who = probe_call("whoami")
 if who.get("name") != own_name or not who.get("address"):
     raise SystemExit("Alpha whoami does not match the canary")
+fresh_store = json.loads((state / "injectable-agents.json").read_text())
+registrations = [r for r in fresh_store.get("registrations", []) if r.get("name") == own_name]
+if len(registrations) != 1 or registrations[0].get("baseURL") != base or not registrations[0].get("workspaceKey"):
+    raise SystemExit("new canary registration key is absent or ambiguous")
+if str(get("/v1/workspace", registrations[0]["workspaceKey"]).get("id")) != "250889182081146880":
+    raise SystemExit("new canary registration key reaches an unexpected workspace")
+print("registration_binding=verified", flush=True)
 print("own_name=" + own_name, flush=True)
 print("own_address=" + who["address"], flush=True)
 probe_call("subscribe-channel", "--create", channel)
@@ -90,10 +98,13 @@ while time.monotonic() < deadline:
     matches = [agent for agent in roster if agent.get("name") == peer_name and agent.get("address")]
     if len(matches) == 1:
         peer_address = matches[0]["address"]
-        members = get("/v1/channels/" + urllib.parse.quote(channel, safe="") + "/members")
-        names = {member.get("agent_name") for member in members}
-        if own_name in names and peer_name in names:
-            break
+        try:
+            members = get("/v1/channels/" + urllib.parse.quote(channel, safe="") + "/members")
+            names = {member.get("name") for member in members}
+            if own_name in names and peer_name in names:
+                break
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+            pass  # The peer may not have finished its channel subscription yet.
     time.sleep(2)
 else:
     raise SystemExit("peer registration and channel membership did not become ready")
