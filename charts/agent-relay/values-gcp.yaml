@@ -152,13 +152,24 @@ sessions-pipeline:
       # 0.5.0-alpha.10, the replacement the alpha.9 override named (see
       # self-hosted/customer-images.yaml), and adds eight migrations
       # (062150-062220) that the migrate Job applies.
-      # Mirror it by digest to your registry and override repository. Upgrading
-      # a database that last ran an image older than efdd4bb2: first re-run
-      # cloudsql_migration_roles.sql from this image as the migration owner (it
-      # adds the bulls96_legacy_export_privacy role; the file is unchanged
-      # since efdd4bb2), and on a populated database
-      # prebuild the migration 058000 indexes or set
-      # worker.migrations.allowBlockingIndexBuild once. Before its
+      # Mirror it by digest to your registry and override repository.
+      # Upgrading a database that last ran an image older than efdd4bb2
+      # (agent-relay-2026.11.17 or earlier) is NOT supported once
+      # bulls96_session_ingest and bulls96_read_api are logins, which is every
+      # install that ran `cloud-sql-setup.sh post` (step 13 of
+      # docs/gcp-install/0-START-HERE.md). This image needs the new
+      # bulls96_legacy_export_privacy role, but re-running
+      # cloudsql_migration_roles.sql refuses those two logins (SQLSTATE 55000)
+      # before it creates any missing role, and the standalone
+      # legacy_export_privacy_roles.sql needs more than the non-superuser
+      # Cloud SQL admin. Don't reset the logins to get past the check. No
+      # supported sequence exists yet (infra issue 578); stay on your current
+      # image and contact Agent Relay. Based on a Pipeline source review and a
+      # plain PostgreSQL 16 fixture, not a Cloud SQL run (NOT-QUALIFIED.md
+      # item 12). The fresh-install steps are unchanged. On a
+      # populated database, any upgrade that does run migration 058000 needs
+      # its indexes prebuilt or worker.migrations.allowBlockingIndexBuild set
+      # once. Before its
       # first migrate, run the Cloud SQL
       # bootstraps shipped in the image (/app/supabase/bootstrap/) as the
       # migration owner, in order: cloudsql_migration_roles.sql,
