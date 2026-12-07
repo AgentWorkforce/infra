@@ -13,7 +13,11 @@
 #     (the file configure-rds.sh reads), its chart in the OCI registry; refuses
 #     an unknown version and any downgrade (release or chart)
 #   3 renders the target chart with VALUES (+ the capture-policy keys) at the
-#     cluster's Kubernetes version: a values problem stops here
+#     cluster's Kubernetes version: a values problem stops here; then checks
+#     the OpenSearch roles with 02-opensearch-roles.sh --check (when FGAC is on
+#     or its state can't be read): a role missing a permission the chart's
+#     pre-upgrade search preflight needs stops here, before Helm (the check
+#     changes nothing in OpenSearch; it runs a short-lived relay pod)
 #   4 shows current -> target (Helm revision, chart, image digests) and asks two
 #     questions: an RDS snapshot exists (migrations are forward-only; this script
 #     asks and records nothing about it, as 08 does), and go ahead
@@ -32,7 +36,15 @@
 # pins come from that release).
 #
 # Knobs: UPGRADE_CONFIRM=yes answers both questions (non-interactive runs);
-# RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt).
+# RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt); OS_AUTH /
+# OS_ADMIN_PASSWORD_CMD are passed to 02 --check (as for 02 itself);
+# UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
+# manages the roles and has checked them for this release.
+#
+# Rollback: helm rollback cannot patch the completed relay-control migrate Job
+# ("cannot patch immutable completed Job"), so the printed rollback steps delete
+# that completed Job first (the database keeps its migrations; Helm recreates
+# the Job from the old revision). Until the chart stops leaving it behind.
 source "$(dirname "$0")/lib.sh"
 usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -74,6 +86,10 @@ ver_lt() {
   done
   return 1
 }
+# Printed before every helm rollback: Helm cannot patch the completed migrate Job
+# of the newer revision ("cannot patch immutable completed Job"). The Job is done
+# (its migrations stay in the database); Helm recreates the old revision's Job.
+MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -o name | grep -E '/(.*-)?relay-control-migrate-' | xargs -r kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
 LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""
@@ -190,6 +206,32 @@ if [[ -n "$CAP" ]]; then
       || die "the render has no $var=$CAP: chart $TCHART predates capturePolicyUploads (2026.12.5, chart 0.7.115, and later have it) or sessions-pipeline.ingestEdge is off; nothing changed"
   done
   ok "the render sets RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS and SELFHOST_CAPTURE_POLICY_UPLOADS to $CAP"
+fi
+
+# --- 3b OpenSearch roles (changes nothing in OpenSearch) --------------------
+# The chart's pre-upgrade search preflight refuses an indexer role that lacks a
+# permission (e.g. indices:data/read/mget, #572) and 03 does not touch the roles,
+# so a drifted role would fail the upgrade inside Helm. Check it here instead.
+log "OpenSearch roles: 02-opensearch-roles.sh --check (changes nothing in OpenSearch)"
+if [[ "${UPGRADE_SKIP_ROLES_CHECK:-}" == yes ]]; then
+  warn "skipped (UPGRADE_SKIP_ROLES_CHECK=yes): the OpenSearch admin vouches for relayhistory_indexer/relayhistory_reader and their mappings"
+elif placeholder "${OPENSEARCH_DOMAIN:-}" && [[ -z "${OPENSEARCH_ENDPOINT:-}" ]]; then
+  die "OPENSEARCH_DOMAIN (or OPENSEARCH_ENDPOINT) is not set in env.sh, so the OpenSearch roles can't be checked: set it, or rerun with UPGRADE_SKIP_ROLES_CHECK=yes if your OpenSearch admin has checked the roles; nothing changed"
+else
+  FGAC="unknown"
+  if ! placeholder "${OPENSEARCH_DOMAIN:-}"; then
+    FGAC="$(aws opensearch describe-domain --region "$AWS_REGION" --domain-name "$OPENSEARCH_DOMAIN" \
+      --query 'DomainStatus.AdvancedSecurityOptions.Enabled' --output text 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    [[ "$FGAC" == true || "$FGAC" == false ]] || FGAC="unknown"
+  fi
+  if [[ "$FGAC" == false ]]; then
+    ok "fine-grained access control is off on $OPENSEARCH_DOMAIN: no OpenSearch roles to check (IAM only)"
+  else
+    [[ "$FGAC" == unknown ]] && info "can't read the domain's fine-grained access control state with this login: checking the roles anyway"
+    set +e; bash "$KIT/02-opensearch-roles.sh" --check; rc2=$?; set -e
+    (( rc2 == 0 )) || die "the OpenSearch roles are not right (02 --check above, exit $rc2): chart $TCHART's pre-upgrade search preflight would fail inside Helm. With the OpenSearch admin, run  bash 02-opensearch-roles.sh  (applies and verifies), then rerun 09; if 02 could not sign in, see its OS_AUTH notes. If your OpenSearch admin manages the roles and has checked them, rerun with UPGRADE_SKIP_ROLES_CHECK=yes; nothing changed"
+    ok "OpenSearch roles and mappings are right (02 --check)"
+  fi
 fi
 
 # --- 4 Show and confirm ----------------------------------------------------
@@ -309,7 +351,7 @@ upgrade_interrupted() {
       warn "interrupted before Helm changed anything (latest revision still $LREV)"; restore_files || true
     else
       warn "interrupted: Helm may have changed; env.sh and VALUES stay as written for a rerun of bash 09-upgrade.sh $TO."
-      warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+      warn "To go back instead: $MIGRATE_JOB_DELETE; helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
     fi
   } >&3 2>&3
 }
@@ -376,10 +418,13 @@ elif (( RESTORED )); then
   info "Helm did not change; env.sh and VALUES are as they were. 03's Secret backups: $STATE_DIR/backups/"
 else
   log "Rollback (only if $TO misbehaves)"
-  info "1. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
-  info "2. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+  info "1. Delete the completed relay-control migrate Job first (helm rollback can't patch a completed Job;"
+  info "   the database keeps its migrations):"
+  info "   $MIGRATE_JOB_DELETE"
+  info "2. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
+  info "3. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
   info "   (RELEASE_VERSION ${RB_RV:-?}, what revision $BEFORE_REV runs: a later 03 then does not reinstall $TO)"
-  info "3. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"
+  info "4. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"
   info "   it fails after the rollback, restore the RDS snapshot you took before this run (to a new"
   info "   instance) and contact Agent Relay support before pointing anything at it."
   info "   Install Secret backups from 03: $STATE_DIR/backups/ (restore with kubectl apply -f)."

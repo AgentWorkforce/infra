@@ -31,6 +31,7 @@ export CHART_VERSION='0.7.91'                     # chart of release 2026.11.24
 export HELM_EXTRA_VALUES='values-eks.yaml values-eks-native.yaml'
 export VALUES=$T/values.yaml ADMIN_EMAIL=admin@example.org
 export RDS_HOST=db.example.org DOMAIN=ar.example.org
+export OPENSEARCH_DOMAIN=search-stub
 export STATE_DIR=$T/state"
 VALUES0='relay-control:
   dashboardUrl: https://ar.example.org/   # the dashboard
@@ -111,7 +112,14 @@ esac
 j="{\"schema\":1,\"version\":\"$v\",\"chart\":{\"path\":\"charts/agent-relay\",\"version\":\"$c\"},\"images\":[{\"name\":\"relay-control\",\"ref\":\"ghcr.io/agentworkforce/relay-control@sha256:2222222222222222222222222222222222222222222222222222222222222222\"}]}"
 if [[ -n "$out" ]]; then printf '%s' "$j" > "$out"; else printf '%s' "$j"; fi
 X
-printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/aws"
+# aws: only describe-domain answers (the FGAC state 09 reads before 02 --check).
+cat > "$T/bin/aws" <<'X'
+#!/usr/bin/env bash
+case "$*" in
+  *"opensearch describe-domain"*) [[ -n "${STUB_FGAC:-}" ]] || exit 254; echo "$STUB_FGAC" ;;
+esac
+exit 0
+X
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" W
 
@@ -130,6 +138,10 @@ case "${STUB_03:-ok}" in
   helmfail) echo "$((rev + 1)) failed $CHART_VERSION" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
   table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
 esac
+X
+# 02 stub: records the call; STUB_02_RC is its exit (1 = a role is not right).
+cat > "$SK/02-opensearch-roles.sh" <<'X'
+echo "STUB02 $*" | tee -a "$W/02.log"; exit "${STUB_02_RC:-0}"
 X
 cat > "$SK/07-verify.sh" <<'X'
 echo "STUB07 $*" | tee -a "$W/07.log"; exit "${STUB_07_RC:-0}"
@@ -222,6 +234,42 @@ else
   echo "SKIP  terminal prompt tests (no script(1))"
 fi
 
+# --- OpenSearch roles (02 --check before Helm) ------------------------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 run09 2026.12.5)"; rc=$?
+expect "roles not right (02 --check exit 1): refused before Helm, nothing changed" '[[ $rc != 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "the OpenSearch roles are not right" <<<"$o" && unchanged'
+expect "the refusal says to run 02 (apply) and names the skip knob" 'grep -q "run  bash 02-opensearch-roles.sh" <<<"$o" && grep -q "UPGRADE_SKIP_ROLES_CHECK=yes" <<<"$o"'
+expect "02 ran in check mode only (never apply)" '! grep -qv "^STUB02 --check$" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_FGAC=False run09 2026.12.5)"; rc=$?
+expect "FGAC off: 02 not run, upgrade PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "fine-grained access control is off" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_FGAC=True run09 2026.12.5)"; rc=$?
+expect "FGAC on and roles right: 02 --check ran, PASS" '[[ $rc == 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "roles and mappings are right" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "FGAC state unreadable: checks the roles anyway" '[[ $rc == 0 ]] && grep -q "checking the roles anyway" <<<"$o" && grep -q "STUB02 --check" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 UPGRADE_SKIP_ROLES_CHECK=yes run09 2026.12.5)"; rc=$?
+expect "UPGRADE_SKIP_ROLES_CHECK=yes: 02 not run, warns, PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "skipped (UPGRADE_SKIP_ROLES_CHECK=yes)" <<<"$o"'
+reset "$(grep -v OPENSEARCH_DOMAIN <<<"$ENV0")"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "no OPENSEARCH_DOMAIN/ENDPOINT: refused (roles can't be checked), nothing changed" '[[ $rc != 0 ]] && grep -q "OPENSEARCH_DOMAIN (or OPENSEARCH_ENDPOINT) is not set" <<<"$o" && unchanged'
+reset; snap
+expect "the roles check runs after the render check and before the questions" 'o2="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; awk "/renders with VALUES/{a=NR} /OpenSearch roles: 02/{b=NR} /fresh manual snapshot/{c=NR} END{exit !(a<b && b<c)}" <<<"$o2"'
+
+# 02's indexer role is what the chart's search preflight demands (no drift):
+# the preflight compares the live role with indexerRoleBody(), so a permission
+# the chart adds and 02 lacks would pass 02 --check but fail inside Helm.
+if command -v node >/dev/null; then
+  IDX02="$(sed -nE "s/^IDX_ROLE='(.*)'$/\1/p" "$KIT/02-opensearch-roles.sh")"
+  IDXCHART="$(cd "$REPO/charts/sessions-pipeline/files" && node --input-type=module -e 'import("./search-preflight.mjs").then(m => console.log(JSON.stringify(m.indexerRoleBody("relayhistory"))))' 2>/dev/null)"
+  expect "02's relayhistory_indexer role equals the chart preflight's indexerRoleBody (same permissions)" \
+    '[[ -n "$IDX02" && -n "$IDXCHART" ]] && [[ "$(jq -S . <<<"$IDX02")" == "$(jq -S . <<<"$IDXCHART")" ]]'
+else
+  echo "SKIP  02 vs chart preflight role body (no node)"
+fi
+
 # --- the upgrade ----------------------------------------------------------------
 reset; snap
 o="$(HELM_CHART_VERSION=0.7.91 UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
@@ -239,6 +287,7 @@ expect "record under STATE_DIR/upgrades: revision, chart, images; env.sh and VAL
 expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades")" == 700 && "$(mode "$REC")" == 700 && "$(mode "$REC/before.txt")" == 600 && "$(mode "$REC/env.sh.before")" == 600 ]]'
 expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
 expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
+expect "rollback deletes the completed relay-control migrate Job BEFORE helm rollback" 'awk "/relay-control-migrate-/{a=NR} /rollback agent-relay 7 --wait/{b=NR} END{exit !(a && a<b)}" <<<"$o" && grep -q "1. Delete the completed relay-control migrate Job" <<<"$o"'
 expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
 expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'

@@ -90,7 +90,13 @@ RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
 
 `09-upgrade.sh` refuses a version that is not a published release (its
 `release-manifest.json` and its chart in the OCI registry) and any downgrade,
-renders the new chart with `VALUES` before anything changes, shows the Helm
+renders the new chart with `VALUES` before anything changes, checks the
+OpenSearch roles with `02-opensearch-roles.sh --check` (when fine-grained
+access control is on or can't be read; a role missing a permission the chart's
+pre-upgrade search preflight needs stops 09 here instead of failing inside
+Helm: run `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09;
+`UPGRADE_SKIP_ROLES_CHECK=yes` if the admin manages and has checked the
+roles), shows the Helm
 revision, chart and image digests before and after, and asks you to confirm
 (`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
 revision, digests and copies of `env.sh` and `VALUES` under
@@ -99,7 +105,11 @@ revision, digests and copies of `env.sh` and `VALUES` under
 release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
 through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
 but 03 exited non-zero: read its table) or `FAIL`, plus the exact
-`helm rollback` command to the recorded revision. If 03 stops before Helm
+`helm rollback` command to the recorded revision. Before `helm rollback`,
+delete the completed relay-control migrate Job (09 prints the command):
+otherwise the rollback fails with "cannot patch immutable completed Job
+...-relay-control-migrate-<hash>". The Job has finished and the database keeps
+its migrations; Helm recreates the old revision's Job. If 03 stops before Helm
 changes anything (Helm history still shows the same latest revision),
 `env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
 09 leaves them as written and prints the `cp` commands to restore them.
