@@ -99,9 +99,44 @@ locker:
   azure:
     # The storage account name (3-24 lowercase letters or digits).
     account: ""
-    # Empty uses Shared Key; sas-socket consumes an operator-delivered runtime lease.
+    # LOCKER_AZURE_AUTH. Empty (the default) keeps the Shared Key from
+    # existingSecret[secretKeys.lockerAzureAccountKey] and renders no mode.
+    #   shared-key: the same key, with the mode pinned.
+    #   workload-identity: Microsoft Entra through AKS workload identity. No key:
+    #     set secretKeys.lockerAzureAccountKey to "" (a configured key is refused).
+    #     The chart annotates its ServiceAccount with workloadIdentity.clientId
+    #     and labels its pods azure.workload.identity/use=true; the AKS webhook
+    #     injects AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_FEDERATED_TOKEN_FILE and
+    #     AZURE_AUTHORITY_HOST (never set them in extraEnv).
+    #   managed-identity: the node's or pod's managed identity through IMDS. No key.
+    #   default: the services pick: a configured key, then workload identity
+    #     env, then managed identity. The key is optional.
+    #   sas-socket: an operator-delivered runtime lease (no key).
+    # Entra modes accept credentials.mode secret or podIdentity. RBAC and setup:
+    # https://github.com/AgentWorkforce/infra/blob/main/charts/sessions-pipeline-worker/README.md
     auth: ""
-    # sas-socket stage workers: bare ingestEdge.keyRoot, without an org suffix.
+    workloadIdentity:
+      # The client id of the user-assigned managed identity (or app
+      # registration) with a federated credential for this ServiceAccount.
+      # Rendered as the azure.workload.identity/client-id annotation on the
+      # chart's ServiceAccount (serviceAccount.create) and, unless
+      # sessionAnalysis.azure.workloadIdentity.clientId is set, on the
+      # session-analysis ServiceAccount. With serviceAccount.create=false,
+      # annotate the existing ServiceAccount yourself. With auth=default, setting
+      # it opts the pods into the webhook too (label and annotation).
+      clientId: ""
+      # Add the azure.workload.identity/use: "true" pod label the webhook selects on.
+      podLabel: true
+    # Optional passthrough, rendered only when set. AZURE_STORAGE_TOKEN_SCOPE:
+    # an https resource ending /.default (e.g. a sovereign cloud's storage
+    # audience). AZURE_AUTHORITY_HOST: only for sovereign clouds when the
+    # webhook does not set it. AZURE_STORAGE_SELF_CHECK: off skips the
+    # services' startup storage self-check.
+    tokenScope: ""
+    authorityHost: ""
+    selfCheck: ""
+    # Azure stage workers (bob-costas, referee, hoopdb-indexer; every auth mode): PIPELINE_KEY_PREFIX,
+    # the bare ingestEdge.keyRoot, without an org suffix.
     # Keep this equal to the writer root; the umbrella refuses mismatches.
     # Custom roots are stage-only: an enabled canonical read API still needs 96bulls.
     keyPrefix: 96bulls
@@ -573,6 +608,17 @@ sessionAnalysis:
   # not enough. This
   # chart's standalone default image predates it.
   azure:
+    # SESSION_ANALYSIS_AZURE_AUTH. Empty follows locker.azure.auth. default,
+    # shared-key, workload-identity or managed-identity (the runner refuses
+    # sas-socket). workload-identity and managed-identity mount no key file and
+    # refuse accountKeySecret: remove it when switching to Entra. The runner,
+    # which deletes blob versions, needs Storage Blob Data Owner or Contributor
+    # plus the deleteBlobVersion data action (README).
+    auth: ""
+    workloadIdentity:
+      # Annotation for the dedicated session-analysis ServiceAccount; empty
+      # uses locker.azure.workloadIdentity.clientId.
+      clientId: ""
     accountKeySecret:
       name: ""
       key: ""

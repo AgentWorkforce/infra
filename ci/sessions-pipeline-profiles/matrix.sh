@@ -58,6 +58,8 @@ MATRIX=(
   "ci/native-consumer-values.yaml|no|yes|selfhosted|native"
   "ci/search-indexer-values.yaml|yes|yes|selfhosted|fresh"
   "ci/azure-blob-values.yaml|yes|no|selfhosted|fresh"
+  "ci/azure-blob-workload-identity-values.yaml|yes|no|selfhosted|fresh"
+  "ci/azure-blob-managed-identity-values.yaml|yes|no|selfhosted|fresh"
   "ci/kind-values.yaml|yes|yes|selfhosted|fresh"
   "ci/search-worker-bootstrap-values.yaml|yes|yes|selfhosted|existing"
   "ci/aws-cnpg-values.yaml|yes|no|selfhosted|fresh"
@@ -175,7 +177,7 @@ for row in "${MATRIX[@]}"; do
   deployments="ci-worker-session-status-worker ci-worker-session-summary-worker ci-session-ingest-api"
   if [ "$shape" = rds-native ]; then
     deployments="ci-worker-session-status-worker ci-worker-session-summary-worker ci-worker-session-metadata-indexer ci-read-api ci-ingest-edge ci-search-indexer"
-  elif [ "$rel" = ci/azure-blob-values.yaml ]; then
+  elif [[ "$rel" == ci/azure-blob*-values.yaml ]]; then
     # Native Azure Blob: the services refuse LOCKER_PROVIDER=azure in alleyoop and the stage workers.
     deployments="ci-ingest-edge ci-search-indexer"
     for d in ci-worker-session-status-worker ci-worker-session-summary-worker ci-worker-session-metadata-indexer ci-session-ingest-api; do
@@ -390,7 +392,8 @@ if [ "$mode" = static ]; then
   grep -qF 'await config.migrationReady(client)' <<<"$guard" || err "aws-rds-native: bootstrap does not check the packaged migration generation before its child"
   grep -qF 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' <<<"$guard" || err "aws-rds-native: bootstrap migration probe is not read-only"
   grep -qF "rolname='search_consumer_runtime'" <<<"$guard" || err "aws-rds-native: bootstrap does not wait for the post-migration runtime LOGIN"
-  grep -qF 'isRetryableCatalogRace(result.output)' <<<"$guard" || err "aws-rds-native: bootstrap catalog retry is not explicit"
+  grep -qF 'isRetryableConcurrency(result.output)' <<<"$guard" || err "aws-rds-native: bootstrap catalog-race and deadlock retry is not explicit"
+  grep -qF '40P01' <<<"$guard" || err "aws-rds-native: bootstrap does not retry a PostgreSQL deadlock (40P01)"
   bootstrap_env() { yq -r ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" <<<"$bootstrap_job"; }
   [ "$(bootstrap_env SEARCH_BOOTSTRAP_CATALOG_RETRY_MAX_ATTEMPTS)" = 3 ] || err "aws-rds-native: bootstrap retry attempts"
   [ "$(bootstrap_env SEARCH_BOOTSTRAP_CATALOG_RETRY_DELAY_SECONDS)" = 2 ] || err "aws-rds-native: bootstrap retry delay"

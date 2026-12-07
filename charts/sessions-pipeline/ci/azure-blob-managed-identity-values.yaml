@@ -1,0 +1,110 @@
+# RENDER ONLY, synthetic; never deploy this fixture. azure-blob-values.yaml
+# with the ingest edge, search indexer and worker migrate Job on a Microsoft Entra managed identity
+# (IMDS; locker.azure.auth=managed-identity) instead of the Shared Key. No
+# account key anywhere: the storage Secrets are unset and
+# worker.secretKeys.lockerAzureAccountKey is cleared.
+# sessionReadApi stays disabled here: read-API Entra is covered by
+# ci/sessions-pipeline-azure-blob/test_chart.py (test_read_api_entra).
+global:
+  tenant:
+    orgId: org_ci
+alleyoop:
+  auth:
+    jwksUrl: https://relayauth.example.com/.well-known/jwks.json
+  deployment:
+    enabled: false
+worker:
+  migrations:
+    databaseMode: selfhosted
+    supabaseShim: true
+    runtimeRole: sessions_pipeline_runtime
+    runtimeRoleLogin: true
+    functionBoundaryMode: global-default-revoke
+    waitForRole:
+      enabled: true
+      functionDefault: true
+  existingSecret: sessions-pipeline
+  secretKeys:
+    lockerAzureAccountKey: ''
+  lockerInit:
+    enabled: false
+  locker:
+    provider: azure
+    bucket: sessions-ci
+    endpoint: ''
+    azure:
+      account: exampleciacct
+      auth: managed-identity
+  components:
+    bob-costas:
+      enabled: false
+    referee:
+      enabled: false
+    hoopdb-indexer:
+      enabled: false
+    session-brief:
+      enabled: false
+runtimeRole:
+  bootstrapJob:
+    enabled: true
+functionDefaultRevoke:
+  bootstrapJob:
+    enabled: true
+privilegedSql:
+  sqlImage:
+    digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2
+sessionReadApi:
+  enabled: false
+ingestEdge:
+  enabled: true
+  image:
+    repository: example.invalid/session-ingest
+    digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  origin: https://history.kind.agentrelay.com:8443
+  allowInClusterHttp: true
+  relaycontrol:
+    url: http://relay-control.ci.svc.cluster.local
+  config:
+    existingSecret: ingest-runtime
+  postgres:
+    caConfigMap: postgres-ca
+    caSha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  locker:
+    bucket: sessions-ci
+    endpoint: ''
+    existingSecret: ''
+    provider: azure
+    azure:
+      account: exampleciacct
+      auth: managed-identity
+searchIndexer:
+  enabled: true
+  image:
+    repository: example.invalid/session-search-indexer
+    digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  completeSince: epoch
+  config:
+    existingSecret: search-indexer-config
+  search:
+    backendId: ci-opensearch
+    opensearch:
+      url: https://search.ci.example.com
+      region: us-west-2
+  locker:
+    bucket: sessions-ci
+    region: us-west-2
+    provider: azure
+    credentials:
+      mode: secret
+    azure:
+      account: exampleciacct
+      auth: managed-identity
+  postgres:
+    caConfigMap: rds-ca
+    caSha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  bootstrap:
+    enabled: true
+    existingSecret: search-indexer-owner
+# Nothing reads the bundled MinIO here.
+session-object-storage:
+  enabled: false

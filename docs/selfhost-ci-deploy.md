@@ -74,7 +74,7 @@ witness is minted inside AWS and written to every consumer from the same value:
 The module's `secrets_manager_prefix` (e.g. `agentrelay-dev/`) is the only Secrets Manager scope the apply job
 can read or create; the plan job has none, and its report lists the mappings without values.
 
-Secrets are synced only when an apply runs, that is when the plan has changes (or with `FORCE_UPGRADE=1`). Pods
+Secrets are synced only when an apply runs, that is when the plan has changes (or with `FORCE_UPGRADE=1` or `force-upgrade-release`; a forced apply syncs every mapping). Pods
 read a value when they start: the upgrade that first references a secret restarts its consumers, but after
 rotating a value in Secrets Manager, restart the consumers (or ship the rotation with a values change).
 Each data key is written with its own field manager, so mappings that share a Secret never remove each other's
@@ -101,8 +101,32 @@ do not apply.
 **apply** runs only when the plan has changes, in the caller's approval environment (its required reviewers
 approve). It rebuilds the bundle and refuses if the digest differs from the plan's, re-runs the plan and
 refuses if any release's revision moved since the reviewed plan, snapshots, applies `plan-rbac.yaml`, runs
-`helm upgrade --install --wait` per changed release, fails on any Job that failed during the upgrade (helm
+`helm upgrade --install --wait` per changed release (or a per-workload wait with `waitExclude`, below), fails on any Job that failed during the upgrade (helm
 `--wait` does not), records the running images and chart versions, and checks every health URL for a 2xx.
+
+**Excluding a workload from the wait.** `helm --wait` waits for every Deployment, StatefulSet and DaemonSet of
+the release, so one workload that is unhealthy for reasons unrelated to the change (for example a worker whose
+fix is still in review) times out every upgrade of the release and leaves it `failed`. A release may list such
+workloads by name in `"waitExclude": ["<name>", ...]`. The apply then runs `helm upgrade --install` without
+`--wait` (the `timeout` still bounds hooks) and waits itself for what the upgraded release renders
+(`helm get manifest`), with the readiness Helm checks: Deployments, StatefulSets and DaemonSets (rollout
+complete), standalone Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalancer Services without
+`externalIPs` (an ingress address). Everything shares one deadline, the release `timeout`; any item not ready by
+then fails the apply, as does any failed Job. Each excluded workload is skipped and logged with its ready count
+(`readyReplicas/replicas`, or `numberReady/desiredNumberScheduled` for a DaemonSet). A name that matches no
+workload of the release is logged and ignored. The tradeoff: an excluded workload can roll out broken without
+failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
+healthy again. Unset or empty keeps the release-wide `--wait`.
+
+**Forcing one release.** An apply with no changes does nothing, so a release left `failed` (for example after a
+Helm timeout whose change is nevertheless live) stays `failed` until its next real change. To reconcile it on
+purpose, dispatch `mode=apply` with the reusable workflow input `force-upgrade-release: <release name>`: the apply
+job runs even though the plan shows no changes, and `ci-deploy.sh` upgrades exactly that release
+(`FORCE_UPGRADE_RELEASE`), with the same snapshot, revision check, Job checks, `waitExclude` and health checks as
+any apply, and it also waits for that release's existing Helm-rendered Jobs (a hash-named migration Job left failed
+or running by an earlier attempt is not recreated by the re-upgrade): one still running is waited for, and one that
+failed makes the forced apply fail instead of being skipped. Jobs created by a CronJob are not counted. The plan job refuses a name that is not in
+`deploy.json`, before the approval gate. Other unchanged releases are skipped.
 
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm
 ownership for the release, for example a hash-named bootstrap Job someone ran by hand. List such Jobs, after
@@ -146,6 +170,7 @@ jobs:
       log-group: <log_group>
       rollback-release: ${{ inputs.rollback_release }}
       rollback-revision: ${{ inputs.rollback_revision }}
+      force-upgrade-release: ${{ inputs.force_upgrade_release }}   # optional; see "Forcing one release"
 ```
 
 5. Dispatch `plan`. The first plan must show no changes: that proves the committed values are what is live.

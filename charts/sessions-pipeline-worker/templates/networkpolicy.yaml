@@ -4,7 +4,10 @@
 rule without destinations would allow its ports to any IP. Required
 destinations fail closed instead; a rule is rendered only with destinations. */ -}}
 {{- $required := list "dns" "database" "objectStorage" -}}
-{{- if eq (.Values.locker.credentials.mode | default "secret") "podIdentity" }}{{ $required = append $required "workloadIdentity" }}{{ end -}}
+{{- /* Entra token requests (the Entra authority for workload identity, IMDS for a
+managed identity, and either for default without a key) need their own rule. */ -}}
+{{- $entra := and (eq (.Values.locker.provider | default "s3") "azure") (or (has (dig "azure" "auth" "" .Values.locker) (list "workload-identity" "managed-identity")) (and (eq (dig "azure" "auth" "" .Values.locker) "default") (not .Values.secretKeys.lockerAzureAccountKey)) (and .Values.sessionAnalysis.enabled (has (include "sessions-pipeline-worker.analysisAzureAuth" .) (list "workload-identity" "managed-identity")))) -}}
+{{- if or (eq (.Values.locker.credentials.mode | default "secret") "podIdentity") $entra }}{{ $required = append $required "workloadIdentity" }}{{ end -}}
 {{- if .Values.global.otel.endpoint }}{{ $required = append $required "observability" }}{{ end -}}
 {{- range $name := $required }}
 {{- if empty (dig "to" (list) (index $.Values.networkPolicy $name | default dict)) }}{{ fail (printf "sessions-pipeline-worker: networkPolicy.%s.to must list destinations when networkPolicy.enabled=true (an empty to would allow every destination)" $name) }}{{ end -}}

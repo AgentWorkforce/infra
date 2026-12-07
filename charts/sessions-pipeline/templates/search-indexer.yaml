@@ -64,8 +64,9 @@
 {{- $_ := required "searchIndexer.locker.bucket is required" $c.locker.bucket -}}
 {{- if and (eq $provider "gcs") $c.locker.endpoint }}{{ fail "searchIndexer.locker.endpoint must be empty for gcs" }}{{ end -}}
 {{- $auth := dig "azure" "auth" "" $c.locker -}}
-{{- if not (has $auth (list "" "sas-socket")) }}{{ fail "unexpected Azure authentication mode" }}{{ end -}}
+{{- include "sessions-pipeline.azureAuth.validate" (dict "name" "searchIndexer" "locker" $c.locker "createSa" $c.serviceAccount.create "saAnnotations" $c.serviceAccount.annotations "saName" $sa) -}}
 {{- $socket := eq $auth "sas-socket" -}}
+{{- $entra := or (has $auth (list "workload-identity" "managed-identity")) (and (eq $auth "default") (not $c.locker.existingSecret)) -}}
 {{- if and $socket (ne $c.locker.provider "azure") }}{{ fail "sas-socket requires Azure Blob" }}{{ end -}}
 {{- if and $socket (or $c.locker.existingSecret $c.locker.accountKeyKey (index .Values "session-object-storage").enabled) }}{{ fail "sas-socket requires disabled MinIO and empty storage Secret selectors" }}{{ end -}}
 {{- $lockerCredentials := dig "credentials" "mode" "podIdentity" $c.locker -}}
@@ -74,16 +75,16 @@
 CONSUMER_WORKER, sessions-pipeline fefbc87c), so it reads the container through buildLockerStore
 with the Shared Key from locker.existingSecret. */ -}}
 {{- if eq $provider "azure" -}}
-{{- if ne $lockerCredentials "secret" }}{{ fail "searchIndexer.locker.provider=azure requires locker.credentials.mode=secret (Shared Key from locker.existingSecret)" }}{{ end -}}
+{{- if and (ne $lockerCredentials "secret") (not $entra) }}{{ fail "searchIndexer.locker.provider=azure requires locker.credentials.mode=secret unless searchIndexer.locker.azure.auth is workload-identity, managed-identity or default without a key" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9]{3,24}$" (dig "azure" "account" "" $c.locker)) }}{{ fail "searchIndexer.locker.provider=azure requires searchIndexer.locker.azure.account (the storage account: 3-24 lowercase letters or digits)" }}{{ end -}}
 {{- if or (not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)*$" $c.locker.bucket)) (lt (len $c.locker.bucket) 3) (gt (len $c.locker.bucket) 63) }}{{ fail "searchIndexer.locker.provider=azure requires searchIndexer.locker.bucket to be an Azure container name" }}{{ end -}}
 {{- with $c.locker.endpoint }}{{ if not (regexMatch "^https://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?/?$" .) }}{{ fail "searchIndexer.locker.endpoint with locker.provider=azure must be empty or a bare https origin" }}{{ end }}{{ end -}}
-{{- if not $socket -}}
+{{- if or (has $auth (list "" "shared-key")) (and (eq $auth "default") $c.locker.existingSecret) -}}
 {{- $_ := required "searchIndexer.locker.existingSecret is required for the Azure account key" $c.locker.existingSecret -}}
 {{- if not (regexMatch "^[A-Za-z0-9._-]+$" ($c.locker.accountKeyKey | default "")) }}{{ fail "searchIndexer.locker.accountKeyKey must be a Secret data key with locker.provider=azure" }}{{ end -}}
 {{- end -}}
 {{- if and .Values.ingestEdge.enabled (ne .Values.ingestEdge.locker.provider "azure") }}{{ fail "searchIndexer.locker.provider=azure requires ingestEdge.locker.provider=azure (the indexer reads what the ingest edge writes)" }}{{ end -}}
-{{- range $e := $c.extraEnv }}{{ if has ($e.name | default "") (list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY") }}{{ fail (printf "searchIndexer.extraEnv must not set %s: use searchIndexer.locker" $e.name) }}{{ end }}{{ end -}}
+{{- range $e := $c.extraEnv }}{{ if has ($e.name | default "") (list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY" "LOCKER_AZURE_AUTH" "AZURE_CLIENT_ID" "AZURE_TENANT_ID" "AZURE_FEDERATED_TOKEN_FILE" "AZURE_AUTHORITY_HOST" "AZURE_STORAGE_TOKEN_SCOPE" "AZURE_STORAGE_SELF_CHECK") }}{{ fail (printf "searchIndexer.extraEnv must not set %s: use searchIndexer.locker" $e.name) }}{{ end }}{{ end -}}
 {{- else if eq $lockerCredentials "secret" -}}
 {{- if ne $provider "s3" }}{{ fail "searchIndexer.locker.credentials.mode=secret is only supported with locker.provider=s3" }}{{ end -}}
 {{- $_ := required "searchIndexer.locker.endpoint is required for static S3/MinIO credentials" $c.locker.endpoint -}}
@@ -162,7 +163,7 @@ with the Shared Key from locker.existingSecret. */ -}}
 {{- end -}}
 {{- if and (not $c.bootstrap.enabled) (ne (toString $c.bootstrap.acknowledgeRunByOperator) "true") }}{{ fail "searchIndexer.bootstrap.enabled=false requires bootstrap.acknowledgeRunByOperator=true" }}{{ end -}}
 {{- if $c.bootstrap.enabled -}}
-{{- if ne (toString $c.bootstrap.backoffLimit) "0" }}{{ fail "searchIndexer.bootstrap.backoffLimit must be 0: catalog races retry inside one Pod and other failures require inspection" }}{{ end -}}
+{{- if ne (toString $c.bootstrap.backoffLimit) "0" }}{{ fail "searchIndexer.bootstrap.backoffLimit must be 0: catalog races and deadlocks retry inside one Pod and other failures require inspection" }}{{ end -}}
 {{- if not (kindIs "bool" $c.bootstrap.waitForRuntimeRoleLogin) }}{{ fail "searchIndexer.bootstrap.waitForRuntimeRoleLogin must be a boolean" }}{{ end -}}
 {{- range $field, $limit := dict "maxAttempts" 10 "delaySeconds" 60 -}}
 {{- $value := index $c.bootstrap.catalogRetry $field -}}
@@ -185,6 +186,7 @@ with the Shared Key from locker.existingSecret. */ -}}
 {{- $_ := required "searchIndexer.postgres.caConfigMap is required for custom-ca (or let the agent-relay chart manage the RDS CA: global.rdsCa.bundle)" $c.postgres.caConfigMap -}}
 {{- if not (regexMatch "^[a-f0-9]{64}$" $c.postgres.caSha256) }}{{ fail "searchIndexer.postgres.caSha256 must be 64 lowercase hex characters (or let the agent-relay chart manage the RDS CA: global.rdsCa.bundle)" }}{{ end -}}
 {{- end -}}
+{{- $podLocker := include "sessions-pipeline.azureAuth.effectiveLocker" (dict "locker" $c.locker "saAnnotations" $c.serviceAccount.annotations) | fromJson -}}
 {{- if $c.serviceAccount.create }}
 apiVersion: v1
 kind: ServiceAccount
@@ -194,7 +196,9 @@ metadata:
   labels:
     app.kubernetes.io/name: session-search-indexer
     app.kubernetes.io/instance: {{ .Release.Name }}
-  {{- with $c.serviceAccount.annotations }}
+  {{- $saAnnotations := deepCopy ($c.serviceAccount.annotations | default dict) }}
+  {{- with include "sessions-pipeline.azureAuth.clientId" $c.locker }}{{ $_ := set $saAnnotations "azure.workload.identity/client-id" . }}{{ end }}
+  {{- with $saAnnotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -243,10 +247,24 @@ spec:
       app.kubernetes.io/component: {{ ternary "search-indexer-v2" "search-indexer" ($c.v2Mode | default false) }}
   template:
     metadata:
+      {{- with include "sessions-pipeline.azureAuth.podLabel" $podLocker }}
+      labels:
+        app.kubernetes.io/name: session-search-indexer
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/component: {{ ternary "search-indexer-v2" "search-indexer" ($c.v2Mode | default false) }}
+        {{ . }}
+      {{- else }}
       labels: *selector
-      {{- with $c.podAnnotations }}
+      {{- end }}
+      {{- $azureAnnotation := include "sessions-pipeline.azureAuth.podAnnotation" $podLocker }}
+      {{- if or $c.podAnnotations $azureAnnotation }}
       annotations:
+        {{- with $c.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with $azureAnnotation }}
+        {{ . }}
+        {{- end }}
       {{- end }}
     spec:
       {{- include "sessions-pipeline.searchIndexer.pod" (dict "root" . "bootstrapGuard" (ternary $waitName "" $wait)) | nindent 6 }}
@@ -322,6 +340,11 @@ spec:
 {{- end -}}
 {{- if and (empty $bootstrapConfig.search.postgres.backfillFoldOrgId) (empty $bootstrapConfig.search.postgres.backfillFoldWorkspaceId) }}{{- $_ := unset $bootstrapConfig.search "postgres" }}{{- end -}}
 {{- $bootstrapInputs := dict "searchIndexer" $bootstrapConfig "scrubEngine" (.Values.global.scrubEngine | default dict) "guardSha256" ($bootstrapGuard | sha256sum) }}
+{{- /* The effective workload-identity wiring (pod label and client-id rollout annotation) is part of the Job's
+pod template, which is immutable: hash it into the name so a change (e.g. a manual SA client-id annotation in
+`default`) creates a new Job instead of patching the old one. Added only when set, so existing names are unchanged. */ -}}
+{{- $bootstrapIdentity := trim (printf "%s\n%s" (include "sessions-pipeline.azureAuth.podLabel" $podLocker) (include "sessions-pipeline.azureAuth.podAnnotation" $podLocker)) }}
+{{- if $bootstrapIdentity }}{{ $_ := set $bootstrapInputs "azureIdentity" $bootstrapIdentity }}{{ end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -351,7 +374,8 @@ metadata:
     app.kubernetes.io/component: search-indexer-bootstrap
     helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
 spec:
-  # The guard retries only the known PostgreSQL catalog race in this Pod. A
+  # The guard retries only the known PostgreSQL catalog race and deadlocks
+  # (40P01) in this Pod. A
   # Kubernetes retry would leave an Error Pod and would retry unrelated faults.
   backoffLimit: 0
   activeDeadlineSeconds: {{ $c.bootstrap.activeDeadlineSeconds }}
@@ -361,6 +385,9 @@ spec:
         app.kubernetes.io/name: session-search-indexer
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: search-indexer-bootstrap
+        {{- with include "sessions-pipeline.azureAuth.podLabel" $podLocker }}
+        {{ . }}
+        {{- end }}
     spec:
       restartPolicy: Never
       {{- include "sessions-pipeline.searchIndexer.pod" (dict "root" . "bootstrapGuard" $bootstrapGuardName) | nindent 6 }}
@@ -388,6 +415,7 @@ spec:
 {{- end }}
 {{- if $factsJob.enabled }}
 {{- $factsEnv := include "sessions-pipeline.searchIndexer.env" (dict "root" . "c" $c "service" "session-pipeline-output-facts-bootstrap" "secret" $c.bootstrap.existingSecret "key" $c.bootstrap.key "outputFacts" true) }}
+{{- $factsLabel := trim (printf "%s\n%s" (include "sessions-pipeline.azureAuth.podLabel" $podLocker) (include "sessions-pipeline.azureAuth.podAnnotation" $podLocker)) }}
 {{- $factsPod := printf "restartPolicy: Never\n%s\ncontainers:\n  - name: output-facts-bootstrap\n    image: %s\n    imagePullPolicy: %s\n    env:\n      %s\n      - { name: RELAYHISTORY_SELFHOST_OUTPUT_FACTS_BOOTSTRAP_DEADLINE_SECONDS, value: %s }\n      - { name: RELAYHISTORY_SELFHOST_OUTPUT_FACTS_BOOTSTRAP_ALLOW_PARTIAL, value: %s }\n    %s%s" (include "sessions-pipeline.searchIndexer.pod" .) (printf "%s@%s" $repository $digest | quote) $c.image.pullPolicy ($factsEnv | nindent 6 | trim) (int $factsJob.deadlineSeconds | toString | quote) ($factsJob.allowPartial | toString | quote) (include "sessions-pipeline.searchIndexer.container" . | nindent 4 | trim) (ternary (printf "\n    resources:\n      %s" (toYaml $c.resources | nindent 6 | trim)) "" (not (empty $c.resources))) }}
 ---
 apiVersion: batch/v1
@@ -396,7 +424,7 @@ metadata:
   # Deterministic: a hash of the whole pod spec, the deadline and runId, so a
   # reapply with the same values never reruns it and any change to the
   # (immutable) pod template renders a new Job. Change runId to run it again.
-  name: {{ printf "%s-output-facts-%s" ($name | trunc 41 | trimSuffix "-") (printf "%s\n%d\n%s" $factsPod (int $factsJob.activeDeadlineSeconds) $factsJob.runId | sha256sum | trunc 8) }}
+  name: {{ printf "%s-output-facts-%s" ($name | trunc 41 | trimSuffix "-") (printf "%s\n%d\n%s%s" $factsPod (int $factsJob.activeDeadlineSeconds) $factsJob.runId (ternary (printf "\n%s" $factsLabel) "" (not (empty $factsLabel))) | sha256sum | trunc 8) }}
   namespace: {{ .Release.Namespace | quote }}
   labels:
     app.kubernetes.io/name: session-search-indexer
@@ -413,6 +441,9 @@ spec:
         app.kubernetes.io/name: session-search-indexer
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: output-facts-bootstrap
+        {{- with include "sessions-pipeline.azureAuth.podLabel" $podLocker }}
+        {{ . }}
+        {{- end }}
     spec:
       {{- $factsPod | nindent 6 }}
 {{- end }}

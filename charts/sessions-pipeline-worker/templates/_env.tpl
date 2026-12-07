@@ -53,8 +53,10 @@ Locker provider validation; runs last so the other value checks report first.
 */}}
 {{- define "sessions-pipeline-worker.validateLocker" -}}
 {{- $auth := dig "azure" "auth" "" .Values.locker -}}
-{{- if not (has $auth (list "" "sas-socket")) }}{{ fail "unexpected Azure authentication mode" }}{{ end -}}
+{{- if not (has $auth (list "" "default" "shared-key" "workload-identity" "managed-identity" "sas-socket")) }}{{ fail "unexpected Azure authentication mode: locker.azure.auth must be empty, default, shared-key, workload-identity, managed-identity or sas-socket" }}{{ end -}}
 {{- $socket := eq $auth "sas-socket" -}}
+{{- if and $auth (not $socket) (ne .Values.locker.provider "azure") }}{{ fail "sessions-pipeline-worker: locker.azure.auth requires locker.provider=azure" }}{{ end -}}
+{{- include "sessions-pipeline-worker.validateAzureAuth" . -}}
 {{- if and $socket (ne .Values.locker.provider "azure") }}{{ fail "sas-socket requires Azure Blob" }}{{ end -}}
 {{- if and $socket (or .Values.secretKeys.lockerAzureAccountKey .Values.sessionAnalysis.enabled (index .Values.components "coordination-advisor").enabled) }}{{ fail "sas-socket excludes account key, analysis and advisor" }}{{ end -}}
 {{- /* Node Locker stage handlers use the writer's bare root, never an org suffix. */ -}}
@@ -62,19 +64,24 @@ Locker provider validation; runs last so the other value checks report first.
 {{- range $name := list "bob-costas" "referee" "hoopdb-indexer" -}}
 {{- if (index $.Values.components $name).enabled -}}
 {{- $stageActive = true -}}
-{{- if $socket -}}
+{{- if eq $.Values.locker.provider "azure" -}}
 {{- range ((index $.Values.components $name).env | default list) -}}
-{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of component env" }}{{ end -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of component env" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and $socket $stageActive -}}
+{{- if and (eq .Values.locker.provider "azure") $stageActive -}}
+{{- /* The chart's default services image (7d7229b) predates Azure support in the stage workers, which needs
+relayhistory-pipeline 64d79341 or later (a release's release-images.values.yaml pins one). Refuse the stale
+default (and the appVersion tag fallback) in the modes this admits newly (Shared Key, Entra); sas-socket keeps its
+earlier contract. */ -}}
+{{- if and (not $socket) (or (eq (.Values.image.digest | default "") "sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2") (and (not .Values.image.digest) (not .Values.image.tag))) }}{{ fail "sessions-pipeline-worker: bob-costas, referee and hoopdb-indexer on locker.provider=azure need a services image from relayhistory-pipeline 64d79341 or later (for example sha256:5abdf255...); the chart's default image predates it. Set image.digest (an agent-relay release's release-images.values.yaml does)" }}{{ end -}}
 {{- $prefix := dig "azure" "keyPrefix" "" .Values.locker -}}
 {{- if not (kindIs "string" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
 {{- range .Values.extraEnv -}}
-{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of extraEnv" }}{{ end -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of extraEnv" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- $credentialsMode := .Values.locker.credentials.mode | default "secret" -}}
@@ -104,7 +111,7 @@ storage account, the container as LOCKER_BUCKET and the Shared Key as
 LOCKER_AZURE_ACCOUNT_KEY; it refuses S3 keys and an endpoint that is not https
 (http only to loopback). The chart reads the key from existingSecret only. */ -}}
 {{- if eq $provider "azure" }}
-{{- if ne $credentialsMode "secret" }}{{ fail "sessions-pipeline-worker: locker.provider=azure requires locker.credentials.mode=secret (Shared Key from existingSecret; Entra workload identity is not supported by the services yet)" }}{{ end -}}
+{{- if and (ne $credentialsMode "secret") (not (has $auth (list "workload-identity" "managed-identity"))) }}{{ fail "sessions-pipeline-worker: locker.provider=azure requires locker.credentials.mode=secret unless locker.azure.auth is workload-identity or managed-identity" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9]{3,24}$" (dig "azure" "account" "" .Values.locker)) }}{{ fail "sessions-pipeline-worker: locker.provider=azure requires locker.azure.account (the storage account: 3-24 lowercase letters or digits)" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)*$" (.Values.locker.bucket | default "")) }}{{ fail "sessions-pipeline-worker: locker.provider=azure requires locker.bucket to be an Azure container name (3-63 lowercase letters, digits and single hyphens)" }}{{ end -}}
 {{- if or (lt (len .Values.locker.bucket) 3) (gt (len .Values.locker.bucket) 63) }}{{ fail "sessions-pipeline-worker: locker.provider=azure requires locker.bucket to be an Azure container name (3-63 lowercase letters, digits and single hyphens)" }}{{ end -}}
@@ -113,17 +120,17 @@ LOCKER_AZURE_ACCOUNT_KEY; it refuses S3 keys and an endpoint that is not https
 {{- $origin := printf "(https://%s(\\.%s)*|http://(localhost|127\\.0\\.0\\.1|\\[::1\\]))(:[0-9]{1,5})?" $label $label -}}
 {{- if not (regexMatch (printf "^%s(/%s)?/?$" $origin (dig "azure" "account" "" $.Values.locker)) .) }}{{ fail "sessions-pipeline-worker: locker.endpoint with locker.provider=azure must be empty (https://<account>.blob.core.windows.net), https://<host>[:port], or http to loopback, optionally with the path /<account> (no credentials, query or fragment)" }}{{ end -}}
 {{- end }}
-{{- if and (not $socket) (not (.Values.secretKeys.lockerAzureAccountKey | default "")) }}{{ fail "sessions-pipeline-worker: secretKeys.lockerAzureAccountKey is required with locker.provider=azure" }}{{ end -}}
+{{- if and (has $auth (list "" "shared-key")) (not (.Values.secretKeys.lockerAzureAccountKey | default "")) }}{{ fail "sessions-pipeline-worker: secretKeys.lockerAzureAccountKey is required with locker.provider=azure (or select Entra: locker.azure.auth=workload-identity, managed-identity or default)" }}{{ end -}}
 {{- if .Values.lockerInit.enabled }}{{ fail "sessions-pipeline-worker: lockerInit.enabled must be false with locker.provider=azure: create the container (with blob versioning on the account) outside the chart" }}{{ end -}}
-{{- /* The services admit LOCKER_PROVIDER=azure only in a process that reads the Locker through
-its own store and claims no pipeline stage (src/shared/env.ts vendorBindings `ownLocker`, as of
-sessions-pipeline fefbc87c, the agent-relay-2026.11.24 image, and 155f7ba6): coordination-advisor
-and session-analysis. The stage workers (bob-costas, referee, hoopdb-indexer) and session-brief
-throw at startup ("not available to the vendored pipeline routes"), so refuse them here. */ -}}
-{{- range $name := list "bob-costas" "referee" "hoopdb-indexer" "session-brief" }}
-{{- if and (index $.Values.components $name).enabled (or (not $socket) (eq $name "session-brief")) }}{{ fail (printf "sessions-pipeline-worker: locker.provider=azure requires components.%s.enabled=false: the services refuse LOCKER_PROVIDER=azure in that worker (only coordination-advisor and session-analysis read Azure Blob)" $name) }}{{ end -}}
-{{- end }}
+{{- /* Every worker component reads Azure Blob (sessions-pipeline 64d79341 and later): the stage
+workers bob-costas, referee and hoopdb-indexer declare Node-store handlers for every stage they claim
+(nodeLocker "custom-stages"), so an Entra or SAS-socket credential reaches them through the Node store
+(src/shared/worker.ts workerBindings), and a Shared Key also reaches the vendored raw route
+(src/shared/env.ts vendorBindings); session-brief, coordination-advisor and session-analysis read the
+Locker through their own store (ownLocker). No component is refused for locker.provider=azure. */ -}}
 {{- range $name := list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY" "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s with locker.provider=azure: use locker.azure and secretKeys" $name) }}{{ end }}{{ end -}}
+{{- if has "LOCKER_AZURE_AUTH" $extraEnvNames }}{{ fail "sessions-pipeline-worker: extraEnv must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" }}{{ end -}}
+{{- range $n, $c := $.Values.components }}{{ range ($c.env | default list) }}{{ if eq (.name | default "") "LOCKER_AZURE_AUTH" }}{{ fail (printf "sessions-pipeline-worker: components.%s.env must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" $n) }}{{ end }}{{ end }}{{ end -}}
 {{- end }}
 {{- range $name := list "LOCKER_PROVIDER" "PIPELINE_RAW_PROVIDER" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s: use locker.provider" $name) }}{{ end }}{{ end -}}
 {{- end }}
@@ -180,19 +187,28 @@ Usage: include "sessions-pipeline-worker.env" (dict "context" . "service" "refer
   value: "azure"
 - name: LOCKER_AZURE_ACCOUNT
   value: {{ $v.locker.azure.account | quote }}
-{{- if (eq (dig "azure" "auth" "" $v.locker) "sas-socket") }}
-- { name: LOCKER_AZURE_AUTH, value: sas-socket }
-- { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
+{{- $azureAuth := dig "azure" "auth" "" $v.locker }}
+{{- /* The stage workers resolve the Azure storage namespace from the writer's bare key root
+(src/shared/locker.ts lockerStorageNamespace refuses an Azure Locker without PIPELINE_KEY_PREFIX), in every auth mode. */}}
 {{- if has .service (list "bob-costas" "referee" "hoopdb-indexer") }}
 - { name: PIPELINE_KEY_PREFIX, value: {{ $v.locker.azure.keyPrefix | quote }} }
 {{- end }}
+{{- if eq $azureAuth "sas-socket" }}
+- { name: LOCKER_AZURE_AUTH, value: sas-socket }
+- { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
 {{- else }}
+{{- with $azureAuth }}
+- { name: LOCKER_AZURE_AUTH, value: {{ . | quote }} }
+{{- end }}
+{{- if or (has $azureAuth (list "" "shared-key")) (and (eq $azureAuth "default") $v.secretKeys.lockerAzureAccountKey) }}
 - name: LOCKER_AZURE_ACCOUNT_KEY
   valueFrom:
     secretKeyRef:
       name: {{ $v.existingSecret }}
       key: {{ $v.secretKeys.lockerAzureAccountKey }}
 {{- end }}
+{{- end }}
+{{- include "sessions-pipeline-worker.azurePassthroughEnv" $v.locker }}
 {{- else if eq ($v.locker.credentials.mode | default "secret") "secret" }}
 - name: LOCKER_ACCESS_KEY_ID
   valueFrom:
