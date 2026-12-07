@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "version": "2026.12.7",
+  "pins": {
+    "sessions-pipeline": {
+      "repository": "ghcr.io/agentworkforce/sessions-pipeline",
+      "digest": "sha256:5abdf255c046a95018a8b8b6c0023d5beab8fde18249b5be0a05a78525d401d0",
+      "sourceRepository": "AgentWorkforce/relayhistory-pipeline",
+      "sourceRevision": "64d79341e64b669f72b7292a05bb372f33188c0c",
+      "publishRunId": 47754366233
+    }
+  }
+}
