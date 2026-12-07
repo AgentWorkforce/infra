@@ -43,7 +43,7 @@ gcloud projects remove-iam-policy-binding "$P" --role=roles/editor --condition=N
 
 ## Restrict administrative access
 
-Save the prior authorized networks and have a tested recovery operator on a separate approved path. Confirm the VPN egress address from the administration workstation. For the manual IP endpoint, replace the authorized ranges with the reviewed VPN egress CIDR; this replaces the whole list. Check from a fresh VPN session and a separate off-VPN client. Inspect internal endpoint and DNS endpoint access separately.
+Save the prior authorized networks and have a tested customer-controlled recovery identity and access path. Confirm the VPN egress address from the administration workstation. For the manual IP endpoint, replace the authorized ranges with the customer VPN egress CIDR; this replaces the whole list. Check from a fresh VPN session and a separate off-VPN client. Inspect internal endpoint and DNS endpoint access separately.
 
 ```bash
 gcloud container clusters update "$CLUSTER" --project "$P" --location "$R" \
@@ -58,16 +58,13 @@ gcloud compute firewall-rules describe "$RULE" --project "$P" --format='yaml(nam
 gcloud compute firewall-rules delete "$RULE" --project "$P"
 ```
 
-Give vendor support a named principal, resource-scoped role and UTC expiry. Example condition for a project-scoped troubleshooting role:
+### Transfer administration to the customer
 
-```bash
-condition="expression=request.time < timestamp('${EXPIRY_UTC}'),title=support-window"
-gcloud projects add-iam-policy-binding "$P" --member="$SUPPORT_MEMBER" --role="$SUPPORT_ROLE" --condition="$condition"
-# At close, use the exact same condition.
-gcloud projects remove-iam-policy-binding "$P" --member="$SUPPORT_MEMBER" --role="$SUPPORT_ROLE" --condition="$condition"
-```
+The customer operates the installation after handoff. Before removing access, have a customer administrator and a separate customer recovery operator verify they can administer the cluster from approved customer networks. Keep those sessions available and repeat the checks from fresh sessions after the handoff.
 
-Review the binding after removal, remove any separate group membership and VPN access, and verify the principal can no longer reach the resource.
+Remove the vendor IP from the control-plane authorized networks using the customer-only list above. Check the effective list for broader CIDRs that would still admit that IP. Remove vendor principals from administrative IAM bindings, groups, service-account impersonation grants, Kubernetes RBAC bindings and VPN access. Inspect inherited grants with the customer organization or folder administrator. Remove both unconditional and conditional grants using the exact binding recorded in the inventory. Do not issue a time-boxed replacement grant.
+
+Keep DNS-based control-plane access disabled unless the customer uses it for its own administration. If enabled for the customer, verify effective IAM excludes vendor principals, including through groups or impersonation. The customer records the final authorized networks, effective access review and successful recovery check before closing the handoff.
 
 ## Rotate secret consumers
 
