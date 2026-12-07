@@ -261,11 +261,11 @@ class LinuxHookSwitchTests(unittest.TestCase):
                               "--backup", str(backup), "--expected-host", "ip-10-98-0-27", "--apply"]
                 with patch.object(sys, "argv", valid_argv), patch.object(
                         hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="root")):
-                    with self.assertRaisesRegex(ValueError, "OS user agent"):
+                    with self.assertRaisesRegex(ValueError, "expected host, account and home"):
                         hook_switch.main()
                 with patch.object(sys, "argv", valid_argv), patch.object(
                         hook_switch.Path, "home", return_value=home / "wrong"):
-                    with self.assertRaisesRegex(ValueError, "OS user agent"):
+                    with self.assertRaisesRegex(ValueError, "expected host, account and home"):
                         hook_switch.main()
                 codex_path = home / ".codex/hooks.json"
                 edited = json.loads(codex_path.read_text())
@@ -275,6 +275,79 @@ class LinuxHookSwitchTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["hook-switch.py", "inspect", "--home", str(home),
                                                  "--backup", str(backup)]):
                     with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
+                        hook_switch.main()
+
+    def test_linux_desktop_asymmetric_claude_baseline(self):
+        with TemporaryDirectory() as temporary:
+            home = Path(temporary) / "home"
+            backup = Path(temporary) / "backup"
+            backup.mkdir()
+            for directory in (home / ".claude", home / ".codex",
+                              home / ".local/share/com.agentrelay.desktop.alpha"):
+                directory.mkdir(parents=True)
+            markers = home / ".local/share/com.agentrelay.desktop.alpha"
+            for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+                (markers / name).write_text("off\n")
+            prod_probe = home / ".local/lib/agent-relay/dev-unified-chat/agent-relay-probe"
+            alpha_probe = home / ".local/lib/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+            for probe in (prod_probe, alpha_probe):
+                probe.parent.mkdir(parents=True)
+                probe.write_text("#!/bin/sh\nexit 0\n")
+                probe.chmod(0o700)
+            attestation = {"command": str(home / ".local/bin/agent-relay-probe") + " claude-attestation-hook"}
+            alpha_attestation = {"command": str(home / ".local/bin/agent-relay-probe") +
+                                 " claude-attestation-hook --socket /run/user/1001/agent-relay-alpha/relay.sock"}
+            claude = {"PreToolUse": [{"hooks": [attestation, alpha_attestation]}]}
+            claude_reference = json.loads(json.dumps(claude))
+            for event, function in (("PreToolUse", "claude-question-hook"),
+                                    ("SessionStart", "claude-session-hook"),
+                                    ("Stop", "claude-stop-hook")):
+                claude_reference.setdefault(event, []).append({"hooks": [{"command": str(alpha_probe) + " " + function}]})
+            codex = {}
+            codex_reference = {}
+            for event in ("PostToolUse", "PreToolUse", "SessionStart", "Stop"):
+                codex[event] = [{"hooks": [{"command": str(prod_probe) + " codex-stop-hook"}]}]
+                codex_reference[event] = [{"hooks": [{"command": str(prod_probe) + " codex-stop-hook"},
+                                                       {"command": str(alpha_probe) + " codex-stop-hook"}]}]
+            claude_path = home / ".claude/settings.json"
+            codex_path = home / ".codex/hooks.json"
+            claude_path.write_text(json.dumps({"hooks": claude}))
+            codex_path.write_text(json.dumps({"hooks": codex}))
+            (backup / "claude-settings.json").write_text(json.dumps({"hooks": claude_reference}))
+            (backup / "codex-hooks.json").write_text(json.dumps({"hooks": codex_reference}))
+            before_claude = claude_path.read_bytes()
+            before_codex = codex_path.read_bytes()
+            with (patch.object(sys, "platform", "linux"),
+                  patch.object(hook_switch.Path, "home", return_value=home),
+                  patch.object(hook_switch.socket, "gethostname", return_value="linuyc"),
+                  patch.object(hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="khaliqgant")),
+                  patch.object(hook_switch.pwd, "getpwnam", return_value=SimpleNamespace(pw_dir=str(home)))):
+                original_unrelated = hook_switch.unrelated_hooks_sha256(json.loads(claude_path.read_text()), home, True)
+                for direction in ("inspect", "cut", "cut", "rollback"):
+                    argv = ["hook-switch.py", direction, "--home", str(home), "--backup", str(backup),
+                            "--linux-desktop", "--expected-host", "linuyc", "--expected-user", "khaliqgant"]
+                    if direction != "inspect":
+                        argv.append("--apply")
+                    with patch.object(sys, "argv", argv):
+                        hook_switch.main()
+                    current_claude = json.loads(claude_path.read_text())
+                    current_codex = json.loads(codex_path.read_text())
+                    self.assertEqual(hook_switch.unrelated_hooks_sha256(current_claude, home, True), original_unrelated)
+                    self.assertEqual(hook_switch.hooks_of(current_claude, "prod", home, True), [])
+                    self.assertEqual(len(hook_switch.hooks_of(current_claude, "alpha", home, True)),
+                                     3 if direction == "cut" else 0)
+                    self.assertEqual(len(hook_switch.hooks_of(current_codex, "prod", home, True)),
+                                     0 if direction == "cut" else 4)
+                    self.assertEqual(len(hook_switch.hooks_of(current_codex, "alpha", home, True)),
+                                     4 if direction == "cut" else 0)
+                self.assertEqual(json.loads(claude_path.read_text()), json.loads(before_claude))
+                self.assertEqual(json.loads(codex_path.read_text()), json.loads(before_codex))
+                for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+                    self.assertEqual((markers / name).read_text(), "off\n")
+                with patch.object(sys, "argv", ["hook-switch.py", "cut", "--home", str(home),
+                                                     "--backup", str(backup), "--linux-desktop",
+                                                     "--expected-host", "linuyc", "--expected-user", "agent", "--apply"]):
+                    with self.assertRaisesRegex(ValueError, "expected host, account and home"):
                         hook_switch.main()
 
 

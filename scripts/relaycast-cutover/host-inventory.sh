@@ -4,7 +4,7 @@
 set -euo pipefail
 
 if (( $# < 2 || $# > 3 )); then
-  echo 'usage: host-inventory.sh mac|linux EXPECTED_HOST [BACKUP_DIR]' >&2
+  echo 'usage: host-inventory.sh mac|linux|linux-desktop EXPECTED_HOST [BACKUP_DIR]' >&2
   exit 64
 fi
 platform=$1
@@ -25,6 +25,12 @@ if [[ "$platform" == mac ]]; then
 elif [[ "$platform" == linux ]]; then
   prod_probe=/usr/lib/agent-relay/agent-relay-probe
   alpha_probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+  prod_socket="/run/user/$(id -u)/agent-relay/relay.sock"
+  alpha_socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
+  alpha_state="$HOME/.local/share/com.agentrelay.desktop.alpha"
+elif [[ "$platform" == linux-desktop ]]; then
+  prod_probe="$HOME/.local/lib/agent-relay/dev-unified-chat/agent-relay-probe"
+  alpha_probe="$HOME/.local/lib/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
   prod_socket="/run/user/$(id -u)/agent-relay/relay.sock"
   alpha_socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
   alpha_state="$HOME/.local/share/com.agentrelay.desktop.alpha"
@@ -89,8 +95,11 @@ for label, path in (("claude", home / ".claude/settings.json"),
                 if executable in ("/Applications/" + prod_app, str(home / "Applications" / prod_app)):
                     return "prod"
             else:
-                alpha_executable = str(home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe")
-                prod_executable = "/usr/lib/agent-relay/agent-relay-probe"
+                alpha_executable = str(home / (".local/lib/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+                                              if platform == "linux-desktop" else
+                                              ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"))
+                prod_executable = (str(home / ".local/lib/agent-relay/dev-unified-chat/agent-relay-probe")
+                                   if platform == "linux-desktop" else "/usr/lib/agent-relay/agent-relay-probe")
                 if executable == alpha_executable:
                     return "alpha"
                 alpha_profile = ("--profile=alpha" in args or

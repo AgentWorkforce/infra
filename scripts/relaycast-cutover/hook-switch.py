@@ -51,15 +51,18 @@ def command_parts(entry):
     return executable, arguments[0]
 
 
-def flavor(entry, home=None):
+def flavor(entry, home=None, linux_desktop=False):
     home = home or Path.home()
     parts = command_parts(entry)
     if parts is None:
         return None
     executable, _ = parts
     if sys.platform.startswith("linux"):
-        alpha_probe = str(home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe")
-        prod_probe = "/usr/lib/agent-relay/agent-relay-probe"
+        alpha_probe = str(home / (".local/lib/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+                                  if linux_desktop else
+                                  ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"))
+        prod_probe = (str(home / ".local/lib/agent-relay/dev-unified-chat/agent-relay-probe")
+                      if linux_desktop else "/usr/lib/agent-relay/agent-relay-probe")
         if executable == alpha_probe:
             return "alpha"
         if executable == prod_probe:
@@ -78,27 +81,27 @@ def flavor(entry, home=None):
     return None
 
 
-def signatures(data, label, home=None):
+def signatures(data, label, home=None, linux_desktop=False):
     """Event, matcher/group metadata, and hook function for managed hooks."""
     return sorted(
         (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
          command_parts(hook)[1])
         for event, groups in data["hooks"].items()
-        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) == label
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home, linux_desktop) == label
     )
 
 
-def require_executable_helpers(data, label, home=None):
+def require_executable_helpers(data, label, home=None, linux_desktop=False):
     for groups in data["hooks"].values():
         for group in groups:
             for hook in group.get("hooks", []):
-                if flavor(hook, home) == label:
+                if flavor(hook, home, linux_desktop) == label:
                     helper, _ = command_parts(hook)
                     if not os.path.isfile(helper) or not os.access(helper, os.X_OK):
                         raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
-def reject_unrecognized_relay_hooks(data, home=None):
+def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
     """Refuse Relay-looking commands that the switch cannot safely classify."""
     helper_names = (("agent-relay-probe", "desktop.alpha") if sys.platform.startswith("linux")
                     else ("Agent Relay Helper", "Agent Relay Alpha Helper"))
@@ -110,38 +113,38 @@ def reject_unrecognized_relay_hooks(data, home=None):
                 if (isinstance(command, str) and
                         any(helper in normalized for helper in helper_names) and
                         any(name in command for name in HOOK_COMMANDS) and
-                        flavor(hook, home) is None):
+                        flavor(hook, home, linux_desktop) is None):
                     raise ValueError("unrecognized Relay hook command syntax; refusing switch")
 
 
-def hooks_of(data, label, home=None):
+def hooks_of(data, label, home=None, linux_desktop=False):
     return sorted(
         (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
          json.dumps(hook, sort_keys=True))
         for event, groups in data["hooks"].items()
-        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) == label
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home, linux_desktop) == label
     )
 
 
-def unrelated_hooks_sha256(data, home=None):
+def unrelated_hooks_sha256(data, home=None, linux_desktop=False):
     """Digest unmanaged hook entries without printing their command text."""
     entries = sorted(
         (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
          json.dumps(hook, sort_keys=True))
         for event, groups in data["hooks"].items()
-        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) is None
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home, linux_desktop) is None
     )
     return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
 
 
-def replace_hooks(current, reference, direction, home=None):
+def replace_hooks(current, reference, direction, home=None, linux_desktop=False):
     if not isinstance(current.get("hooks"), dict) or not isinstance(reference.get("hooks"), dict):
         raise ValueError("settings and reference must contain hooks objects")
     source = "alpha" if direction == "cut" else "prod"
-    current_prod = hooks_of(current, "prod", home)
-    current_alpha = hooks_of(current, "alpha", home)
-    reference_prod = hooks_of(reference, "prod", home)
-    reference_alpha = hooks_of(reference, "alpha", home)
+    current_prod = hooks_of(current, "prod", home, linux_desktop)
+    current_alpha = hooks_of(current, "alpha", home, linux_desktop)
+    reference_prod = hooks_of(reference, "prod", home, linux_desktop)
+    reference_alpha = hooks_of(reference, "alpha", home, linux_desktop)
     if direction == "cut" and current_prod != reference_prod and not (not current_prod and current_alpha == reference_alpha):
         raise ValueError("live production hooks differ from the preexisting backup; rollback would be unsafe")
     if direction == "rollback" and current_prod and current_prod != reference_prod:
@@ -156,11 +159,11 @@ def replace_hooks(current, reference, direction, home=None):
             raise ValueError(f"{event} is not a hook list")
         kept = []
         for group in existing:
-            remaining = [hook for hook in group.get("hooks", []) if flavor(hook, home) not in ("prod", "alpha")]
+            remaining = [hook for hook in group.get("hooks", []) if flavor(hook, home, linux_desktop) not in ("prod", "alpha")]
             if remaining:
                 kept.append({**group, "hooks": remaining})
         for group in reference["hooks"].get(event, []):
-            wanted = [hook for hook in group.get("hooks", []) if flavor(hook, home) == source]
+            wanted = [hook for hook in group.get("hooks", []) if flavor(hook, home, linux_desktop) == source]
             if not wanted:
                 continue
             metadata = {key: value for key, value in group.items() if key != "hooks"}
@@ -200,19 +203,28 @@ def main():
     parser.add_argument("--backup", type=Path, required=True, help="existing stgmove-hooks-* directory")
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--expected-host", help="required for a Linux cut or rollback")
+    parser.add_argument("--expected-user", help="Linux desktop account; EC2 defaults to agent")
+    parser.add_argument("--linux-desktop", action="store_true", help="use the verified non-EC2 Linux hook layout")
     parser.add_argument("--apply", action="store_true", help="perform the production hook mutation")
     args = parser.parse_args()
     if args.direction != "inspect" and not args.apply:
         parser.error("cut and rollback require --apply and the runbook owner go")
-    if sys.platform.startswith("linux") and args.direction != "inspect":
+    if args.linux_desktop and not sys.platform.startswith("linux"):
+        raise ValueError("--linux-desktop requires Linux")
+    if sys.platform.startswith("linux") and (args.direction != "inspect" or args.linux_desktop):
+        account = args.expected_user if args.linux_desktop else "agent"
+        if args.linux_desktop and not args.expected_user:
+            raise ValueError("Linux desktop requires --expected-user")
+        if not args.linux_desktop and args.expected_user not in (None, "agent"):
+            raise ValueError("EC2 Linux requires OS user agent")
         try:
-            account_home = Path(pwd.getpwnam("agent").pw_dir).resolve()
+            account_home = Path(pwd.getpwnam(account).pw_dir).resolve()
         except KeyError:
-            raise ValueError("Linux cut/rollback requires an OS user agent account") from None
+            raise ValueError("Linux account does not exist") from None
         if (not args.expected_host or socket.gethostname().split(".")[0] != args.expected_host or
-                pwd.getpwuid(os.getuid()).pw_name != "agent" or args.home.resolve() != account_home or
+                pwd.getpwuid(os.getuid()).pw_name != account or args.home.resolve() != account_home or
                 Path.home().resolve() != account_home):
-            raise ValueError("Linux cut/rollback requires the expected host and OS user agent")
+            raise ValueError("Linux switch requires the expected host, account and home")
     alpha_dir = (args.home / ".local/share/com.agentrelay.desktop.alpha" if sys.platform.startswith("linux")
                  else args.home / "Library/Application Support/com.agentrelay.desktop.alpha")
     markers = [alpha_dir / name for name in
@@ -232,29 +244,42 @@ def main():
             raise ValueError(f"{target} must contain a hooks object")
         if not isinstance(reference_data, dict) or not isinstance(reference_data.get("hooks"), dict):
             raise ValueError(f"{reference} must contain a hooks object")
-        reject_unrecognized_relay_hooks(current_data, args.home)
-        reject_unrecognized_relay_hooks(reference_data, args.home)
-        if signatures(reference_data, "prod", args.home) != signatures(reference_data, "alpha", args.home):
+        reject_unrecognized_relay_hooks(current_data, args.home, args.linux_desktop)
+        reject_unrecognized_relay_hooks(reference_data, args.home, args.linux_desktop)
+        prod_signatures = signatures(reference_data, "prod", args.home, args.linux_desktop)
+        alpha_signatures = signatures(reference_data, "alpha", args.home, args.linux_desktop)
+        asymmetric_claude = args.linux_desktop and kind == "claude"
+        if asymmetric_claude:
+            expected = {("PreToolUse", "claude-question-hook"),
+                        ("SessionStart", "claude-session-hook"), ("Stop", "claude-stop-hook")}
+            if prod_signatures or len(alpha_signatures) != 3 or {
+                    (event, function) for event, _, function in alpha_signatures} != expected:
+                raise ValueError("Linux desktop Claude backup must have no production session hooks and three Alpha session hooks")
+        elif prod_signatures != alpha_signatures:
             raise ValueError(f"{reference} has unmatched production and Alpha event/matcher/hook entries")
         source = "alpha" if args.direction in ("inspect", "cut") else "prod"
-        require_executable_helpers(reference_data, source, args.home)
+        require_executable_helpers(reference_data, source, args.home, args.linux_desktop)
         if args.direction in ("inspect", "cut"):
-            require_executable_helpers(reference_data, "prod", args.home)
+            require_executable_helpers(reference_data, "prod", args.home, args.linux_desktop)
         if args.direction == "inspect":
-            if not hooks_of(reference_data, "prod", args.home) or not hooks_of(reference_data, "alpha", args.home):
+            if (not hooks_of(reference_data, "alpha", args.home, args.linux_desktop) or
+                    (not asymmetric_claude and not hooks_of(reference_data, "prod", args.home, args.linux_desktop))):
                 raise ValueError(f"{reference} must contain both production and Alpha hooks")
-            if hooks_of(current_data, "prod", args.home) != hooks_of(reference_data, "prod", args.home):
+            if hooks_of(current_data, "prod", args.home, args.linux_desktop) != hooks_of(reference_data, "prod", args.home, args.linux_desktop):
                 raise ValueError(f"live production hooks differ from {reference}; rollback would be unsafe")
-            replace_hooks(current_data, reference_data, "cut", args.home)  # Validate without writing.
+            if hooks_of(current_data, "alpha", args.home, args.linux_desktop):
+                raise ValueError("live Alpha session hooks already present before cut")
+            replace_hooks(current_data, reference_data, "cut", args.home, args.linux_desktop)  # Validate without writing.
             updated = current_data
         else:
-            updated = replace_hooks(current_data, reference_data, args.direction, args.home)
-            if not hooks_of(reference_data, source, args.home):
-                raise ValueError(f"{reference} has no {source} hook entries")
-        unrelated_digest = unrelated_hooks_sha256(current_data, args.home)
-        if unrelated_digest != unrelated_hooks_sha256(updated, args.home):
+            updated = replace_hooks(current_data, reference_data, args.direction, args.home, args.linux_desktop)
+            if not asymmetric_claude or source == "alpha":
+                if not hooks_of(reference_data, source, args.home, args.linux_desktop):
+                    raise ValueError(f"{reference} has no {source} hook entries")
+        unrelated_digest = unrelated_hooks_sha256(current_data, args.home, args.linux_desktop)
+        if unrelated_digest != unrelated_hooks_sha256(updated, args.home, args.linux_desktop):
             raise ValueError(f"unrelated hook entries would change in {target}")
-        count = {name: sum(flavor(hook, args.home) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
+        count = {name: sum(flavor(hook, args.home, args.linux_desktop) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
                  for name in ("prod", "alpha")}
         results.append((kind, target, current_bytes, updated, count, unrelated_digest))
     if args.direction != "inspect":
@@ -272,9 +297,11 @@ def main():
                     raise ValueError(f"post-write verification failed: {target}")
                 reference = json.loads((args.backup / KINDS[kind][1]).read_text())
                 other = "prod" if source == "alpha" else "alpha"
-                if signatures(actual, source, args.home) != signatures(reference, source, args.home) or signatures(actual, other, args.home):
+                if (signatures(actual, source, args.home, args.linux_desktop) !=
+                        signatures(reference, source, args.home, args.linux_desktop) or
+                        signatures(actual, other, args.home, args.linux_desktop)):
                     raise ValueError(f"post-write event/matcher/hook verification failed: {target}")
-                require_executable_helpers(actual, source, args.home)
+                require_executable_helpers(actual, source, args.home, args.linux_desktop)
             if any(marker.read_text() != desired + "\n" for marker in markers):
                 raise ValueError("post-write Alpha marker verification failed")
         except Exception:

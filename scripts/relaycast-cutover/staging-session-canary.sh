@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Staging-only Relaycast canary. Run inside a real coding-agent session on the
-# chosen EC2 host, as its OS user. An SSH/SSM shell alone is not a Relay session.
+# chosen EC2 host or verified Linux desktop, as its OS user. A bare SSH/SSM
+# shell alone is not a Relay session.
 # Never points at, calls, or changes the production socket or hook files.
 set -euo pipefail
 
-if (( $# != 5 )); then
-  echo 'usage: staging-session-canary.sh EXPECTED_HOST CANARY_NAME PEER_NAME PEER_ADDRESS CHANNEL' >&2
+if (( $# < 5 || $# > 6 )); then
+  echo 'usage: staging-session-canary.sh EXPECTED_HOST CANARY_NAME PEER_NAME PEER_ADDRESS CHANNEL [linux-desktop]' >&2
   exit 64
 fi
 expected_host=$1
@@ -13,8 +14,21 @@ canary_name=$2
 peer_name=$3
 peer_address=$4
 channel=$5
+layout=${6:-ec2}
 
-if [[ $(hostname -s) != "$expected_host" || $(id -un) != agent ]]; then
+if [[ "$layout" == linux-desktop ]]; then
+  expected_user=khaliqgant
+  [[ "$expected_host" == linuyc ]] || { echo 'Linux desktop canary target must be linuyc' >&2; exit 65; }
+  probe="$HOME/.local/lib/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+elif [[ "$layout" == ec2 ]]; then
+  expected_user=agent
+  probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+else
+  echo 'unknown canary layout' >&2
+  exit 64
+fi
+
+if [[ $(hostname -s) != "$expected_host" || $(id -un) != "$expected_user" ]]; then
   echo 'wrong host or OS user; refusing staging registration' >&2
   exit 65
 fi
@@ -27,7 +41,6 @@ if [[ ! "$canary_name" =~ ^staging-canary-[a-z0-9-]+$ ||
   exit 65
 fi
 
-probe="$HOME/.local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
 socket="/run/user/$(id -u)/agent-relay-alpha/relay.sock"
 if [[ ! -x "$probe" || ! -S "$socket" ]]; then
   echo 'Alpha helper or session socket missing' >&2
