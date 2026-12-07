@@ -8,6 +8,7 @@ set -euo pipefail
 python3 - "$@" <<'PY'
 import hashlib
 import http.client
+import datetime
 import json
 import os
 import pathlib
@@ -34,6 +35,7 @@ if (not all(re.fullmatch(r"staging-canary-[a-z0-9-]+", value) for value in (own_
     raise SystemExit("both caller names and channel must be distinct staging-canary-* values")
 
 home = pathlib.Path.home()
+run_start = datetime.datetime.now(datetime.timezone.utc)
 state = home / ".local/share/com.agentrelay.desktop.alpha"
 probe = home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
 relay_socket = pathlib.Path(f"/run/user/{os.getuid()}/agent-relay-alpha/relay.sock")
@@ -93,7 +95,13 @@ if len(registrations) != 1 or registrations[0].get("baseURL") != base or not reg
     raise SystemExit("new canary registration key is absent or ambiguous")
 if str(get("/v1/workspace", registrations[0]["workspaceKey"]).get("id")) != "250889182081146880":
     raise SystemExit("new canary registration key reaches an unexpected workspace")
-agent_key = registrations[0]["workspaceKey"]
+agent_token = fresh_store.get("tokens", {}).get(own_name)
+if not isinstance(agent_token, str) or not agent_token:
+    raise SystemExit("new canary agent token is absent")
+if str(get("/v1/workspace", agent_token).get("id")) != "250889182081146880":
+    raise SystemExit("new canary agent token reaches an unexpected workspace")
+if not isinstance(get("/v1/deliveries?limit=1", agent_token), list):
+    raise SystemExit("new canary agent token cannot read its delivery queue")
 print("registration_binding=verified", flush=True)
 print("own_name=" + own_name, flush=True)
 print("own_address=" + who["address"], flush=True)
@@ -133,7 +141,7 @@ print("channel_message_id=" + channel_id, flush=True)
 
 def consume_peer_canaries():
     """Read only the unique staging peer's two marker messages as this agent."""
-    rows = get("/v1/deliveries?limit=200", agent_key)
+    rows = get("/v1/deliveries?limit=200", agent_token)
     if not isinstance(rows, list):
         raise ValueError("staging agent delivery queue has an unexpected shape")
     for row in rows:
@@ -143,6 +151,15 @@ def consume_peer_canaries():
         body = message.get("text")
         if not isinstance(body, str):
             continue
+        created_at = message.get("created_at")
+        if not isinstance(created_at, str):
+            continue
+        try:
+            created = datetime.datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created.tzinfo is None or created < run_start:
+            continue
         matched = re.fullmatch(re.escape(peer_name) + r"-\d+ (dm|channel)", body)
         if not matched:
             continue
@@ -151,7 +168,7 @@ def consume_peer_canaries():
         if not message_id.isdigit() or kind in consumed:
             continue
         request = urllib.request.Request(base + "/v1/messages/" + message_id + "/read", data=b"",
-                                         headers={"Authorization": "Bearer " + agent_key,
+                                         headers={"Authorization": "Bearer " + agent_token,
                                                   "Accept": "application/json"}, method="POST")
         with opener.open(request, timeout=12) as response:
             receipt = json.load(response)
