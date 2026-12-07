@@ -142,7 +142,7 @@ class McpEvents(Base):
 
     def test_public_ingress_denies_internal_with_the_provider_key(self):
         def deny(values):
-            values["ingress"] = {"enabled": True, "hosts": ["control.agentrelay.dev"]}
+            values["ingress"]["enabled"] = True  # the fixture's ingress, hosts matching publicUrl
             for k in ("internalToken", "introspectSecret"):
                 values.setdefault("secretKeys", {})[k] = ""
             values.setdefault("introspection", {})["existingSecret"] = ""
