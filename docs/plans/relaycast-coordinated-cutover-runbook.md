@@ -16,7 +16,7 @@
 | Local prod Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop/run/relay.sock` |
 | Local Alpha Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock` |
 | Hook state | Read-only inspection on all five designated Macs, including the local laptop rehearsal host, found Alpha desired markers `off`, Alpha hook entries absent, and production hook entries present. Existing `~/.agentworkforce/backup/stgmove-hooks-*` holds earlier Alpha entries. Recheck each host against its own rollback baseline before the window. |
-| Access gaps | The cutover lead's Mac lacks the required AWS profile; the designated SSM executor has it and must retain the verified instance mapping and per-host outputs privately. The laptop rehearsal host is local and needs no SSH. Keep exact identifiers in the private operator inventory, not in Git. |
+| Access gaps | The cutover lead's Mac lacks the required AWS profile; the designated SSM executor has it. Infra-ops verified all ten included instances running and SSM Online and supplied their IDs for the mode-0600 private operator map. No messaging-only production service stop/restore control has been verified; the Linux headless unit runs the whole core, so a whole-unit stop is prohibited until upload isolation is proved. The laptop rehearsal host is local and needs no SSH. Keep exact instance identifiers and per-host outputs in the private operator inventory, not in Git. |
 
 ## Pre-window gates (read-only or isolated staging)
 
