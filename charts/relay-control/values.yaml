@@ -2,15 +2,16 @@
 # replica is enforced; this chart does not claim HA.
 replicaCount: 1
 image:
-  # relay-control 0.5.35, b985c6f (migrations 0052-0077 over 0.5.24, no
-  # operator step; #232 deployment default sharing mode, see sharing below;
-  # optional env only). Published at ghcr.io/agentworkforce/relay-control:0.5.35
-  # by publish run 44492248387 with a GitHub build-provenance attestation.
+  # relay-control 0.5.43, d915df7 (migrations 0078-0110 over 0.5.35, forward
+  # only; gate-only installs first add a relaygate hosted rule, see
+  # docs/self-hosted-relaygate.md; optional env only). Published at
+  # ghcr.io/agentworkforce/relay-control:0.5.43 by publish run 47765179281 with
+  # a GitHub build-provenance attestation.
   # License FSL-1.1-ALv2 from 0.5.28 on. Never pin a digest that is not
   # published under this name. Mirror by digest to your registry and override
   # repository if needed.
   repository: ghcr.io/agentworkforce/relay-control
-  digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9
+  digest: sha256:78fb81fbee1aea517cdeabb2d48250f60e2faeeb517d1f24cf34ea6cb69aaea0
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 nameOverride: ""

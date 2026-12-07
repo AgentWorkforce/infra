@@ -78,13 +78,21 @@ policy:
   # With control.introspectUrl (relaygate sha256:c66696c5 or later): relay-control
   # users with no rg_ token (the desktop app's device token, dashboard read
   # tokens) mapped to groups; first matching rule wins, no match is refused.
-  # match takes kinds (device, read), orgIds, workspaceIds, roles, userIds, emails.
+  # match takes kinds (device, read, hosted), orgIds, workspaceIds, roles, userIds,
+  # emails, and clients (chatgpt, grok-bot, muse, cursor-cloud, mcp; only with
+  # kinds [hosted]). A hosted MCP participant (relay-control 0.5.36 or later on a
+  # gate-only install) matches only a rule whose kinds lists hosted, so the usual
+  # catch-all never admits one: without a hosted rule, join_relay fails 403
+  # relaygate_denied (audit no_hosted_rule:<client>). Give hosted participants a
+  # group of their own with a ceiling against the inside group (relaygate
+  # docs/contract.md, "Hosted participants").
   # A rule may set namePrefix (sha256:b2fcef80 or later) to limit the agent
   # names that person's desktop may enrol. Enrollment key ids "control" and
   # "device:*" are reserved, as are agent names starting "ctl:".
   # Empty by default: every Control principal is refused (older images ignore
   # both keys). For example:
   #   - { match: { orgIds: ["<org>"], roles: [owner, admin] }, gid: 33 }
+  #   - { match: { kinds: [hosted], orgIds: ["<org>"], clients: [chatgpt, cursor-cloud] }, gid: 55 }
   #   - { match: { orgIds: ["<org>"] }, gid: 11 }
   controlPrincipals: []
   # Aggregate session reads (users, activity, digests) only for these groups,

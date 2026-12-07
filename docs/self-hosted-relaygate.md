@@ -497,11 +497,49 @@ at `cast.<domain>`. Gate-only closes both.
     ACL `{gid: <admin>, perm: r}` on each), or the admin per-person view in
     the dashboard comes back empty.
 
+  - a hosted rule (relay-control 0.5.36 or later, the chart default from
+    agent-relay 0.7.125): see [Hosted MCP participants](#hosted-mcp-participants).
+
   The `ctl:` principal namespace is reserved for these Control callers: don't
   start an enrollment key id, agent name prefix or other policy name with it.
 - Sessions that never came through relaygate have no owner there and are
   invisible through it, so history from before the switch disappears from
   reads.
+
+### Hosted MCP participants
+
+On a gate-only install, relay-control 0.5.36 and later (the chart default is
+0.5.43 from agent-relay 0.7.125) enrols every hosted MCP participant at
+relaygate: chats in ChatGPT, Grok Bot, Muse, Cursor cloud agents and any other
+MCP client that joins through relay-control's hosted MCP endpoint. Each one
+registers with a one-time hosted credential that relaygate maps only through
+`controlPrincipals` rules whose `kinds` lists `hosted`. The usual catch-all
+`{ match: { orgIds: [...] }, gid: 11 }` never matches one, so with no hosted
+rule `join_relay` fails with `403 relaygate_denied` (audit reason
+`no_hosted_rule:<client>`). OAuth connections also can't launch agents on a
+gate-only install.
+
+Add the rule before upgrading relay-control past 0.5.35. List only the clients
+you allow (`chatgpt`, `grok-bot`, `muse`, `cursor-cloud`, `mcp`), and give them
+a group of their own with a ceiling against the inside group, because they run
+outside your network:
+
+```yaml
+relaygate:
+  policy:
+    groups:
+      - { gid: 55, name: hosted }   # beside your existing groups
+    controlPrincipals:
+      - { match: { kinds: [hosted], orgIds: ["<org id>"], clients: [chatgpt, cursor-cloud] }, gid: 55 }
+      # ... your existing rules
+    ceilings:
+      - { gid: 55, never: [22] }    # never the pit
+```
+
+A rule with `clients` must list `hosted` in `kinds` (relaygate refuses the
+policy otherwise). The relaygate image the chart pins (v0.1.1) supports hosted
+rules. `values-eks-relaygate.yaml` and `values-gcp-relaygate.yaml` carry this
+rule. See relaygate `docs/contract.md`, "Hosted participants".
 
 ### Values
 

@@ -398,13 +398,14 @@ sessions-pipeline:
 relay-control:
   fullnameOverride: relay-control
   image:
-    # Release image (public GHCR, relay-control 0.5.35, b985c6f; publish run
-    # 44492248387, GitHub build-provenance attestation; FSL-1.1-ALv2). Adds
-    # Control migrations 0052-0077 over 0.5.24 (no operator step) and optional
-    # env only, including the deployment default sharing mode (#232).
+    # Release image (public GHCR, relay-control 0.5.43, d915df7; publish run
+    # 47765179281, GitHub build-provenance attestation; FSL-1.1-ALv2). Adds
+    # Control migrations 0078-0110 over 0.5.35 (forward only, no operator step)
+    # and optional env only. On a gate-only relaygate, add a hosted rule first
+    # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
     # Mirror it by digest to your registry and override repository.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9
+    digest: sha256:78fb81fbee1aea517cdeabb2d48250f60e2faeeb517d1f24cf34ea6cb69aaea0
   database:
     runtimeRole: control_api_runtime
   # Non-secret id of the encryption key (SELFHOST_ENCRYPTION_KEY_ID), stored
