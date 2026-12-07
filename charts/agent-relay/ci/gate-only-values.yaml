@@ -38,7 +38,7 @@ relaygate:
       - { gid: 11, mode: "660", acl: [{ gid: 22, perm: r }, { gid: 33, perm: r }] }
       - { gid: 22, mode: "660", acl: [{ gid: 33, perm: r }] }
       - { gid: 33, mode: "660" }
-      - { gid: 55, mode: "660", acl: [{ gid: 33, perm: r }] }
+      - { gid: 55, mode: "640", acl: [{ gid: 33, perm: r }] }
     enrollmentKeys:
       - { id: local, gid: 11, sha256: "2222222222222222222222222222222222222222222222222222222222222222", namePrefix: "local-" }
       - { id: pit, gid: 22, sha256: "1111111111111111111111111111111111111111111111111111111111111111", namePrefix: "pit-" }

@@ -320,7 +320,11 @@ relay-control:
     # 47867646799, GitHub build-provenance attestation; FSL-1.1-ALv2). Adds
     # Control migrations 0078-0110 over 0.5.35 and optional env only. The
     # migrations are forward only: back up the Control database before
-    # upgrading. On a gate-only relaygate, add a hosted rule first
+    # upgrading. After migrating, the migrate Job refuses to finish if the
+    # Control runtime login can write op_runtime_enrollments or
+    # op_runtime_profile_grants through a parent role: keep it a
+    # membership-free login (docs/self-hosted-rds-manual-setup.md). On a
+    # gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
     repository: ghcr.io/agentworkforce/relay-control
     digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886

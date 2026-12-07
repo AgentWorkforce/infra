@@ -537,7 +537,7 @@ relaygate:
     ceilings:
       - { gid: 55, never: [22] }    # never the pit
     sessionDefaults:                # keep your entries; add one for 55 so admins still read
-      - { gid: 55, mode: "660", acl: [{ gid: 33, perm: r }] }
+      - { gid: 55, mode: "640", acl: [{ gid: 33, perm: r }] }  # 640: hosted participants never write each other's sessions
 ```
 
 A rule with `clients` must list `hosted` in `kinds` (relaygate refuses the

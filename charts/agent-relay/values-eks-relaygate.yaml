@@ -55,7 +55,7 @@ relaygate:
       - { gid: 11, mode: "660", acl: [{ gid: 22, perm: r }, { gid: 33, perm: r }] }
       - { gid: 22, mode: "660", acl: [{ gid: 33, perm: r }] }
       - { gid: 33, mode: "660" }
-      - { gid: 55, mode: "660", acl: [{ gid: 33, perm: r }] }
+      - { gid: 55, mode: "640", acl: [{ gid: 33, perm: r }] }
   proxy:
     # REQUIRED OVERRIDE: the history origin (sessions-pipeline.ingestEdge.origin).
     sessionsUrl: https://history.placeholder.company

@@ -58,9 +58,18 @@ done
 if [ "$image_check" = 1 ]; then
   src="$tmp/gate-only-values.json"
   jq '(.controlPrincipals[] | select(.match.kinds // [] | index("hosted")) | .match.kinds) = ["device"]' "$src" > "$tmp/no-hosted.json"
-  if parse "$default_digest" "$tmp/no-hosted.json" >/dev/null; then err "control: clients without kinds hosted was accepted"; fi
+  # A negative control must be a real refusal (exit 1); a docker or pull error is not.
+  refused() { # label policy.json
+    local rc=0; parse "$default_digest" "$2" >/dev/null || rc=$?
+    case $rc in
+      1) ;;
+      0) err "control: $1 was accepted" ;;
+      *) err "control: $1: relaygate parse did not run (exit $rc)" ;;
+    esac
+  }
+  refused "clients without kinds hosted" "$tmp/no-hosted.json"
   jq '(.controlPrincipals[] | select(.match.kinds // [] | index("hosted")) | .match.clients) = ["bogus"]' "$src" > "$tmp/bad-client.json"
-  if parse "$default_digest" "$tmp/bad-client.json" >/dev/null; then err "control: an unknown client was accepted"; fi
+  refused "an unknown client" "$tmp/bad-client.json"
 fi
 
 note=""; [ "$image_check" = 1 ] && note=", parsed by relaygate $(printf '%s\n' "${digests[@]}" | sort -u | cut -c8-19 | paste -sd, -)"
