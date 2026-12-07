@@ -124,7 +124,8 @@ purpose, dispatch `mode=apply` with the reusable workflow input `force-upgrade-r
 job runs even though the plan shows no changes, and `ci-deploy.sh` upgrades exactly that release
 (`FORCE_UPGRADE_RELEASE`), with the same snapshot, revision check, Job checks, `waitExclude` and health checks as
 any apply, and it also waits for that release's existing Helm-rendered Jobs (a hash-named migration Job left failed
-or running by an earlier attempt is not recreated by the re-upgrade). The plan job refuses a name that is not in
+or running by an earlier attempt is not recreated by the re-upgrade): one still running is waited for, and one that
+failed makes the forced apply fail instead of being skipped. Jobs created by a CronJob are not counted. The plan job refuses a name that is not in
 `deploy.json`, before the approval gate. Other unchanged releases are skipped.
 
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm
