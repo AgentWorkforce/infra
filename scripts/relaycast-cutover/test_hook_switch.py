@@ -26,8 +26,14 @@ class HookSwitchTests(unittest.TestCase):
         self.markers.mkdir(parents=True)
         for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
             (self.markers / marker).write_text("off\n")
-        self.prod = {"command": "'" + hook_switch.PROD + "' codex-stop-hook", "type": "command"}
-        self.alpha = {"command": "'" + hook_switch.ALPHA + "' codex-stop-hook", "type": "command"}
+        self.prod_helper = self.home / "Applications" / Path(hook_switch.PROD).relative_to("/Applications")
+        self.alpha_helper = self.home / "Applications" / Path(hook_switch.ALPHA).relative_to("/Applications")
+        for helper in (self.prod_helper, self.alpha_helper):
+            helper.parent.mkdir(parents=True)
+            helper.write_text("#!/bin/sh\nexit 0\n")
+            helper.chmod(0o700)
+        self.prod = {"command": f"'{self.prod_helper}' codex-stop-hook", "type": "command"}
+        self.alpha = {"command": f"'{self.alpha_helper}' codex-stop-hook", "type": "command"}
         self.other = {"command": "unrelated-hook", "type": "command"}
         current = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.other]}]}, "keep": "yes"}
         reference = {"hooks": {"SessionStart": [{"matcher": "start", "hooks": [self.prod, self.alpha]}]}}
@@ -71,6 +77,22 @@ class HookSwitchTests(unittest.TestCase):
         user_helper = self.home / "Applications" / Path(hook_switch.ALPHA).relative_to("/Applications")
         self.assertEqual(hook_switch.flavor({"command": f"'{user_helper}' codex-stop-hook"}, self.home), "alpha")
 
+    def test_missing_alpha_helper_blocks_cut_before_write(self):
+        self.alpha_helper.chmod(0o600)
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "not executable"):
+            self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+
+    def test_unpaired_event_blocks_cut_before_write(self):
+        reference = json.loads((self.backup / "codex-hooks.json").read_text())
+        reference["hooks"]["Stop"] = [{"hooks": [self.prod]}]
+        (self.backup / "codex-hooks.json").write_text(json.dumps(reference))
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "unmatched production and Alpha"):
+            self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+
     def test_inspect_requires_all_live_prod_hooks(self):
         for path in (self.managed, self.codex):
             data = json.loads(path.read_text())
@@ -95,7 +117,7 @@ class HookSwitchTests(unittest.TestCase):
         for path in (self.managed, self.codex):
             data = json.loads(path.read_text())
             data["hooks"]["SessionStart"][0]["hooks"].append(
-                {"command": "'" + hook_switch.ALPHA + "' codex-stop-hook --changed", "type": "command"})
+                {"command": f"'{self.alpha_helper}' codex-stop-hook --changed", "type": "command"})
             path.write_text(json.dumps(data))
         self.run_action("rollback")
         for path in (self.managed, self.codex):
@@ -105,14 +127,14 @@ class HookSwitchTests(unittest.TestCase):
         self.run_action("cut")
         changed = json.loads(self.codex.read_text())
         changed["hooks"]["SessionStart"][0]["hooks"].append(
-            {"command": "'" + hook_switch.PROD + "' codex-stop-hook --changed", "type": "command"})
+            {"command": f"'{self.prod_helper}' codex-stop-hook --changed", "type": "command"})
         self.codex.write_text(json.dumps(changed))
         before = self.managed.read_bytes()
         with self.assertRaisesRegex(ValueError, "live production hooks differ"):
             self.run_action("rollback")
         self.assertEqual(self.managed.read_bytes(), before)
         self.assertEqual(self.hooks(self.codex)[-1]["command"],
-                         "'" + hook_switch.PROD + "' codex-stop-hook --changed")
+                         f"'{self.prod_helper}' codex-stop-hook --changed")
 
     def test_failed_second_write_restores_first_and_markers(self):
         before = self.managed.read_bytes()

@@ -133,10 +133,10 @@ try:
     store = json.loads((state_dir / "injectable-agents.json").read_text())
 except (OSError, ValueError, TypeError, AttributeError):
     store = {}
-cloud = store.get("cloud") or {}
+cloud = store.get("cloud") if isinstance(store, dict) and isinstance(store.get("cloud"), dict) else {}
 key = cloud.get("key")
 key_fingerprint = hashlib.sha256(key.encode()).digest()[:8].hex() if isinstance(key, str) and key else None
-mapped = (bool(node) and bool(claim) and bool(node.get("nodeID")) and
+mapped = (bool(key_fingerprint) and bool(node) and bool(claim) and bool(node.get("nodeID")) and
           node.get("nodeID") == claim.get("nodeID") and
           node.get("workspace") == key_fingerprint and
           node.get("baseURL") == "https://cast.public-staging.agentrelay.com" and
@@ -147,7 +147,7 @@ print("alpha_node_claim_mapping=" + ("verified" if mapped else "mismatch_or_unav
 # Resolve the *credential* binding as well as the node claim. These can differ.
 # Never print a key, response body, or registration metadata.
 try:
-    if not store:
+    if not isinstance(store, dict) or not store:
         raise ValueError("Alpha store unavailable")
     base = "https://cast.public-staging.agentrelay.com"
     if cloud.get("baseURL") != base:

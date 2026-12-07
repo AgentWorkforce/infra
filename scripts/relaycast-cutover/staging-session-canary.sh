@@ -41,7 +41,8 @@ import hashlib, json, pathlib, sys
 state = pathlib.Path(sys.argv[1])
 node = json.loads((state / "spawn-node.json").read_text())
 claim = json.loads((state / "spawn-node-claim.json").read_text())
-cloud = json.loads((state / "injectable-agents.json").read_text()).get("cloud") or {}
+store = json.loads((state / "injectable-agents.json").read_text())
+cloud = store.get("cloud") if isinstance(store, dict) and isinstance(store.get("cloud"), dict) else {}
 key = cloud.get("key")
 fingerprint = hashlib.sha256(key.encode()).digest()[:8].hex() if isinstance(key, str) and key else None
 if (not fingerprint or node.get("workspace") != fingerprint or

@@ -24,8 +24,7 @@ KINDS = {
 }
 
 
-def flavor(entry, home=None):
-    home = home or Path.home()
+def command_parts(entry):
     command = entry.get("command", "")
     if not command or command[0] not in ("'", '"'):
         return None
@@ -36,12 +35,41 @@ def flavor(entry, home=None):
     arguments = command[closing + 1:].strip().split()
     if not arguments or arguments[0] not in HOOK_COMMANDS:
         return None
+    return executable, arguments[0]
+
+
+def flavor(entry, home=None):
+    home = home or Path.home()
+    parts = command_parts(entry)
+    if parts is None:
+        return None
+    executable, _ = parts
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
                           (str(home / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
                           (str(home / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
         if executable == helper:
             return label
     return None
+
+
+def signatures(data, label, home=None):
+    """Event, matcher/group metadata, and hook function for managed hooks."""
+    return sorted(
+        (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
+         command_parts(hook)[1])
+        for event, groups in data["hooks"].items()
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) == label
+    )
+
+
+def require_executable_helpers(data, label, home=None):
+    for groups in data["hooks"].values():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                if flavor(hook, home) == label:
+                    helper, _ = command_parts(hook)
+                    if not os.path.isfile(helper) or not os.access(helper, os.X_OK):
+                        raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
 def hooks_of(data, label, home=None):
@@ -147,6 +175,10 @@ def main():
         current_bytes = target.read_bytes()
         current_data = json.loads(current_bytes)
         reference_data = json.loads(reference.read_text())
+        if signatures(reference_data, "prod", args.home) != signatures(reference_data, "alpha", args.home):
+            raise ValueError(f"{reference} has unmatched production and Alpha event/matcher/hook entries")
+        source = "alpha" if args.direction in ("inspect", "cut") else "prod"
+        require_executable_helpers(reference_data, source, args.home)
         if args.direction == "inspect":
             if not hooks_of(reference_data, "prod", args.home) or not hooks_of(reference_data, "alpha", args.home):
                 raise ValueError(f"{reference} must contain both production and Alpha hooks")
@@ -156,7 +188,6 @@ def main():
             updated = current_data
         else:
             updated = replace_hooks(current_data, reference_data, args.direction, args.home)
-            source = "alpha" if args.direction == "cut" else "prod"
             if not hooks_of(reference_data, source, args.home):
                 raise ValueError(f"{reference} has no {source} hook entries")
         unrelated_digest = unrelated_hooks_sha256(current_data, args.home)
@@ -174,9 +205,15 @@ def main():
                 write_atomic(target, (json.dumps(updated, indent=2, ensure_ascii=False) + "\n").encode())
             for marker in markers:
                 write_atomic(marker, (desired + "\n").encode())
-            for _, target, _, updated, _, _ in results:
-                if json.loads(target.read_text()) != updated:
+            for kind, target, _, updated, _, _ in results:
+                actual = json.loads(target.read_text())
+                if actual != updated:
                     raise ValueError(f"post-write verification failed: {target}")
+                reference = json.loads((args.backup / KINDS[kind][1]).read_text())
+                other = "prod" if source == "alpha" else "alpha"
+                if signatures(actual, source, args.home) != signatures(reference, source, args.home) or signatures(actual, other, args.home):
+                    raise ValueError(f"post-write event/matcher/hook verification failed: {target}")
+                require_executable_helpers(actual, source, args.home)
             if any(marker.read_text() != desired + "\n" for marker in markers):
                 raise ValueError("post-write Alpha marker verification failed")
         except Exception:
