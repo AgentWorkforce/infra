@@ -36,4 +36,4 @@ dependencies:
   repository: file://../relaygate
   version: 0.1.14
 digest: sha256:edb2f80a6e015d5569ff72aea68d712b4320a0c1e103a09badc47ee40dfe58c3
-generated: "2026-12-06T21:18:50.39883-08:00"
+generated: "2026-12-06T21:50:57.516196-08:00"
