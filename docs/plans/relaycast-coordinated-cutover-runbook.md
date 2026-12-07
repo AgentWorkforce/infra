@@ -1,6 +1,6 @@
 # Relaycast coordinated production-to-staging cutover runbook
 
-**Prepared 2026-12-06. Execution blocked.** This runbook implements the single-window transition in [the migration plan](relaycast-staging-migration.md). It is not an approval to touch production. The cutover lead must obtain Khaliq Gant's own explicit go naming the exact targets and changes below. A relayed quotation, delegate marker, or merged plan is not that go. Keep production messaging active until the window begins, and preserve both workspaces and credentials through the rollback period.
+**Prepared 2026-12-06. Execution gated.** This runbook implements the single-window transition in [the migration plan](relaycast-staging-migration.md). Khaliq Gant posted a top-level human message in production `#owner-decisions`, ID `255528505358434304`, authorizing the named staging work and one-window production messaging cutover with full rollback at the first failed check. The cutover lead verified its sender, type and top-level placement directly. It does not authorize production deletes, IAM changes or production secret changes. The pre-window technical and communication-closure gates below still apply. Keep production messaging active until the window begins, and preserve both workspaces and credentials through the rollback period.
 
 ## Fixed targets and current evidence
 
@@ -60,7 +60,7 @@ Before opening the window, include the relayhistory-pipeline uploads-outage reco
 6. Have Khaliq's verified staging identity post the archival index and explicit ledger boundary referring to the last production ID and anchored archive. Do not repost historical approvals as new decisions. Confirm no production approvals remain pending; any withdrawn request needs a fresh staging approval under staging policy. Resume senders only after every DM, channel, webhook, hosted participant and approval path passes its end-to-end gate.
 7. Observe both workspaces read-only for a defined rollback period. Production disconnect, token revocation and retention/deletion are a **separate** owner decision after all gates pass.
 
-## Targeted rollback (also needs Khaliq's production go)
+## Targeted rollback (covered by owner entry `255528505358434304`)
 
 First quiesce staging senders **and every staging webhook source**, then settle deliveries and redeem or withdraw pending staging approvals on staging. Freeze the staging ledger, record its last ID, and have verified owner identities record the reverse production boundary under Khaliq's explicit go. Only then restore production routes and services. The table specifies each item's reverse action and proof.
 
@@ -84,7 +84,7 @@ For the repeat, run `scripts/relaycast-cutover/staging-bidirectional-canary.sh` 
 
 `hook-switch.py inspect --backup "$HOME/.agentworkforce/backup/stgmove-hooks-<verified timestamp>"` is read-only and checks that live production hooks match the saved rollback source. It accepts the Alpha helper from `/Applications` or the user's `~/Applications`. `cut --apply` and `rollback --apply` edit production-facing hook files and require the exact owner go. Invoke remotely as `ssh <verified host> 'python3 - cut --backup <verified backup> --apply' < scripts/relaycast-cutover/hook-switch.py` only after matching the host key and backup. Use the exact SSH aliases and local host from the private inventory. For EC2, first run `aws ssm describe-instance-information --profile <verified-profile> --region <verified-region>` read-only, map instance IDs to hostnames, then submit a separately reviewed `AWS-RunShellScript` for each exact instance ID. Capture SSM command IDs, per-host output and exit status in the private operator log, with no credentials or customer message text.
 
-The proposed single window is **2026-12-07 10:00–12:00 America/Los_Angeles**, subject to all pre-window gates and Khaliq's explicit go. The consolidated go request must identify the exact production targets and ask separately for conditional authorization of the listed rollback actions; without that conditional go, a failed gate means hold senders quiesced and ask Khaliq directly before restoring production.
+The proposed single window is **2026-12-07 10:00–12:00 America/Los_Angeles**, subject to all pre-window gates. The verified owner entry `255528505358434304` covers the coordinated cut and full rollback at the first failed check; record that ID with the final exact target list in the private operator log before starting. Any target or action outside its scope requires a new owner decision.
 
 | Window time (Pacific) | Budget and decision |
 | --- | --- |
