@@ -78,6 +78,7 @@ class ProfilesTests(unittest.TestCase):
             self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
             self.assertNotIn("AWS_SESSION_TOKEN", env)
             self.assertNotIn("AWS_ENDPOINT_URL_STS", env)
+            self.assertEqual(env["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"], "true")
             self.assertEqual(Path(env["AWS_SHARED_CREDENTIALS_FILE"]).read_text(), "")
             checked.append(argv[argv.index("--profile") + 1])
             return type("Result", (), {"returncode": 0, "stdout": '{"Account":"000000000000", "Arn":"wrong"}'})()

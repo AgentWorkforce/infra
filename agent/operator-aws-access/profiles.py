@@ -103,7 +103,7 @@ def verify(data, config):
         empty = Path(directory) / "credentials"
         empty.write_text("")
         empty.chmod(0o600)
-        env.update(AWS_CONFIG_FILE=str(path), AWS_SHARED_CREDENTIALS_FILE=str(empty), AWS_PAGER="")
+        env.update(AWS_CONFIG_FILE=str(path), AWS_SHARED_CREDENTIALS_FILE=str(empty), AWS_PAGER="", AWS_IGNORE_CONFIGURED_ENDPOINT_URLS="true")
         checks = [("default", data["source_admin_role_arn"].split(":")[4], data["source_admin_role_arn"].split("/")[1])]
         checks += [(row["profile"], row["account_id"], data["source_admin_role_arn"].split("/")[1] if row["provision"] == "source" else "layered-infra-ops") for row in data["accounts"]]
         failed = False
