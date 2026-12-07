@@ -302,13 +302,15 @@ class LinuxHookSwitchTests(unittest.TestCase):
             for event, function in (("PreToolUse", "claude-question-hook"),
                                     ("SessionStart", "claude-session-hook"),
                                     ("Stop", "claude-stop-hook")):
-                claude_reference.setdefault(event, []).append({"hooks": [{"command": str(alpha_probe) + " " + function}]})
+                metadata = {"matcher": "AskUserQuestion"} if event == "PreToolUse" else {}
+                claude_reference.setdefault(event, []).append({**metadata, "hooks": [{"command": str(alpha_probe) + " " + function}]})
             codex = {}
             codex_reference = {}
             for event in ("PostToolUse", "PreToolUse", "SessionStart", "Stop"):
                 codex[event] = [{"hooks": [{"command": str(prod_probe) + " codex-stop-hook"}]}]
                 codex_reference[event] = [{"hooks": [{"command": str(prod_probe) + " codex-stop-hook"},
                                                        {"command": str(alpha_probe) + " codex-stop-hook"}]}]
+            codex["Stop"][0]["hooks"].append({"command": "unrelated-codex-hook"})
             claude_path = home / ".claude/settings.json"
             codex_path = home / ".codex/hooks.json"
             claude_path.write_text(json.dumps({"hooks": claude}))
@@ -316,13 +318,14 @@ class LinuxHookSwitchTests(unittest.TestCase):
             (backup / "claude-settings.json").write_text(json.dumps({"hooks": claude_reference}))
             (backup / "codex-hooks.json").write_text(json.dumps({"hooks": codex_reference}))
             before_claude = claude_path.read_bytes()
-            before_codex = codex_path.read_bytes()
+            before_codex = json.loads(codex_path.read_text())
             with (patch.object(sys, "platform", "linux"),
                   patch.object(hook_switch.Path, "home", return_value=home),
                   patch.object(hook_switch.socket, "gethostname", return_value="linuyc"),
                   patch.object(hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="khaliqgant")),
                   patch.object(hook_switch.pwd, "getpwnam", return_value=SimpleNamespace(pw_dir=str(home)))):
                 original_unrelated = hook_switch.unrelated_hooks_sha256(json.loads(claude_path.read_text()), home, True)
+                original_codex_unrelated = hook_switch.unrelated_hooks_sha256(json.loads(codex_path.read_text()), home, True)
                 for direction in ("inspect", "cut", "cut", "rollback"):
                     argv = ["hook-switch.py", direction, "--home", str(home), "--backup", str(backup),
                             "--linux-desktop", "--expected-host", "linuyc", "--expected-user", "khaliqgant"]
@@ -333,6 +336,7 @@ class LinuxHookSwitchTests(unittest.TestCase):
                     current_claude = json.loads(claude_path.read_text())
                     current_codex = json.loads(codex_path.read_text())
                     self.assertEqual(hook_switch.unrelated_hooks_sha256(current_claude, home, True), original_unrelated)
+                    self.assertEqual(hook_switch.unrelated_hooks_sha256(current_codex, home, True), original_codex_unrelated)
                     self.assertEqual(hook_switch.hooks_of(current_claude, "prod", home, True), [])
                     self.assertEqual(len(hook_switch.hooks_of(current_claude, "alpha", home, True)),
                                      3 if direction == "cut" else 0)
@@ -341,9 +345,18 @@ class LinuxHookSwitchTests(unittest.TestCase):
                     self.assertEqual(len(hook_switch.hooks_of(current_codex, "alpha", home, True)),
                                      4 if direction == "cut" else 0)
                 self.assertEqual(json.loads(claude_path.read_text()), json.loads(before_claude))
-                self.assertEqual(json.loads(codex_path.read_text()), json.loads(before_codex))
+                self.assertEqual(hook_switch.hooks_of(json.loads(codex_path.read_text()), "prod", home, True),
+                                 hook_switch.hooks_of(before_codex, "prod", home, True))
                 for name in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
                     self.assertEqual((markers / name).read_text(), "off\n")
+                malformed = json.loads((backup / "claude-settings.json").read_text())
+                malformed["hooks"]["PreToolUse"][1]["matcher"] = "*"
+                (backup / "claude-settings.json").write_text(json.dumps(malformed))
+                with patch.object(sys, "argv", ["hook-switch.py", "inspect", "--home", str(home),
+                                                     "--backup", str(backup), "--linux-desktop",
+                                                     "--expected-host", "linuyc", "--expected-user", "khaliqgant"]):
+                    with self.assertRaisesRegex(ValueError, "verified three Alpha event/matcher"):
+                        hook_switch.main()
                 with patch.object(sys, "argv", ["hook-switch.py", "cut", "--home", str(home),
                                                      "--backup", str(backup), "--linux-desktop",
                                                      "--expected-host", "linuyc", "--expected-user", "agent", "--apply"]):

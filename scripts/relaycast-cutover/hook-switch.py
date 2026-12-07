@@ -250,11 +250,13 @@ def main():
         alpha_signatures = signatures(reference_data, "alpha", args.home, args.linux_desktop)
         asymmetric_claude = args.linux_desktop and kind == "claude"
         if asymmetric_claude:
-            expected = {("PreToolUse", "claude-question-hook"),
-                        ("SessionStart", "claude-session-hook"), ("Stop", "claude-stop-hook")}
-            if prod_signatures or len(alpha_signatures) != 3 or {
-                    (event, function) for event, _, function in alpha_signatures} != expected:
-                raise ValueError("Linux desktop Claude backup must have no production session hooks and three Alpha session hooks")
+            expected = sorted((
+                ("PreToolUse", json.dumps({"matcher": "AskUserQuestion"}, sort_keys=True), "claude-question-hook"),
+                ("SessionStart", "{}", "claude-session-hook"),
+                ("Stop", "{}", "claude-stop-hook"),
+            ))
+            if prod_signatures or alpha_signatures != expected:
+                raise ValueError("Linux desktop Claude backup must match the verified three Alpha event/matcher/session-hook entries and have no production session hooks")
         elif prod_signatures != alpha_signatures:
             raise ValueError(f"{reference} has unmatched production and Alpha event/matcher/hook entries")
         source = "alpha" if args.direction in ("inspect", "cut") else "prod"
