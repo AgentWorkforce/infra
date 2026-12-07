@@ -5,7 +5,8 @@
 #
 # plan  : read-only. Diffs every release against what is live (artifact "plan-<env>") and refuses a change
 #         that drops a live value or resource unless the environment's allow-drop.txt lists it.
-# apply : plan, then (only when something changes) a job in the caller's approval environment rebuilds the
+# apply : plan, then (only when something changes, or force-upgrade-release names a release to upgrade
+#         anyway) a job in the caller's approval environment rebuilds the
 #         same bundle (same digest), checks nothing was upgraded since the plan, snapshots the database,
 #         upgrades, checks Jobs and health.
 # rollback: helm rollback <release> <revision>, in the approval environment.
@@ -85,6 +86,15 @@ jobs:
           sha=$(tools/scripts/selfhost/ci-deploy-run.sh bundle infra tools "site/$ENV_DIR" "$RUNNER_TEMP/bundle.tgz")
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
           echo "bundle sha256 $sha"
+      - name: Force-upgrade release
+        if: inputs.mode == 'apply' && inputs.force-upgrade-release != ''
+        # Checked here, before the approval gate, so reviewers never approve an apply that cannot run.
+        env: { FORCE_RELEASE: "${{ inputs.force-upgrade-release }}", ENV_DIR: "${{ inputs.environment-dir }}" }
+        run: |
+          [[ "$FORCE_RELEASE" =~ ^[a-z0-9]([a-z0-9-]{0,51}[a-z0-9])?$ ]] || { echo "::error::force-upgrade-release must be a release name"; exit 1; }
+          jq -e --arg r "$FORCE_RELEASE" 'any(.releases[]; .name == $r)' "site/$ENV_DIR/deploy.json" >/dev/null ||
+            { echo "::error::force-upgrade-release $FORCE_RELEASE is not a release in $ENV_DIR/deploy.json"; exit 1; }
+          echo "apply will force an upgrade of $FORCE_RELEASE"
       - name: AWS (plan role)
         uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df # v4.2.1
         with:

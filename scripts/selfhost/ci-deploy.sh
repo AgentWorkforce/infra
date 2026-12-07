@@ -277,11 +277,16 @@ record_state(){ # versions now running, for the run record
 # wait_release_jobs <release> <ns> <RFC3339 start> <timeout seconds>: helm --wait does not wait for plain Jobs
 # (migrations). Wait until every Job of this release created since the upgrade started has succeeded; fail as
 # soon as one fails, or at the timeout.
+# With a 5th argument "existing", also Jobs Helm itself rendered for the release before the upgrade (annotated with
+# the release name, not created by a CronJob): a forced re-upgrade leaves a hash-named migration Job from an
+# earlier failed or unfinished attempt in place, so it must still finish here.
 wait_release_jobs(){
-  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) jobs failed active
+  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) existing=${5:-} jobs failed active
   while :; do
-    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" '[.items[]
-      | select(.metadata.creationTimestamp >= $t)
+    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" --arg e "$existing" '[.items[]
+      | select((.metadata.creationTimestamp >= $t) or ($e == "existing"
+          and .metadata.annotations["meta.helm.sh/release-name"] == $r
+          and ([.metadata.ownerReferences[]? | select(.kind == "CronJob")] | length) == 0))
       | select(.metadata.annotations["meta.helm.sh/release-name"] == $r or .metadata.labels["app.kubernetes.io/instance"] == $r)
       | {name: .metadata.name, failed: ((.status.conditions // []) | any(.type == "Failed" and .status == "True")),
          done: ((.status.conditions // []) | any(.type == "Complete" and .status == "True"))}]') || return 1
@@ -449,7 +454,7 @@ case "$MODE" in
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
-      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
+      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" "$([ "$r" = "$force_r" ] && echo existing)" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       record_jobs "$r" "$ns" >> "$REPORT_DIR/state.jsonl"
       log "apply $r: now revision $(live_revision "$r" "$ns")"
