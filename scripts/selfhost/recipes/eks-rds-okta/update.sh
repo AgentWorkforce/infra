@@ -49,7 +49,8 @@
 #   --no-edge                         07 without the public ALB checks (passed to 09 and 07)
 #   --stop-legacy-workers             see legacy-workers above
 #   --create-eraser-role              create or update the eraser role (name ERASER_ROLE_NAME, default
-#                                     agent-relay-session-eraser): trust policy eraserRoleTrust, inline
+#                                     agent-relay-eraser-<install hash>, tagged agent-relay-install, never a
+#                                     role another install owns; same account as this login): trust policy eraserRoleTrust, inline
 #                                     policy agent-relay-session-eraser (eraserRolePermissions), and inline
 #                                     policy agent-relay-assume-session-eraser (ingestRoleStatement) on the
 #                                     ingest Pod Identity role. Nothing else in IAM
@@ -61,13 +62,15 @@
 # Exit: 0 done, 1 a step failed (fix it, rerun), 3 paused for a person (the
 # message says what to provide; rerun the same command). Every confirmation the
 # numbered scripts ask still comes up (UPGRADE_CONFIRM=yes / ERASE_CONFIRM=yes
-# answer them, as for 09 and 08). State: $STATE_DIR/update/<version>/ (private,
+# answer them, as for 09 and 08; UPDATE_ACCEPT_CHECK=yes accepts a 09 CHECK result;
+# RDS_SNAPSHOT_CONFIRMED=<id> confirms a snapshot this login can't describe).
+# State: $STATE_DIR/update/<namespace>-<release>-<install hash>/<version>/ (private,
 # as 08 and 09 require).
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 3 ]; then echo "ERROR: run this with bash: bash update.sh <version>" >&2; exit 1; fi
 set -euo pipefail
 umask 077
 ARG_ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}"
-RERUN_ARGS="$*"
+ORIG_ARGS=("$@")
 _die0() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -127,7 +130,10 @@ done
 [[ -n "$TO" ]] || { usage; _die0 "say which release: bash update.sh <version> (or TARGET_VERSION=<version>), e.g. 2026.12.6"; }
 [[ "$TO" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || _die0 "$TO is not a release version (like 2026.12.6)"
 [[ "$CAP" == report || "$CAP" == enforce ]] || _die0 "--capture-policy is report or enforce, not $CAP"
-if [[ -n "$FROM" ]]; then [[ " $STEPS " == *" $FROM "* ]] || _die0 "--from: no step '$FROM' (steps: $STEPS)"; fi
+if [[ -n "$FROM" ]]; then
+  _ok=0; for _s in $STEPS; do [[ "$FROM" == "$_s" ]] && _ok=1; done
+  (( _ok )) || _die0 "--from: no step '$FROM' (one of: $STEPS)"
+fi
 if [[ -n "${RDS_ADMIN_SECRET_ARN:-}" ]]; then
   [[ "$RDS_ADMIN_SECRET_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$ ]] \
     || _die0 "RDS_ADMIN_SECRET_ARN must be a Secrets Manager secret ARN (never a password)"
@@ -167,7 +173,11 @@ on_exit "rm -rf '$TK'"
 # lib.sh read env.sh; arguments and the environment win for these:
 ERASER_ROLE_ARN="${ARG_ERASER_ROLE_ARN:-${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}}"
 ROLE_ARN_RE='^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$'
-SD="$STATE_DIR/update/$TO"
+# One install = kube context + namespace + release. State, snapshot records and
+# the default eraser role are scoped to it (installs may share STATE_DIR or an account).
+INSTALL_ID="${EKS_CLUSTER:-$KUBE_CONTEXT}/$NAMESPACE/$RELEASE"
+INSTALL_HASH="$(printf '%s|%s|%s' "$KUBE_CONTEXT" "$NAMESPACE" "$RELEASE" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:8])')"
+SD="$STATE_DIR/update/$NAMESPACE-$RELEASE-$INSTALL_HASH/$TO"
 POLICY_FILE="$HOME_KIT/eraser-iam-policy.json"
 RESULTS=()
 # The role an earlier run recorded (env.sh carries it too, once that step ran).
@@ -180,13 +190,32 @@ say_step() { printf '\n\033[1m=== %s\033[0m\n' "$*"; }
 result() { RESULTS+=("$(printf '%-15s %s' "$1" "$2")"); }
 mark() { (( DRY )) && return 0; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${2:-done}" > "$SD/$1.done"; }
 marked() { [[ -f "$SD/$1.done" ]]; }
+# The command to run again: this script's path and every original option (shell
+# quoted), the version and secret ARN even when they came from the environment,
+# any --from replaced, plus extra options.
+rerun_cmd() { # [--from step] [extra options...]
+  local out a skip=0 has_to=0 has_arn=0 i
+  out="bash $(printf '%q' "$0")"
+  for a in ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}; do
+    if (( skip )); then skip=0; continue; fi
+    case "$a" in --from) skip=1; continue ;; --from=*) continue ;; esac
+    [[ "$a" == "$TO" || "$a" == --to* ]] && has_to=1
+    [[ "$a" == --rds-admin-secret-arn* ]] && has_arn=1
+    out="$out $(printf '%q' "$a")"
+  done
+  (( has_to )) || out="$out $TO"
+  if (( ! has_arn )) && [[ -n "${RDS_ADMIN_SECRET_ARN:-}" ]]; then out="$out --rds-admin-secret-arn $(printf '%q' "$RDS_ADMIN_SECRET_ARN")"; fi
+  if [[ "${1:-}" == --from ]]; then out="$out --from $2"; shift 2; fi
+  for i in "$@"; do [[ " $out " == *" $i "* ]] || out="$out $i"; done
+  printf '%s' "$out"
+}
 # A pause for a person: exit 3 with what to provide and the command to resume.
 pause() { # message [env prefix] [extra options]
   summary; printf '\nPAUSED: %s\n' "$1" >&2
-  local args="$RERUN_ARGS"; [[ " $args " == *" $TO "* ]] || args="$TO${args:+ $args}"
-  printf 'Then rerun: %sbash update.sh %s%s\n' "${2:+$2 }" "$args" "${3:+ $3}" >&2; exit 3
+  # shellcheck disable=SC2086  # extra options are words
+  printf 'Then rerun: %s%s\n' "${2:+$2 }" "$(rerun_cmd ${3:-})" >&2; exit 3
 }
-stop() { summary; printf '\nSTOPPED: %s\n' "$1" >&2; printf 'Fix that, then rerun: bash update.sh %s --from %s\n' "$TO" "$2" >&2; exit 1; }
+stop() { summary; printf '\nSTOPPED: %s\n' "$1" >&2; printf 'Fix that, then rerun: %s\n' "$(rerun_cmd --from "$2")" >&2; exit 1; }
 # Run a numbered script as the operator would: it re-reads env.sh (nothing
 # from this shell's environment overrides the versions 09 wrote).
 child() { local s="$1"; shift; env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION bash "$KIT/$s" "$@"; }
@@ -295,34 +324,37 @@ if (( ! DRY )); then verify_vendor; fi
 result preflight ok
 
 # --- snapshot -----------------------------------------------------------------
-snapshot_status() { # id -> "status kind" (kind instance|cluster), or "" when unreadable/absent
+snapshot_status() { # id -> "status kind source" (kind instance|cluster; source = the DB it was taken of), or "" when unreadable/absent
   local s
-  if s="$(aws rds describe-db-snapshots --region "$AWS_REGION" --db-snapshot-identifier "$1" --query 'DBSnapshots[0].Status' --output text 2>/dev/null)" && [[ -n "$s" && "$s" != None ]]; then
-    echo "$s instance"; return 0; fi
-  if s="$(aws rds describe-db-cluster-snapshots --region "$AWS_REGION" --db-cluster-snapshot-identifier "$1" --query 'DBClusterSnapshots[0].Status' --output text 2>/dev/null)" && [[ -n "$s" && "$s" != None ]]; then
-    echo "$s cluster"; return 0; fi
+  if s="$(aws rds describe-db-snapshots --region "$AWS_REGION" --db-snapshot-identifier "$1" --query 'DBSnapshots[0].[Status,DBInstanceIdentifier]' --output text 2>/dev/null)" && [[ -n "$s" && "$s" != None* ]]; then
+    read -r s src <<<"$s"; echo "$s instance ${src:-}"; return 0; fi
+  if s="$(aws rds describe-db-cluster-snapshots --region "$AWS_REGION" --db-cluster-snapshot-identifier "$1" --query 'DBClusterSnapshots[0].[Status,DBClusterIdentifier]' --output text 2>/dev/null)" && [[ -n "$s" && "$s" != None* ]]; then
+    read -r s src <<<"$s"; echo "$s cluster ${src:-}"; return 0; fi
   echo ""
+}
+# This install's database: RDS_INSTANCE_ID, else the instance (or cluster) whose endpoint is RDS_HOST.
+DB_INST=""; DB_CL=""
+db_source() {
+  [[ -n "$DB_INST$DB_CL" ]] && return 0
+  if [[ -n "${RDS_INSTANCE_ID:-}" ]]; then DB_INST="$RDS_INSTANCE_ID"; return 0; fi
+  placeholder "${RDS_HOST:-}" && return 1
+  DB_INST="$(aws rds describe-db-instances --region "$AWS_REGION" --query "DBInstances[?Endpoint.Address=='$RDS_HOST'].DBInstanceIdentifier | [0]" --output text 2>/dev/null || true)"
+  [[ "$DB_INST" == None ]] && DB_INST=""
+  if [[ -z "$DB_INST" ]]; then
+    DB_CL="$(aws rds describe-db-clusters --region "$AWS_REGION" --query "DBClusters[?Endpoint=='$RDS_HOST'].DBClusterIdentifier | [0]" --output text 2>/dev/null || true)"
+    [[ "$DB_CL" == None ]] && DB_CL=""
+  fi
+  [[ -n "$DB_INST$DB_CL" ]]
 }
 step_snapshot() {
   say_step "snapshot"
-  if marked snapshot; then ok "recorded: $(cut -d' ' -f2- "$SD/snapshot.done")"; result snapshot "skipped (recorded)"; return 0; fi
-  if upgrade_done; then
-    info "Helm already runs $TO: no pre-upgrade snapshot to take (08's stages still ask for a fresh one)"
-    mark snapshot "not needed: already on $TO"; result snapshot "skipped (already on $TO)"; return 0
-  fi
-  local id st kind
+  if marked snapshot; then ok "recorded for this install: $(cut -d' ' -f2- "$SD/snapshot.done")"; result snapshot "skipped (recorded)"; return 0; fi
+  # Not recorded: a later run that does need 09 (another capture-policy mode) still asks.
+  if upgrade_done; then info "Helm already runs $TO: no pre-upgrade snapshot to take (08's stages still ask for a fresh one)"; result snapshot "skipped (already on $TO)"; return 0; fi
+  local id st kind src
   if (( SNAP )); then
-    local inst="${RDS_INSTANCE_ID:-}" cl=""
-    if [[ -z "$inst" ]]; then
-      placeholder "${RDS_HOST:-}" && die "--snapshot needs RDS_HOST in env.sh (or RDS_INSTANCE_ID=<id>)"
-      inst="$(aws rds describe-db-instances --region "$AWS_REGION" --query "DBInstances[?Endpoint.Address=='$RDS_HOST'].DBInstanceIdentifier | [0]" --output text 2>/dev/null || true)"
-      [[ "$inst" == None ]] && inst=""
-      if [[ -z "$inst" ]]; then
-        cl="$(aws rds describe-db-clusters --region "$AWS_REGION" --query "DBClusters[?Endpoint=='$RDS_HOST'].DBClusterIdentifier | [0]" --output text 2>/dev/null || true)"
-        [[ "$cl" == None ]] && cl=""
-      fi
-      [[ -n "$inst$cl" ]] || die "no RDS instance or cluster with endpoint $RDS_HOST visible to this login: set RDS_INSTANCE_ID=<id>, or take the snapshot yourself and rerun with RDS_SNAPSHOT_ID=<id>"
-    fi
+    db_source || die "no RDS instance or cluster with endpoint ${RDS_HOST:-<RDS_HOST unset>} visible to this login: set RDS_INSTANCE_ID=<id>, or take the snapshot yourself and rerun with RDS_SNAPSHOT_ID=<id>"
+    local inst="$DB_INST" cl="$DB_CL"
     id="agent-relay-before-${TO//./-}-$(date -u +%Y%m%d%H%M%S)"
     if (( DRY )); then info "WOULD create RDS snapshot $id of ${inst:-cluster $cl} and wait until it is available"; result snapshot "would create"; return 0; fi
     if [[ -n "$inst" ]]; then
@@ -335,7 +367,7 @@ step_snapshot() {
     info "creating snapshot $id of ${inst:-cluster $cl}; waiting until it is available (several minutes)"
     local n=0
     while :; do
-      read -r st kind <<<"$(snapshot_status "$id")"
+      read -r st kind src <<<"$(snapshot_status "$id")"
       [[ "$st" == available ]] && break
       [[ "$st" == failed || "$st" == deleted ]] && die "snapshot $id is $st: look in the RDS console"
       n=$((n + 1)); (( n <= ${SNAPSHOT_WAIT_LOOPS:-240} )) || die "snapshot $id is still ${st:-unreadable} after the wait: rerun when it is available, with RDS_SNAPSHOT_ID=$id"
@@ -353,20 +385,45 @@ step_snapshot() {
   fi
   [[ "$id" =~ ^[A-Za-z][A-Za-z0-9-]{0,254}$ || "$id" =~ ^rds:[A-Za-z0-9-]{1,250}$ ]] || die "'$id' is not an RDS snapshot identifier"
   if (( DRY )); then info "WOULD check snapshot $id is available"; result snapshot "would check $id"; return 0; fi
-  read -r st kind <<<"$(snapshot_status "$id")"
+  read -r st kind src <<<"$(snapshot_status "$id")"
+  local db="" dbn how="checked"; db_source && db="${DB_INST:-$DB_CL}"; dbn="${db:-the database of this install}"
   case "$st" in
-    available) ok "snapshot $id is available ($kind snapshot)" ;;
-    "") warn "can't read snapshot $id with this login (rds:DescribeDBSnapshots): make sure it exists and is available"
-        if [[ -t 0 ]]; then ask "Snapshot $id exists and is available? Type yes:"; [[ "$REPLY" == yes ]] || pause "confirm snapshot $id exists and is available" "RDS_SNAPSHOT_ID=$id"; fi ;;
+    available)
+      if [[ -n "$db" && -n "$src" ]]; then
+        [[ "$src" == "$db" ]] || die "snapshot $id was taken of $src, not of this install's database $db (RDS_HOST $RDS_HOST): give a snapshot of $db"
+        ok "snapshot $id of $db is available ($kind snapshot)"
+      else
+        warn "snapshot $id is available, but which database it was taken of can't be matched to this install (set RDS_INSTANCE_ID=<id> if RDS_HOST is not the instance endpoint)"
+        how="confirmed"
+      fi ;;
+    "") warn "can't read snapshot $id with this login (rds:DescribeDBSnapshots): make sure it exists, is available and is of $dbn"; how="confirmed" ;;
     *) pause "snapshot $id is $st, not available yet: wait for it" "RDS_SNAPSHOT_ID=$id" ;;
   esac
-  mark snapshot "$id (given by the operator)"; result snapshot "recorded $id"
+  if [[ "$how" == confirmed && "${RDS_SNAPSHOT_CONFIRMED:-}" != "$id" ]]; then
+    ask "Snapshot $id is available and is of $dbn? Type yes:"
+    [[ "$REPLY" == yes ]] || pause "confirm snapshot $id is available and is of $dbn (this script could not check it)" "RDS_SNAPSHOT_ID=$id RDS_SNAPSHOT_CONFIRMED=$id"
+  fi
+  mark snapshot "$id ($kind snapshot of ${src:-${db:-?}}, given by the operator, $how)"; result snapshot "recorded $id"
 }
 
 # --- upgrade (09) ---------------------------------------------------------------
+# A 09 CHECK result needs a person's yes (or UPDATE_ACCEPT_CHECK=yes), on this run or a later one.
+accept_check() {
+  if [[ "${UPDATE_ACCEPT_CHECK:-}" != yes ]]; then
+    ask "Does 03's results table show only the expected UNKNOWN rows (IAM simulator, S3), no FAIL? Type yes to continue:"
+    [[ "$REPLY" == yes ]] || pause "read 03's results table (09 ended CHECK); if it shows only the expected UNKNOWN rows, accept it" "UPDATE_ACCEPT_CHECK=yes"
+  fi
+  rm -f "$SD/upgrade.check"; ok "09 CHECK accepted"
+}
 step_upgrade() {
   say_step "upgrade to $TO (09-upgrade.sh, capture policy $CAP)"
-  if upgrade_done; then ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"; mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0; fi
+  if upgrade_done; then
+    if [[ -f "$SD/upgrade.check" ]]; then
+      warn "09 ended CHECK on an earlier run (03 exited non-zero; its evidence: $(cat "$SD/upgrade.check")): not accepted yet"
+      accept_check
+    fi
+    ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"; mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0
+  fi
   local args=("$TO")
   if [[ "$CAP" == enforce ]]; then args+=(--enforce-capture-policy); else args+=(--capture-policy "$CAP"); fi
   args+=(${EDGE[@]+"${EDGE[@]}"})
@@ -377,8 +434,8 @@ step_upgrade() {
     0) ;;
     2) warn "09 ended CHECK: the chart is deployed and 07 passed, but 03 exited non-zero (read its table above;"
        warn "only UNKNOWN rows for the IAM simulator or S3 are expected)."
-       ask "Is that what 03's table shows (no FAIL rows)? Type yes to continue:"
-       [[ "$REPLY" == yes ]] || pause "read 09's CHECK result above; if 03's table shows only the expected UNKNOWN rows, continue" "" "--from eraser-role" ;;
+       echo "$HOME_KIT/evidence (latest *-03-install-*)" > "$SD/upgrade.check"
+       accept_check ;;
     *) stop "09-upgrade.sh exited $rc (its RESULT and rollback steps are above)" upgrade ;;
   esac
   upgrade_done || stop "after 09, Helm does not run $TO with capturePolicyUploads: $CAP (helm history; bash 09-upgrade.sh --help)" upgrade
@@ -498,14 +555,24 @@ def n(x):
     return x
 sys.exit(0 if n(json.loads(sys.argv[1])) == n(json.loads(sys.argv[2])) else 1)' "$1" "$2" 2>/dev/null
 }
-create_eraser_role() { # arn
-  local arn="$1" name="${1##*/}" d want trust perms ingest istmt cur err; d="$(mktemp -d "$_PRIV/mk.XXXXXX")"; err="$d/err"
+create_eraser_role() { # arn explicit(0|1)
+  local arn="$1" explicit="$2" name="${1##*/}" d want trust perms ingest istmt cur err acct path
+  d="$(mktemp -d "$_PRIV/mk.XXXXXX")"; err="$d/err"
+  # Every IAM call below names roles by name in THIS login's account: both roles must be in it.
+  acct="$(jq -r '.Account' <<<"$ID")"
+  [[ "$(cut -d: -f5 <<<"$arn")" == "$acct" ]] || stop "the eraser role $arn is in another account than this login ($acct): --create-eraser-role only writes in the signed-in account" eraser-role
+  path="${arn#*:role}"; path="${path%/*}/"
   { child 08-session-erase.sh --print-iam-policy > "$d/want.json" 2>"$err" && jq -e .eraserRoleTrust "$d/want.json" >/dev/null 2>&1; } \
     || stop "08 --print-iam-policy failed ($(head -c 200 "$err")): can't build the role" eraser-role
   cp "$d/want.json" "$POLICY_FILE"
   want="$d/want.json"
   ingest="$(jq -r '.eraserRoleTrust.Statement[0].Principal.AWS' "$want")"
   [[ "$ingest" =~ $ROLE_ARN_RE ]] || stop "the ingest Pod Identity role is unknown ($ingest): set ERASE_INGEST_ROLE_ARN in env.sh to it, then rerun" eraser-role
+  [[ "$(cut -d: -f5 <<<"$ingest")" == "$acct" ]] || stop "the ingest role $ingest is in another account than this login ($acct): its AWS admin adds ingestRoleStatement ($POLICY_FILE)" eraser-role
+  aws iam get-role --role-name "${ingest##*/}" --output json > "$d/ingest.json" 2>"$err" \
+    || stop "can't read the ingest role ${ingest##*/} ($(head -c 200 "$err")); nothing changed in IAM" eraser-role
+  [[ "$(jq -r '.Role.Arn' "$d/ingest.json" | sed -E 's#:role/.*/([^/]+)$#:role/\1#')" == "$(sed -E 's#:role/.*/([^/]+)$#:role/\1#' <<<"$ingest")" ]] \
+    || stop "role ${ingest##*/} in this account is $(jq -r '.Role.Arn' "$d/ingest.json"), not the ingest role $ingest; nothing changed in IAM" eraser-role
   [[ "$(jq -r '.ingestRoleStatement.Resource' "$want")" == "$arn" ]] \
     || stop "08 printed an ingestRoleStatement for another role than $arn (env.sh sets ERASE_AWS_ROLE_ARN?)" eraser-role
   trust="$(jq -c '.eraserRoleTrust' "$want")"; perms="$(jq -c '.eraserRolePermissions' "$want")"
@@ -513,17 +580,30 @@ create_eraser_role() { # arn
   [[ "$(jq '.eraserRolePermissions.Statement | length' "$want")" -gt 0 ]] || stop "08 printed no eraser permissions (no S3 bucket or search backend?)" eraser-role
   info "creating/updating $arn (trust: $ingest may AssumeRole + TagSession)"
   if aws iam get-role --role-name "$name" --output json > "$d/role.json" 2>"$err"; then
+    # The very role env.sh names (path included), and one this install owns.
+    [[ "$(jq -r '.Role.Arn' "$d/role.json")" == "$arn" ]] \
+      || stop "a role named $name already exists as $(jq -r '.Role.Arn' "$d/role.json"), not $arn: use that ARN (ERASER_ROLE_ARN) or another ERASER_ROLE_NAME; nothing changed in IAM" eraser-role
+    local owner; owner="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$d/role.json")"
+    if [[ -n "$owner" && "$owner" != "$INSTALL_ID" ]]; then
+      stop "role $name belongs to another install ($owner, tag agent-relay-install): changing it would break that install's erase. Use another ERASER_ROLE_NAME; nothing changed in IAM" eraser-role
+    elif [[ -z "$owner" ]]; then
+      (( explicit )) || stop "role $name exists but was not made by update.sh for this install (no agent-relay-install tag): name it explicitly (ERASER_ROLE_ARN or ERASER_ROLE_NAME) to adopt it; nothing changed in IAM" eraser-role
+      aws iam tag-role --role-name "$name" --tags "Key=agent-relay-install,Value=$INSTALL_ID" 2>"$err" \
+        || stop "aws iam tag-role failed: $(head -c 300 "$err")" eraser-role
+      ok "role $name adopted for this install: TAGGED agent-relay-install=$INSTALL_ID"
+    fi
     if same_doc "$(jq -c '.Role.AssumeRolePolicyDocument' "$d/role.json")" "$trust"; then ok "role $name exists; trust policy unchanged"
     else aws iam update-assume-role-policy --role-name "$name" --policy-document "$trust" >/dev/null 2>"$err" \
            || stop "aws iam update-assume-role-policy failed: $(head -c 300 "$err")" eraser-role
          ok "role $name exists; UPDATED its trust policy to eraserRoleTrust"; fi
   elif grep -q NoSuchEntity "$err"; then
-    aws iam create-role --role-name "$name" --assume-role-policy-document "$trust" \
+    aws iam create-role --role-name "$name" --path "$path" --assume-role-policy-document "$trust" \
         --description "Agent Relay operator session eraser (assumed by the ingest Pod Identity role)" \
-        --tags Key=app.kubernetes.io/part-of,Value=agent-relay Key=created-by,Value=update.sh --output json > "$d/new.json" 2>"$err" \
+        --tags Key=app.kubernetes.io/part-of,Value=agent-relay Key=created-by,Value=update.sh "Key=agent-relay-install,Value=$INSTALL_ID" \
+        --output json > "$d/new.json" 2>"$err" \
       || stop "aws iam create-role failed: $(head -c 300 "$err")" eraser-role
-    [[ "$(jq -r '.Role.Arn' "$d/new.json")" == "$arn" ]] || warn "IAM answered with ARN $(jq -r '.Role.Arn' "$d/new.json"), expected $arn"
-    ok "CREATED role $name with trust policy eraserRoleTrust"
+    [[ "$(jq -r '.Role.Arn' "$d/new.json")" == "$arn" ]] || stop "IAM created $(jq -r '.Role.Arn' "$d/new.json"), not $arn (path?): set ERASER_ROLE_ARN to it and rerun" eraser-role
+    ok "CREATED role $arn with trust policy eraserRoleTrust (tag agent-relay-install=$INSTALL_ID)"
   else stop "can't read role $name ($(head -c 300 "$err")): --create-eraser-role needs iam:GetRole, CreateRole, UpdateAssumeRolePolicy, GetRolePolicy, PutRolePolicy" eraser-role; fi
   put_inline() { # role policy-name doc what
     if cur="$(aws iam get-role-policy --role-name "$1" --policy-name "$2" --output json 2>"$err")" && same_doc "$(jq -c '.PolicyDocument' <<<"$cur")" "$3"; then
@@ -541,11 +621,14 @@ create_eraser_role() { # arn
 }
 step_eraser_role() {
   say_step "eraser IAM role$( ((CREATE_ROLE)) && echo " (--create-eraser-role)" || echo " (created by the AWS admin)")"
+  local explicit=1
   if (( CREATE_ROLE )) && [[ -z "$ERASER_ROLE_ARN" ]]; then
-    # the account of this login (preflight read it); the partition from the region
+    # the account of this login (preflight read it); the partition from the region. The
+    # default name is this install's own (one role per install, even in a shared account).
     local acct p; acct="$(jq -r '.Account' <<<"$ID")"; p=aws
     case "$AWS_REGION" in us-gov-*) p=aws-us-gov ;; cn-*) p=aws-cn ;; esac
-    ERASER_ROLE_ARN="arn:$p:iam::$acct:role/${ERASER_ROLE_NAME:-agent-relay-session-eraser}"
+    [[ -n "${ERASER_ROLE_NAME:-}" ]] || explicit=0
+    ERASER_ROLE_ARN="arn:$p:iam::$acct:role/${ERASER_ROLE_NAME:-agent-relay-eraser-$INSTALL_HASH}"
   fi
   if [[ -z "$ERASER_ROLE_ARN" ]]; then
     if (( DRY )); then info "WOULD write the eraser IAM policy (08 --print-iam-policy) to $POLICY_FILE and pause for the role ARN"; result eraser-role "would pause for the ARN"; return 0; fi
@@ -561,7 +644,7 @@ step_eraser_role() {
     info "  opensearchFgac*        what the opensearch step (02-opensearch-roles.sh) applies; nothing to do by hand"
     info "Either the AWS admin creates the role from that file and you rerun with ERASER_ROLE_ARN=<its ARN>,"
     info "or, with IAM rights, rerun with --create-eraser-role and this script creates it (name: ERASER_ROLE_NAME,"
-    info "default agent-relay-session-eraser)."
+    info "default agent-relay-eraser-$INSTALL_HASH, this install's own)."
     ask "Eraser role ARN, once it exists (empty to stop here):"; ERASER_ROLE_ARN="$REPLY"
     [[ -n "$ERASER_ROLE_ARN" ]] || pause "create the eraser role from $POLICY_FILE (AWS admin), or rerun with --create-eraser-role" "ERASER_ROLE_ARN=<arn>"
   fi
@@ -577,6 +660,13 @@ step_eraser_role() {
     info "WOULD check role $ERASER_ROLE_ARN (read-only IAM) and record it in env.sh as ERASER_ROLE_ARN and ERASE_AWS_ROLE_ARN"
     result eraser-role "would $( ((CREATE_ROLE)) && echo "create/update" || echo check) $ERASER_ROLE_ARN"; return 0
   fi
+  # The ingest writer's role, as 08 resolves it (ERASE_INGEST_ROLE_ARN or the Pod Identity
+  # association): never the eraser. Checked before anything is written.
+  local ingest_now
+  ingest_now="$(child 08-session-erase.sh --print-iam-policy 2>/dev/null | jq -r '.eraserRoleTrust.Statement[0].Principal.AWS // ""' 2>/dev/null || true)"
+  if [[ "$ingest_now" =~ $ROLE_ARN_RE ]] && [[ "$(cut -d: -f5 <<<"$ingest_now"):${ingest_now##*/}" == "$k" ]]; then
+    die "the eraser role would be the ingest writer's own role ($ingest_now): it needs a dedicated role (another ERASER_ROLE_NAME / ERASER_ROLE_ARN); nothing written"
+  fi
   # env.sh first: 08 and 02 re-read env.sh, and a hard ERASE_AWS_ROLE_ARN='' there would hide the role.
   local v; for v in ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN; do
     # shellcheck disable=SC2016  # expanded by the child bash that sources env.sh
@@ -584,14 +674,7 @@ step_eraser_role() {
   done
   reload_env; ERASER_ROLE_ARN="$ERASE_AWS_ROLE_ARN"; export ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN
   ok "env.sh: ERASER_ROLE_ARN and ERASE_AWS_ROLE_ARN = $ERASER_ROLE_ARN"
-  if (( CREATE_ROLE )); then
-    local ingest_now
-    ingest_now="$(child 08-session-erase.sh --print-iam-policy 2>/dev/null | jq -r '.eraserRoleTrust.Statement[0].Principal.AWS // ""' 2>/dev/null || true)"
-    if [[ -n "$ingest_now" ]] && [[ "$(cut -d: -f5 <<<"$ingest_now"):${ingest_now##*/}" == "$k" ]]; then
-      die "the eraser role would be the ingest writer's own role ($ingest_now): choose another ERASER_ROLE_NAME"
-    fi
-    create_eraser_role "$ERASER_ROLE_ARN"
-  fi
+  if (( CREATE_ROLE )); then create_eraser_role "$ERASER_ROLE_ARN" "$explicit"; fi
   local out line nos=0; out="$(check_role "$ERASER_ROLE_ARN")"
   while IFS= read -r line; do
     case "$line" in OK\ *) ok "${line#OK }" ;; NO\ *) bad "${line#NO }"; nos=$((nos + 1)) ;; WARN\ *) warn "${line#WARN }" ;; esac
@@ -613,6 +696,10 @@ step_opensearch() {
     ok "02 already verified relayhistory_eraser -> $ERASER_ROLE_ARN on $OPENSEARCH_DOMAIN ($STATE_DIR/opensearch-eraser-mapping)"
     result opensearch "skipped (mapping recorded)"; return 0
   fi
+  if [[ "${ERASE_OPENSEARCH_ROLE_MAPPED:-}" == yes ]]; then
+    ok "ERASE_OPENSEARCH_ROLE_MAPPED=yes: the OpenSearch admin mapped $ERASER_ROLE_ARN to relayhistory_eraser another way; 02 not run (08 --stage bytes relies on it)"
+    result opensearch "skipped (ERASE_OPENSEARCH_ROLE_MAPPED=yes)"; return 0
+  fi
   local fgac; fgac="$(aws opensearch describe-domain --region "$AWS_REGION" --domain-name "$OPENSEARCH_DOMAIN" --query 'DomainStatus.AdvancedSecurityOptions.Enabled' --output text 2>/dev/null || echo unknown)"
   if [[ "$fgac" == False || "$fgac" == false ]]; then
     info "OpenSearch $OPENSEARCH_DOMAIN has no fine-grained access control: no FGAC mapping. Its domain access policy"
@@ -625,7 +712,7 @@ step_opensearch() {
     info "Manual step if this login is not the OpenSearch FGAC admin: the FGAC admin runs"
     info "  ERASER_ROLE_ARN=$ERASER_ROLE_ARN bash 02-opensearch-roles.sh   (OS_AUTH=basic for an internal master user)"
     info "or, in OpenSearch Security, creates role relayhistory_eraser and maps backend role $ERASER_ROLE_ARN to it"
-    info "as opensearchFgacRole / opensearchFgacMapping in $POLICY_FILE say; then set ERASE_OPENSEARCH_ROLE_MAPPED=yes."
+    info "as opensearchFgacRole / opensearchFgacMapping in $POLICY_FILE say; then rerun with ERASE_OPENSEARCH_ROLE_MAPPED=yes."
     stop "02-opensearch-roles.sh exited $rc. It must run as the OpenSearch FGAC admin (OS_AUTH=sigv4 with the master role's AWS credentials, or OS_AUTH=basic for the internal master user)" opensearch
   fi
   mark opensearch "$OPENSEARCH_DOMAIN $ERASER_ROLE_ARN"; result opensearch "mapped $ERASER_ROLE_ARN"
@@ -643,7 +730,10 @@ step_legacy() {
   if [[ "$NEXT_STAGE" != fence || -z "$comps" ]]; then ok "no legacy worker component in the way of the fence"; result legacy-workers "none running"; return 0; fi
   if (( ! STOP_LEGACY )); then
     warn "legacy worker components run: $comps. 08 --stage fence refuses while they do."
-    info "Scaling them to zero stops those workers (they are on by default on EKS). Agree it with the install"
+    info "Scaling them to zero stops those workers (they are on by default on EKS). The native consumer"
+    info "takes over the session index (hoopdb-indexer's job), so new sessions still list; nothing"
+    info "replaces bob-costas (session summaries) or referee (session status): new sessions get no"
+    info "summary and no status until those come back. Agree it with the install"
     info "owner and Agent Relay support, then rerun with --stop-legacy-workers: it sets"
     info "sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES (copy kept) and runs 03-install.sh."
     info "Or skip session erase for now: the upgrade and the capture policy are already done."

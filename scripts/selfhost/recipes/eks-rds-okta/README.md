@@ -28,13 +28,21 @@ later). `bash update.sh --help` lists every option.
   (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the
   AWS admin and pauses; rerun with `ERASER_ROLE_ARN=<arn>`. An operator with
   IAM rights can add `--create-eraser-role` (role name `ERASER_ROLE_NAME`,
-  default `agent-relay-session-eraser`): it creates or updates exactly that
+  default `agent-relay-eraser-<install hash>`, in the signed-in account, tagged
+  `agent-relay-install`; it refuses a role another install owns): it creates or updates exactly that
   role, its trust and permission policies, and the `sts:AssumeRole` statement
   on the ingest role, and says what it changed. The eraser is never the ingest
-  writer's role.
+  writer's role. Already mapped in OpenSearch some other way? Set
+  `ERASE_OPENSEARCH_ROLE_MAPPED=yes` and `02` is skipped.
+- **Confirmations without a terminal.** A snapshot this login can't match to
+  the database needs `RDS_SNAPSHOT_CONFIRMED=<id>`; a `09` CHECK result needs
+  `UPDATE_ACCEPT_CHECK=yes` (after reading `03`'s table). With a terminal it asks.
 - **Legacy workers.** The fence refuses while `hoopdb-indexer`, `referee` and
   `bob-costas` run (they do by default). Scaling them to zero stops those
-  workers: agree it with the install owner and Agent Relay support, then add
+  workers. The native consumer takes over `hoopdb-indexer`'s session index, so
+  new sessions still list, but nothing replaces `bob-costas` (summaries) or
+  `referee` (status): new sessions get no summary and no status. Agree it with
+  the install owner and Agent Relay support, then add
   `--stop-legacy-workers` (it sets their `replicas: 0` in `VALUES` and runs `03`).
 - **Still manual** (the summary lists them): an organization owner opens the
   Policies page, chooses **Automatically upload new sessions** and saves it;
@@ -44,7 +52,7 @@ To refresh the whole kit folder as well (keeps `env.sh`, `VALUES`, `STATE_DIR`
 and `evidence/`, backs the old kit up to `kit-backups/`), from the old kit:
 
 ```sh
-R=main   # or a release tag that ships refresh-kit.sh
+R=agent-relay-2026.12.9   # the release tag that ships refresh-kit.sh (its release notes name it); main only for testing
 curl -fsSLo refresh-kit.sh "https://raw.githubusercontent.com/AgentWorkforce/infra/$R/scripts/selfhost/recipes/eks-rds-okta/refresh-kit.sh" && bash refresh-kit.sh --ref "$R"
 ```
 
@@ -300,7 +308,8 @@ your secret store) when the runner is retired.
 **Default installs stop at the fence.** The chart's default legacy worker
 components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
 install, and the fence refuses them. Scaling them to zero stops those
-workers; agree it with the install owner and Agent Relay support, set
+workers (new sessions still list through the native consumer, but get no
+summary from `bob-costas` and no status from `referee`); agree it with the install owner and Agent Relay support, set
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 

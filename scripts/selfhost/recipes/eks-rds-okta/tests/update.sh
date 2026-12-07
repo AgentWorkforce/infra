@@ -14,6 +14,11 @@ t_ok()  { echo "PASS  $*"; PASS=$((PASS+1)); }
 t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 B="${UPDATE_TEST_BASH:-bash}"
+unset ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN ERASER_ROLE_NAME ERASE_INGEST_ROLE_ARN ERASE_OPENSEARCH_ROLE_MAPPED \
+  INDEXER_ROLE_ARN READER_ROLE_ARN RDS_SNAPSHOT_ID RDS_SNAPSHOT_CONFIRMED RDS_INSTANCE_ID RDS_ADMIN_SECRET_ARN \
+  TARGET_VERSION UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
+  UPDATE_KIT_SUMS STATE_DIR SNAPSHOT_POLL SNAPSHOT_WAIT_LOOPS KUBE_CONTEXT EKS_CLUSTER NAMESPACE RELEASE
+export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
 
 # The operator's folder holds only update.sh and env.sh. The recipe scripts it
 # downloads are served by the curl stub from $T/raw (RK: the recipe at commit C),
@@ -71,11 +76,16 @@ if [[ "${STUB_IAM:-}" == store && "$a" == iam\ * ]]; then
   mkdir -p "$W/iam"
   case "$a" in
     "iam get-role "*)
-      if [[ -f "$W/iam/role-$role" ]]; then jq -c --arg n "$role" '{Role: {RoleName: $n, Arn: ("arn:aws:iam::111122223333:role/" + $n), AssumeRolePolicyDocument: .}}' "$W/iam/role-$role"
+      if [[ -f "$W/iam/role-$role" ]]; then
+        jq -c --arg n "$role" --arg p "$(cat "$W/iam/path-$role" 2>/dev/null || echo /)" --arg t "$(cat "$W/iam/tag-$role" 2>/dev/null)" \
+          '{Role: {RoleName: $n, Arn: ("arn:aws:iam::111122223333:role" + $p + $n), AssumeRolePolicyDocument: ., Tags: (if $t == "" then [] else [{Key: "agent-relay-install", Value: $t}] end)}}' "$W/iam/role-$role"
       elif [[ "$role" == agent-relay-ingest ]]; then echo '{"Role":{"RoleName":"agent-relay-ingest","Arn":"arn:aws:iam::111122223333:role/agent-relay-ingest","AssumeRolePolicyDocument":{}}}'
       else echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254; fi ;;
     "iam create-role "*) K=--assume-role-policy-document; arg "$@" > "$W/iam/role-$role"
-      printf '{"Role":{"Arn":"arn:aws:iam::111122223333:role/%s"}}\n' "$role" ;;
+      K=--path; arg "$@" > "$W/iam/path-$role"
+      t="${a#*Key=agent-relay-install,Value=}"; t="${t%% *}"; printf '%s' "$t" > "$W/iam/tag-$role"
+      printf '{"Role":{"Arn":"arn:aws:iam::111122223333:role%s%s"}}\n' "$(cat "$W/iam/path-$role")" "$role" ;;
+    "iam tag-role "*) t="${a#*Key=agent-relay-install,Value=}"; t="${t%% *}"; printf '%s' "$t" > "$W/iam/tag-$role" ;;
     "iam update-assume-role-policy "*) K=--policy-document; arg "$@" > "$W/iam/role-$role" ;;
     "iam put-role-policy "*) K=--policy-document; arg "$@" > "$W/iam/pol-$role-$pol" ;;
     "iam get-role-policy "*) [[ -f "$W/iam/pol-$role-$pol" ]] || { echo "An error occurred (NoSuchEntity)" >&2; exit 254; }
@@ -92,8 +102,9 @@ case "$a" in
   "rds describe-db-snapshots"*)
     [[ -n "${STUB_SNAP_MISSING:-}" ]] && { echo "An error occurred (DBSnapshotNotFound)" >&2; exit 254; }
     if [[ -e "$W/snap-created" ]]; then n=$(( $(cat "$W/snap-polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$W/snap-polls"
-      (( n >= 2 )) && echo available || echo creating
-    else echo "${STUB_SNAP_STATUS:-available}"; fi ;;
+      st=creating; (( n >= 2 )) && st=available
+    else st="${STUB_SNAP_STATUS:-available}"; fi
+    printf '%s\t%s\n' "$st" "${STUB_SNAP_SOURCE-db1}" ;;
   "opensearch describe-domain"*) echo "${STUB_FGAC:-True}" ;;
   "iam get-role "*)
     case "${STUB_IAM:-ok}" in
@@ -122,13 +133,14 @@ export PATH="$T/bin:$PATH" W IR ER NO_TOKEN_CACHE=1
 cat > "$RK/09-upgrade.sh" <<'X'
 . "$(dirname "$0")/env.sh"
 echo "09 $* RDS=${RDS_ADMIN_SECRET_ARN:-}" >> "$W/calls.log"
-[[ "${STUB_09_RC:-0}" == 0 ]] || exit "$STUB_09_RC"
+[[ "${STUB_09_RC:-0}" == 1 ]] && exit 1
 e="$(dirname "$0")/env.sh"
 # edited through the env.sh link in place, as the real 09 does (python open/write)
 python3 -c 'import re,sys; p,v=sys.argv[1:3]; s=open(p).read(); s=re.sub(r"(?m)^export RELEASE_VERSION=.*$", "export RELEASE_VERSION=%r" % v, s); s=re.sub(r"(?m)^export CHART_VERSION=.*$", "export CHART_VERSION=%r" % "0.7.130", s); open(p,"w").write(s)' "$e" "$1"
 r="$(tail -n1 "$W/rel" | cut -d' ' -f1)"; echo "$((r + 1)) deployed 0.7.130" >> "$W/rel"
 m=enforce; [[ "$*" == *"--capture-policy report"* ]] && m=report
 jq --arg m "$m" '.["sessions-pipeline"].ingestEdge.capturePolicyUploads = $m | .["relay-control"].capturePolicyUploads = $m' "$W/uservals.json" > "$W/u.tmp" && mv "$W/u.tmp" "$W/uservals.json"
+exit "${STUB_09_RC:-0}"
 X
 cat > "$RK/08-session-erase.sh" <<'X'
 . "$(dirname "$0")/env.sh"
@@ -194,14 +206,16 @@ reset() {
 }
 run() { ( cd "$SK" && "$B" update.sh "$@" ) 2>&1; }
 calls() { tr '\n' '|' < "$W/calls.log"; }
-SD="$T/state/update/2026.12.6"
+H="$(printf 'stub|agent-relay|agent-relay' | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:8])')"
+SD="$T/state/update/agent-relay-agent-relay-$H/2026.12.6"
+EN="agent-relay-eraser-$H"; ERD="arn:aws:iam::111122223333:role/$EN"   # --create-eraser-role's default role
 
 # 1 the whole update, in order --------------------------------------------------
 reset
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=snap-before RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 </dev/null)"; rc=$?
-want="09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:x|08 --print-iam-policy role=$ER|02 role=$ER|08 --check|08 --check|08 --stage fence role=$ER|08 --check|08 --stage bytes role=$ER|08 --check|08 --stage api role=$ER|08 --check|07 |"
+want="09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:x|08 --print-iam-policy role=|08 --print-iam-policy role=$ER|02 role=$ER|08 --check|08 --check|08 --stage fence role=$ER|08 --check|08 --stage bytes role=$ER|08 --check|08 --stage api role=$ER|08 --check|07 |"
 expect "full run: exit 0" '[[ $rc == 0 ]]'
-expect "full run: 09 (capture policy enforced), eraser role check, 02, 08 check + fence/bytes/api one per run, 07, in that order" '[[ "$(calls)" == "$want" ]]'
+expect "full run: 09 (capture policy enforced), writer guard, eraser role check, 02, 08 check + fence/bytes/api one per run, 07, in that order" '[[ "$(calls)" == "$want" ]]'
 [[ "$(calls)" == "$want" ]] || { echo "   got:  $(calls)"; echo "   want: $want"; }
 expect "full run: env.sh records the eraser role once each (the old hard-empty ERASE_AWS_ROLE_ARN replaced), copy kept" \
   '[[ "$(grep -c "ERASE_AWS_ROLE_ARN=" "$SK/env.sh")" == 1 ]] && grep -qx "export ERASE_AWS_ROLE_ARN='"'"'$ER'"'"'" "$SK/env.sh" && grep -q "ERASER_ROLE_ARN='"'"'$ER'"'"'" "$SK/env.sh" && [[ -f "$SD/env.sh.before-update" ]]'
@@ -216,8 +230,8 @@ expect "full run: the expected IAM policy is left in the kit for the AWS admin" 
 # 2 rerun: everything is done, nothing changes ------------------------------------------
 : > "$W/calls.log"
 o="$(run 2026.12.6 </dev/null)"; rc=$?
-expect "rerun: exit 0 with no 09, no 02, no stage; only the read-only check and 07" '[[ $rc == 0 && "$(calls)" == "08 --print-iam-policy role=$ER|08 --check|08 --check|07 |" ]]'
-[[ "$(calls)" == "08 --print-iam-policy role=$ER|08 --check|08 --check|07 |" ]] || echo "   got: $(calls)"
+expect "rerun: exit 0 with no 09, no 02, no stage; only the read-only check and 07" '[[ $rc == 0 && "$(calls)" == "08 --print-iam-policy role=$ER|08 --print-iam-policy role=$ER|08 --check|08 --check|07 |" ]]'
+[[ "$(calls)" == "08 --print-iam-policy role=$ER|08 --print-iam-policy role=$ER|08 --check|08 --check|07 |" ]] || echo "   got: $(calls)"
 expect "rerun: each step says why it is skipped" 'grep -q "skipped (recorded)" <<<"$o" && grep -q "skipped (already on 2026.12.6)" <<<"$o" && grep -q "skipped (mapping recorded)" <<<"$o"'
 
 # 3 pause for the role ARN, then resume ----------------------------------------------------
@@ -329,33 +343,94 @@ expect "--env: that env.sh is used and edited in place, evidence and the policy 
   '[[ $rc == 0 && -d "$T/elsewhere/evidence" && -f "$T/elsewhere/eraser-iam-policy.json" ]] && grep -q "RELEASE_VERSION=.2026.12.6." "$T/elsewhere/env.sh" && [[ ! -L "$T/elsewhere/env.sh" ]]'
 o="$( cd "$T" && "$B" "$SK/update.sh" 2026.12.6 </dev/null 2>&1)"; rc=$?
 expect "no env.sh found: refused with what to do" '[[ $rc == 1 ]] && grep -q "no env.sh" <<<"$o"'
-expect "no temp folder left behind" '[[ -z "$(ls -d "${TMPDIR:-/tmp}"/ar-update.* 2>/dev/null)" ]]'
+expect "no temp folder left behind" '[[ -z "$(ls -A "$TMPDIR")" ]]'
 
 # --create-eraser-role ---------------------------------------------------------------------------------
 reset
 o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role: creates the role (trust), its permissions and the ingest assume statement, then uses it to the end" \
-  '[[ $rc == 0 ]] && grep -q "CREATED role agent-relay-session-eraser" <<<"$o" && grep -q "CREATED inline policy agent-relay-session-eraser on agent-relay-session-eraser" <<<"$o" && grep -q "CREATED inline policy agent-relay-assume-session-eraser on agent-relay-ingest" <<<"$o" && grep -q "^02 role=$ER" "$W/calls.log" && grep -q "^08 --stage bytes role=$ER" "$W/calls.log"'
+  '[[ $rc == 0 ]] && grep -q "CREATED role $ERD with trust policy eraserRoleTrust (tag agent-relay-install=stub/agent-relay/agent-relay)" <<<"$o" && grep -q "CREATED inline policy agent-relay-session-eraser on $EN" <<<"$o" && grep -q "CREATED inline policy agent-relay-assume-session-eraser on agent-relay-ingest" <<<"$o" && grep -q "^02 role=$ERD" "$W/calls.log" && grep -q "^08 --stage bytes role=$ERD" "$W/calls.log"'
 expect "--create-eraser-role: the documents are exactly what 08 --print-iam-policy prints" \
-  'jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRoleTrust" "$W/iam/role-agent-relay-session-eraser" >/dev/null && jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRolePermissions" "$W/iam/pol-agent-relay-session-eraser-agent-relay-session-eraser" >/dev/null && jq -e --arg e "$ER" ".Statement[0].Resource == \$e and .Statement[0].Action == \"sts:AssumeRole\"" "$W/iam/pol-agent-relay-ingest-agent-relay-assume-session-eraser" >/dev/null'
+  'jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRoleTrust" "$W/iam/role-$EN" >/dev/null && jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRolePermissions" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null && jq -e --arg e "$ERD" ".Statement[0].Resource == \$e and .Statement[0].Action == \"sts:AssumeRole\"" "$W/iam/pol-agent-relay-ingest-agent-relay-assume-session-eraser" >/dev/null'
 expect "--create-eraser-role: no other IAM write (no attach, user, key or managed policy; ingest trust untouched)" \
   '! grep -qE "^aws iam (attach|create-user|create-access-key|update-assume-role-policy --role-name agent-relay-ingest|create-policy)" "$W/aws.log"'
 : > "$W/aws.log"; rm -f "$SD/eraser-role.done"
 o="$(STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role again: idempotent (everything unchanged, no IAM write)" \
   '[[ $rc == 0 ]] && grep -q "trust policy unchanged" <<<"$o" && [[ "$(grep -c " unchanged" <<<"$o")" -ge 3 ]] && ! grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy)" "$W/aws.log"'
-echo '{"Version":"2012-10-17","Statement":[]}' > "$W/iam/role-agent-relay-session-eraser"; rm -f "$SD/eraser-role.done"
+echo '{"Version":"2012-10-17","Statement":[]}' > "$W/iam/role-$EN"; rm -f "$SD/eraser-role.done"
 o="$(STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role on a drifted role: updates its trust and says so" '[[ $rc == 0 ]] && grep -q "UPDATED its trust policy" <<<"$o"'
 reset
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-ingest RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-expect "--create-eraser-role never makes the ingest writer's role the eraser" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy)" "$W/aws.log"'
+expect "--create-eraser-role never makes the ingest writer's role the eraser; env.sh untouched" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|tag-role)" "$W/aws.log" && grep -qx "export ERASE_AWS_ROLE_ARN=.." "$SK/env.sh" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
 reset
 o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role --dry-run </dev/null)"; rc=$?
-expect "--create-eraser-role --dry-run: says what it would create, writes nothing" '[[ $rc == 0 ]] && grep -q "WOULD create or update role $ER" <<<"$o" && ! ls "$W/iam"/* >/dev/null 2>&1'
+expect "--create-eraser-role --dry-run: says what it would create, writes nothing" '[[ $rc == 0 ]] && grep -q "WOULD create or update role $ERD" <<<"$o" && ! ls "$W/iam"/* >/dev/null 2>&1'
 reset
 o="$(STUB_02_RC=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-expect "FGAC mapping not possible with this login: the manual step is printed" '[[ $rc == 1 ]] && grep -q "Manual step if this login is not the OpenSearch FGAC admin" <<<"$o" && grep -q "ERASER_ROLE_ARN=$ER bash 02-opensearch-roles.sh" <<<"$o"'
+expect "FGAC mapping not possible with this login: the manual step is printed" '[[ $rc == 1 ]] && grep -q "Manual step if this login is not the OpenSearch FGAC admin" <<<"$o" && grep -q "ERASER_ROLE_ARN=$ERD bash 02-opensearch-roles.sh" <<<"$o"'
+
+# --create-eraser-role: ownership, accounts, paths ----------------------------------------------------
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-$EN"; printf 'other/agent-relay/agent-relay' > "$W/iam/tag-$EN"
+o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: a role tagged for another install is refused, nothing written in IAM" \
+  '[[ $rc == 1 ]] && grep -q "belongs to another install (other/agent-relay/agent-relay" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-$EN"
+o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: an untagged role under the default name is not adopted" \
+  '[[ $rc == 1 ]] && grep -q "was not made by update.sh for this install" <<<"$o" && ! grep -qE "^aws iam (put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-agent-relay-session-eraser"
+o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-session-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: an untagged role named explicitly is adopted (tagged) and updated" \
+  '[[ $rc == 0 ]] && grep -q "TAGGED agent-relay-install=stub/agent-relay/agent-relay" <<<"$o" && [[ "$(cat "$W/iam/tag-agent-relay-session-eraser")" == stub/agent-relay/agent-relay ]] && grep -q "UPDATED its trust policy" <<<"$o"'
+reset
+o="$(STUB_IAM=store ERASER_ROLE_ARN=arn:aws:iam::444455556666:role/eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: a role in another account than the login is refused before any IAM write" \
+  '[[ $rc == 1 ]] && grep -q "in another account than this login" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
+reset
+o="$(STUB_IAM=store ERASER_ROLE_ARN=arn:aws:iam::111122223333:role/team/ar-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: an ARN with a path creates the role under that path" \
+  '[[ $rc == 0 ]] && grep -q "iam create-role --role-name ar-eraser --path /team/ " "$W/aws.log" && grep -q "CREATED role arn:aws:iam::111122223333:role/team/ar-eraser" <<<"$o"'
+
+# snapshot source and confirmations ---------------------------------------------------------------------
+reset
+o="$(STUB_SNAP_SOURCE=other-db ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "a snapshot of another database is refused, no 09" '[[ $rc == 1 && ! -s "$W/calls.log" ]] && grep -q "taken of other-db, not of this install.s database db1" <<<"$o"'
+o="$(STUB_SNAP_MISSING=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "a snapshot this login can't read, no terminal: pauses for RDS_SNAPSHOT_CONFIRMED, no 09" \
+  '[[ $rc == 3 && ! -s "$W/calls.log" ]] && grep -q "RDS_SNAPSHOT_ID=s1 RDS_SNAPSHOT_CONFIRMED=s1 bash update.sh 2026.12.6" <<<"$o"'
+o="$(STUB_SNAP_MISSING=1 RDS_SNAPSHOT_CONFIRMED=s1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "RDS_SNAPSHOT_CONFIRMED=<that id>: recorded as confirmed, carries on" '[[ $rc == 0 ]] && grep -q "s1 .*confirmed" "$SD/snapshot.done"'
+reset
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"
+# a second release in the same namespace, same STATE_DIR, not upgraded yet
+printf '%s\n' "${ENV0/RELEASE=agent-relay/RELEASE=agent-relay-b}" > "$SK/env.sh"
+echo "7 deployed 0.7.91" > "$W/rel"; echo '{"sessions-pipeline":{"ingestEdge":{"enabled":true}}}' > "$W/uservals.json"
+o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 --dry-run </dev/null)"; rc=$?
+expect "two installs sharing STATE_DIR do not share the snapshot record" '[[ $rc == 0 ]] && grep -q "WOULD ask for the identifier" <<<"$o" && [[ "$(ls "$T/state/update" | wc -l | tr -d " ")" == 1 ]]'
+
+# 09 CHECK needs acceptance, also on a rerun ----------------------------------------------------------------
+reset
+o="$(STUB_09_RC=2 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "09 CHECK, no terminal: pauses for UPDATE_ACCEPT_CHECK=yes, nothing after 09" \
+  '[[ $rc == 3 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "UPDATE_ACCEPT_CHECK=yes bash update.sh 2026.12.6" <<<"$o" && [[ -f "$SD/upgrade.check" ]]'
+: > "$W/calls.log"
+o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
+expect "09 CHECK: a rerun without the acceptance pauses again (Helm already on the version is not enough)" '[[ $rc == 3 ]] && ! grep -q "^02" "$W/calls.log"'
+o="$(UPDATE_ACCEPT_CHECK=yes ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
+expect "09 CHECK accepted with UPDATE_ACCEPT_CHECK=yes: carries on, no second 09" '[[ $rc == 0 ]] && grep -q "09 CHECK accepted" <<<"$o" && [[ "$(grep -c "^09" "$W/calls.log")" == 0 && ! -f "$SD/upgrade.check" ]]'
+
+# arguments, the rerun command, the OpenSearch override ---------------------------------------------------------
+reset
+o="$(run 2026.12.6 --from 'snapshot upgrade' </dev/null)"; rc=$?
+expect "--from with two steps is refused" '[[ $rc == 1 ]] && grep -q "no step" <<<"$o"'
+reset; mkdir -p "$T/my kit"; cp "$SK/env.sh" "$T/my kit/env.sh"
+o="$( cd "$T" && RDS_SNAPSHOT_ID=s1 "$B" "$SK/update.sh" 2026.12.6 --env "$T/my kit/env.sh" --no-edge </dev/null 2>&1)"; rc=$?
+expect "the rerun command keeps --env (quoted) and --no-edge" '[[ $rc == 3 ]] && grep -qF "Then rerun: ERASER_ROLE_ARN=<arn> bash $SK/update.sh 2026.12.6 --env $(printf %q "$T/my kit/env.sh") --no-edge" <<<"$o"'
+reset
+o="$(ERASE_OPENSEARCH_ROLE_MAPPED=yes ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "ERASE_OPENSEARCH_ROLE_MAPPED=yes: 02 not run, the stages carry on" '[[ $rc == 0 ]] && ! grep -q "^02" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log"'
 
 # The pins in update.sh are the files at its pinned commit (needs that commit in
 # the checkout: CI fetches all history; a shallow clone skips this).

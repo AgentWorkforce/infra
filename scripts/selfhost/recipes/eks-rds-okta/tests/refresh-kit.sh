@@ -77,7 +77,7 @@ expect "refresh: the old kit is backed up (private), without evidence or STATE_D
 expect "refresh: evidence and the operator's own file stay; the latter is reported" '[[ -f "$O/evidence/run1/x.txt" && -f "$O/notes.txt" ]] && grep -q "left in place):.*notes.txt" <<<"$o"'
 expect "refresh: a vendored script that no longer matches its pin moves to the backup" '[[ ! -e "$O/vendor/scripts/selfhost/configure-rds.sh" ]] && grep -q "moved vendor/scripts/selfhost/configure-rds.sh" <<<"$o"'
 expect "refresh: the ref is resolved to one commit and every file comes from it" \
-  'grep -q "api.test/repos/AgentWorkforce/infra/commits/agent-relay-2026.12.9" "$T/curl.log" && ! grep "raw.test" "$T/curl.log" | grep -qv "/$SHA/"'
+  'grep -q "api.test/repos/AgentWorkforce/infra/commits/agent-relay-2026.12.9" "$T/curl.log" && grep -q "raw.test/AgentWorkforce/infra/$SHA/" "$T/curl.log" && ! grep "raw.test" "$T/curl.log" | grep -qv "/$SHA/"'
 DIGEST="$(sed -nE 's/^ *kit digest ([0-9a-f]{64})$/\1/p' <<<"$o" | head -n1)"
 
 old_kit
@@ -98,6 +98,18 @@ expect "GITHUB_TOKEN: sent in a curl config file (not argv), never printed" '[[ 
 old_kit
 o="$(cd "$O" && "$B" refresh-kit.sh --ref 'main;rm' 2>&1)"; rc=$?
 expect "a ref that is not a git ref: refused" '[[ $rc != 0 ]] && grep -q "is not a git ref" <<<"$o" && same_as_old'
+old_kit
+mkdir -p "$O/data/state"; echo "secret" > "$O/data/state/passwords"; echo "x" > "$O/data/other.txt"
+sed -i.bak "s#STATE_DIR=.*#STATE_DIR=\"$O/data/state\"#" "$O/env.sh"; rm -f "$O/env.sh.bak"
+o="$(cd "$O" && "$B" refresh-kit.sh --ref main 2>&1)"; rc=$?
+expect "STATE_DIR deeper inside a kit folder: that folder is not backed up (secrets stay out of the backup)" \
+  'b="$(ls -d "$O"/kit-backups/*/)"; [[ $rc == 0 && ! -e "$b/data" && "$(cat "$O/data/state/passwords")" == secret ]] && grep -q "not backed up: data (holds STATE_DIR" <<<"$o"'
+old_kit
+mkdir -p "$T/outside"; rm -rf "$O/vendor"; ln -s "$T/outside" "$O/vendor"
+o="$(cd "$O" && "$B" refresh-kit.sh --ref main 2>&1)"; rc=$?
+expect "a symlinked folder in the kit: refused before installing, nothing written through it" \
+  '[[ $rc != 0 ]] && grep -q "is a symlink" <<<"$o" && [[ -z "$(ls -A "$T/outside")" && "$(cat "$O/lib.sh")" == old ]]'
+rm -f "$O/vendor"
 
 echo; echo "refresh-kit tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

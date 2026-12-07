@@ -141,10 +141,23 @@ PY
     [[ -e "$e" || -L "$e" ]] || continue
     n="${e##*/}"
     case "$n" in evidence|kit-backups|.kit-refresh.*) continue ;; esac
-    if [[ -n "$STATE" && "$e" == "$STATE" ]]; then continue; fi
+    # STATE_DIR (Secret backups, credential files) never goes into the kit backup,
+    # also when it sits deeper inside a top-level folder of the kit
+    if [[ -n "$STATE" && ( "$e" == "$STATE" || "$STATE" == "$e"/* ) ]]; then
+      echo "    not backed up: $n (holds STATE_DIR $STATE)"; continue
+    fi
     cp -Rp "$e" "$B/" || die "backup of $n failed; nothing changed"
   done
 
+  # A symlinked folder in the kit would make an install write outside it: refuse first.
+  local dd c
+  while read -r _ _ p; do
+    dd="$(dirname "$p")"; c="$KIT"
+    while [[ "$dd" != . ]]; do
+      c="$KIT/${dd}"; [[ ! -L "$c" ]] || die "$c is a symlink: the refresh only writes inside $KIT; nothing changed (backup at $B)"
+      dd="$(dirname "$dd")"
+    done
+  done < "$W/files"
   printf '==> Installing\n'
   local added=0 updated=0 same=0 skipped=""
   while read -r mode _ p; do
