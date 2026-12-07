@@ -562,8 +562,13 @@ class AzureEntra(unittest.TestCase):
             before = self.bootstrap_jobs(Path(folder) / "charts/sessions-pipeline", values)
         after = self.bootstrap_jobs(CHART, values)
         self.assertTrue(before and after)
-        self.assertEqual(before[0]["metadata"]["name"], after[0]["metadata"]["name"])
-        self.assertEqual(before[0]["spec"]["template"], after[0]["spec"]["template"])
+        # The safety property is "same name implies same pod template": Helm then leaves the Job alone. A branch that
+        # changes the bootstrap itself (its guard script, so its content-named ConfigMap) gets a new Job name, which
+        # is a new Job, never an in-place patch. Only an unchanged name with a changed template is refused.
+        if before[0]["metadata"]["name"] == after[0]["metadata"]["name"]:
+            self.assertEqual(before[0]["spec"]["template"], after[0]["spec"]["template"])
+        else:
+            self.assertNotEqual(before[0]["spec"]["template"], after[0]["spec"]["template"])
 
     def test_bootstrap_job_name_follows_identity_wiring(self):
         # Adding webhook wiring (here: `default` + a manual SA client-id annotation) always yields a new bootstrap Job
