@@ -40,6 +40,8 @@ provider "aws" {
 }
 
 locals {
+  inventory         = jsondecode(file("${path.module}/../environments.json"))
+  approved_targets  = { for account in local.inventory.accounts : account.account_id => account if account.provision == "new" }
   source_account_id = split(":", var.source_admin_role_arn)[4]
   trust = {
     Version = "2012-10-17"
@@ -67,6 +69,18 @@ resource "aws_iam_role" "operator" {
     precondition {
       condition     = var.target_account_id != local.source_account_id
       error_message = "The source account already uses its platform-owned administrator role."
+    }
+    precondition {
+      condition     = var.source_admin_role_arn == local.inventory.source_admin_role_arn
+      error_message = "The source must equal the reviewed inventory's existing infra-ops administrator."
+    }
+    precondition {
+      condition     = contains(keys(local.approved_targets), var.target_account_id)
+      error_message = "The target must be a new role in the reviewed active-account inventory."
+    }
+    precondition {
+      condition     = try(local.approved_targets[var.target_account_id].access_level == var.access_level, false)
+      error_message = "The permission set must equal the reviewed account permission set."
     }
   }
 }

@@ -41,6 +41,7 @@ AWS_PROFILE=sessions-prod terraform -chdir=agent/operator-aws-access/terraform p
   -var-file=/path/to/private-plans/sessions-prod.tfvars.json \
   -out=/path/to/private-plans/sessions-prod.tfplan
 AWS_PROFILE=sessions-prod terraform -chdir=agent/operator-aws-access/terraform apply \
+  -state=/path/to/private-plans/sessions-prod.tfstate \
   /path/to/private-plans/sessions-prod.tfplan
 ```
 
@@ -75,11 +76,14 @@ the exact account AND target role for every destination. It emits profile labels
 and boolean verdicts only, never credentials or AWS stderr. A failure prevents
 installation and must not be reported as complete access.
 
-`install` repeats that proof before atomically replacing the managed block in
+`install` repeats that proof under a lock shared with setup-lane.sh before replacing the managed block in
 `~/.aws/config.local` and current `~/.aws/config`. It preserves existing default,
 instance and legacy numeric profiles, rejects unmanaged name collisions and
 concurrent edits, refuses symlinks, and retains private `.before-org-access`
-backups. Existing backups require operator review before a repeat installation.
+backups. If the second config replacement fails, it restores both originals.
+Existing backups require operator review before a repeat installation. Install
+the reviewed setup-lane.sh before profile activation so both writers share this
+lock; keep other manual AWS config editors closed during activation.
 The existing setup-lane script appends config.local on future runs, so named
 profiles survive setup without an instance replacement or credential copy.
 
@@ -88,8 +92,11 @@ role through default. Example: `aws sts get-caller-identity --profile sessions-p
 After activation, run a fresh `verify` and ask the incumbent lead to confirm it can
 use the named profiles. Preserve its current session and model throughout.
 
-If verification or configuration activation fails, restore both saved config
-files as `agent` and rerun the old two-account identity checks. Do not automatically
+If verification fails before installation, config is unchanged and no backup is
+created: fix the missing access and rerun verification. If configuration activation
+fails after backups exist, the installer attempts to restore both originals;
+inspect its result, restore the saved files as `agent` if needed, and rerun the
+old two-account identity checks. Do not automatically
 destroy roles or revoke existing access; IAM rollback needs the infrastructure
 owner's explicit instruction. The Terraform role has `prevent_destroy`.
 
