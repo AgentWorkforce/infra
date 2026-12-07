@@ -84,6 +84,23 @@ class HookSwitchTests(unittest.TestCase):
             self.run_action("cut")
         self.assertEqual(self.managed.read_bytes(), before)
 
+    def test_missing_production_helper_blocks_cut_before_write(self):
+        self.prod_helper.chmod(0o600)
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "prod helper is missing or not executable"):
+            self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+
+    def test_unquoted_relay_command_blocks_cut_before_write(self):
+        changed = json.loads(self.codex.read_text())
+        changed["hooks"]["Stop"] = [{"hooks": [{"command":
+            str(self.prod_helper).replace(" ", "\\ ") + " codex-stop-hook", "type": "command"}]}]
+        self.codex.write_text(json.dumps(changed))
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "unrecognized Relay hook command syntax"):
+            self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+
     def test_unpaired_event_blocks_cut_before_write(self):
         reference = json.loads((self.backup / "codex-hooks.json").read_text())
         reference["hooks"]["Stop"] = [{"hooks": [self.prod]}]

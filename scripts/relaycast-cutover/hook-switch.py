@@ -72,6 +72,20 @@ def require_executable_helpers(data, label, home=None):
                         raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
+def reject_unrecognized_relay_hooks(data, home=None):
+    """Refuse Relay-looking commands that the switch cannot safely classify."""
+    helper_names = ("Agent Relay Helper", "Agent Relay Alpha Helper")
+    for groups in data["hooks"].values():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                command = hook.get("command", "")
+                if (isinstance(command, str) and
+                        any(helper in command.replace("\\ ", " ") for helper in helper_names) and
+                        any(name in command for name in HOOK_COMMANDS) and
+                        flavor(hook, home) is None):
+                    raise ValueError("unrecognized Relay hook command syntax; refusing switch")
+
+
 def hooks_of(data, label, home=None):
     return sorted(
         (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
@@ -179,10 +193,14 @@ def main():
             raise ValueError(f"{target} must contain a hooks object")
         if not isinstance(reference_data, dict) or not isinstance(reference_data.get("hooks"), dict):
             raise ValueError(f"{reference} must contain a hooks object")
+        reject_unrecognized_relay_hooks(current_data, args.home)
+        reject_unrecognized_relay_hooks(reference_data, args.home)
         if signatures(reference_data, "prod", args.home) != signatures(reference_data, "alpha", args.home):
             raise ValueError(f"{reference} has unmatched production and Alpha event/matcher/hook entries")
         source = "alpha" if args.direction in ("inspect", "cut") else "prod"
         require_executable_helpers(reference_data, source, args.home)
+        if args.direction in ("inspect", "cut"):
+            require_executable_helpers(reference_data, "prod", args.home)
         if args.direction == "inspect":
             if not hooks_of(reference_data, "prod", args.home) or not hooks_of(reference_data, "alpha", args.home):
                 raise ValueError(f"{reference} must contain both production and Alpha hooks")
