@@ -49,6 +49,42 @@ assert node["nodeID"] == claim["nodeID"]
 print("alpha_relaycast_binding=verified")
 PY
 
+# Node claims and Cloud workspace IDs do not prove which Relaycast workspace
+# the session's credential reaches. Resolve the actual workspace key with the
+# staging engine before registration, and the new registration key before send.
+check_credential_workspace() {
+  python3 - "$HOME/.local/share/com.agentrelay.desktop.alpha/injectable-agents.json" "$1" <<'PY'
+import json, pathlib, sys, urllib.error, urllib.request
+store = json.loads(pathlib.Path(sys.argv[1]).read_text())
+name = sys.argv[2]
+cloud = store.get("cloud") or {}
+base = "https://cast.public-staging.agentrelay.com"
+if cloud.get("baseURL") != base:
+    raise SystemExit("Alpha Relaycast base is not staging")
+if name == "cloud":
+    key = cloud.get("key")
+else:
+    matches = [r for r in store.get("registrations", []) if r.get("name") == name]
+    if len(matches) != 1 or matches[0].get("baseURL") != base:
+        raise SystemExit("Canary registration is absent or ambiguous")
+    key = matches[0].get("workspaceKey")
+if not isinstance(key, str) or not key:
+    raise SystemExit("Alpha workspace key is unavailable")
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+request = urllib.request.Request(base + "/v1/workspace", headers={
+    "Authorization": "Bearer " + key, "Accept": "application/json",
+    "User-Agent": "AgentRelay/2026.12.1"})
+with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
+    workspace = json.load(response).get("data", {})
+if workspace.get("id") != "cd0f3098325d4e88":
+    raise SystemExit("Alpha credential reaches the wrong Relaycast workspace")
+print("alpha_credential_workspace=verified")
+PY
+}
+check_credential_workspace cloud || exit 77
+
 status=$("$probe" socket-request --socket "$socket" --method GET --path /setup/status --json) || {
   echo 'Alpha setup status unavailable; run inside the coding-agent session, not a bare SSM shell' >&2
   exit 77
@@ -70,6 +106,7 @@ if ! "$probe" register --socket "$socket" --name "$canary_name" --mcp none --jso
   exit 77
 fi
 who=$("$probe" whoami --socket "$socket" --json)
+check_credential_workspace "$canary_name" || exit 77
 printf '%s' "$who" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)

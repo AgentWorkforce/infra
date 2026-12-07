@@ -52,7 +52,7 @@ done
 [[ -n "$backup_dir" && -d "$backup_dir" ]] && echo backup=present || echo backup=missing
 
 python3 - "$platform" "$alpha_state" "$HOME" <<'PY'
-import json, pathlib, sys
+import collections, json, pathlib, sys, urllib.request
 platform, state_dir, home = sys.argv[1:]
 home = pathlib.Path(home)
 state_dir = pathlib.Path(state_dir)
@@ -123,6 +123,38 @@ for name in ("spawn-node.json", "spawn-node-claim.json"):
             print("alpha_cloud_workspace=" + str(data.get("workspaceID", "unavailable")))
     except (OSError, ValueError, TypeError, AttributeError):
         print(f"{name}=unavailable")
+
+# Resolve the *credential* binding as well as the node claim. These can differ.
+# Never print a key, response body, or registration metadata.
+try:
+    store = json.loads((state_dir / "injectable-agents.json").read_text())
+    cloud = store.get("cloud") or {}
+    base = "https://cast.public-staging.agentrelay.com"
+    if cloud.get("baseURL") != base:
+        raise ValueError("not the staging Relaycast base")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, request, fp, code, message, headers, new_url):
+            return None
+    opener = urllib.request.build_opener(NoRedirect())
+    def workspace_for(key):
+        if not isinstance(key, str) or not key:
+            return "unavailable"
+        request = urllib.request.Request(base + "/v1/workspace", headers={
+            "Authorization": "Bearer " + key, "Accept": "application/json",
+            "User-Agent": "AgentRelay/2026.12.1"})
+        try:
+            with opener.open(request, timeout=12) as response:
+                return str(json.load(response).get("data", {}).get("id", "unavailable"))
+        except Exception:
+            return "unavailable"
+    print("alpha_credential_workspace=" + workspace_for(cloud.get("key")))
+    counts = collections.Counter(workspace_for(r.get("workspaceKey")) for r in
+                                 store.get("registrations", []) if r.get("baseURL") == base)
+    print("alpha_registration_workspace_counts=" +
+          (",".join(f"{workspace}:{count}" for workspace, count in sorted(counts.items())) or "none"))
+except (OSError, ValueError, TypeError, AttributeError):
+    print("alpha_credential_workspace=unavailable")
+    print("alpha_registration_workspace_counts=unavailable")
 PY
 
 # Session sockets may refuse a non-agent SSM/SSH shell. Report that gate without
