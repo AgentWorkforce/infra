@@ -1,5 +1,57 @@
 # Recipe: Agent Relay on an existing EKS cluster with RDS, OpenSearch and Okta
 
+## Upgrade path: one file, one command
+
+`update.sh` is self-contained: it can be sent on its own. Put it in the folder
+that holds your filled-in `env.sh` (your old kit is fine) and run:
+
+```sh
+cd ~/ar-kit                       # the folder with your env.sh
+RDS_ADMIN_SECRET_ARN=<arn> bash update.sh 2026.12.6 --dry-run    # what it would do; changes nothing
+RDS_ADMIN_SECRET_ARN=<arn> bash update.sh 2026.12.6
+```
+
+It downloads the scripts it runs (`lib.sh`, `02`, `03`, `07`, `08`, `09`)
+from this repository at one pinned commit into a private temp folder, checks
+each against the SHA-256 written in `update.sh`, and runs nothing if any
+differs. Then, in order, each step skipped when the cluster already shows it
+done: preflight (tools, AWS identity, kube context, `env.sh`), the RDS snapshot
+(asks for its identifier, or `--snapshot` takes it), `09-upgrade.sh 2026.12.6
+--enforce-capture-policy`, the session eraser's IAM role, `02-opensearch-roles.sh`
+for it, the legacy-worker check, `08-session-erase.sh --check` and each stage
+(`fence`, `bytes`, `api`, one per run), and `07-verify.sh`. It stops with exit 3
+when a person must act (it says what, and the exact rerun) and exit 1 on a
+failure; rerun the same command and it resumes (`--from <step>` to start
+later). `bash update.sh --help` lists every option.
+
+- **Eraser role.** By default it prints the three policies
+  (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the
+  AWS admin and pauses; rerun with `ERASER_ROLE_ARN=<arn>`. An operator with
+  IAM rights can add `--create-eraser-role` (role name `ERASER_ROLE_NAME`,
+  default `agent-relay-session-eraser`): it creates or updates exactly that
+  role, its trust and permission policies, and the `sts:AssumeRole` statement
+  on the ingest role, and says what it changed. The eraser is never the ingest
+  writer's role.
+- **Legacy workers.** The fence refuses while `hoopdb-indexer`, `referee` and
+  `bob-costas` run (they do by default). Scaling them to zero stops those
+  workers: agree it with the install owner and Agent Relay support, then add
+  `--stop-legacy-workers` (it sets their `replicas: 0` in `VALUES` and runs `03`).
+- **Still manual** (the summary lists them): an organization owner opens the
+  Policies page, chooses **Automatically upload new sessions** and saves it;
+  everyone reinstalls the desktop app from the release's customer-profile build.
+
+To refresh the whole kit folder as well (keeps `env.sh`, `VALUES`, `STATE_DIR`
+and `evidence/`, backs the old kit up to `kit-backups/`), from the old kit:
+
+```sh
+R=main   # or a release tag that ships refresh-kit.sh
+curl -fsSLo refresh-kit.sh "https://raw.githubusercontent.com/AgentWorkforce/infra/$R/scripts/selfhost/recipes/eks-rds-okta/refresh-kit.sh" && bash refresh-kit.sh --ref "$R"
+```
+
+It resolves the ref to one commit and checks every file against that commit's
+git tree (GitHub API) before changing anything; `--sha256 <kit digest>` also
+pins the exact files.
+
 Install, or repair in place, Agent Relay release **2026.11.24** (chart 0.7.91)
 on an EKS cluster you already run, with:
 
@@ -318,5 +370,5 @@ only with fence-capable images and values.
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
 `helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
-for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, both
-under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.
+for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, `tests/update.sh` for `update.sh` and
+`tests/refresh-kit.sh` for `refresh-kit.sh`, all under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.
