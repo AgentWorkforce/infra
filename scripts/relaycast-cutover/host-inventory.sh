@@ -129,7 +129,8 @@ for name in ("spawn-node.json", "spawn-node-claim.json"):
         print(f"{name}=unavailable")
 node = bindings.get("spawn-node.json") or {}
 claim = bindings.get("spawn-node-claim.json") or {}
-mapped = (bool(node) and bool(claim) and node.get("nodeID") == claim.get("nodeID") and
+mapped = (bool(node) and bool(claim) and bool(node.get("nodeID")) and
+          node.get("nodeID") == claim.get("nodeID") and
           node.get("workspace") == "cd0f3098325d4e88" and
           node.get("baseURL") == "https://cast.public-staging.agentrelay.com" and
           claim.get("workspaceID") == "c6f63f49-89fa-4364-8345-5abb6811f006" and
