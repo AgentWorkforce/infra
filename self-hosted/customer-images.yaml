@@ -486,6 +486,9 @@ images:
         controlPrincipals rule with kinds [hosted] before upgrading (migration
         0079 hosted participants; relaygate v0.1.1 supports it). Mounts the
         hosted MCP relay-events resource (#420, migration 0108_chatgpt_events).
+        MCP provider management is opt-in (#421): clients reconnect with
+        ?tool_profile=provider-management on the MCP URL to list the Amp,
+        Factory, Replicas and Capy tools.
         The image Cmd is unchanged (node node_modules/relay-control/dist/server.js),
         so the chart's server.js and migrate-cli.js args still apply.
     license:

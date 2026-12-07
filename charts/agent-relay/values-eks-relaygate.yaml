@@ -41,7 +41,7 @@ relaygate:
       # Hosted MCP participants (ChatGPT, Grok Bot, Muse, Cursor cloud agents, other MCP
       # clients) on a gate-only install, relay-control 0.5.36 or later. They match only
       # rules whose kinds lists hosted; without one, join_relay fails 403 relaygate_denied
-      # (no_hosted_rule:<client>). List only the clients you allow. Their own group (55,
+      # (no_hosted_rule:<client>). Delete the clients you don't allow. Their own group (55,
       # ceilings below) keeps them out of the pit.
       - { match: { kinds: [hosted], orgIds: ["<org id>"], clients: [chatgpt, grok-bot, muse, cursor-cloud, mcp] }, gid: 55 }
       - { match: { orgIds: ["<org id>"], emails: ["<admin email>"] }, gid: 33 }
@@ -55,6 +55,7 @@ relaygate:
       - { gid: 11, mode: "660", acl: [{ gid: 22, perm: r }, { gid: 33, perm: r }] }
       - { gid: 22, mode: "660", acl: [{ gid: 33, perm: r }] }
       - { gid: 33, mode: "660" }
+      - { gid: 55, mode: "660", acl: [{ gid: 33, perm: r }] }
   proxy:
     # REQUIRED OVERRIDE: the history origin (sessions-pipeline.ingestEdge.origin).
     sessionsUrl: https://history.placeholder.company

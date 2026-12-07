@@ -527,13 +527,17 @@ outside your network:
 ```yaml
 relaygate:
   policy:
-    groups:
-      - { gid: 55, name: hosted }   # beside your existing groups
+    groups:                         # Helm replaces the whole list: keep your groups
+      - { gid: 11, name: local }
+      - { gid: 22, name: pit }
+      - { gid: 55, name: hosted }
     controlPrincipals:
       - { match: { kinds: [hosted], orgIds: ["<org id>"], clients: [chatgpt, cursor-cloud] }, gid: 55 }
       # ... your existing rules
     ceilings:
       - { gid: 55, never: [22] }    # never the pit
+    sessionDefaults:                # keep your entries; add one for 55 so admins still read
+      - { gid: 55, mode: "660", acl: [{ gid: 33, perm: r }] }
 ```
 
 A rule with `clients` must list `hosted` in `kinds` (relaygate refuses the

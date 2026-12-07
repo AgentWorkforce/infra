@@ -379,7 +379,7 @@ services:
   # global.relaygate.gateOnly.enabled (either scope) so SESSION_READ_API_URL is
   # relaygate's Sessions listener: the read API refuses mints carrying the
   # field. Needs relay-control 0.5.38 or later (older images ignore it); the
-  # chart's pinned image is older, so it has no effect until that pin moves.
+  # chart's default image (0.5.43) includes it.
   # When set, extraEnv may not also set it.
   sessionReadMintIncludeReaderKind: null
 
@@ -421,7 +421,7 @@ capturePolicyUploads: null
 # routines do not need these: they use /cloud/api/v1/mcp/shared-sessions.
 # Needs a relay-control image built from source 35bb2bf (relay-control #420)
 # or later, which mounts the relay-events resource and carries migration
-# 0108_chatgpt_events; the pinned default digest predates it. With the
+# 0108_chatgpt_events; the chart's default image (0.5.43) includes it. With the
 # provider key and ingress.enabled, the chart Ingress denies /internal (deny it
 # on your own ingress otherwise): run the publisher in-cluster.
 mcpEvents:

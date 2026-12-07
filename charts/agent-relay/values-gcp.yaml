@@ -400,8 +400,9 @@ relay-control:
   image:
     # Release image (public GHCR, relay-control 0.5.43, d915df7; publish run
     # 47765179281, GitHub build-provenance attestation; FSL-1.1-ALv2). Adds
-    # Control migrations 0078-0110 over 0.5.35 (forward only, no operator step)
-    # and optional env only. On a gate-only relaygate, add a hosted rule first
+    # Control migrations 0078-0110 over 0.5.35 and optional env only. The
+    # migrations are forward only: back up the Control database before
+    # upgrading. On a gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
     # Mirror it by digest to your registry and override repository.
     repository: ghcr.io/agentworkforce/relay-control
