@@ -297,7 +297,7 @@ class AdvisorAnalysis(unittest.TestCase):
     # locker.provider=azure: native Azure Blob (runner.ts LOCKER_PROVIDER=azure, Shared Key from a file).
     AZURE_VALUES = CHART / "ci/session-analysis-azure-blob-values.yaml"
     AZ_LOCKER = {"existingSecret": "sessions-pipeline", "locker": {"provider": "azure", "endpoint": "", "bucket": "sessions-ci", "azure": {"account": "exampleciacct"}}, "lockerInit": {"enabled": False},
-                 # Only coordination-advisor and session-analysis admit LOCKER_PROVIDER=azure (vendorBindings ownLocker, fefbc87c).
+                 # Stage workers off by default here; test_azure_stage_workers_need_a_supported_image_and_the_key_root enables them.
                  "components": {n: {"enabled": False} for n in ("bob-costas", "referee", "hoopdb-indexer", "session-brief")}}
     AZ_ANALYSIS = {"enabled": True, "keyPrefix": "96bulls",
                    "modelKeySecret": {"name": "analysis-model", "key": "OPENAI_API_KEY"},
@@ -369,21 +369,27 @@ class AdvisorAnalysis(unittest.TestCase):
         # Analysis off: the Locker on Azure renders on its own.
         self.render(dict(self.AZ_LOCKER))
 
-    def test_azure_refuses_workers_the_services_refuse(self):
-        # src/shared/env.ts vendorBindings throws for LOCKER_PROVIDER=azure without ownLocker (fefbc87c, 155f7ba6).
-        for name in ("bob-costas", "referee", "hoopdb-indexer", "session-brief"):
+    SUPPORTED_IMAGE = {"digest": "sha256:5abdf255c046a95018a8b8b6c0023d5beab8fde18249b5be0a05a78525d401d0"}
+
+    def test_azure_stage_workers_need_a_supported_image_and_the_key_root(self):
+        # relayhistory-pipeline 64d79341: bob-costas, referee and hoopdb-indexer read Azure Blob in every auth mode
+        # (Node-store handlers or, with Shared Key, the vendored raw route), and lockerStorageNamespace refuses an
+        # Azure Locker without PIPELINE_KEY_PREFIX. The chart's default image predates that support.
+        for name in ("bob-costas", "referee", "hoopdb-indexer"):
             with self.subTest(component=name):
-                if name != "session-brief":
-                    self.azure(top={"components": {name: {"enabled": True}}}, fail=f"locker.provider=azure requires components.{name}.enabled=false")
-                    continue
-                # session-brief renders only with a full native-brief selection (ci/sessions-pipeline-native-brief).
-                peer = [{"ipBlock": {"cidr": "10.0.0.0/8"}}]
-                brief = {"migrations": {"enabled": False}, "postgresCa": {"enabled": True, "configMap": "public-pg-ca", "sha256": "a" * 64}, "components": {"session-brief": {"enabled": True}},
-                         "nativeBrief": {"enabled": True, "image": {"repository": "agentworkforce/native-services", "digest": "sha256:" + "b" * 64},
-                                         "workspaceIds": ["default-workspace"], "openaiSecret": {"name": "brief-model-key"},
-                                         "openaiEgress": {"enabled": True, "to": peer}},
-                         "networkPolicy": {"enabled": True, "dns": {"to": peer}, "database": {"to": peer}, "objectStorage": {"to": peer}}}
-                self.render(merge(yaml.safe_load(yaml.safe_dump(self.AZ_LOCKER)), brief), fail=f"locker.provider=azure requires components.{name}.enabled=false")
+                on = lambda: {"components": {name: {"enabled": True}}}  # fresh each time: merge() mutates its target
+                self.azure(top=on(), fail="need a services image from relayhistory-pipeline 64d79341 or later")
+                self.azure(top=merge(on(), {"image": {"digest": "", "tag": ""}}), fail="need a services image from relayhistory-pipeline 64d79341 or later")
+                docs = self.azure(top=merge(on(), {"image": self.SUPPORTED_IMAGE}))
+                envs = [{x["name"]: x.get("value") for x in c.get("env", [])} for d in docs if d["kind"] == "Deployment"
+                        for c in d["spec"]["template"]["spec"]["containers"]]
+                e = next(x for x in envs if x.get("SERVICE") == name)
+                self.assertEqual((e["LOCKER_PROVIDER"], e["PIPELINE_KEY_PREFIX"]), ("azure", "96bulls"))
+                # The writer root is managed by locker.azure.keyPrefix: component env and extraEnv may not override it.
+                self.azure(top=merge(on(), {"image": self.SUPPORTED_IMAGE, "components": {name: {"env": [{"name": "PIPELINE_KEY_PREFIX", "value": "x"}]}}}),
+                           fail="Azure stage workers manage PIPELINE_KEY_PREFIX")
+                self.azure(top=merge(on(), {"image": self.SUPPORTED_IMAGE, "locker": {"azure": {"keyPrefix": "Bad/Root"}}}),
+                           fail="locker.azure.keyPrefix must be a bare literal key root")
 
     def test_azure_fixture_pins_the_release_image(self):
         # The agent-relay-2026.11.24 sessions-pipeline pin (source fefbc87c), as the runner image.
@@ -448,8 +454,13 @@ class AdvisorAnalysis(unittest.TestCase):
             self.assertEqual(env["LOCKER_AZURE_ACCOUNT_KEY"]["secretKeyRef"], {"name": "sessions-pipeline-locker", "key": "azure-account-key"}, name)
             self.assertFalse({"LOCKER_ACCESS_KEY_ID", "LOCKER_SECRET_ACCESS_KEY"} & set(env), name)
             self.assertNotIn("session-object-storage", str(env.get("LOCKER_ENDPOINT", "")), name)
-        for refused in ("bob-costas", "referee", "hoopdb-indexer", "session-brief"):
-            self.assertNotIn(refused, services)
+        # The guide's block turns the summary, status and metadata-index workers on (agent-relay 0.7.125+ with a
+        # 64d79341+ image): each reads the same container and gets the writer's bare key root.
+        for worker in ("bob-costas", "referee", "hoopdb-indexer"):
+            env = services[worker]
+            self.assertEqual((env.get("LOCKER_PROVIDER"), env["LOCKER_BUCKET"], env["LOCKER_AZURE_ACCOUNT"], env.get("PIPELINE_KEY_PREFIX")),
+                             ("azure", "sessions-ci", "exampleciacct", "96bulls"), worker)
+        self.assertNotIn("session-brief", services)
 
 
     def test_azure_analysis_key_follows_locker_key_mapping(self):
