@@ -95,7 +95,7 @@ for label, path in (("claude", home / ".claude/settings.json"),
                     return "alpha"
                 alpha_profile = ("--profile=alpha" in args or
                                  any(args[index:index + 2] == ["--profile", "alpha"] for index in range(len(args) - 1)))
-                alpha_socket = any("com.agentrelay.desktop.alpha" in word for word in args)
+                alpha_socket = any("/agent-relay-alpha/relay.sock" in word for word in args)
                 if executable == prod_executable and (alpha_profile or alpha_socket):
                     return "alpha"
                 if executable == prod_executable:

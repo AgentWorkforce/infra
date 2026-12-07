@@ -67,7 +67,7 @@ def flavor(entry, home=None):
             tail = words[2:]
             alpha_profile = "--profile=alpha" in tail or any(
                 tail[index:index + 2] == ["--profile", "alpha"] for index in range(len(tail) - 1))
-            alpha_socket = any("com.agentrelay.desktop.alpha" in word for word in tail)
+            alpha_socket = any("/agent-relay-alpha/relay.sock" in word for word in tail)
             return "alpha" if alpha_profile or alpha_socket else "prod"
         return None
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),

@@ -223,6 +223,8 @@ class LinuxHookSwitchTests(unittest.TestCase):
                 self.assertEqual(hook_switch.flavor(alpha, home), "alpha")
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile=alpha"}, home), "alpha")
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile alpha"}, home), "alpha")
+                self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --socket /run/user/1001/agent-relay-alpha/relay.sock"}, home), "alpha")
+                self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --socket=/run/user/1001/agent-relay-alpha/relay.sock"}, home), "alpha")
                 self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile=alphax"}, home), "prod")
                 self.assertIsNone(hook_switch.flavor({"command": prod_path + " codex-stop-hook && touch /tmp/x"}, home))
                 for action, expected in (("inspect", [prod, other]), ("cut", [other, alpha]),
