@@ -159,11 +159,17 @@ try:
                 return str(json.load(response).get("data", {}).get("id", "unavailable"))
         except Exception:
             return "unavailable"
-    print("alpha_credential_workspace=" + workspace_for(cloud.get("key")))
-    counts = collections.Counter(workspace_for(r.get("workspaceKey")) for r in
-                                 store.get("registrations", []) if r.get("baseURL") == base)
+    credential_workspace = workspace_for(cloud.get("key"))
+    counts = collections.Counter()
+    for registration in store.get("registrations", []):
+        if registration.get("baseURL") != base:
+            counts["non_staging_base"] += 1
+        else:
+            counts[workspace_for(registration.get("workspaceKey"))] += 1
+    registration_counts = ",".join(f"{workspace}:{count}" for workspace, count in sorted(counts.items())) or "none"
+    print("alpha_credential_workspace=" + credential_workspace)
     print("alpha_registration_workspace_counts=" +
-          (",".join(f"{workspace}:{count}" for workspace, count in sorted(counts.items())) or "none"))
+          registration_counts)
 except (OSError, ValueError, TypeError, AttributeError):
     print("alpha_credential_workspace=unavailable")
     print("alpha_registration_workspace_counts=unavailable")
