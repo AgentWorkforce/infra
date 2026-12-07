@@ -687,6 +687,8 @@ jobs:
       run: scripts/ci/charts.sh static
     - name: Agent Relay GCP proof render contract
       run: ci/agent-relay/render.sh
+    - name: Gate-only relaygate policies admit hosted MCP participants (pinned relaygate parses them)
+      run: ci/relaygate/hosted-policy.sh
     - name: Chart-managed RDS CA (bundles, helper copies, render cases, release size)
       run: ci/rds-ca/test.sh
     - name: Dependency pins are hook-free

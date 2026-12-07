@@ -3051,9 +3051,22 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.125
+    - id: agent-relay-0.7.126
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.126, relay-control: 0.4.31, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.87, relay-control: 0.4.31, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      notes: 'Carries 0.7.125 with relay-control 0.4.31 and relaygate 0.1.15. relay-control image moves from 0.5.35 (b985c6f) to 0.5.45 (02c0c82, sha256:19f50008, publish run 47867646799, GitHub build-provenance attestation verified, amd64+arm64). Upgrade notes: (1) Gate-only installs (global.relaygate.gateOnly.enabled) must add a relaygate controlPrincipals rule with kinds [hosted] and the allowed clients before upgrading; relay-control now enrols every hosted MCP participant (ChatGPT, Grok Bot, Muse, Cursor cloud, other MCP clients) at relaygate (migration 0079), relaygate fails closed, and without the rule join_relay answers 403 relaygate_denied (no_hosted_rule:<client>); OAuth connections no longer launch agents on gate-only installs. values-eks-relaygate.yaml, values-gcp-relaygate.yaml and ci/gate-only-values.yaml carry the rule in a hosted group (55) with a ceiling against the pit; the pinned relaygate v0.1.1 parses it. (2) Control migrations 0078-0110 (32 files; 0090 and 0091 do not exist, 0102 has two) run forward only in one transaction: no backfills, new columns nullable or defaulted, constraints validated on existing tables only widen, no preflight; a later image rollback does not undo them, so take a database backup before upgrading. After migrating, the migrate job refuses to finish if the runtime role can write op_runtime_enrollments or op_runtime_profile_grants through a parent role (the documented membership-free logins pass). (3) No new required env; new optional env only. (4) Client-visible: MCP provider management is opt-in (relay-control #421): the standard MCP URL no longer lists the Amp, Factory, Replicas and Capy management tools. To use them, append ?tool_profile=provider-management to the MCP URL in the client (for example https://<api host>/cloud/api/v1/mcp/shared-sessions?tool_profile=provider-management) and reconnect with the same sign-in; availability still follows the enabled providers and the permissions of the caller, Amp tools are not offered to MCP OAuth connections, and describe_capabilities names the reconnect URL. Additive: ask_owner_question takes an optional expires_in_minutes and ask_owner_question/get_owner_question report expires_at and status expired (#422, migration 0109). The workspace leader self-service tools become_workspace_leader and leave_workspace_leader (#423) ship off: they need MCP_WORKSPACE_LEADER_SELF_ENABLED=true, which the chart does not render. MCP list_amp_threads returns {threads, truncated}; list_relay_agents returns at most 100 with total_matching and truncated; transcript search defaults to the last 90 days without since; Cursor cloud OAuth connections are the cursor-cloud kind; cookie-authenticated admin writes need an allowed Origin (publicUrl, dashboardUrl or SELFHOST_EXTRA_SITES). (5) mcpEvents.enabled works with the default image; the render refuses it only on an image.digest override to 0.5.35. Image Cmd unchanged. (6) Fixes MCP connector sign-in on installs whose OIDC or Microsoft redirect URL is on a different host from publicUrl (relay-control #429): a sign-in started on the API host (Grok, ChatGPT and other MCP OAuth clients) now restarts on the redirect URL''s host instead of failing with Sign-in expired.'
+    - id: agent-relay-0.7.125
+      status: planned
       charts: { agent-relay: 0.7.125, relay-control: 0.4.30, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -5416,9 +5429,16 @@ compatibility:
       charts: { relay-chief: 0.1.0 }
       app_versions: { relay-chief: 0.1.0 }
       notes: First chart, rendered only. No Relay Chief image is published and the digest is operator-supplied until one exists.
-    - id: relaygate-0.1.14
+    - id: relaygate-0.1.15
       status: unreleased
       current: true
+      charts: { relaygate: 0.1.15 }
+      app_versions: { relaygate: 0.1.0 }
+      images:
+        relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest: sha256:29ca6cd1cc3c45b0dc4386fb471741987647116ae9e9f9268f85b05cc62ce6b6 }
+      notes: 'Carries 0.1.14. Values comment only: policy.controlPrincipals match takes kinds hosted and clients (chatgpt, grok-bot, muse, cursor-cloud, mcp) for relay-control hosted MCP participants on gate-only installs, which match only a rule whose kinds lists hosted (relaygate #45, 6d9a9d5, already in the pinned v0.1.1). Image, defaults and renders unchanged apart from the helm.sh/chart label.'
+    - id: relaygate-0.1.14
+      status: planned
       charts: { relaygate: 0.1.14 }
       app_versions: { relaygate: 0.1.0 }
       images:
@@ -7315,8 +7335,9 @@ entries:
       from extraEnv. Needs hosted MCP OAuth (on by default) and an HTTPS
       publicUrl, and a relay-control image built from source 35bb2bf
       (relay-control #420) or later, which mounts the relay-events resource and
-      carries migration 0108_chatgpt_events; the release's pinned relay-control
-      digest predates it, so set image.digest to such a build first. With the
+      carries migration 0108_chatgpt_events. The chart default (0.5.45) is such
+      a build; the render refuses the flag on an image.digest override to the
+      earlier default 0.5.35. With the
       provider key and ingress.enabled, the chart Ingress denies /internal
       (deny it on your own ingress otherwise), so the publisher calls the
       in-cluster Service. Grok Bot routines use
@@ -10424,7 +10445,7 @@ entries:
   - id: opt.relaygate.control-principals
     kind: option
     title: relaygate Control principals (desktop enrolment, Sessions)
-    description: Off by default. With control.introspectUrl the gate accepts relay-control credentials and maps each user to a group with policy.controlPrincipals (a rule may set namePrefix). Desktop device tokens are introspected; with relaygate sha256:b2fcef80 or later a desktop enrols its agents with its device token (POST /v1/register; rg_ tokens expiring within 24 h; key ids control and device:* reserved), with or without the Sessions proxy. On Sessions routes (proxy.sessionsUrl), dashboard read tokens are learned from relay-control's mint calls, which go through the gate when relay-control's SESSION_READ_API_URL points at an origin relaygate serves Sessions at, such as the gate-only internal listener <release>-relaygate-sessions:8081 (Control refuses a path); policy.sessionAggregates names the groups that may read cross-session aggregates. Minimum relaygate images are sha256:c66696c5 for Control principals, sha256:b2fcef80 for desktop enrolment, and sha256:0ca54cdd for dashboard reads through relay-control (the internal Sessions listener).
+    description: Off by default. With control.introspectUrl the gate accepts relay-control credentials and maps each user to a group with policy.controlPrincipals (a rule may set namePrefix). Desktop device tokens are introspected; with relaygate sha256:b2fcef80 or later a desktop enrols its agents with its device token (POST /v1/register; rg_ tokens expiring within 24 h; key ids control and device:* reserved), with or without the Sessions proxy. On Sessions routes (proxy.sessionsUrl), dashboard read tokens are learned from relay-control's mint calls, which go through the gate when relay-control's SESSION_READ_API_URL points at an origin relaygate serves Sessions at, such as the gate-only internal listener <release>-relaygate-sessions:8081 (Control refuses a path); policy.sessionAggregates names the groups that may read cross-session aggregates. Minimum relaygate images are sha256:c66696c5 for Control principals, sha256:b2fcef80 for desktop enrolment, sha256:0ca54cdd for dashboard reads through relay-control (the internal Sessions listener), and sha256:429c811a (v0.1.0, main 8ae66ac8, which carries relaygate PR 45) for hosted rules (match kinds hosted and clients), which gate-only installs need from relay-control 0.5.36.
     chart: relaygate
     values: [control.introspectUrl, control.sessionIngestAudience, proxy.sessionsCorsOrigins, "secrets.relaycontrolIntrospectSecret.*", "secrets.sessionsInternalSecret.*", policy.controlPrincipals, policy.sessionAggregates]
     env: [RELAYCONTROL_INTROSPECT_URL, RELAYCONTROL_INTROSPECT_SECRET, SESSION_INGEST_AUDIENCE, SESSIONS_CORS_ORIGINS, SESSIONS_INTERNAL_SECRET]
