@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Staging-only two-peer receipt check. Run this script concurrently inside
+# real coding-agent sessions on two EC2 hosts, as user agent. No prod calls.
+set -euo pipefail
+python3 - "$@" <<'PY'
+import hashlib
+import json
+import os
+import pathlib
+import pwd
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+if len(sys.argv) != 5:
+    raise SystemExit("usage: staging-bidirectional-canary.sh EXPECTED_HOST OWN_NAME PEER_NAME CHANNEL")
+expected_host, own_name, peer_name, channel = sys.argv[1:]
+if socket.gethostname().split(".")[0] != expected_host or pwd.getpwuid(os.getuid()).pw_name != "agent":
+    raise SystemExit("wrong host or OS user; refusing staging registration")
+if (not all(re.fullmatch(r"staging-canary-[a-z0-9-]+", value) for value in (own_name, peer_name, channel))
+        or own_name == peer_name):
+    raise SystemExit("both caller names and channel must be distinct staging-canary-* values")
+
+home = pathlib.Path.home()
+state = home / ".local/share/com.agentrelay.desktop.alpha"
+probe = home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+relay_socket = pathlib.Path(f"/run/user/{os.getuid()}/agent-relay-alpha/relay.sock")
+if not os.access(probe, os.X_OK) or not relay_socket.is_socket():
+    raise SystemExit("Alpha probe or session socket missing")
+
+node = json.loads((state / "spawn-node.json").read_text())
+claim = json.loads((state / "spawn-node-claim.json").read_text())
+store = json.loads((state / "injectable-agents.json").read_text())
+cloud = store.get("cloud") if isinstance(store, dict) and isinstance(store.get("cloud"), dict) else {}
+key = cloud.get("key")
+base = "https://cast.public-staging.agentrelay.com"
+if (not isinstance(key, str) or not key or cloud.get("baseURL") != base or
+        node.get("workspace") != hashlib.sha256(key.encode()).digest()[:8].hex() or
+        node.get("baseURL") != base or not node.get("nodeID") or
+        node.get("nodeID") != claim.get("nodeID") or
+        claim.get("workspaceID") != "c6f63f49-89fa-4364-8345-5abb6811f006" or
+        claim.get("siteURL") != "https://app.public-staging.agentrelay.com"):
+    raise SystemExit("Alpha node, credential and Cloud claim do not match staging")
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+opener = urllib.request.build_opener(NoRedirect())
+def get(path):
+    request = urllib.request.Request(base + path, headers={
+        "Authorization": "Bearer " + key, "Accept": "application/json",
+        "User-Agent": "AgentRelay/2026.12.1"})
+    with opener.open(request, timeout=12) as response:
+        payload = json.load(response)
+    if not payload.get("ok"):
+        raise ValueError("staging Relaycast read failed")
+    return payload.get("data")
+
+if str(get("/v1/workspace").get("id")) != "250889182081146880":
+    raise SystemExit("Alpha credential reaches an unexpected Relaycast workspace")
+print("staging_binding=verified", flush=True)
+
+def probe_call(*args):
+    result = subprocess.run([str(probe), args[0], "--socket", str(relay_socket), *args[1:], "--json"],
+                            text=True, capture_output=True, timeout=30)
+    if result.returncode:
+        raise ValueError("Alpha probe " + args[0] + " failed")
+    payload = json.loads(result.stdout)
+    if not payload.get("ok"):
+        raise ValueError("Alpha probe " + args[0] + " was refused")
+    return payload.get("data") or {}
+
+probe_call("register", "--name", own_name, "--mcp", "none")
+who = probe_call("whoami")
+if who.get("name") != own_name or not who.get("address"):
+    raise SystemExit("Alpha whoami does not match the canary")
+print("own_name=" + own_name, flush=True)
+print("own_address=" + who["address"], flush=True)
+probe_call("subscribe-channel", "--create", channel)
+
+deadline = time.monotonic() + 150
+peer_address = None
+while time.monotonic() < deadline:
+    roster = probe_call("agents").get("agents") or []
+    matches = [agent for agent in roster if agent.get("name") == peer_name and agent.get("address")]
+    if len(matches) == 1:
+        peer_address = matches[0]["address"]
+        members = get("/v1/channels/" + urllib.parse.quote(channel, safe="") + "/members")
+        names = {member.get("agent_name") for member in members}
+        if own_name in names and peer_name in names:
+            break
+    time.sleep(2)
+else:
+    raise SystemExit("peer registration and channel membership did not become ready")
+print("peer_ready=verified", flush=True)
+
+marker = own_name + "-" + str(int(time.time()))
+dm = probe_call("send", "--address", peer_address, "--body", marker + " dm")
+post = probe_call("send", "--channel", channel, "--body", marker + " channel")
+dm_id, channel_id = str(dm.get("message_id", "")), str(post.get("message_id", ""))
+if not dm_id.isdigit() or not channel_id.isdigit():
+    raise SystemExit("staging send lacked a message ID")
+print("dm_message_id=" + dm_id, flush=True)
+print("channel_message_id=" + channel_id, flush=True)
+
+def peer_delivery(message_id):
+    rows = get("/v1/messages/" + message_id + "/deliveries")
+    if isinstance(rows, dict):
+        rows = rows.get("deliveries") or []
+    matches = [row for row in rows if row.get("agent_name") == peer_name]
+    if len(matches) != 1:
+        return "pending"
+    return str(matches[0].get("status"))
+
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    dm_status = peer_delivery(dm_id)
+    channel_status = peer_delivery(channel_id)
+    if dm_status == channel_status == "acked":
+        print("peer_dm_delivery=acked", flush=True)
+        print("peer_channel_delivery=acked", flush=True)
+        print("bidirectional_local_half=passed", flush=True)
+        # Let the other live session finish its reciprocal send and read.
+        time.sleep(10)
+        break
+    if "dead_lettered" in (dm_status, channel_status) or "failed" in (dm_status, channel_status):
+        raise SystemExit("a staging delivery failed before peer acknowledgement")
+    time.sleep(2)
+else:
+    raise SystemExit("peer did not acknowledge both staging deliveries in time")
+PY
