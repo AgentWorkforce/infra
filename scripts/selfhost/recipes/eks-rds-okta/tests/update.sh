@@ -363,7 +363,7 @@ o="$(STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role on a drifted role: updates its trust and says so" '[[ $rc == 0 ]] && grep -q "UPDATED its trust policy" <<<"$o"'
 reset
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-ingest RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-expect "--create-eraser-role never makes the ingest writer's role the eraser; env.sh untouched" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|tag-role)" "$W/aws.log" && grep -qx "export ERASE_AWS_ROLE_ARN=.." "$SK/env.sh" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
+expect "--create-eraser-role never makes the ingest writer's role the eraser; env.sh untouched" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|tag-role)" "$W/aws.log" && grep -qxF "export ERASE_AWS_ROLE_ARN=$(printf "\\x27\\x27")" "$SK/env.sh" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
 reset
 o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role --dry-run </dev/null)"; rc=$?
 expect "--create-eraser-role --dry-run: says what it would create, writes nothing" '[[ $rc == 0 ]] && grep -q "WOULD create or update role $ERD" <<<"$o" && ! ls "$W/iam"/* >/dev/null 2>&1'
@@ -380,6 +380,11 @@ reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-$EN"
 o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role: an untagged role under the default name is not adopted" \
   '[[ $rc == 1 ]] && grep -q "was not made by update.sh for this install" <<<"$o" && ! grep -qE "^aws iam (put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
+expect "--create-eraser-role: the refused default name is not saved in env.sh" \
+  '! grep -q "ERASER_ROLE_ARN=.*$EN" "$SK/env.sh"'
+o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role retry: the refused untagged role is still not adopted" \
+  '[[ $rc == 1 ]] && grep -q "was not made by update.sh for this install" <<<"$o" && ! grep -qE "^aws iam (put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log" && [[ ! -f "$W/iam/tag-$EN" ]]'
 reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-agent-relay-session-eraser"
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-session-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role: an untagged role named explicitly is adopted (tagged) and updated" \
@@ -418,6 +423,9 @@ expect "09 CHECK, no terminal: pauses for UPDATE_ACCEPT_CHECK=yes, nothing after
 : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "09 CHECK: a rerun without the acceptance pauses again (Helm already on the version is not enough)" '[[ $rc == 3 ]] && ! grep -q "^02" "$W/calls.log"'
+o="$(UPDATE_ACCEPT_CHECK=yes ERASER_ROLE_ARN=$ER run 2026.12.6 --dry-run </dev/null)"; rc=$?
+expect "09 CHECK pending, --dry-run (even with UPDATE_ACCEPT_CHECK=yes): reports it, keeps the marker" \
+  '[[ $rc == 0 ]] && grep -q "WOULD ask to accept the pending 09 CHECK" <<<"$o" && ! grep -q "09 CHECK accepted" <<<"$o" && [[ -f "$SD/upgrade.check" ]]'
 o="$(UPDATE_ACCEPT_CHECK=yes ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "09 CHECK accepted with UPDATE_ACCEPT_CHECK=yes: carries on, no second 09" '[[ $rc == 0 ]] && grep -q "09 CHECK accepted" <<<"$o" && [[ "$(grep -c "^09" "$W/calls.log")" == 0 && ! -f "$SD/upgrade.check" ]]'
 

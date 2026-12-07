@@ -409,6 +409,8 @@ step_snapshot() {
 # --- upgrade (09) ---------------------------------------------------------------
 # A 09 CHECK result needs a person's yes (or UPDATE_ACCEPT_CHECK=yes), on this run or a later one.
 accept_check() {
+  # --dry-run changes no state: report the pending confirmation, never ask or clear it.
+  if (( DRY )); then info "WOULD ask to accept the pending 09 CHECK ($SD/upgrade.check stays until accepted)"; return 0; fi
   if [[ "${UPDATE_ACCEPT_CHECK:-}" != yes ]]; then
     ask "Does 03's results table show only the expected UNKNOWN rows (IAM simulator, S3), no FAIL? Type yes to continue:"
     [[ "$REPLY" == yes ]] || pause "read 03's results table (09 ended CHECK); if it shows only the expected UNKNOWN rows, accept it" "UPDATE_ACCEPT_CHECK=yes"
@@ -659,6 +661,22 @@ step_eraser_role() {
     (( CREATE_ROLE )) && info "WOULD create or update role $ERASER_ROLE_ARN: trust (eraserRoleTrust), inline policy $ROLE_POLICY_NAME (eraserRolePermissions), and inline policy $INGEST_POLICY_NAME (ingestRoleStatement) on the ingest role"
     info "WOULD check role $ERASER_ROLE_ARN (read-only IAM) and record it in env.sh as ERASER_ROLE_ARN and ERASE_AWS_ROLE_ARN"
     result eraser-role "would $( ((CREATE_ROLE)) && echo "create/update" || echo check) $ERASER_ROLE_ARN"; return 0
+  fi
+  # A generated default name is saved in env.sh only once IAM shows the role is absent or already
+  # this install's: a saved ARN counts as explicit on the next run, so it must never name a role
+  # that this run refused to adopt.
+  if (( CREATE_ROLE && ! explicit )); then
+    local gd gerr gowner; gd="$(mktemp -d "$_PRIV/gen.XXXXXX")"; gerr="$gd/err"
+    if aws iam get-role --role-name "${ERASER_ROLE_ARN##*/}" --output json > "$gd/role.json" 2>"$gerr"; then
+      gowner="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$gd/role.json")"
+      if [[ -n "$gowner" && "$gowner" != "$INSTALL_ID" ]]; then
+        stop "role ${ERASER_ROLE_ARN##*/} belongs to another install ($gowner, tag agent-relay-install): changing it would break that install's erase. Use another ERASER_ROLE_NAME; nothing changed in env.sh or IAM" eraser-role
+      elif [[ -z "$gowner" ]]; then
+        stop "role ${ERASER_ROLE_ARN##*/} exists but was not made by update.sh for this install (no agent-relay-install tag): name it explicitly (ERASER_ROLE_ARN or ERASER_ROLE_NAME) to adopt it; nothing changed in env.sh or IAM" eraser-role
+      fi
+    elif ! grep -q NoSuchEntity "$gerr"; then
+      stop "can't read role ${ERASER_ROLE_ARN##*/} ($(head -c 300 "$gerr")): --create-eraser-role needs iam:GetRole; nothing changed in env.sh or IAM" eraser-role
+    fi
   fi
   # The ingest writer's role, as 08 resolves it (ERASE_INGEST_ROLE_ARN or the Pod Identity
   # association): never the eraser. Checked before anything is written.
