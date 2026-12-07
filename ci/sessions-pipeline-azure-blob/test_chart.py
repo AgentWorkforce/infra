@@ -540,14 +540,25 @@ class AzureEntra(unittest.TestCase):
         # do not exist there, so reaching them changes values, which the Job name already hashes.
         values = {"searchIndexer": {"serviceAccount": {"annotations": {"azure.workload.identity/client-id": self.CID}}}}
         with tempfile.TemporaryDirectory() as folder:
-            arc = subprocess.run(["bash", "-c", f"git -C {ROOT} archive origin/main charts/sessions-pipeline | tar -x -C {folder}"],
+            # main's chart with main's OWN file:// subcharts (worker, ingest, read API): copying this branch's built
+            # subcharts would mismatch main's pinned versions, and Helm then drops the `worker` alias and its values.
+            # Only the remote dependencies (cluster, minio, otel) are reused from this branch's build.
+            local = ["sessions-pipeline", "sessions-pipeline-worker", "session-ingest-api", "session-read-api"]
+            arc = subprocess.run(["bash", "-c", f"git -C {ROOT} archive origin/main {' '.join('charts/' + c for c in local)} | tar -x -C {folder}"],
                                  capture_output=True, text=True)
             if arc.returncode != 0:
                 self.skipTest("origin/main is not available: " + arc.stderr.strip())
             deps = CHART / "charts"
             if not deps.is_dir():
                 self.skipTest("dependency charts are not built (helm dependency build)")
-            shutil.copytree(deps, Path(folder) / "charts/sessions-pipeline/charts")
+            target = Path(folder) / "charts/sessions-pipeline/charts"
+            target.mkdir()
+            for tgz in deps.glob("*.tgz"):
+                if not any(tgz.name.startswith(c + "-") and tgz.name[len(c) + 1:][:1].isdigit() for c in local):
+                    shutil.copy(tgz, target)
+            for c in local[1:]:
+                pkg = subprocess.run(["helm", "package", str(Path(folder) / "charts" / c), "-d", str(target)], capture_output=True, text=True)
+                self.assertEqual(pkg.returncode, 0, pkg.stderr)
             before = self.bootstrap_jobs(Path(folder) / "charts/sessions-pipeline", values)
         after = self.bootstrap_jobs(CHART, values)
         self.assertTrue(before and after)
