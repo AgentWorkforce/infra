@@ -1402,3 +1402,5 @@ step 5. Run everything that needs `kubectl` from an address in the authorized
 list.
 
 **Done when:** step 2's checks pass on the new cluster.
+
+For an existing manual Standard cluster, follow [existing-cluster hardening](EXISTING-CLUSTER-HARDENING.md).

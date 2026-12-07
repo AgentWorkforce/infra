@@ -1,0 +1,14 @@
+name: GCP existing cluster preflight lint
+on:
+  pull_request:
+    paths:
+      - docs/gcp-install/existing-cluster-preflight.sh
+      - .github/workflows/gcp-existing-preflight.yml
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck docs/gcp-install/existing-cluster-preflight.sh
