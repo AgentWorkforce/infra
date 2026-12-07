@@ -506,6 +506,11 @@ All native brief options remain disabled in existing default/core/addons renders
 
 ## Contributing
 
+The internal infra-ops lead's organization AWS profiles and per-account operator
+role provisioning live in [agent/operator-aws-access](../agent/operator-aws-access/README.md).
+This is separate from customer infrastructure and the credential broker; it
+requires a human infrastructure apply and verified access from the existing lead.
+
 Add new service charts under `charts/<service-name>/`. Open a PR against `main`. Merges are gated by Khaliq.
 
 Every chart must install correctly through `helm template --no-hooks` plus server-side apply, which is how Alchemy's `Kubernetes.HelmChart` installs it. Pull requests run `.github/workflows/lint.yml`:

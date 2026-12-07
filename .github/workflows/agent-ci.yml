@@ -64,3 +64,12 @@ jobs:
           for d in modules/broker-role modules/scoped-role modules/elevated-role modules/audit-log sandbox bootstrap-sandbox dev prod sessions profile-accounts; do
             (cd "$d" && terraform init -backend=false -input=false && terraform validate && terraform test)
           done
+
+      - name: Test operator AWS access configuration
+        working-directory: agent/operator-aws-access
+        run: |
+          python3 -m unittest discover -p 'test_*.py'
+          terraform -chdir=terraform fmt -recursive -check
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+          terraform -chdir=terraform test
