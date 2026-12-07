@@ -1,6 +1,7 @@
 """scripts/selfhost/ci-deploy.sh and ci_deploy_plan.py, offline: helm, kubectl, aws and curl are fakes."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -367,6 +368,26 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("rollout status deployment/web", self.log())
         self.assertNotIn("deployment/other", self.log())
         self.assertIn("waitExclude: typo is not a workload of agent-relay", p.stderr)
+
+    def test_wait_exclude_parses_go_durations(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="1.5m")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        t = re.search(r"rollout status deployment/web --timeout=(\d+)s", self.log())
+        self.assertTrue(t and 80 <= int(t.group(1)) <= 90, self.log())
+
+    def test_wait_exclude_refuses_a_timeout_that_is_not_a_duration(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="5 minutes")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("is not a duration", p.stderr)
+
+    def test_wait_exclude_names_match_exactly(self):
+        self.config({"type": "none"}, waitExclude=["sum.ary"])
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("waitExclude: sum.ary is not a workload of agent-relay", p.stderr)
+        self.assertIn("rollout status deployment/summary", self.log())
 
     def test_apply_noop_does_not_upgrade(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")

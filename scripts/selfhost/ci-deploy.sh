@@ -297,10 +297,14 @@ wait_release_jobs(){
   done
 }
 
-# dur_seconds <Helm/Go duration, e.g. 25m, 90s, 1h30m>: whole seconds (20m when unparseable).
-dur_seconds(){ python3 -c 'import re, sys
-n = sum(int(v) * {"h": 3600, "m": 60, "s": 1}[u] for v, u in re.findall(r"(\d+)([hms])", sys.argv[1]))
-print(n or 1200)' "$1"; }
+# dur_seconds <Helm/Go duration, e.g. 25m, 90s, 1h30m, 1.5m, 500ms>: whole seconds, rounded up (at least 1).
+# A value that is not a Go duration is an error, so a typo never becomes a different deadline.
+dur_seconds(){ python3 -c 'import math, re, sys
+t = sys.argv[1].strip()
+unit = {"ns": 1e-9, "us": 1e-6, "\u00b5s": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
+parts = re.findall(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|\u00b5s|ms|s|m|h)", t)
+if not parts or "".join(v + u for v, u in parts) != t: sys.exit("not a duration: " + t)
+print(max(1, math.ceil(sum(float(v) * unit[u] for v, u in parts))))' "$1"; }
 
 # ready_count <ns> <kind> <name>: "ready/desired" for a workload, by kind (DaemonSets count scheduled pods).
 ready_count(){
@@ -317,7 +321,8 @@ ready_count(){
 # with its ready count, so a workload broken independently of this change cannot time out every upgrade.
 wait_release_workloads(){
   local r=$1 ns=$2 deadline items excl kind name left out failed=""
-  deadline=$((SECONDS + $(dur_seconds "$3")))
+  left=$(dur_seconds "$3") || { log "release $r: timeout $3 is not a duration"; return 1; }
+  deadline=$((SECONDS + left))
   excl=$(rel "$r" '(.waitExclude // []) | join(" ")')
   items=$(helm get manifest "$r" -n "$ns" | python3 -c 'import sys, yaml
 for d in yaml.safe_load_all(sys.stdin):
@@ -327,7 +332,7 @@ for d in yaml.safe_load_all(sys.stdin):
             k == "Service" and s.get("type") == "LoadBalancer" and not s.get("externalIPs")):
         print(k, n)') || return 1
   for x in $excl; do
-    grep -qE "^(Deployment|StatefulSet|DaemonSet) ${x}$" <<<"$items" || log "waitExclude: $x is not a workload of $r (ignored)"
+    grep -qxF -e "Deployment $x" -e "StatefulSet $x" -e "DaemonSet $x" <<<"$items" || log "waitExclude: $x is not a workload of $r (ignored)"
   done
   out="$REPORT_DIR/helm-$r.txt"
   while read -r kind name; do
