@@ -498,7 +498,7 @@ at `cast.<domain>`. Gate-only closes both.
     the dashboard comes back empty.
 
   - a hosted rule (relay-control 0.5.36 or later, the chart default from
-    agent-relay 0.7.125): see [Hosted MCP participants](#hosted-mcp-participants).
+    agent-relay 0.7.126): see [Hosted MCP participants](#hosted-mcp-participants).
 
   The `ctl:` principal namespace is reserved for these Control callers: don't
   start an enrollment key id, agent name prefix or other policy name with it.
@@ -509,7 +509,7 @@ at `cast.<domain>`. Gate-only closes both.
 ### Hosted MCP participants
 
 On a gate-only install, relay-control 0.5.36 and later (the chart default is
-0.5.45 from agent-relay 0.7.125) enrols every hosted MCP participant at
+0.5.45 from agent-relay 0.7.126) enrols every hosted MCP participant at
 relaygate: chats in ChatGPT, Grok Bot, Muse, Cursor cloud agents and any other
 MCP client that joins through relay-control's hosted MCP endpoint. Each one
 registers with a one-time hosted credential that relaygate maps only through
