@@ -39,7 +39,9 @@
 # RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt); OS_AUTH /
 # OS_ADMIN_PASSWORD_CMD are passed to 02 --check (as for 02 itself);
 # UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
-# manages the roles and has checked them for this release.
+# manages the roles and has checked them for this release; UPGRADE_NO_HOSTED_RULE=yes
+# accepts a relaygate policy with no rule for hosted MCP clients (they are then
+# refused: relay-control 0.5.36+ enrols them at relaygate as kind hosted).
 #
 # Rollback: when the new revision failed in a pre-upgrade hook, nothing was
 # applied, so 09 says not to roll back (fix and rerun): a rollback then only
@@ -211,6 +213,43 @@ if [[ -n "$CAP" ]]; then
   done
   ok "the render sets RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS and SELFHOST_CAPTURE_POLICY_UPLOADS to $CAP"
 fi
+
+# --- 3a relaygate hosted rule (render only) ----------------------------------
+# relay-control 0.5.36+ (migration 0079) enrols every hosted MCP participant
+# (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
+# "hosted". relaygate fails closed: with no controlPrincipals rule whose kinds
+# include "hosted", join_relay gets 403 relaygate_denied (no_hosted_rule), and a
+# catch-all orgIds rule never matches a hosted credential.
+HOSTED="$(python3 - "$RENDER" <<'PYH'
+import json, re, sys
+docs = re.split(r"(?m)^---\s*$", open(sys.argv[1]).read())
+found = None
+for d in docs:
+    if not re.search(r"(?m)^kind:\s*ConfigMap\s*$", d) or not re.search(r"(?m)^\s+name:\s*\S+-policy\s*$", d):
+        continue
+    m = re.search(r"(?m)^(\s*)policy\.json:\s*\|\s*\n((?:\1\s+.*\n?|\s*\n)*)", d)
+    if not m:
+        continue
+    try:
+        pol = json.loads(m.group(2))
+    except ValueError:
+        print("unreadable"); sys.exit()
+    rules = pol.get("controlPrincipals") or []
+    found = any("hosted" in ((r.get("match") or {}).get("kinds") or []) for r in rules)
+print("none" if found is None else ("yes" if found else "no"))
+PYH
+)" || HOSTED="unreadable"
+case "$HOSTED" in
+  none) ;;   # no inline relaygate policy in the render (no relaygate, or the policy comes from Control / an existing ConfigMap)
+  yes) ok "relaygate policy has a controlPrincipals rule for kind hosted (hosted MCP clients can join)" ;;
+  no)
+    if [[ "${UPGRADE_NO_HOSTED_RULE:-}" == yes ]]; then
+      warn "relaygate policy has no rule for kind hosted (UPGRADE_NO_HOSTED_RULE=yes): with relay-control 0.5.36+ every hosted MCP client (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) gets 403 relaygate_denied"
+    else
+      die "the relaygate policy in VALUES has no controlPrincipals rule whose kinds include hosted. relay-control 0.5.36+ enrols hosted MCP clients (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind hosted, and relaygate refuses them (403 relaygate_denied, no_hosted_rule) without one; a catch-all orgIds rule does not match them. Add, under relaygate.policy.controlPrincipals and before the catch-all: { match: { kinds: [hosted], orgIds: [\"<org id>\"], clients: [<only the clients you allow: chatgpt, grok-bot, muse, cursor-cloud, mcp>] }, gid: <group> }. If you allow no hosted clients, rerun with UPGRADE_NO_HOSTED_RULE=yes; nothing changed"
+    fi ;;
+  *) warn "could not read the relaygate policy in the render: check that relaygate.policy.controlPrincipals has a rule for kind hosted (relay-control 0.5.36+ needs it for hosted MCP clients)" ;;
+esac
 
 # --- 3b OpenSearch roles (changes nothing in OpenSearch) --------------------
 # The chart's pre-upgrade search preflight refuses an indexer role that lacks a

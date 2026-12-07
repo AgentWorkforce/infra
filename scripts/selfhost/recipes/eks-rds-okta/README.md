@@ -96,7 +96,11 @@ access control is on or can't be read; a role missing a permission the chart's
 pre-upgrade search preflight needs stops 09 here instead of failing inside
 Helm: run `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09;
 `UPGRADE_SKIP_ROLES_CHECK=yes` if the admin manages and has checked the
-roles), shows the Helm
+roles), refuses a relaygate policy with no `controlPrincipals` rule for kind
+`hosted` (relay-control 0.5.36+ enrols hosted MCP clients such as ChatGPT,
+Grok Bot, Muse, Cursor cloud and plain MCP at relaygate as `hosted`, and
+relaygate refuses them without such a rule; `UPGRADE_NO_HOSTED_RULE=yes` if you
+allow none), shows the Helm
 revision, chart and image digests before and after, and asks you to confirm
 (`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
 revision, digests and copies of `env.sh` and `VALUES` under

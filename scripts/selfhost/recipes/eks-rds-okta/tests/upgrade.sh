@@ -75,6 +75,12 @@ case "$a" in
         echo "            - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
       fi
     fi
+    # relaygate's inline policy ConfigMap (STUB_RELAYGATE: hosted | nohosted)
+    if [[ -n "${STUB_RELAYGATE:-}" ]]; then
+      k='{ "match": { "orgIds": ["o1"] }, "gid": 11 }'
+      [[ "$STUB_RELAYGATE" == hosted ]] && k='{ "match": { "kinds": ["hosted"], "orgIds": ["o1"], "clients": ["chatgpt"] }, "gid": 11 }, '"$k"
+      printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-relay-relaygate-policy\ndata:\n  policy.json: |\n    {\n      "controlPrincipals": [ %s ]\n    }\n---\nkind: Service\n' "$k"
+    fi
     # the erase fence on the read API, the consumer and the ingest edge
     if grep -q "fenceEnforced: true" "$W/rendered-values" 2>/dev/null; then
       for _ in 1 2 3; do echo "            - { name: SESSION_ERASE_FENCE_ENFORCED, value: \"${STUB_FENCE_VALUE:-1}\" }"; done
@@ -235,6 +241,20 @@ if command -v script >/dev/null; then
 else
   echo "SKIP  terminal prompt tests (no script(1))"
 fi
+
+# --- relaygate hosted rule (render) -----------------------------------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=nohosted run09 2026.12.5)"; rc=$?
+expect "relaygate policy without a hosted rule: refused before the questions, nothing changed" '[[ $rc != 0 ]] && grep -q "no controlPrincipals rule whose kinds include hosted" <<<"$o" && grep -q "kinds: \[hosted\]" <<<"$o" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=nohosted UPGRADE_NO_HOSTED_RULE=yes run09 2026.12.5)"; rc=$?
+expect "UPGRADE_NO_HOSTED_RULE=yes: warns that hosted clients get 403, upgrade PASS" '[[ $rc == 0 ]] && grep -q "gets 403 relaygate_denied" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=hosted run09 2026.12.5)"; rc=$?
+expect "relaygate policy with a hosted rule: OK, upgrade PASS" '[[ $rc == 0 ]] && grep -q "has a controlPrincipals rule for kind hosted" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "no relaygate policy in the render: no hosted-rule message" '[[ $rc == 0 ]] && ! grep -q "kind hosted" <<<"$o"'
 
 # --- OpenSearch roles (02 --check before Helm) ------------------------------------
 reset; snap
