@@ -22,9 +22,8 @@ migrations:
   functionBoundaryMode: global-default-revoke
 lockerInit:
   enabled: false
-# The services refuse LOCKER_PROVIDER=azure in the stage workers and session-brief
-# (vendorBindings, sessions-pipeline fefbc87c); only session-analysis and
-# coordination-advisor read Azure Blob.
+# This fixture isolates session-analysis: the other components are off here only
+# to keep the render focused (every worker component reads Azure Blob).
 components:
   bob-costas: { enabled: false }
   referee: { enabled: false }

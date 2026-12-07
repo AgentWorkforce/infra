@@ -117,14 +117,12 @@ LOCKER_AZURE_ACCOUNT_KEY; it refuses S3 keys and an endpoint that is not https
 {{- end }}
 {{- if and (has $auth (list "" "shared-key")) (not (.Values.secretKeys.lockerAzureAccountKey | default "")) }}{{ fail "sessions-pipeline-worker: secretKeys.lockerAzureAccountKey is required with locker.provider=azure (or select Entra: locker.azure.auth=workload-identity, managed-identity or default)" }}{{ end -}}
 {{- if .Values.lockerInit.enabled }}{{ fail "sessions-pipeline-worker: lockerInit.enabled must be false with locker.provider=azure: create the container (with blob versioning on the account) outside the chart" }}{{ end -}}
-{{- /* The services admit LOCKER_PROVIDER=azure only in a process that reads the Locker through
-its own store and claims no pipeline stage (src/shared/env.ts vendorBindings `ownLocker`, as of
-sessions-pipeline fefbc87c, the agent-relay-2026.11.24 image, and 155f7ba6): coordination-advisor
-and session-analysis. The stage workers (bob-costas, referee, hoopdb-indexer) and session-brief
-throw at startup ("not available to the vendored pipeline routes"), so refuse them here. */ -}}
-{{- range $name := list "bob-costas" "referee" "hoopdb-indexer" "session-brief" }}
-{{- if and (index $.Values.components $name).enabled (or (not $socket) (eq $name "session-brief")) }}{{ fail (printf "sessions-pipeline-worker: locker.provider=azure requires components.%s.enabled=false: the services refuse LOCKER_PROVIDER=azure in that worker (only coordination-advisor and session-analysis read Azure Blob)" $name) }}{{ end -}}
-{{- end }}
+{{- /* Every worker component reads Azure Blob (sessions-pipeline 64d79341 and later): the stage
+workers bob-costas, referee and hoopdb-indexer declare Node-store handlers for every stage they claim
+(nodeLocker "custom-stages"), so an Entra or SAS-socket credential reaches them through the Node store
+(src/shared/worker.ts workerBindings), and a Shared Key also reaches the vendored raw route
+(src/shared/env.ts vendorBindings); session-brief, coordination-advisor and session-analysis read the
+Locker through their own store (ownLocker). No component is refused for locker.provider=azure. */ -}}
 {{- range $name := list "LOCKER_AZURE_ACCOUNT" "LOCKER_AZURE_ACCOUNT_KEY" "LOCKER_ACCESS_KEY_ID" "LOCKER_SECRET_ACCESS_KEY" }}{{ if has $name $extraEnvNames }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s with locker.provider=azure: use locker.azure and secretKeys" $name) }}{{ end }}{{ end -}}
 {{- if has "LOCKER_AZURE_AUTH" $extraEnvNames }}{{ fail "sessions-pipeline-worker: extraEnv must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" }}{{ end -}}
 {{- range $n, $c := $.Values.components }}{{ range ($c.env | default list) }}{{ if eq (.name | default "") "LOCKER_AZURE_AUTH" }}{{ fail (printf "sessions-pipeline-worker: components.%s.env must not set LOCKER_AZURE_AUTH with locker.provider=azure: use locker.azure.auth" $n) }}{{ end }}{{ end }}{{ end -}}

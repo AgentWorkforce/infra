@@ -225,7 +225,6 @@ class AzureBlob(unittest.TestCase):
             ({"searchIndexer": {"locker": {"endpoint": "http://blob.example.com"}}}, "must be empty or a bare https origin"),
             ({"searchIndexer": {"extraEnv": [{"name": "LOCKER_AZURE_ACCOUNT_KEY", "value": "x"}]}}, "searchIndexer.extraEnv must not set LOCKER_AZURE_ACCOUNT_KEY"),
             ({"worker": {"locker": {"provider": "s3", "endpoint": "http://session-object-storage:9000"}, "components": {"bob-costas": {"enabled": True}, "referee": {"enabled": True}, "hoopdb-indexer": {"enabled": True}}}}, "requires worker.locker on the same Azure account, container and endpoint"),
-            ({"worker": {"components": {"referee": {"enabled": True}}}}, "locker.provider=azure requires components.referee.enabled=false"),
             ({"global": {"operatorSessionErase": {"fenceEnforced": True}}}, "does not support the operator session erase"),
             # Same store means the same effective endpoint too (empty = the account's public endpoint).
             ({"ingestEdge": {"locker": {"endpoint": "https://exampleciacct.blob.core.usgovcloudapi.net"}}, "searchIndexer": {"locker": {"endpoint": "https://exampleciacct.blob.core.usgovcloudapi.net"}}}, "requires worker.locker on the same Azure account, container and endpoint"),
@@ -273,6 +272,32 @@ class AzureEntra(unittest.TestCase):
     render = AzureBlob.render
     azure = AzureBlob.azure
     locker_env = staticmethod(AzureBlob.locker_env)
+
+    STAGE_WORKERS = ("bob-costas", "referee", "hoopdb-indexer")  # session-brief also needs nativeBrief (not Azure-specific)
+
+    def test_stage_workers_read_azure_in_every_auth_mode(self):
+        # Every worker component reads Azure Blob: the stage workers through Node-store handlers (Entra, SAS socket)
+        # or the vendored raw route (Shared Key), session-brief through its own store. None is refused any more,
+        # and each enabled one renders the same Locker settings as the rest of the worker.
+        on = {"worker": {"components": {c: {"enabled": True} for c in self.STAGE_WORKERS}}}
+        for name, files, auth in [("shared-key", [AZURE], "shared-key"), ("workload-identity", [WI], "workload-identity"),
+                                  ("managed-identity", [MI], "managed-identity")]:
+            with self.subTest(auth=name):
+                env = self.locker_env(self.render(files, on))
+                for c in self.STAGE_WORKERS:
+                    self.assertIn(c, env, f"{c} not rendered with {name}")
+                    self.assertEqual(env[c].get("LOCKER_PROVIDER"), "azure")
+                    self.assertEqual(env[c].get("LOCKER_AZURE_ACCOUNT"), "exampleciacct")
+                    if auth != "shared-key":
+                        self.assertEqual(env[c].get("LOCKER_AZURE_AUTH"), auth)
+                        self.assertNotIn("LOCKER_AZURE_ACCOUNT_KEY", env[c])
+                    for name_ in WEBHOOK_ENV:
+                        self.assertNotIn(name_, env[c])
+        # Workload identity: the stage worker pods carry the webhook label like the rest of the worker.
+        docs = self.render([WI], on)
+        labelled = {env.get("SERVICE") for _, labels, env in self.azure_pods(docs) if labels.get("azure.workload.identity/use") == "true"}
+        for c in self.STAGE_WORKERS:
+            self.assertIn(c, labelled)
 
     def render_chart(self, chart, files, overrides=None, fail=None):
         args = ["helm", "template", "x", str(chart), "-n", "x"]
