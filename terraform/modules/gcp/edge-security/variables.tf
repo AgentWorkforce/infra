@@ -72,6 +72,7 @@ variable "security_policy" {
       count        = 60
       interval_sec = 60
     }])
+    gke_deny_hosts      = optional(object({ api = string, cast = string }))
     source_ip_allowlist = optional(list(string), [])
     cloudflare = optional(object({
       enabled      = optional(bool, false)
@@ -105,6 +106,14 @@ variable "security_policy" {
   })
   default = {}
 
+  validation {
+    condition = var.security_policy.gke_deny_hosts == null ? true : (
+      var.security_policy.create && alltrue([for h in values(var.security_policy.gke_deny_hosts) :
+        can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", h))
+      ])
+    )
+    error_message = "gke_deny_hosts requires policy creation and the lowercase API and cast DNS hostnames."
+  }
   validation {
     condition     = contains([0, 1, 2, 3, 4], var.security_policy.waf.sensitivity) && alltrue([for r in var.security_policy.waf.rules : can(regex("^[a-z0-9-]+$", r))])
     error_message = "waf.sensitivity is 0-4 and waf.rules are Cloud Armor preconfigured WAF rule names (for example sqli-v33-stable)."

@@ -251,3 +251,7 @@ Regular expressions must not contain capture groups: Cloud Armor refuses `(a|b)`
 | security\_policy\_name | Chart value gkeIngress.securityPolicy. Null when security\_policy.create is false. |
 | ssl\_policy\_name | Chart value gkeIngress.sslPolicy. Null when ssl\_policy.create is false. |
 <!-- END_TF_DOCS -->
+
+### Explicit GKE edge denials
+
+When this policy is attached through `gkeIngress.securityPolicy`, set `security_policy.gke_deny_hosts = { api = "api.example.org", cast = "cast.example.org" }` to return HTTP 403 for the API and cast internal path trees and the cast workspace collection. Match the hostnames in the rendered Ingress. The named `gke_denied_route` rules run before client admission and consume two advanced rules. Other gate-only fallbacks retain the existing behavior. The selectorless `*-cast-edge-deny` Service is an ingress fallback and has no pods to restart.
