@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -179,6 +180,57 @@ class HookSwitchTests(unittest.TestCase):
         self.assertEqual(self.hooks(self.codex), [self.prod, self.other])
         for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
             self.assertEqual((self.markers / marker).read_text(), "off\n")
+
+
+class LinuxHookSwitchTests(unittest.TestCase):
+    def test_cut_and_rollback_preserve_unrelated_hooks(self):
+        with TemporaryDirectory() as temporary:
+            home = Path(temporary) / "home"
+            backup = Path(temporary) / "backup"
+            backup.mkdir()
+            for directory in (home / ".claude", home / ".codex",
+                              home / ".local/share/com.agentrelay.desktop.alpha"):
+                directory.mkdir(parents=True)
+            for marker in ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired"):
+                (home / ".local/share/com.agentrelay.desktop.alpha" / marker).write_text("off\n")
+            alpha_probe = home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe"
+            alpha_probe.parent.mkdir(parents=True)
+            alpha_probe.write_text("#!/bin/sh\nexit 0\n")
+            alpha_probe.chmod(0o700)
+            prod = {"command": "/usr/lib/agent-relay/agent-relay-probe codex-stop-hook --socket /run/user/1001/agent-relay/relay.sock"}
+            alpha = {"command": str(alpha_probe) + " codex-stop-hook --socket /run/user/1001/agent-relay-alpha/relay.sock"}
+            other = {"command": "unrelated-hook"}
+            current = {"hooks": {"Stop": [{"hooks": [prod, other]}]}}
+            reference = {"hooks": {"Stop": [{"hooks": [prod, alpha]}]}}
+            for relative, name in ((".claude/settings.json", "claude-settings.json"),
+                                   (".codex/hooks.json", "codex-hooks.json")):
+                (home / relative).write_text(json.dumps(current))
+                (backup / name).write_text(json.dumps(reference))
+            real_isfile = hook_switch.os.path.isfile
+            real_access = hook_switch.os.access
+            prod_path = "/usr/lib/agent-relay/agent-relay-probe"
+            with (patch.object(sys, "platform", "linux"),
+                  patch.object(hook_switch.Path, "home", return_value=home),
+                  patch.object(hook_switch.socket, "gethostname", return_value="ip-10-98-0-27"),
+                  patch.object(hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="agent")),
+                  patch.object(hook_switch.os.path, "isfile", side_effect=lambda path: path == prod_path or real_isfile(path)),
+                  patch.object(hook_switch.os, "access", side_effect=lambda path, mode: path == prod_path or real_access(path, mode))):
+                self.assertEqual(hook_switch.flavor(prod, home), "prod")
+                self.assertEqual(hook_switch.flavor(alpha, home), "alpha")
+                for action, expected in (("inspect", [prod, other]), ("cut", [other, alpha]),
+                                         ("cut", [other, alpha]), ("rollback", [other, prod])):
+                    argv = ["hook-switch.py", action, "--home", str(home), "--backup", str(backup),
+                            "--expected-host", "ip-10-98-0-27"]
+                    if action != "inspect":
+                        argv.append("--apply")
+                    with patch.object(sys, "argv", argv):
+                        hook_switch.main()
+                    for relative in (".claude/settings.json", ".codex/hooks.json"):
+                        self.assertEqual(json.loads((home / relative).read_text())["hooks"]["Stop"][0]["hooks"], expected)
+                with patch.object(sys, "argv", ["hook-switch.py", "cut", "--home", str(home),
+                                                 "--backup", str(backup), "--expected-host", "other", "--apply"]):
+                    with self.assertRaisesRegex(ValueError, "expected host"):
+                        hook_switch.main()
 
 
 if __name__ == "__main__":

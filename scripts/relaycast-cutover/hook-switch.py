@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Switch macOS Claude/Codex Relay hooks between prod and Alpha.
+"""Switch macOS or Linux Claude/Codex Relay hooks between prod and Alpha.
 
 This edits production-facing hook configuration. Never run ``cut`` or
 ``rollback`` before the owner has approved the exact host and operation.
@@ -12,6 +12,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
+import shlex
+import socket
 import sys
 import tempfile
 
@@ -26,6 +29,16 @@ KINDS = {
 
 def command_parts(entry):
     command = entry.get("command", "")
+    if sys.platform.startswith("linux"):
+        if not isinstance(command, str) or any(c in command for c in (";", "|", "`", "\n", "$(")):
+            return None
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return None
+        if len(words) < 2 or words[1] not in HOOK_COMMANDS:
+            return None
+        return words[0], words[1]
     if not command or command[0] not in ("'", '"'):
         return None
     closing = command.find(command[0], 1)
@@ -44,6 +57,15 @@ def flavor(entry, home=None):
     if parts is None:
         return None
     executable, _ = parts
+    if sys.platform.startswith("linux"):
+        alpha_probe = str(home / ".local/opt/agent-relay-alpha/2026.12.1/usr/lib/agent-relay/agent-relay-probe")
+        prod_probe = "/usr/lib/agent-relay/agent-relay-probe"
+        if executable == alpha_probe:
+            return "alpha"
+        if executable == prod_probe:
+            command = entry["command"]
+            return "alpha" if "--profile=alpha" in command or "--profile alpha" in command or "desktop.alpha" in command else "prod"
+        return None
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
                           (str(home / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
                           (str(home / "Applications" / Path(ALPHA).relative_to("/Applications")), "alpha")):
@@ -74,7 +96,8 @@ def require_executable_helpers(data, label, home=None):
 
 def reject_unrecognized_relay_hooks(data, home=None):
     """Refuse Relay-looking commands that the switch cannot safely classify."""
-    helper_names = ("Agent Relay Helper", "Agent Relay Alpha Helper")
+    helper_names = (("agent-relay-probe", "desktop.alpha") if sys.platform.startswith("linux")
+                    else ("Agent Relay Helper", "Agent Relay Alpha Helper"))
     for groups in data["hooks"].values():
         for group in groups:
             for hook in group.get("hooks", []):
@@ -171,11 +194,17 @@ def main():
     parser.add_argument("direction", choices=("inspect", "cut", "rollback"))
     parser.add_argument("--backup", type=Path, required=True, help="existing stgmove-hooks-* directory")
     parser.add_argument("--home", type=Path, default=Path.home())
+    parser.add_argument("--expected-host", help="required for a Linux cut or rollback")
     parser.add_argument("--apply", action="store_true", help="perform the production hook mutation")
     args = parser.parse_args()
     if args.direction != "inspect" and not args.apply:
         parser.error("cut and rollback require --apply and the runbook owner go")
-    alpha_dir = args.home / "Library/Application Support/com.agentrelay.desktop.alpha"
+    if sys.platform.startswith("linux") and args.direction != "inspect":
+        if (not args.expected_host or socket.gethostname().split(".")[0] != args.expected_host or
+                pwd.getpwuid(os.getuid()).pw_name != "agent" or args.home.resolve() != Path.home().resolve()):
+            raise ValueError("Linux cut/rollback requires the expected host and OS user agent")
+    alpha_dir = (args.home / ".local/share/com.agentrelay.desktop.alpha" if sys.platform.startswith("linux")
+                 else args.home / "Library/Application Support/com.agentrelay.desktop.alpha")
     markers = [alpha_dir / name for name in
                ("claude_session_hook.alpha.desired", "codex_stop_hook.alpha.desired")]
     if args.direction != "inspect":
