@@ -106,8 +106,9 @@ def reject_unrecognized_relay_hooks(data, home=None):
         for group in groups:
             for hook in group.get("hooks", []):
                 command = hook.get("command", "")
+                normalized = command.replace("'", "").replace('"', "").replace("\\ ", " ") if isinstance(command, str) else ""
                 if (isinstance(command, str) and
-                        any(helper in command.replace("\\ ", " ") for helper in helper_names) and
+                        any(helper in normalized for helper in helper_names) and
                         any(name in command for name in HOOK_COMMANDS) and
                         flavor(hook, home) is None):
                     raise ValueError("unrecognized Relay hook command syntax; refusing switch")
