@@ -64,19 +64,24 @@ Locker provider validation; runs last so the other value checks report first.
 {{- range $name := list "bob-costas" "referee" "hoopdb-indexer" -}}
 {{- if (index $.Values.components $name).enabled -}}
 {{- $stageActive = true -}}
-{{- if $socket -}}
+{{- if eq $.Values.locker.provider "azure" -}}
 {{- range ((index $.Values.components $name).env | default list) -}}
-{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of component env" }}{{ end -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of component env" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and $socket $stageActive -}}
+{{- if and (eq .Values.locker.provider "azure") $stageActive -}}
+{{- /* The chart's default services image (7d7229b) predates Azure support in the stage workers, which needs
+relayhistory-pipeline 64d79341 or later (a release's release-images.values.yaml pins one). Refuse the stale
+default (and the appVersion tag fallback) in the modes this admits newly (Shared Key, Entra); sas-socket keeps its
+earlier contract. */ -}}
+{{- if and (not $socket) (or (eq (.Values.image.digest | default "") "sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2") (and (not .Values.image.digest) (not .Values.image.tag))) }}{{ fail "sessions-pipeline-worker: bob-costas, referee and hoopdb-indexer on locker.provider=azure need a services image from relayhistory-pipeline 64d79341 or later (for example sha256:5abdf255...); the chart's default image predates it. Set image.digest (an agent-relay release's release-images.values.yaml does)" }}{{ end -}}
 {{- $prefix := dig "azure" "keyPrefix" "" .Values.locker -}}
 {{- if not (kindIs "string" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $prefix) }}{{ fail "sessions-pipeline-worker: locker.azure.keyPrefix must be a bare literal key root" }}{{ end -}}
 {{- range .Values.extraEnv -}}
-{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure SAS stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of extraEnv" }}{{ end -}}
+{{- if eq (.name | default "") "PIPELINE_KEY_PREFIX" }}{{ fail "sessions-pipeline-worker: Azure stage workers manage PIPELINE_KEY_PREFIX; use locker.azure.keyPrefix instead of extraEnv" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- $credentialsMode := .Values.locker.credentials.mode | default "secret" -}}
@@ -183,12 +188,14 @@ Usage: include "sessions-pipeline-worker.env" (dict "context" . "service" "refer
 - name: LOCKER_AZURE_ACCOUNT
   value: {{ $v.locker.azure.account | quote }}
 {{- $azureAuth := dig "azure" "auth" "" $v.locker }}
-{{- if eq $azureAuth "sas-socket" }}
-- { name: LOCKER_AZURE_AUTH, value: sas-socket }
-- { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
+{{- /* The stage workers resolve the Azure storage namespace from the writer's bare key root
+(src/shared/locker.ts lockerStorageNamespace refuses an Azure Locker without PIPELINE_KEY_PREFIX), in every auth mode. */}}
 {{- if has .service (list "bob-costas" "referee" "hoopdb-indexer") }}
 - { name: PIPELINE_KEY_PREFIX, value: {{ $v.locker.azure.keyPrefix | quote }} }
 {{- end }}
+{{- if eq $azureAuth "sas-socket" }}
+- { name: LOCKER_AZURE_AUTH, value: sas-socket }
+- { name: LOCKER_AZURE_SAS_SOCKET, value: /lease/socket/lease.sock }
 {{- else }}
 {{- with $azureAuth }}
 - { name: LOCKER_AZURE_AUTH, value: {{ . | quote }} }

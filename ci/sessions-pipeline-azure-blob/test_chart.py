@@ -200,7 +200,7 @@ class AzureBlob(unittest.TestCase):
                         values["worker"]["extraEnv"] = [entry]
                     else:
                         values["worker"]["components"][component]["env"] = [entry]
-                    self.azure(values, fail="Azure SAS stage workers manage PIPELINE_KEY_PREFIX")
+                    self.azure(values, fail="Azure stage workers manage PIPELINE_KEY_PREFIX")
 
     def test_default_s3_stage_prefix_env_stays_unset(self):
         services = self.locker_env(self.render([CI / "default-values.yaml"]))
@@ -279,7 +279,11 @@ class AzureEntra(unittest.TestCase):
         # Every worker component reads Azure Blob: the stage workers through Node-store handlers (Entra, SAS socket)
         # or the vendored raw route (Shared Key), session-brief through its own store. None is refused any more,
         # and each enabled one renders the same Locker settings as the rest of the worker.
-        on = {"worker": {"components": {c: {"enabled": True} for c in self.STAGE_WORKERS}}}
+        image = {"digest": "sha256:5abdf255c046a95018a8b8b6c0023d5beab8fde18249b5be0a05a78525d401d0"}
+        # The chart's default services image predates Azure support in these workers: refused, not crashed.
+        self.render([AZURE], {"worker": {"components": {c: {"enabled": True} for c in self.STAGE_WORKERS}}},
+                    fail="need a services image from relayhistory-pipeline 64d79341 or later")
+        on = {"worker": {"image": image, "components": {c: {"enabled": True} for c in self.STAGE_WORKERS}}}
         for name, files, auth in [("shared-key", [AZURE], "shared-key"), ("workload-identity", [WI], "workload-identity"),
                                   ("managed-identity", [MI], "managed-identity")]:
             with self.subTest(auth=name):
@@ -288,6 +292,8 @@ class AzureEntra(unittest.TestCase):
                     self.assertIn(c, env, f"{c} not rendered with {name}")
                     self.assertEqual(env[c].get("LOCKER_PROVIDER"), "azure")
                     self.assertEqual(env[c].get("LOCKER_AZURE_ACCOUNT"), "exampleciacct")
+                    # lockerStorageNamespace needs the writer's bare key root in every Azure mode.
+                    self.assertEqual(env[c].get("PIPELINE_KEY_PREFIX"), "96bulls")
                     if auth != "shared-key":
                         self.assertEqual(env[c].get("LOCKER_AZURE_AUTH"), auth)
                         self.assertNotIn("LOCKER_AZURE_ACCOUNT_KEY", env[c])

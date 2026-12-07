@@ -135,7 +135,8 @@ locker:
     tokenScope: ""
     authorityHost: ""
     selfCheck: ""
-    # sas-socket stage workers: bare ingestEdge.keyRoot, without an org suffix.
+    # Azure stage workers (bob-costas, referee, hoopdb-indexer; every auth mode): PIPELINE_KEY_PREFIX,
+    # the bare ingestEdge.keyRoot, without an org suffix.
     # Keep this equal to the writer root; the umbrella refuses mismatches.
     # Custom roots are stage-only: an enabled canonical read API still needs 96bulls.
     keyPrefix: 96bulls
