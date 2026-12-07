@@ -461,6 +461,18 @@ components:
     resources:
       requests: { cpu: 25m, memory: 128Mi }
       limits: { memory: 512Mi }
+  # SERVICE=work-groups-producer (relayhistory-pipeline src/work-groups-producer,
+  # docs/session-intel-work-groups.md). Off by default; see workGroupsProducer
+  # below for its settings. Needs an image that has the service and
+  # migrations 20261206210000 to 20261206212000. Keep at 1.
+  work-groups-producer:
+    fullnameOverride: ""
+    enabled: false
+    replicas: 1
+    env: []
+    resources:
+      requests: { cpu: 25m, memory: 128Mi }
+      limits: { memory: 512Mi }
   bob-costas:
     # Optional explicit Deployment identity; otherwise fullname-scoped.
     fullnameOverride: ""
@@ -484,6 +496,12 @@ coordinationAdvisor:
   # READ_API_DIRECTORY_WORKSPACES: workspace ids to scan, or ["*"] for all.
   # Empty scans no workspace. Use the same allowlist as the read API.
   workspaces: []
+  # COORDINATION_ADVISOR_TRIGGERS_ENABLED: event-driven workspace wakes
+  # (docs/coordination-live-advisories.md, "Workspace wakes") instead of the
+  # full candidate scan. Needs migration 20261206194818 and the same flag on
+  # every fact projector and analysis runtime that publishes for these
+  # workspaces. false renders no variable.
+  triggers: false
   # COORDINATION_ADVISOR_FACTS_BACKEND: clickhouse (the image default) or
   # postgres (needs migration 20261105062070; with it the cooldown and cap
   # also survive a restart).
@@ -515,6 +533,21 @@ coordinationAdvisor:
     to: []
     ports:
       - { protocol: TCP, port: 443 }
+
+# Settings for components.work-groups-producer (rendered only when that
+# component is enabled).
+workGroupsProducer:
+  # WORK_GROUPS_PRODUCER_ENABLED. The Deployment renders with the component;
+  # run=false keeps it dormant (no health port, no reads or writes) so it can
+  # ship first and be switched on separately.
+  run: false
+  # READ_API_DIRECTORY_WORKSPACES: workspace ids to publish for, or ["*"] for
+  # all. Empty publishes for no workspace. Each workspace also needs its
+  # work_groups control row (docs/session-intel-controls.md).
+  workspaces: []
+  # WORK_GROUPS_PRODUCER_INTERVAL_SECONDS. Optional; empty keeps the image
+  # default (120 s).
+  intervalSeconds: null
 
 # SERVICE=session-analysis: the session-analysis job processor as a pod
 # (relayhistory-pipeline docs/session-analysis-runner.md, "Chart values to

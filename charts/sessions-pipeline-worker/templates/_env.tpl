@@ -43,6 +43,7 @@ unless a separate mark_pass step runs, which this chart does not have. */ -}}
 {{- end }}
 {{- include "sessions-pipeline-worker.validateNativeBrief" . }}
 {{- include "sessions-pipeline-worker.validateAdvisor" . }}
+{{- include "sessions-pipeline-worker.validateWorkGroupsProducer" . }}
 {{- include "sessions-pipeline-worker.validateAnalysis" . }}
 {{- include "sessions-pipeline-worker.validateLocker" . }}
 {{- include "sessions-pipeline-worker.validatePostgresCa" . }}

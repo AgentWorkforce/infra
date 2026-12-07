@@ -1,0 +1,27 @@
+# Both off-by-default additions switched on: the advisor's event-driven
+# wakes and the work-groups-producer component.
+existingSecret: sessions-pipeline
+locker:
+  endpoint: http://locker:9000
+tenant:
+  orgId: org_ci
+migrations:
+  databaseMode: selfhosted
+  supabaseShim: true
+  runtimeRole: sessions_pipeline_runtime
+  runtimeRoleLogin: true
+  functionBoundaryMode: global-default-revoke
+components:
+  coordination-advisor:
+    enabled: true
+  work-groups-producer:
+    enabled: true
+coordinationAdvisor:
+  run: true
+  workspaces: ["*"]
+  factsBackend: postgres
+  triggers: true
+workGroupsProducer:
+  run: true
+  workspaces: ["*"]
+  intervalSeconds: 120

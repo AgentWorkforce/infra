@@ -7,6 +7,7 @@
 {{- if ne (int $comp.replicas) 1 }}{{ fail "sessions-pipeline-worker: components.coordination-advisor.replicas must be 1 (its cooldown and hourly cap are not shared across replicas)" }}{{ end -}}
 {{- if not (kindIs "bool" $a.run) }}{{ fail "sessions-pipeline-worker: coordinationAdvisor.run must be true or false" }}{{ end -}}
 {{- if not (kindIs "slice" $a.workspaces) }}{{ fail "sessions-pipeline-worker: coordinationAdvisor.workspaces must be a list" }}{{ end -}}
+{{- if not (kindIs "bool" $a.triggers) }}{{ fail "sessions-pipeline-worker: coordinationAdvisor.triggers must be true or false" }}{{ end -}}
 {{- if not (has $a.factsBackend (list "clickhouse" "postgres")) }}{{ fail "sessions-pipeline-worker: coordinationAdvisor.factsBackend must be clickhouse or postgres" }}{{ end -}}
 {{- if and $a.run (eq $a.factsBackend "clickhouse") (not $a.clickhouseSecret.name) }}{{ fail "sessions-pipeline-worker: coordinationAdvisor.clickhouseSecret.name is required with factsBackend=clickhouse and run=true" }}{{ end -}}
 {{- range $k := list "intervalSeconds" "pairCooldownSeconds" "sessionHourlyCap" }}
@@ -25,7 +26,7 @@
 {{- if and .Values.networkPolicy.enabled $a.run (or (eq $a.factsBackend "clickhouse") $dm.enabled) (not $a.egress.enabled) }}{{ fail "sessions-pipeline-worker: with networkPolicy.enabled, coordinationAdvisor.run=true needs coordinationAdvisor.egress for ClickHouse or the Relay URL" }}{{ end -}}
 {{- end -}}
 {{- /* Chart-managed and forbidden advisor names, refused in both env lists (extraEnv reaches every worker) whether or not the advisor is enabled. */ -}}
-{{- $reserved := list "COORDINATION_ADVISOR_ENABLED" "READ_API_DIRECTORY_WORKSPACES" "COORDINATION_ADVISOR_FACTS_BACKEND" "COORDINATION_ADVISOR_INTERVAL_SECONDS" "COORDINATION_ADVISOR_PAIR_COOLDOWN_SECONDS" "COORDINATION_ADVISOR_SESSION_HOURLY_CAP" "COORDINATION_ADVISOR_RELAY_DM_ENABLED" "COORDINATION_ADVISOR_RELAY_URL" "COORDINATION_ADVISOR_RELAY_TOKEN" "COORDINATION_ADVISOR_INCARNATION_ENABLED" "SESSION_PIPELINE_SECRET_JSON" -}}
+{{- $reserved := list "COORDINATION_ADVISOR_TRIGGERS_ENABLED" "COORDINATION_ADVISOR_ENABLED" "READ_API_DIRECTORY_WORKSPACES" "COORDINATION_ADVISOR_FACTS_BACKEND" "COORDINATION_ADVISOR_INTERVAL_SECONDS" "COORDINATION_ADVISOR_PAIR_COOLDOWN_SECONDS" "COORDINATION_ADVISOR_SESSION_HOURLY_CAP" "COORDINATION_ADVISOR_RELAY_DM_ENABLED" "COORDINATION_ADVISOR_RELAY_URL" "COORDINATION_ADVISOR_RELAY_TOKEN" "COORDINATION_ADVISOR_INCARNATION_ENABLED" "SESSION_PIPELINE_SECRET_JSON" -}}
 {{- range (.Values.extraEnv | default list) }}{{ if has (.name | default "") $reserved }}{{ fail (printf "sessions-pipeline-worker: extraEnv must not set %s: use coordinationAdvisor.* (COORDINATION_ADVISOR_INCARNATION_ENABLED is never set)" .name) }}{{ end }}{{ end -}}
 {{- range ($comp.env | default list) }}{{ if has (.name | default "") $reserved }}{{ fail (printf "sessions-pipeline-worker: components.coordination-advisor.env must not set %s: use coordinationAdvisor.* (COORDINATION_ADVISOR_INCARNATION_ENABLED is never set)" .name) }}{{ end }}{{ end -}}
 {{- end }}
@@ -35,6 +36,9 @@
 - { name: COORDINATION_ADVISOR_ENABLED, value: {{ ternary "true" "false" $a.run | quote }} }
 - { name: READ_API_DIRECTORY_WORKSPACES, value: {{ join "," $a.workspaces | quote }} }
 - { name: COORDINATION_ADVISOR_FACTS_BACKEND, value: {{ $a.factsBackend | quote }} }
+{{- if $a.triggers }}
+- { name: COORDINATION_ADVISOR_TRIGGERS_ENABLED, value: "true" }
+{{- end }}
 {{- with $a.intervalSeconds }}
 - { name: COORDINATION_ADVISOR_INTERVAL_SECONDS, value: {{ int64 . | toString | quote }} }
 {{- end }}
