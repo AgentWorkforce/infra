@@ -82,6 +82,7 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- $capture := .Values.capturePolicyUploads -}}
 {{- if and (not (kindIs "invalid" $capture)) (not (and (kindIs "string" $capture) (has $capture (list "report" "enforce")))) }}{{ fail (printf "capturePolicyUploads must be null (unset), report or enforce, not %v (SELFHOST_CAPTURE_POLICY_UPLOADS)" $capture) }}{{ end -}}
 {{- /* mcpEvents: booleans only; the pump and the provider credential need the endpoint. */ -}}
+{{- if and (not (kindIs "invalid" .Values.mcpEvents)) (not (kindIs "map" .Values.mcpEvents)) }}{{ fail "mcpEvents must be a map (enabled, pump.enabled)" }}{{ end -}}
 {{- $mcpEvents := .Values.mcpEvents | default dict -}}
 {{- /* Check the raw values: a default would turn 0 or "" into false. */ -}}
 {{- if and (hasKey $mcpEvents "enabled") (not (kindIs "invalid" $mcpEvents.enabled)) (not (kindIs "bool" $mcpEvents.enabled)) }}{{ fail "mcpEvents.enabled must be true or false" }}{{ end -}}

@@ -421,7 +421,8 @@ capturePolicyUploads: null
 # Needs a relay-control image built from source 35bb2bf (relay-control #420)
 # or later, which mounts the relay-events resource and carries migration
 # 0108_chatgpt_events; the pinned default digest predates it. With the
-# provider key, the chart Ingress denies /internal: run the publisher in-cluster.
+# provider key and ingress.enabled, the chart Ingress denies /internal (deny it
+# on your own ingress otherwise): run the publisher in-cluster.
 mcpEvents:
   # SELFHOST_MCP_EVENTS=on: expose the OAuth resource
   # /cloud/api/v1/mcp/relay-events (relay_events_status, relay.message

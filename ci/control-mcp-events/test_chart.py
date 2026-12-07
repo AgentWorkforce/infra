@@ -135,6 +135,13 @@ class McpEvents(Base):
             with self.subTest(collides_with=other):
                 self.refused(self.values(True, key=defaults[other]), "every secretKeys value must be distinct")
 
+    def test_mcp_events_must_be_a_map(self):
+        for bad in (False, 0, "", "on", ["enabled"]):
+            with self.subTest(value=bad):
+                v = self.values()
+                v["mcpEvents"] = bad
+                self.refused(v, "mcpEvents must be a map (enabled, pump.enabled)")
+
     def test_pump_must_be_a_map(self):
         v = self.values(True)
         v["mcpEvents"]["pump"] = True

@@ -3554,8 +3554,9 @@ publicUrl, and a relay-control image built from source 35bb2bf
 (relay-control #420) or later, which mounts the relay-events resource and
 carries migration 0108_chatgpt_events; the release's pinned relay-control
 digest predates it, so set image.digest to such a build first. With the
-provider key, the chart Ingress denies /internal, so the publisher calls
-the in-cluster Service. Grok Bot routines use
+provider key and ingress.enabled, the chart Ingress denies /internal
+(deny it on your own ingress otherwise), so the publisher calls the
+in-cluster Service. Grok Bot routines use
 /cloud/api/v1/mcp/shared-sessions and do not need this option.
 
 - Default: `false`
