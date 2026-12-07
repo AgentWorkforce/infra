@@ -297,6 +297,30 @@ wait_release_jobs(){
   done
 }
 
+# wait_release_workloads <release> <ns> <timeout>: used instead of helm --wait when the release lists
+# "waitExclude" in deploy.json. Waits (kubectl rollout status) for every Deployment, StatefulSet and DaemonSet
+# of the release except the excluded names; an excluded workload is only logged with its ready count, so a
+# workload that is broken independently of this change cannot time out every upgrade of the release.
+wait_release_workloads(){
+  local r=$1 ns=$2 timeout=$3 excl objs o failed=""
+  excl=$(rel "$r" '(.waitExclude // []) | join(" ")')
+  objs=$(kubectl -n "$ns" get deploy,statefulset,daemonset -o json | jq -r --arg r "$r" '.items[]
+    | select(.metadata.annotations["meta.helm.sh/release-name"] == $r)
+    | "\(.kind | ascii_downcase)/\(.metadata.name)"') || return 1
+  for x in $excl; do
+    printf '%s\n' "$objs" | grep -qE "/${x}$" || log "waitExclude: $x is not a workload of $r (ignored)"
+  done
+  for o in $objs; do
+    if [[ " $excl " == *" ${o#*/} "* ]]; then
+      log "waitExclude: not waiting for $o ($(kubectl -n "$ns" get "$o" -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null || echo '?') ready)"
+      continue
+    fi
+    kubectl -n "$ns" rollout status "$o" --timeout="$timeout" >> "$REPORT_DIR/helm-$r.txt" 2>&1 ||
+      { log "rollout of $o did not complete within $timeout"; failed+=" $o"; }
+  done
+  [ -z "$failed" ]
+}
+
 # sync_secrets: copy each deploy.json "secrets" entry from AWS Secrets Manager into Kubernetes Secret keys, so
 # Secret values live in one durable store and never pass through a laptop, git or a log. An entry with
 # "generate": "base64url-32" is created in Secrets Manager the first time (32 random bytes, unpadded base64url).
@@ -372,9 +396,16 @@ case "$MODE" in
       ns=$(rel "$r" .namespace); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       log "apply $r (was revision $(live_revision "$r" "$ns"))"
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
-      if ! helm upgrade --install "$r" "${args[@]}" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
+      timeout=$(rel "$r" '.timeout // "20m"')
+      # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
+      if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
+      if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         die "helm upgrade $r failed. Roll back: dispatch mode=rollback release=$r revision=<previous>"
+      fi
+      if [ ${#wait[@]} = 0 ] && ! wait_release_workloads "$r" "$ns" "$timeout"; then
+        tail -20 "$REPORT_DIR/helm-$r.txt" >&2
+        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
       wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"

@@ -131,6 +131,10 @@ case "$*" in
   *"logs job/"*) [ -f "$FAKE/logs-fail" ] && { echo "error: logs unavailable" >&2; exit 1; }
     printf 'applied 0049_x\n{"applied":["0074_exchange_tokens.sql"]}\nconnecting postgresql://u:JOBSECRET@h/db\nDB_PASSWORD=JOBPW2\nDB_PASSWORD = JOBPW3\ntoken : JOBPW4\n"secret": "JOBPW5"\nmigrations done, exit 0\n' ;;
   *"get pods"*) echo '{"items": [{"metadata": {"name": "web-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}], "containerStatuses": [{"restartCount": 2, "imageID": "img@sha256:abc"}]}}]}' ;;
+  *"get deploy,statefulset,daemonset -o json"*)
+    [ -f "$FAKE/workloads.json" ] && cat "$FAKE/workloads.json" || echo '{"items": []}' ;;
+  *"rollout status"*)
+    for o in ${FAKE_ROLLOUT_FAIL:-}; do [[ " $* " == *" $o "* ]] && { echo "error: timed out waiting for $o"; exit 1; }; done ;;
   *"get deploy,statefulset"*) echo '{"items": [{"kind": "Deployment", "metadata": {"name": "web"}, "spec": {"template": {"spec": {"containers": [{"image": "img:1"}]}}}}]}' ;;
   *"apply --server-side --field-manager=ci-deploy-secret-"*)
     echo "$*" | grep -o 'field-manager=[^ ]*' >> "$FAKE/managers"; cat >> "$FAKE/applied-secrets" ;;
@@ -186,11 +190,11 @@ class ScriptTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def config(self, snapshot):
+    def config(self, snapshot, **release):
         (self.bundle / "env/deploy.json").write_text(json.dumps({
             "environment": "test",
             "releases": [{"name": "agent-relay", "namespace": "ns", "chart": "infra/charts/c",
-                          "values": ["env/values.yaml"], "timeout": "5m"}],
+                          "values": ["env/values.yaml"], "timeout": "5m", **release}],
             "snapshot": snapshot, "health": ["https://example.test/readyz"]}))
 
     def state(self, values, manifest, revision=7):
@@ -289,6 +293,52 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((report / "orphans-agent-relay.txt").read_text(), "")
         self.assertNotIn("delete job", self.log())
+
+    def workloads(self, *names, release="agent-relay"):
+        (self.fake / "workloads.json").write_text(json.dumps({"items": [
+            {"kind": "Deployment", "metadata": {"name": n, "annotations": {"meta.helm.sh/release-name": release}}}
+            for n in names]}))
+
+    def changed_apply(self, **env):
+        self.render({"a": 2}, DEPLOY)
+        return self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", **env)
+
+    def test_default_apply_keeps_helm_wait(self):
+        p, _ = self.changed_apply()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("--wait --timeout 5m", self.log())
+        self.assertNotIn("rollout status", self.log())
+
+    def test_wait_exclude_waits_per_workload_except_the_excluded(self):
+        self.config({"type": "none"}, waitExclude=["summary"])
+        self.workloads("web", "summary")
+        p, _ = self.changed_apply()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.log()
+        upgrade = [l for l in log.splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l]
+        self.assertTrue(upgrade and "--wait" not in upgrade[0] and "--timeout 5m" in upgrade[0])
+        self.assertIn("kubectl -n ns rollout status deployment/web --timeout=5m", log)
+        self.assertNotIn("rollout status deployment/summary", log)
+        self.assertIn("waitExclude: not waiting for deployment/summary", p.stderr)
+
+    def test_wait_exclude_still_fails_on_a_gated_workload(self):
+        self.config({"type": "none"}, waitExclude=["summary"])
+        self.workloads("web", "summary")
+        p, _ = self.changed_apply(FAKE_ROLLOUT_FAIL="deployment/web")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def test_wait_exclude_ignores_other_releases_and_flags_unknown_names(self):
+        self.config({"type": "none"}, waitExclude=["typo"])
+        self.workloads("web")
+        (self.fake / "workloads.json").write_text(json.dumps({"items": [
+            {"kind": "Deployment", "metadata": {"name": "web", "annotations": {"meta.helm.sh/release-name": "agent-relay"}}},
+            {"kind": "Deployment", "metadata": {"name": "other", "annotations": {"meta.helm.sh/release-name": "other-release"}}}]}))
+        p, _ = self.changed_apply()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("rollout status deployment/web", self.log())
+        self.assertNotIn("deployment/other", self.log())
+        self.assertIn("waitExclude: typo is not a workload of agent-relay", p.stderr)
 
     def test_apply_noop_does_not_upgrade(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
