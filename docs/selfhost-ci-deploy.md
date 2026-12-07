@@ -101,8 +101,22 @@ do not apply.
 **apply** runs only when the plan has changes, in the caller's approval environment (its required reviewers
 approve). It rebuilds the bundle and refuses if the digest differs from the plan's, re-runs the plan and
 refuses if any release's revision moved since the reviewed plan, snapshots, applies `plan-rbac.yaml`, runs
-`helm upgrade --install --wait` per changed release, fails on any Job that failed during the upgrade (helm
+`helm upgrade --install --wait` per changed release (or a per-workload wait with `waitExclude`, below), fails on any Job that failed during the upgrade (helm
 `--wait` does not), records the running images and chart versions, and checks every health URL for a 2xx.
+
+**Excluding a workload from the wait.** `helm --wait` waits for every Deployment, StatefulSet and DaemonSet of
+the release, so one workload that is unhealthy for reasons unrelated to the change (for example a worker whose
+fix is still in review) times out every upgrade of the release and leaves it `failed`. A release may list such
+workloads by name in `"waitExclude": ["<name>", ...]`. The apply then runs `helm upgrade --install` without
+`--wait` (the `timeout` still bounds hooks) and waits itself for what the upgraded release renders
+(`helm get manifest`), with the readiness Helm checks: Deployments, StatefulSets and DaemonSets (rollout
+complete), standalone Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalancer Services without
+`externalIPs` (an ingress address). Everything shares one deadline, the release `timeout`; any item not ready by
+then fails the apply, as does any failed Job. Each excluded workload is skipped and logged with its ready count
+(`readyReplicas/replicas`, or `numberReady/desiredNumberScheduled` for a DaemonSet). A name that matches no
+workload of the release is logged and ignored. The tradeoff: an excluded workload can roll out broken without
+failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
+healthy again. Unset or empty keeps the release-wide `--wait`.
 
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm
 ownership for the release, for example a hash-named bootstrap Job someone ran by hand. List such Jobs, after
