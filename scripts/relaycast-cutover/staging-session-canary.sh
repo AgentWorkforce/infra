@@ -37,11 +37,14 @@ fi
 # Check the local Alpha node and Cloud claim without printing their tokens.
 # This check is intentionally before staging registration or any send.
 python3 - "$HOME/.local/share/com.agentrelay.desktop.alpha" <<'PY'
-import json, pathlib, sys
+import hashlib, json, pathlib, sys
 state = pathlib.Path(sys.argv[1])
 node = json.loads((state / "spawn-node.json").read_text())
 claim = json.loads((state / "spawn-node-claim.json").read_text())
-if (node.get("workspace") != "cd0f3098325d4e88" or
+cloud = json.loads((state / "injectable-agents.json").read_text()).get("cloud") or {}
+key = cloud.get("key")
+fingerprint = hashlib.sha256(key.encode()).digest()[:8].hex() if isinstance(key, str) and key else None
+if (not fingerprint or node.get("workspace") != fingerprint or
         node.get("baseURL") != "https://cast.public-staging.agentrelay.com" or
         claim.get("workspaceID") != "c6f63f49-89fa-4364-8345-5abb6811f006" or
         claim.get("siteURL") != "https://app.public-staging.agentrelay.com" or
@@ -79,7 +82,7 @@ request = urllib.request.Request(base + "/v1/workspace", headers={
     "User-Agent": "AgentRelay/2026.12.1"})
 with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
     workspace = json.load(response).get("data", {})
-if workspace.get("id") != "cd0f3098325d4e88":
+if workspace.get("id") != "250889182081146880":
     raise SystemExit("Alpha credential reaches the wrong Relaycast workspace")
 print("alpha_credential_workspace=verified")
 PY

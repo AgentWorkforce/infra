@@ -52,7 +52,7 @@ done
 [[ -n "$backup_dir" && -d "$backup_dir" ]] && echo backup=present || echo backup=missing
 
 python3 - "$platform" "$alpha_state" "$HOME" <<'PY'
-import collections, json, pathlib, sys, urllib.request
+import collections, hashlib, json, pathlib, sys, urllib.request
 platform, state_dir, home = sys.argv[1:]
 home = pathlib.Path(home)
 state_dir = pathlib.Path(state_dir)
@@ -122,16 +122,23 @@ for name in ("spawn-node.json", "spawn-node-claim.json"):
             raise ValueError("invalid Alpha node binding")
         bindings[name] = data
         if name == "spawn-node.json":
-            print("alpha_relaycast_workspace=" + str(data.get("workspace", "unavailable")))
+            print("alpha_node_key_fingerprint=" + ("present" if data.get("workspace") else "unavailable"))
         else:
             print("alpha_cloud_workspace=" + str(data.get("workspaceID", "unavailable")))
     except (OSError, ValueError, TypeError, AttributeError):
         print(f"{name}=unavailable")
 node = bindings.get("spawn-node.json") or {}
 claim = bindings.get("spawn-node-claim.json") or {}
+try:
+    store = json.loads((state_dir / "injectable-agents.json").read_text())
+except (OSError, ValueError, TypeError, AttributeError):
+    store = {}
+cloud = store.get("cloud") or {}
+key = cloud.get("key")
+key_fingerprint = hashlib.sha256(key.encode()).digest()[:8].hex() if isinstance(key, str) and key else None
 mapped = (bool(node) and bool(claim) and bool(node.get("nodeID")) and
           node.get("nodeID") == claim.get("nodeID") and
-          node.get("workspace") == "cd0f3098325d4e88" and
+          node.get("workspace") == key_fingerprint and
           node.get("baseURL") == "https://cast.public-staging.agentrelay.com" and
           claim.get("workspaceID") == "c6f63f49-89fa-4364-8345-5abb6811f006" and
           claim.get("siteURL") == "https://app.public-staging.agentrelay.com")
@@ -140,8 +147,8 @@ print("alpha_node_claim_mapping=" + ("verified" if mapped else "mismatch_or_unav
 # Resolve the *credential* binding as well as the node claim. These can differ.
 # Never print a key, response body, or registration metadata.
 try:
-    store = json.loads((state_dir / "injectable-agents.json").read_text())
-    cloud = store.get("cloud") or {}
+    if not store:
+        raise ValueError("Alpha store unavailable")
     base = "https://cast.public-staging.agentrelay.com"
     if cloud.get("baseURL") != base:
         raise ValueError("not the staging Relaycast base")
