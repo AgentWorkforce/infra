@@ -3191,9 +3191,10 @@ LOCKER_AZURE_ACCOUNT_KEY from worker.existingSecret
 (worker.secretKeys.lockerAzureAccountKey), with no S3 keys. It requires
 locker.credentials.mode=secret, locker.bucket as an Azure container name, an
 endpoint that is empty, https or loopback http, and worker.lockerInit.enabled=false.
-The services admit azure only in session-analysis and coordination-advisor
-(vendorBindings ownLocker, sessions-pipeline fefbc87c), so the worker components
-bob-costas, referee, hoopdb-indexer and session-brief must be disabled.
+Every worker component reads azure (worker chart 0.7.25 and later with services
+from relayhistory-pipeline 64d79341 and later): bob-costas, referee and hoopdb-indexer
+get PIPELINE_KEY_PREFIX from locker.azure.keyPrefix and are refused on the chart's
+default image, which predates that support; session-brief also needs nativeBrief.
 ingestEdge.locker.provider=azure and searchIndexer.locker.provider=azure
 (sessions-pipeline 0.8.68) render the same LOCKER_AZURE_* names with the key from
 locker.existingSecret[accountKeyKey] (searchIndexer.locker.azure.account and accountKeyKey are unset by default so the content-addressed bootstrap Job name does not change). The ingest edge needs ledger sql and refuses

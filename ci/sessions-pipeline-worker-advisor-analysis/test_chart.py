@@ -454,8 +454,13 @@ class AdvisorAnalysis(unittest.TestCase):
             self.assertEqual(env["LOCKER_AZURE_ACCOUNT_KEY"]["secretKeyRef"], {"name": "sessions-pipeline-locker", "key": "azure-account-key"}, name)
             self.assertFalse({"LOCKER_ACCESS_KEY_ID", "LOCKER_SECRET_ACCESS_KEY"} & set(env), name)
             self.assertNotIn("session-object-storage", str(env.get("LOCKER_ENDPOINT", "")), name)
-        for refused in ("bob-costas", "referee", "hoopdb-indexer", "session-brief"):
-            self.assertNotIn(refused, services)
+        # The guide's block turns the summary, status and metadata-index workers on (agent-relay 0.7.125+ with a
+        # 64d79341+ image): each reads the same container and gets the writer's bare key root.
+        for worker in ("bob-costas", "referee", "hoopdb-indexer"):
+            env = services[worker]
+            self.assertEqual((env.get("LOCKER_PROVIDER"), env["LOCKER_BUCKET"], env["LOCKER_AZURE_ACCOUNT"], env.get("PIPELINE_KEY_PREFIX")),
+                             ("azure", "sessions-ci", "exampleciacct", "96bulls"), worker)
+        self.assertNotIn("session-brief", services)
 
 
     def test_azure_analysis_key_follows_locker_key_mapping(self):
