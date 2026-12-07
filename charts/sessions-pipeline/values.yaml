@@ -536,6 +536,8 @@ searchIndexer:
     waitForRuntimeRoleLogin: false
     roleWaitSeconds: 600
     rolePollSeconds: 2
+    # In-Pod retries for PostgreSQL XX000 catalog races and 40P01 deadlocks
+    # (an upgrade's bootstrap against the running release). Other failures stop.
     catalogRetry:
       maxAttempts: 3
       delaySeconds: 2

@@ -390,7 +390,8 @@ if [ "$mode" = static ]; then
   grep -qF 'await config.migrationReady(client)' <<<"$guard" || err "aws-rds-native: bootstrap does not check the packaged migration generation before its child"
   grep -qF 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' <<<"$guard" || err "aws-rds-native: bootstrap migration probe is not read-only"
   grep -qF "rolname='search_consumer_runtime'" <<<"$guard" || err "aws-rds-native: bootstrap does not wait for the post-migration runtime LOGIN"
-  grep -qF 'isRetryableCatalogRace(result.output)' <<<"$guard" || err "aws-rds-native: bootstrap catalog retry is not explicit"
+  grep -qF 'isRetryableConcurrency(result.output)' <<<"$guard" || err "aws-rds-native: bootstrap catalog-race and deadlock retry is not explicit"
+  grep -qF '40P01' <<<"$guard" || err "aws-rds-native: bootstrap does not retry a PostgreSQL deadlock (40P01)"
   bootstrap_env() { yq -r ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" <<<"$bootstrap_job"; }
   [ "$(bootstrap_env SEARCH_BOOTSTRAP_CATALOG_RETRY_MAX_ATTEMPTS)" = 3 ] || err "aws-rds-native: bootstrap retry attempts"
   [ "$(bootstrap_env SEARCH_BOOTSTRAP_CATALOG_RETRY_DELAY_SECONDS)" = 2 ] || err "aws-rds-native: bootstrap retry delay"

@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import {
   executeBootstrapGuard,
   isRetryableCatalogRace,
+  isRetryableConcurrency,
+  isRetryableDeadlock,
   migrationReadiness,
   packagedMigrationExpectation,
   waitForRuntimeRoleActivation,
@@ -25,7 +27,44 @@ describe("search indexer bootstrap catalog retry", () => {
   });
 });
 
+describe("search indexer bootstrap deadlock retry", () => {
+  test("a PostgreSQL deadlock victim (40P01) is retryable", () => {
+    // The exact cause the staging upgrade recorded in the Pod termination message.
+    assert.equal(isRetryableDeadlock('search bootstrap failed: code: "40P01"'), true);
+    assert.equal(isRetryableDeadlock("error: deadlock detected"), true);
+    assert.equal(isRetryableConcurrency('code: "40P01"'), true);
+    assert.equal(isRetryableConcurrency('error: tuple concurrently updated\n code: "XX000"'), true);
+  });
+
+  test("other SQLSTATEs are not", () => {
+    assert.equal(isRetryableDeadlock('code: "40001"'), false);
+    assert.equal(isRetryableDeadlock("42501: permission denied"), false);
+    assert.equal(isRetryableConcurrency("XX000: unrelated internal error"), false);
+  });
+});
+
 describe("bootstrap guard orchestration", () => {
+  test("retries a deadlock against the running release, holding the lock, then succeeds", async () => {
+    const logs = [];
+    const queries = [];
+    let runs = 0;
+    const client = {
+      connect: async () => {},
+      end: async () => {},
+      query: async sql => { queries.push(sql); return { rows: [{ locked: true, ready: true }] }; },
+    };
+    const code = await executeBootstrapGuard(client, {
+      waitForRuntimeRole: false, roleWaitSeconds: 60, rolePollSeconds: 1, maxAttempts: 3, delaySeconds: 1,
+      migrationReady: async () => true, sleep: async () => {}, now: () => 0, log: m => logs.push(m),
+      runBootstrap: async () => (++runs === 1 ? { code: 1, output: 'error: deadlock detected\n code: "40P01"' } : { code: 0, output: "" }),
+    });
+    assert.equal(code, 0);
+    assert.equal(runs, 2);
+    assert.ok(logs.some(m => /retrying PostgreSQL deadlock/u.test(m)), logs.join("\n"));
+    assert.equal(queries.filter(q => /pg_advisory_unlock/u.test(q)).length, 1);
+  });
+
+
   test("a bootstrap that ran before rds-setup post says what to do", async () => {
     const logs = [];
     const client = { connect: async () => {}, query: async () => ({ rows: [{ locked: true }] }), end: async () => {} };

@@ -86,6 +86,21 @@ helm_args(){ # release -> chart and values flags
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
 
+# hook_failure_noop <release> <ns> <target revision>: 0 when the release's latest revision failed in a pre-upgrade
+# hook and <target> is still its deployed revision. Helm runs pre-upgrade hooks before it changes any resource, so
+# the live resources are still the target's, and there is nothing to roll back. A helm rollback there would also
+# fail: the failed revision's manifest lacks the target's completed, content-named Jobs, so Helm 3 treats them as
+# new, finds them in the cluster and patches them, which Kubernetes refuses (immutable Job selector/template).
+hook_failure_noop(){
+  local h
+  h=$(helm history "$1" -n "$2" -o json 2>/dev/null) || return 1
+  jq -e --arg t "$3" '
+    (max_by(.revision)) as $latest
+    | $latest.status == "failed"
+    and ($latest.description // "" | test("pre-upgrade hooks failed"))
+    and any(.[]; .status == "deployed" and (.revision | tostring) == $t)' <<<"$h" >/dev/null
+}
+
 # release_exists <release> <ns>: 0 exists, 1 not found; any other error (API down, access denied) stops the run.
 release_exists(){
   local err
@@ -374,6 +389,9 @@ case "$MODE" in
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
       if ! helm upgrade --install "$r" "${args[@]}" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
+        if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then
+          die "helm upgrade $r failed in a pre-upgrade hook, before any resource changed: the live release is unchanged and needs no rollback. Fix the hook's cause and apply again."
+        fi
         die "helm upgrade $r failed. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
       wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
@@ -386,6 +404,10 @@ case "$MODE" in
     r=${ROLLBACK_RELEASE:?}; rev=${ROLLBACK_REVISION:?}
     [[ "$rev" =~ ^[0-9]+$ ]] || die "ROLLBACK_REVISION must be a number"
     ns=$(rel "$r" .namespace); [ -n "$ns" ] || die "release $r is not in deploy.json"
+    if hook_failure_noop "$r" "$ns" "$rev"; then
+      log "rollback $r: the latest revision failed in a pre-upgrade hook before changing any resource; revision $rev is still deployed, so there is nothing to roll back. Fix the hook's cause and apply again."
+      record_state; health; log "$MODE done"; exit 0
+    fi
     log "rollback $r from revision $(live_revision "$r" "$ns") to $rev"
     helm rollback "$r" "$rev" -n "$ns" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-rollback.txt" 2>&1 ||
       { tail -20 "$REPORT_DIR/helm-rollback.txt" >&2; die "helm rollback failed"; }

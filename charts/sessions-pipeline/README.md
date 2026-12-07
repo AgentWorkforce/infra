@@ -112,8 +112,11 @@ The prerequisite wait shares `searchIndexer.bootstrap.roleWaitSeconds` and
 the outer bound. After readiness, the bootstrap retains the lock across its child. This is deliberately not a
 Helm hook: hookless installers render and apply the same resources. The Job has
 `backoffLimit: 0`; its guard retries only PostgreSQL `XX000` catalog races
-(`tuple concurrently updated` / `concurrent catalog update`) in the same Pod,
-using `searchIndexer.bootstrap.catalogRetry`. Permission, configuration and
+(`tuple concurrently updated` / `concurrent catalog update`) and `40P01`
+deadlocks in the same Pod, using `searchIndexer.bootstrap.catalogRetry`. A
+deadlock happens on upgrades: a changed bootstrap Job runs its idempotent DDL
+and grants while the previous release's indexer and consumers still hold locks
+on the same tables, and PostgreSQL rolls the victim transaction back. Permission, configuration and
 other database failures remain immediate failures for operator inspection.
 On the RDS-native profile the guard first waits, within the Job's deadline, for
 `rds-setup.sh post` to activate `search_consumer_runtime`; it does not hold the

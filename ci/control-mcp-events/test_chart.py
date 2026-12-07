@@ -112,6 +112,17 @@ class McpEvents(Base):
             if name != "api":
                 self.assertNotIn(TOKEN_FILE, container, name)
 
+    def test_pinned_default_image_without_the_route_is_refused(self):
+        # The chart's pinned 0.5.35 digest predates relay-control 35bb2bf (#420): enabling the flag on it would
+        # render SELFHOST_MCP_EVENTS=on and still serve 404 on /cloud/api/v1/mcp/relay-events.
+        default_digest = yaml.safe_load((ROOT / "charts/relay-control/values.yaml").read_text())["image"]["digest"]
+        v = self.values(True)
+        v["image"]["digest"] = default_digest
+        self.refused(v, "mcpEvents.enabled needs a relay-control image built from source 35bb2bf")
+        v = self.values(False)
+        v["image"]["digest"] = default_digest
+        self.ok(v)
+
     def test_pump_requires_events(self):
         for events in (None, False):
             with self.subTest(events=events):

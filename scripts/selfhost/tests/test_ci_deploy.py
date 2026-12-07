@@ -112,9 +112,10 @@ case "$1" in
     case "$2" in values) jq .values "$st" ;; manifest) jq -r .manifest "$st" ;; hooks) echo "" ;; esac ;;
   upgrade)
     if [[ " $* " == *" --dry-run=server "* ]]; then jq '{config: .values, manifest: .manifest, hooks: []}' "$FAKE/render.json"; exit 0; fi
-    [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "upgrade failed"; exit 1; }
+    [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"; exit 1; }
     jq --slurpfile r "$FAKE/render.json" '.revision += 1 | .values = $r[0].values | .manifest = $r[0].manifest' "$st" > "$st.new" && mv "$st.new" "$st" ;;
   rollback) jq --arg v "$3" '.revision += 1' "$st" > "$st.new" && mv "$st.new" "$st" ;;
+  history) if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
 esac
 """
 
@@ -343,6 +344,38 @@ class ScriptTest(unittest.TestCase):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", CI_DEPLOY_NAME="env-deploy")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("rds create-db-snapshot --db-instance-identifier pg --db-snapshot-identifier env-deploy-123-1", self.log())
+
+    def test_pre_upgrade_hook_failure_says_no_rollback(self):
+        self.render({"a": 2}, DEPLOY)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_UPGRADE_FAIL="1",
+                               FAKE_UPGRADE_OUTPUT="Error: UPGRADE FAILED: pre-upgrade hooks failed: job x failed: BackoffLimitExceeded")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("needs no rollback", p.stderr)
+        self.assertNotIn("mode=rollback", p.stderr)
+
+    def history(self, entries):
+        (self.fake / "history.json").write_text(json.dumps(entries))
+
+    def test_rollback_after_a_pre_upgrade_hook_failure_changes_nothing(self):
+        # Revision 8 failed in a pre-upgrade hook; 7 is still deployed and its resources are live. helm rollback would
+        # patch 7's completed content-named Jobs, which Kubernetes refuses (immutable selector/template).
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: 1 error occurred:\n\t* job preflight failed: BackoffLimitExceeded"}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("helm rollback", self.log())
+        self.assertIn("nothing to roll back", p.stderr)
+
+    def test_rollback_after_an_applied_failure_still_rolls_back(self):
+        for desc, target in (("Upgrade \"agent-relay\" failed: context deadline exceeded", "7"),
+                             ("Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x", "6")):
+            (self.fake / "log").write_text("")
+            self.history([{"revision": 6, "status": "superseded", "description": "Upgrade complete"},
+                          {"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                          {"revision": 8, "status": "failed", "description": desc}])
+            p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION=target)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"helm rollback agent-relay {target} -n ns --wait", self.log())
 
     def test_failed_upgrade_names_rollback(self):
         self.render({"a": 2}, DEPLOY)
