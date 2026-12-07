@@ -377,6 +377,28 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f"helm rollback agent-relay {target} -n ns --wait", self.log())
 
+    def test_rollback_after_an_applied_then_a_hook_failure_still_rolls_back(self):
+        # Revision 8 changed workloads and timed out; revision 9 then failed in a
+        # pre-upgrade hook. 7 is still "deployed" but 8's changes are live.
+        (self.fake / "log").write_text("")
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": "Upgrade \"agent-relay\" failed: context deadline exceeded"},
+                      {"revision": 9, "status": "failed", "description": "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x"}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("helm rollback agent-relay 7 -n ns --wait", self.log())
+
+    def test_rollback_after_repeated_hook_failures_changes_nothing(self):
+        (self.fake / "log").write_text("")
+        hook = "Upgrade \"agent-relay\" failed: pre-upgrade hooks failed: x"
+        self.history([{"revision": 7, "status": "deployed", "description": "Upgrade complete"},
+                      {"revision": 8, "status": "failed", "description": hook},
+                      {"revision": 9, "status": "failed", "description": hook}])
+        p, _ = self.run_script("rollback", ROLLBACK_RELEASE="agent-relay", ROLLBACK_REVISION="7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("helm rollback", self.log())
+        self.assertIn("nothing to roll back", p.stderr + p.stdout)
+
     def test_failed_upgrade_names_rollback(self):
         self.render({"a": 2}, DEPLOY)
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_UPGRADE_FAIL="1")

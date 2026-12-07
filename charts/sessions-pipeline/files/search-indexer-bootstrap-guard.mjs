@@ -235,7 +235,7 @@ export async function executeBootstrapGuard(client, config) {
         config.recordCause?.(cause);
         return result.code || 1;
       }
-      const kind = isRetryableDeadlock(result.output) ? "deadlock with the running release" : "catalog race";
+      const kind = isRetryableDeadlock(result.output) ? "deadlock" : "catalog race";
       config.log(`search-indexer bootstrap: retrying PostgreSQL ${kind} (attempt ${attempt + 1}/${config.maxAttempts})`);
       await config.sleep(config.delaySeconds * 1000);
     }

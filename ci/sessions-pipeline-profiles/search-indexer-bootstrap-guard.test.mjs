@@ -48,20 +48,27 @@ describe("bootstrap guard orchestration", () => {
     const logs = [];
     const queries = [];
     let runs = 0;
+    let locked = false;
     const client = {
       connect: async () => {},
       end: async () => {},
-      query: async sql => { queries.push(sql); return { rows: [{ locked: true, ready: true }] }; },
+      query: async sql => {
+        queries.push(sql);
+        if (sql.includes("pg_try_advisory_lock")) locked = true;
+        if (sql.includes("pg_advisory_unlock")) locked = false;
+        return { rows: [{ locked: true, ready: true }] };
+      },
     };
     const code = await executeBootstrapGuard(client, {
       waitForRuntimeRole: false, roleWaitSeconds: 60, rolePollSeconds: 1, maxAttempts: 3, delaySeconds: 1,
       migrationReady: async () => true, sleep: async () => {}, now: () => 0, log: m => logs.push(m),
-      runBootstrap: async () => (++runs === 1 ? { code: 1, output: 'error: deadlock detected\n code: "40P01"' } : { code: 0, output: "" }),
+      runBootstrap: async () => (assert.equal(locked, true), ++runs === 1 ? { code: 1, output: 'error: deadlock detected\n code: "40P01"' } : { code: 0, output: "" }),
     });
     assert.equal(code, 0);
     assert.equal(runs, 2);
     assert.ok(logs.some(m => /retrying PostgreSQL deadlock/u.test(m)), logs.join("\n"));
     assert.equal(queries.filter(q => /pg_advisory_unlock/u.test(q)).length, 1);
+    assert.equal(locked, false);
   });
 
 

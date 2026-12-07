@@ -86,19 +86,21 @@ helm_args(){ # release -> chart and values flags
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
 
-# hook_failure_noop <release> <ns> <target revision>: 0 when the release's latest revision failed in a pre-upgrade
-# hook and <target> is still its deployed revision. Helm runs pre-upgrade hooks before it changes any resource, so
-# the live resources are still the target's, and there is nothing to roll back. A helm rollback there would also
+# hook_failure_noop <release> <ns> <target revision>: 0 when <target> is still the release's deployed revision and
+# every revision after it failed in a pre-upgrade hook. Helm runs pre-upgrade hooks before it changes any resource,
+# so the live resources are still the target's, and there is nothing to roll back. One later revision that failed any
+# other way (a --wait timeout, a failed post-upgrade hook) may have left its changes live, so it keeps the rollback. A helm rollback there would also
 # fail: the failed revision's manifest lacks the target's completed, content-named Jobs, so Helm 3 treats them as
 # new, finds them in the cluster and patches them, which Kubernetes refuses (immutable Job selector/template).
 hook_failure_noop(){
   local h
   h=$(helm history "$1" -n "$2" -o json 2>/dev/null) || return 1
   jq -e --arg t "$3" '
-    (max_by(.revision)) as $latest
-    | $latest.status == "failed"
-    and ($latest.description // "" | test("pre-upgrade hooks failed"))
-    and any(.[]; .status == "deployed" and (.revision | tostring) == $t)' <<<"$h" >/dev/null
+    ($t | tonumber) as $target
+    | [.[] | select(.revision > $target)] as $after
+    | ($after | length) > 0
+    and all($after[]; .status == "failed" and (.description // "" | test("pre-upgrade hooks failed")))
+    and any(.[]; .status == "deployed" and .revision == $target)' <<<"$h" >/dev/null
 }
 
 # release_exists <release> <ns>: 0 exists, 1 not found; any other error (API down, access denied) stops the run.
@@ -390,7 +392,7 @@ case "$MODE" in
       if ! helm upgrade --install "$r" "${args[@]}" --wait --timeout "$(rel "$r" '.timeout // "20m"')" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then
-          die "helm upgrade $r failed in a pre-upgrade hook, before any resource changed: the live release is unchanged and needs no rollback. Fix the hook's cause and apply again."
+          die "helm upgrade $r failed in a pre-upgrade hook, before Helm changed any resource: the Helm release is unchanged and needs no rollback (orphan Jobs listed for replacement may already have been deleted). Fix the hook's cause and apply again."
         fi
         die "helm upgrade $r failed. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       fi
