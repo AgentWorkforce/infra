@@ -41,10 +41,12 @@
 # UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
 # manages the roles and has checked them for this release.
 #
-# Rollback: helm rollback cannot patch the completed relay-control migrate Job
-# ("cannot patch immutable completed Job"), so the printed rollback steps delete
-# that completed Job first (the database keeps its migrations; Helm recreates
-# the Job from the old revision). Until the chart stops leaving it behind.
+# Rollback: when the new revision failed in a pre-upgrade hook, nothing was
+# applied, so 09 says not to roll back (fix and rerun): a rollback then only
+# trips over the old revision's completed migrate Job ("cannot patch immutable
+# completed Job"). Otherwise the printed steps are a plain helm rollback; only if
+# that stops on the migrate Job do they delete it, and that re-runs the OLD
+# migrator against the newer schema (forward-only migrations), so it is last.
 source "$(dirname "$0")/lib.sh"
 usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -86,13 +88,13 @@ ver_lt() {
   done
   return 1
 }
-# Printed before every helm rollback: Helm cannot patch the completed migrate Job
-# of the newer revision ("cannot patch immutable completed Job"). The Job is done
-# (its migrations stay in the database); Helm recreates the old revision's Job.
+# Last resort only, when helm rollback stops on "cannot patch immutable completed
+# Job ...-relay-control-migrate-...": deleting it lets Helm recreate the old
+# revision's Job, which runs the OLDER migrator against the newer schema.
 MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -o name | grep -E '/(.*-)?relay-control-migrate-' | xargs -r kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
-LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""
+LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""; LDESC=""
 read_release() { # quiet: return 1 instead of dying
   local l err; err="$(private_tmp)"
   if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 100000 -o json 2>"$err")"; then
@@ -107,6 +109,8 @@ read_release() { # quiet: return 1 instead of dying
     else "" end' <<<"$l" 2>/dev/null)" || row=""
   if [[ -z "$row" ]]; then [[ -n "${1:-}" ]] && return 1; die "no Helm release $RELEASE in $NAMESPACE (empty history)"; fi
   read -r LREV LSTATUS LCHART DREV DCHART <<<"$row"
+  # the latest revision's description: "... pre-upgrade hooks failed: ..." means Helm applied nothing
+  LDESC="$(jq -r 'sort_by(.revision) | .[-1].description // ""' <<<"$l" 2>/dev/null || true)"
 }
 
 # --- 1 What runs now (read-only) ------------------------------------------
@@ -351,7 +355,8 @@ upgrade_interrupted() {
       warn "interrupted before Helm changed anything (latest revision still $LREV)"; restore_files || true
     else
       warn "interrupted: Helm may have changed; env.sh and VALUES stay as written for a rerun of bash 09-upgrade.sh $TO."
-      warn "To go back instead: $MIGRATE_JOB_DELETE; helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+      warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+      warn "(if the new revision failed in a pre-upgrade hook, Helm applied nothing: don't roll back, fix and rerun 09)"
     fi
   } >&3 2>&3
 }
@@ -416,15 +421,22 @@ if (( RESTORE_FAILED )); then
 elif (( RESTORED )); then
   log "Nothing to roll back"
   info "Helm did not change; env.sh and VALUES are as they were. 03's Secret backups: $STATE_DIR/backups/"
+elif [[ "$LSTATUS" == failed && "$LDESC" == *"pre-upgrade hooks failed"* ]]; then
+  log "Don't roll back: revision $LREV failed in a pre-upgrade hook, so Helm applied nothing"
+  info "Helm: ${LDESC:0:300}"
+  info "Revision $BEFORE_REV still runs. A helm rollback here changes nothing and stops on the completed"
+  info "migrate Job of revision $BEFORE_REV. Fix what the hook reported (bash 00-collect.sh), then rerun"
+  info "bash 09-upgrade.sh $TO. To give up on $TO instead: cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
 else
   log "Rollback (only if $TO misbehaves)"
-  info "1. Delete the completed relay-control migrate Job first (helm rollback can't patch a completed Job;"
-  info "   the database keeps its migrations):"
+  info "1. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
+  info "   Only if it stops on \"cannot patch immutable completed Job ...-relay-control-migrate-...\": that"
+  info "   deletes the completed migrate Job so Helm can recreate revision $BEFORE_REV's, which runs the OLDER"
+  info "   migrator against the newer schema (see 3), then rerun the rollback:"
   info "   $MIGRATE_JOB_DELETE"
-  info "2. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
-  info "3. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+  info "2. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
   info "   (RELEASE_VERSION ${RB_RV:-?}, what revision $BEFORE_REV runs: a later 03 then does not reinstall $TO)"
-  info "4. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"
+  info "3. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"
   info "   it fails after the rollback, restore the RDS snapshot you took before this run (to a new"
   info "   instance) and contact Agent Relay support before pointing anything at it."
   info "   Install Secret backups from 03: $STATE_DIR/backups/ (restore with kubectl apply -f)."

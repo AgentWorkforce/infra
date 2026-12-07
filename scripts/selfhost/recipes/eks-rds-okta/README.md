@@ -105,11 +105,13 @@ revision, digests and copies of `env.sh` and `VALUES` under
 release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
 through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
 but 03 exited non-zero: read its table) or `FAIL`, plus the exact
-`helm rollback` command to the recorded revision. Before `helm rollback`,
-delete the completed relay-control migrate Job (09 prints the command):
-otherwise the rollback fails with "cannot patch immutable completed Job
-...-relay-control-migrate-<hash>". The Job has finished and the database keeps
-its migrations; Helm recreates the old revision's Job. If 03 stops before Helm
+`helm rollback` command to the recorded revision. When the new revision
+failed in a pre-upgrade hook (Helm applied nothing), 09 says not to roll back:
+fix what the hook reported and rerun 09 (a rollback there only stops on
+"cannot patch immutable completed Job ...-relay-control-migrate-<hash>").
+Deleting that completed Job is the printed last resort for a rollback that
+stops on it: Helm then recreates the old revision's Job, which runs the older
+migrator against the newer schema. If 03 stops before Helm
 changes anything (Helm history still shows the same latest revision),
 `env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
 09 leaves them as written and prints the `cp` commands to restore them.
