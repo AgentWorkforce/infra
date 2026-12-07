@@ -114,7 +114,11 @@ complete), standalone Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalan
 `externalIPs` (an ingress address). Everything shares one deadline, the release `timeout`; any item not ready by
 then fails the apply, as does any failed Job. Each excluded workload is skipped and logged with its ready count
 (`readyReplicas/replicas`, or `numberReady/desiredNumberScheduled` for a DaemonSet). A name that matches no
-workload of the release is logged and ignored. The tradeoff: an excluded workload can roll out broken without
+workload of the release is logged and ignored. Because Helm already recorded the upgrade as `deployed` before
+these checks, a gated workload that does not become ready makes the apply rewrite Helm's history to what
+`helm --wait` records on the same failure: the new revision `failed` (with the reason), the previous one `deployed`
+again (only those two release Secrets change), then fail with the rollback revision; if that rewrite itself fails,
+the apply says Helm still reports the revision deployed and still fails. The tradeoff: an excluded workload can roll out broken without
 failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
 healthy again. Unset or empty keeps the release-wide `--wait`.
 

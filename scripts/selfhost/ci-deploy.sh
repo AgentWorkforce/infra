@@ -86,6 +86,38 @@ helm_args(){ # release -> chart and values flags
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
 
+# mark_upgrade_failed <release> <ns> <new revision> <previous revision> <reason>: with waitExclude, helm upgrade
+# runs without --wait, so Helm records <new> as "deployed" (and <previous> as "superseded") before the per-workload
+# check runs. When that check fails, record what helm --wait records on the same failure: <new> "failed" with the
+# reason, <previous> "deployed" again. Rewrites only those two Helm release Secrets (sh.helm.release.v1.<r>.v<N>:
+# the status label and info.status/description in the gzip+base64 payload). A first install has no <previous>.
+mark_upgrade_failed(){
+  local r=$1 ns=$2 new=$3 prev=$4 reason=$5 secrets
+  secrets=$(kubectl -n "$ns" get secrets -l "owner=helm,name=$r" -o json) || return 1
+  python3 -c 'import base64, gzip, json, sys
+r, new, prev, reason = sys.argv[1:5]
+items = json.load(sys.stdin)["items"]
+def edit(rev, status, description=None):
+    sec = next((s for s in items if s["metadata"].get("labels", {}).get("version") == rev), None)
+    if sec is None:
+        sys.exit("no Helm release Secret for %s revision %s" % (r, rev))
+    rel = json.loads(gzip.decompress(base64.b64decode(base64.b64decode(sec["data"]["release"]))))
+    rel["info"]["status"] = status
+    if description is not None:
+        rel["info"]["description"] = description
+    payload = base64.b64encode(gzip.compress(json.dumps(rel).encode())).decode()
+    sec["data"]["release"] = base64.b64encode(payload.encode()).decode()
+    sec["metadata"]["labels"]["status"] = status
+    for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
+        sec["metadata"].pop(k, None)
+    return sec
+out = [edit(new, "failed", "Upgrade \"%s\" failed: %s" % (r, reason))]
+if prev:
+    out.append(edit(prev, "deployed"))
+print(json.dumps({"apiVersion": "v1", "kind": "List", "items": out}))' "$r" "$new" "$prev" "$reason" <<<"$secrets" |
+    kubectl -n "$ns" replace -f - >/dev/null
+}
+
 # hook_failure_noop <release> <ns> <target revision>: 0 when <target> is still the release's deployed revision and
 # every revision after it failed in a pre-upgrade hook. Helm runs pre-upgrade hooks before it changes any resource,
 # so the live resources are still the target's, and there is nothing to roll back. One later revision that failed any
@@ -447,7 +479,8 @@ case "$MODE" in
       fi
       args=(); while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")
       ns=$(rel "$r" .namespace); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      log "apply $r (was revision $(live_revision "$r" "$ns"))"
+      was=$(live_revision "$r" "$ns")
+      log "apply $r (was revision $was)"
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
       timeout=$(rel "$r" '.timeout // "20m"')
       # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
@@ -461,7 +494,14 @@ case "$MODE" in
       fi
       if [ ${#wait[@]} = 0 ] && ! wait_release_workloads "$r" "$ns" "$timeout"; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
-        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=<previous>"
+        new=$(live_revision "$r" "$ns")
+        if mark_upgrade_failed "$r" "$ns" "$new" "$was" "workloads not ready within $timeout (waitExclude)"; then
+          log "recorded $r revision $new as failed and revision ${was:-<none>} as deployed, as helm --wait would"
+        else
+          log "could not record $r revision $new as failed: Helm still reports it deployed"
+        fi
+        helm history "$r" -n "$ns" --max 3 >&2 || true
+        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=${was:-<previous>}"
       fi
       wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
