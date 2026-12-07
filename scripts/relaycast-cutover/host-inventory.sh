@@ -93,7 +93,10 @@ for label, path in (("claude", home / ".claude/settings.json"),
                 prod_executable = "/usr/lib/agent-relay/agent-relay-probe"
                 if executable == alpha_executable:
                     return "alpha"
-                if executable == prod_executable and ("--profile=alpha" in args or "desktop.alpha" in command):
+                alpha_profile = ("--profile=alpha" in args or
+                                 any(args[index:index + 2] == ["--profile", "alpha"] for index in range(len(args) - 1)))
+                alpha_socket = any("com.agentrelay.desktop.alpha" in word for word in args)
+                if executable == prod_executable and (alpha_profile or alpha_socket):
                     return "alpha"
                 if executable == prod_executable:
                     return "prod"

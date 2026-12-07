@@ -216,10 +216,15 @@ class LinuxHookSwitchTests(unittest.TestCase):
                   patch.object(hook_switch.Path, "home", return_value=home),
                   patch.object(hook_switch.socket, "gethostname", return_value="ip-10-98-0-27"),
                   patch.object(hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="agent")),
+                  patch.object(hook_switch.pwd, "getpwnam", return_value=SimpleNamespace(pw_dir=str(home))),
                   patch.object(hook_switch.os.path, "isfile", side_effect=lambda path: path == prod_path or real_isfile(path)),
                   patch.object(hook_switch.os, "access", side_effect=lambda path, mode: path == prod_path or real_access(path, mode))):
                 self.assertEqual(hook_switch.flavor(prod, home), "prod")
                 self.assertEqual(hook_switch.flavor(alpha, home), "alpha")
+                self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile=alpha"}, home), "alpha")
+                self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile alpha"}, home), "alpha")
+                self.assertEqual(hook_switch.flavor({"command": prod_path + " codex-stop-hook --profile=alphax"}, home), "prod")
+                self.assertIsNone(hook_switch.flavor({"command": prod_path + " codex-stop-hook && touch /tmp/x"}, home))
                 for action, expected in (("inspect", [prod, other]), ("cut", [other, alpha]),
                                          ("cut", [other, alpha]), ("rollback", [other, prod])):
                     argv = ["hook-switch.py", action, "--home", str(home), "--backup", str(backup),
@@ -233,6 +238,25 @@ class LinuxHookSwitchTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["hook-switch.py", "cut", "--home", str(home),
                                                  "--backup", str(backup), "--expected-host", "other", "--apply"]):
                     with self.assertRaisesRegex(ValueError, "expected host"):
+                        hook_switch.main()
+                valid_argv = ["hook-switch.py", "cut", "--home", str(home),
+                              "--backup", str(backup), "--expected-host", "ip-10-98-0-27", "--apply"]
+                with patch.object(sys, "argv", valid_argv), patch.object(
+                        hook_switch.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="root")):
+                    with self.assertRaisesRegex(ValueError, "OS user agent"):
+                        hook_switch.main()
+                with patch.object(sys, "argv", valid_argv), patch.object(
+                        hook_switch.Path, "home", return_value=home / "wrong"):
+                    with self.assertRaisesRegex(ValueError, "OS user agent"):
+                        hook_switch.main()
+                codex_path = home / ".codex/hooks.json"
+                edited = json.loads(codex_path.read_text())
+                edited["hooks"]["Stop"][0]["hooks"].append(
+                    {"command": prod_path + " codex-stop-hook && touch /tmp/x"})
+                codex_path.write_text(json.dumps(edited))
+                with patch.object(sys, "argv", ["hook-switch.py", "inspect", "--home", str(home),
+                                                 "--backup", str(backup)]):
+                    with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
                         hook_switch.main()
 
 

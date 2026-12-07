@@ -30,7 +30,7 @@ KINDS = {
 def command_parts(entry):
     command = entry.get("command", "")
     if sys.platform.startswith("linux"):
-        if not isinstance(command, str) or any(c in command for c in (";", "|", "`", "\n", "$(")):
+        if not isinstance(command, str) or any(c in command for c in (";", "|", "&", ">", "<", "`", "\n", "\r", "$")):
             return None
         try:
             words = shlex.split(command)
@@ -63,8 +63,12 @@ def flavor(entry, home=None):
         if executable == alpha_probe:
             return "alpha"
         if executable == prod_probe:
-            command = entry["command"]
-            return "alpha" if "--profile=alpha" in command or "--profile alpha" in command or "desktop.alpha" in command else "prod"
+            words = shlex.split(entry["command"])
+            tail = words[2:]
+            alpha_profile = "--profile=alpha" in tail or any(
+                tail[index:index + 2] == ["--profile", "alpha"] for index in range(len(tail) - 1))
+            alpha_socket = any("com.agentrelay.desktop.alpha" in word for word in tail)
+            return "alpha" if alpha_profile or alpha_socket else "prod"
         return None
     for helper, label in ((PROD, "prod"), (ALPHA, "alpha"),
                           (str(home / "Applications" / Path(PROD).relative_to("/Applications")), "prod"),
@@ -200,8 +204,13 @@ def main():
     if args.direction != "inspect" and not args.apply:
         parser.error("cut and rollback require --apply and the runbook owner go")
     if sys.platform.startswith("linux") and args.direction != "inspect":
+        try:
+            account_home = Path(pwd.getpwnam("agent").pw_dir).resolve()
+        except KeyError:
+            raise ValueError("Linux cut/rollback requires an OS user agent account") from None
         if (not args.expected_host or socket.gethostname().split(".")[0] != args.expected_host or
-                pwd.getpwuid(os.getuid()).pw_name != "agent" or args.home.resolve() != Path.home().resolve()):
+                pwd.getpwuid(os.getuid()).pw_name != "agent" or args.home.resolve() != account_home or
+                Path.home().resolve() != account_home):
             raise ValueError("Linux cut/rollback requires the expected host and OS user agent")
     alpha_dir = (args.home / ".local/share/com.agentrelay.desktop.alpha" if sys.platform.startswith("linux")
                  else args.home / "Library/Application Support/com.agentrelay.desktop.alpha")

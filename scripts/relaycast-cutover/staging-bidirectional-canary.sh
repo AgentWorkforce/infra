@@ -4,6 +4,7 @@
 set -euo pipefail
 python3 - "$@" <<'PY'
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -104,8 +105,11 @@ while time.monotonic() < deadline:
             names = {member.get("agent_name") or member.get("name") for member in members}
             if own_name in names and peer_name in names:
                 break
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
-            pass  # The peer may not have finished its channel subscription yet.
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 408, 425, 429) and exc.code < 500:
+                raise  # Authentication and permission errors are not readiness delays.
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            pass  # Retry transport and incomplete-response errors until the deadline.
     time.sleep(2)
 else:
     raise SystemExit("peer registration and channel membership did not become ready")
