@@ -35,7 +35,8 @@
 #   legacy-workers  the fence refuses while legacy worker components run (hoopdb-indexer, referee,
 #                 bob-costas run by default). Stops and explains, unless --stop-legacy-workers: then
 #                 it sets sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES and runs
-#                 03-install.sh. Agree that with the install owner and Agent Relay support first
+#                 03-install.sh. That is reduced functionality (stale session status, no new summaries,
+#                 no legacy backfill): agree it with the install owner and Agent Relay support first
 #   erase         08-session-erase.sh --check, then each stage it names (fence, bytes, api), one per
 #                 run, until --check says all three are on. Stops on the first refusal
 #   verify        07-verify.sh, then a summary with what is left for people to do
@@ -748,11 +749,13 @@ step_legacy() {
   if [[ "$NEXT_STAGE" != fence || -z "$comps" ]]; then ok "no legacy worker component in the way of the fence"; result legacy-workers "none running"; return 0; fi
   if (( ! STOP_LEGACY )); then
     warn "legacy worker components run: $comps. 08 --stage fence refuses while they do."
-    info "Scaling them to zero stops those workers (they are on by default on EKS). The native consumer"
-    info "takes over the session index (hoopdb-indexer's job), so new sessions still list; nothing"
-    info "replaces bob-costas (session summaries) or referee (session status): new sessions get no"
-    info "summary and no status until those come back. Agree it with the install"
-    info "owner and Agent Relay support, then rerun with --stop-legacy-workers: it sets"
+    info "Scaling them to zero is REDUCED FUNCTIONALITY, not a harmless step (they are on by default on EKS)."
+    info "A healthy searchIndexer keeps ordinary uploads listed and searchable, but hoopdb-indexer's backfill,"
+    info "reconciliation and upload-generation publication stop. Nothing replaces referee (active/done/abandoned"
+    info "status and the list filters on it go stale) or bob-costas (no new or refreshed summaries; existing ones stay)."
+    info "Erase needs them to stay at zero while it is on: nothing here restarts them. Agree it with the install"
+    info "owner and Agent Relay support, check a fresh upload lists with its metadata and is searchable on"
+    info "this install, then rerun with --stop-legacy-workers: it sets"
     info "sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES (copy kept) and runs 03-install.sh."
     info "Or skip session erase for now: the upgrade and the capture policy are already done."
     result legacy-workers "STOPPED: $comps run"
