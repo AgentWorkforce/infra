@@ -81,6 +81,12 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- /* capturePolicyUploads: null (unset) renders nothing and Control uses report. */ -}}
 {{- $capture := .Values.capturePolicyUploads -}}
 {{- if and (not (kindIs "invalid" $capture)) (not (and (kindIs "string" $capture) (has $capture (list "report" "enforce")))) }}{{ fail (printf "capturePolicyUploads must be null (unset), report or enforce, not %v (SELFHOST_CAPTURE_POLICY_UPLOADS)" $capture) }}{{ end -}}
+{{- /* mcpEvents: booleans only; the pump and the provider credential need the endpoint. */ -}}
+{{- $mcpEvents := .Values.mcpEvents | default dict -}}
+{{- if not (kindIs "bool" ($mcpEvents.enabled | default false)) }}{{ fail "mcpEvents.enabled must be true or false" }}{{ end -}}
+{{- if not (kindIs "bool" (dig "pump" "enabled" false $mcpEvents)) }}{{ fail "mcpEvents.pump.enabled must be true or false" }}{{ end -}}
+{{- if and (dig "pump" "enabled" false $mcpEvents) (not $mcpEvents.enabled) }}{{ fail "mcpEvents.pump.enabled requires mcpEvents.enabled (SELFHOST_MCP_EVENTS_PUMP requires SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
+{{- if and .Values.secretKeys.mcpProviderEventsToken (not $mcpEvents.enabled) }}{{ fail "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled (Control reads the provider events credential only with SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; inline credentials are not supported" }}{{ end -}}
 {{- if not (kindIs "bool" .Values.services.relayauthEnabled) }}{{ fail "services.relayauthEnabled must be a boolean" }}{{ end -}}
@@ -96,7 +102,7 @@ so it needs gate-only and SESSION_READ_API_URL on relaygate's Sessions listener.
 {{- $url := include "relay-control.sessionReadApiUrl" . -}}
 {{- if or (not (dig "relaygate" "gateOnly" "enabled" false (.Values.global | default dict))) (not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?-sessions\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.svc\\.cluster\\.local:[0-9]+$" $url)) }}{{ fail (printf "services.sessionReadMintIncludeReaderKind=true needs global.relaygate.gateOnly.enabled and SESSION_READ_API_URL on relaygate's Sessions listener (http://<relaygate>-sessions.<ns>.svc.cluster.local:<port>), got %q: the read API refuses mint bodies that carry reader_kind" $url) }}{{ end -}}
 {{- end }}
-{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" -}}
+{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" "mcpProviderEventsToken" -}}
 {{- if and .Values.secretKeys.passwordPepper (eq (toString .Values.secretKeys.passwordPepper) (toString .Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "secretKeys.passwordPepper must not name secretKeys.databaseMigrationsUrl" }}{{ end -}}
 {{- if not .Values.services.relayauthEnabled }}{{ $optionalSecretKeys = append $optionalSecretKeys "relayauthApiKey" }}{{ end -}}
 {{- range $name, $key := .Values.secretKeys }}{{ if and (has $name $optionalSecretKeys) (empty $key) }}{{ continue }}{{ end }}{{ if not (regexMatch "^[A-Za-z0-9._-]+$" (toString $key)) }}{{ fail (printf "secretKeys.%s must be a Kubernetes Secret data key" $name) }}{{ end }}{{ end -}}
@@ -164,6 +170,8 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- $managed = concat $managed (list "SELFHOST_DEFAULT_SHARING_MODE" "SELFHOST_SHARING_MODE_OVERRIDE_ROLES") -}}
 {{- /* capturePolicyUploads owns this name whether or not it is set. */ -}}
 {{- $managed = append $managed "SELFHOST_CAPTURE_POLICY_UPLOADS" -}}
+{{- /* mcpEvents owns these names whether or not it is set. */ -}}
+{{- $managed = concat $managed (list "SELFHOST_MCP_EVENTS" "SELFHOST_MCP_EVENTS_PUMP" "SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE") -}}
 {{- if (include "relay-control.postgresCa" . | fromJson).enabled }}{{ $managed = append $managed "NODE_EXTRA_CA_CERTS" }}{{ end -}}
 {{- if .Values.desktopFeed.signingKeys.existingSecret }}{{ $managed = concat $managed (list "SELFHOST_DESKTOP_FEED_SIGNER" "SELFHOST_DESKTOP_FEED_KEY_FILES") }}{{ end -}}
 {{- range $name := $managed }}{{ if hasSuffix "_FILE" $name }}{{ $managed = append $managed (trimSuffix "_FILE" $name) }}{{ end }}{{ end -}}
@@ -217,6 +225,7 @@ Optional keys are left out while empty. */ -}}
 {{- with .Values.secretKeys.introspectSecret }}{{ $_ := set $files "RELAYCONTROL_INTROSPECT_SECRET_FILE" . }}{{ end -}}
 {{- with .Values.secretKeys.sessionReadApiSecret }}{{ $_ := set $files "SESSION_READ_API_SECRET_FILE" . }}{{ end -}}
 {{- with .Values.secretKeys.setupKey }}{{ $_ := set $files "SELFHOST_SETUP_KEY_FILE" . }}{{ end -}}
+{{- if and (dig "enabled" false (.Values.mcpEvents | default dict)) .Values.secretKeys.mcpProviderEventsToken }}{{ $_ := set $files "SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE" .Values.secretKeys.mcpProviderEventsToken }}{{ end -}}
 {{- if and .Values.auth.oidc.issuer .Values.secretKeys.oidcClientSecret }}{{ $_ := set $files "SELFHOST_OIDC_CLIENT_SECRET_FILE" .Values.secretKeys.oidcClientSecret }}{{ end -}}
 {{- if and .Values.auth.microsoft.clientId .Values.secretKeys.microsoftClientSecret }}{{ $_ := set $files "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE" .Values.secretKeys.microsoftClientSecret }}{{ end -}}
 {{- if and .Values.smtp.host .Values.smtp.username .Values.secretKeys.smtpPassword }}{{ $_ := set $files "SELFHOST_SMTP_PASSWORD_FILE" .Values.secretKeys.smtpPassword }}{{ end -}}

@@ -118,6 +118,12 @@ secretKeys:
   # auth.password.enabled. Mounted only into the API pod, never the migration
   # Job. Needs a relay-control image with setup keys (source bd1c9a03 or later).
   setupKey: ""
+  # Dedicated provider-to-Events publisher credential
+  # (SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE, at least 32 bytes, never shared
+  # with a chat or end user), e.g. mcp-provider-events-token. Only mounted with
+  # mcpEvents.enabled. Empty keeps POST /internal/v1/mcp/events/provider
+  # answering 404; the relay-events resource does not need it.
+  mcpProviderEventsToken: ""
 
 # Encryption key identifiers. Non-secret labels stored with every encrypted
 # value; the key material itself is secretKeys.encryptionKey.
@@ -405,6 +411,22 @@ sharing:
 # (sessions-pipeline.ingestEdge.capturePolicyUploads); set both to enforce
 # together. An image without the check ignores the variable.
 capturePolicyUploads: null
+
+# Hosted MCP Relay message wake-ups for ChatGPT (docs/mcp-oauth.md in
+# relay-control). Both default to false and render nothing, so Control keeps
+# its own default (off). The names SELFHOST_MCP_EVENTS, SELFHOST_MCP_EVENTS_PUMP
+# and SELFHOST_MCP_PROVIDER_EVENTS_TOKEN(_FILE) are reserved from extraEnv.
+# Needs hosted MCP OAuth (on by default) and an HTTPS publicUrl. Grok Bot
+# routines do not need these: they use /cloud/api/v1/mcp/shared-sessions.
+mcpEvents:
+  # SELFHOST_MCP_EVENTS=on: expose the OAuth resource
+  # /cloud/api/v1/mcp/relay-events (relay_events_status, relay.message
+  # subscriptions). Off, that resource answers 404.
+  enabled: false
+  pump:
+    # SELFHOST_MCP_EVENTS_PUMP=on: Relay inbox polling and signed webhook
+    # delivery to ChatGPT. Requires mcpEvents.enabled.
+    enabled: false
 
 # Token introspection audiences (SELFHOST_INTROSPECT_AUDIENCES): http(s)
 # origins a token may be introspected for. Empty uses
