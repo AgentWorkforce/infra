@@ -374,7 +374,19 @@ class ScriptTest(unittest.TestCase):
         p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"))
         self.assertEqual(p.returncode, 0, p.stderr)
         t = re.search(r"rollout status deployment/web --timeout=(\d+)s", self.log())
-        self.assertTrue(t and int(t.group(1)) in (89, 90), self.log())  # 90s, less at most 1s elapsed
+        self.assertTrue(t and 0 < int(t.group(1)) <= 90, self.log())  # 90s less elapsed time (exact: test_dur_seconds)
+
+    def test_dur_seconds(self):
+        fn = subprocess.run(["sed", "-n", "/^dur_seconds()/,/; }$/p", str(SELFHOST / "ci-deploy.sh")],
+                            capture_output=True, text=True, check=True).stdout
+        for value, want in (("25m", "1500"), ("90s", "90"), ("1h30m", "5400"), ("1.5m", "90"), ("500ms", "1"), ("2h", "7200")):
+            with self.subTest(value=value):
+                p = subprocess.run(["bash", "-c", fn + '\ndur_seconds "$1"', "_", value], capture_output=True, text=True)
+                self.assertEqual((p.returncode, p.stdout.strip()), (0, want), p.stderr)
+        for bad in ("", "5x", "5 minutes", "m"):
+            with self.subTest(bad=bad):
+                p = subprocess.run(["bash", "-c", fn + '\ndur_seconds "$1"', "_", bad], capture_output=True, text=True)
+                self.assertNotEqual(p.returncode, 0)
 
     def test_wait_exclude_refuses_a_timeout_that_is_not_a_duration(self):
         self.config({"type": "none"}, waitExclude=["summary"], timeout="5 minutes")
