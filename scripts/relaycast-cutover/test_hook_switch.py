@@ -95,11 +95,24 @@ class HookSwitchTests(unittest.TestCase):
         for path in (self.managed, self.codex):
             data = json.loads(path.read_text())
             data["hooks"]["SessionStart"][0]["hooks"].append(
-                {"command": "'" + hook_switch.PROD + "' codex-stop-hook --changed", "type": "command"})
+                {"command": "'" + hook_switch.ALPHA + "' codex-stop-hook --changed", "type": "command"})
             path.write_text(json.dumps(data))
         self.run_action("rollback")
         for path in (self.managed, self.codex):
             self.assertEqual(self.hooks(path), [self.other, self.prod])
+
+    def test_rollback_refuses_changed_live_production_hook(self):
+        self.run_action("cut")
+        changed = json.loads(self.codex.read_text())
+        changed["hooks"]["SessionStart"][0]["hooks"].append(
+            {"command": "'" + hook_switch.PROD + "' codex-stop-hook --changed", "type": "command"})
+        self.codex.write_text(json.dumps(changed))
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "live production hooks differ"):
+            self.run_action("rollback")
+        self.assertEqual(self.managed.read_bytes(), before)
+        self.assertEqual(self.hooks(self.codex)[-1]["command"],
+                         "'" + hook_switch.PROD + "' codex-stop-hook --changed")
 
     def test_failed_second_write_restores_first_and_markers(self):
         before = self.managed.read_bytes()

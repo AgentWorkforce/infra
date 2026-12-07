@@ -123,7 +123,9 @@ printf '%s' "$roster" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
 agents=(d.get("data") or {}).get("agents") or []
-if not d.get("ok") or not any(a.get("name")==sys.argv[1] and a.get("address")==sys.argv[2] for a in agents):
+if not d.get("ok"):
+    raise SystemExit("Alpha roster request failed")
+if not any(a.get("name")==sys.argv[1] and a.get("address")==sys.argv[2] for a in agents):
     raise SystemExit("Approved peer name and address are absent from Alpha roster")
 print("staging_peer_address=verified")
 print("peer_agent_id=requires_workspace_inventory")

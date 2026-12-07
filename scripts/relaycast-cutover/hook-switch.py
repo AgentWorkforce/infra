@@ -8,6 +8,7 @@ does not copy settings or credentials into another file.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,17 @@ def hooks_of(data, label, home=None):
     )
 
 
+def unrelated_hooks_sha256(data, home=None):
+    """Digest unmanaged hook entries without printing their command text."""
+    entries = sorted(
+        (event, json.dumps({key: value for key, value in group.items() if key != "hooks"}, sort_keys=True),
+         json.dumps(hook, sort_keys=True))
+        for event, groups in data["hooks"].items()
+        for group in groups for hook in group.get("hooks", []) if flavor(hook, home) is None
+    )
+    return hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest()
+
+
 def replace_hooks(current, reference, direction, home=None):
     if not isinstance(current.get("hooks"), dict) or not isinstance(reference.get("hooks"), dict):
         raise ValueError("settings and reference must contain hooks objects")
@@ -62,6 +74,8 @@ def replace_hooks(current, reference, direction, home=None):
     reference_alpha = hooks_of(reference, "alpha", home)
     if direction == "cut" and current_prod != reference_prod and not (not current_prod and current_alpha == reference_alpha):
         raise ValueError("live production hooks differ from the preexisting backup; rollback would be unsafe")
+    if direction == "rollback" and current_prod and current_prod != reference_prod:
+        raise ValueError("live production hooks differ from the rollback baseline")
     if direction == "rollback" and not current_alpha and current_prod != reference_prod:
         raise ValueError("no Alpha hooks and live production hooks differ from the rollback baseline")
     result = dict(current)
@@ -145,19 +159,22 @@ def main():
             source = "alpha" if args.direction == "cut" else "prod"
             if not hooks_of(reference_data, source, args.home):
                 raise ValueError(f"{reference} has no {source} hook entries")
+        unrelated_digest = unrelated_hooks_sha256(current_data, args.home)
+        if unrelated_digest != unrelated_hooks_sha256(updated, args.home):
+            raise ValueError(f"unrelated hook entries would change in {target}")
         count = {name: sum(flavor(hook, args.home) == name for entries in updated.get("hooks", {}).values() for group in entries for hook in group.get("hooks", []))
                  for name in ("prod", "alpha")}
-        results.append((kind, target, current_bytes, updated, count))
+        results.append((kind, target, current_bytes, updated, count, unrelated_digest))
     if args.direction != "inspect":
-        originals = [(target, original) for _, target, original, _, _ in results]
+        originals = [(target, original) for _, target, original, _, _, _ in results]
         originals.extend((marker, marker.read_bytes()) for marker in markers)
         desired = "on" if args.direction == "cut" else "off"
         try:
-            for _, target, _, updated, _ in results:
+            for _, target, _, updated, _, _ in results:
                 write_atomic(target, (json.dumps(updated, indent=2, ensure_ascii=False) + "\n").encode())
             for marker in markers:
                 write_atomic(marker, (desired + "\n").encode())
-            for _, target, _, updated, _ in results:
+            for _, target, _, updated, _, _ in results:
                 if json.loads(target.read_text()) != updated:
                     raise ValueError(f"post-write verification failed: {target}")
             if any(marker.read_text() != desired + "\n" for marker in markers):
@@ -172,8 +189,8 @@ def main():
             if failures:
                 raise ValueError("cut failed; manual repair needed for " + "; ".join(failures))
             raise
-    for kind, _, _, _, count in results:
-        print(f"{kind}: prod={count['prod']} alpha={count['alpha']}")
+    for kind, _, _, _, count, digest in results:
+        print(f"{kind}: prod={count['prod']} alpha={count['alpha']} unrelated_sha256={digest}")
     print(f"direction={args.direction} applied={args.direction != 'inspect'}")
 
 
