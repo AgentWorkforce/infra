@@ -14,8 +14,8 @@
 | EC2 fleet | Use the owner-verified private target inventory for each instance ID, inclusion/exclusion decision, region, profile and OS user. Resolve instance IDs before SSM calls. |
 | Local prod Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop/run/relay.sock` |
 | Local Alpha Relay socket | `$HOME/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock` |
-| Hook state | Alpha desired markers `off` and Alpha entries absent from Claude and Codex hook JSON on five inspected Macs. The designated laptop rehearsal host still requires inspection. Existing `~/.agentworkforce/backup/stgmove-hooks-*` holds earlier Alpha entries. |
-| Access gaps | This lead's Mac lacks the required AWS profile. The designated laptop rehearsal host has no trusted SSH host key here; verify its fingerprint through an independent owner channel before trusting. Keep exact identifiers in the private operator inventory, not in Git. |
+| Hook state | Read-only inspection on all five designated Macs, including the local laptop rehearsal host, found Alpha desired markers `off`, Alpha hook entries absent, and production hook entries present. Existing `~/.agentworkforce/backup/stgmove-hooks-*` holds earlier Alpha entries. Recheck each host against its own rollback baseline before the window. |
+| Access gaps | The cutover lead's Mac lacks the required AWS profile; the designated SSM executor has it and must retain the verified instance mapping and per-host outputs privately. The laptop rehearsal host is local and needs no SSH. Keep exact identifiers in the private operator inventory, not in Git. |
 
 ## Pre-window gates (read-only or isolated staging)
 
