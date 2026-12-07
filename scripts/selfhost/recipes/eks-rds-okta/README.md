@@ -100,7 +100,7 @@ roles), refuses a relaygate policy with no `controlPrincipals` rule for kind
 `hosted` (relay-control 0.5.36+ enrols hosted MCP clients such as ChatGPT,
 Grok Bot, Muse, Cursor cloud and plain MCP at relaygate as `hosted`, and
 relaygate refuses them without such a rule; `UPGRADE_NO_HOSTED_RULE=yes` if you
-allow none), shows the Helm
+allow none; the rule: docs/self-hosted-relaygate.md, "Hosted MCP participants"), shows the Helm
 revision, chart and image digests before and after, and asks you to confirm
 (`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
 revision, digests and copies of `env.sh` and `VALUES` under
