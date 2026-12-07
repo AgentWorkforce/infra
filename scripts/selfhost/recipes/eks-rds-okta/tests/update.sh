@@ -398,6 +398,19 @@ o="$(STUB_IAM=store ERASER_ROLE_ARN=arn:aws:iam::111122223333:role/team/ar-erase
 expect "--create-eraser-role: an ARN with a path creates the role under that path" \
   '[[ $rc == 0 ]] && grep -q "iam create-role --role-name ar-eraser --path /team/ " "$W/aws.log" && grep -q "CREATED role arn:aws:iam::111122223333:role/team/ar-eraser" <<<"$o"'
 
+# the same path case under a UTF-8 locale (glibc collation broke a [!-~] range there) ------------------
+UL="$(locale -a 2>/dev/null | grep -ixE 'en_US\.utf-?8' | head -1)"; [[ -n "$UL" ]] || UL="$(locale -a 2>/dev/null | grep -ixE 'c\.utf-?8' | head -1)"
+if [[ -n "$UL" ]]; then
+  reset
+  o="$(LC_ALL=$UL LANG=$UL STUB_IAM=store ERASER_ROLE_ARN=arn:aws:iam::111122223333:role/team/sub/ar-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+  expect "under $UL: an ARN with a (nested) path is accepted and created under that path" \
+    '[[ $rc == 0 ]] && grep -q "iam create-role --role-name ar-eraser --path /team/sub/ " "$W/aws.log"'
+  reset
+  o="$(LC_ALL=$UL LANG=$UL ERASER_ROLE_ARN="arn:aws:iam::111122223333:role/te'am/ar-eraser" RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+  expect "under $UL: a quote in the role path is refused before env.sh is written" \
+    '[[ $rc != 0 ]] && grep -q "is not an IAM role ARN" <<<"$o" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
+else echo "SKIP  no UTF-8 locale installed: the locale path case did not run"; fi
+
 # snapshot source and confirmations ---------------------------------------------------------------------
 reset
 o="$(STUB_SNAP_SOURCE=other-db ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?

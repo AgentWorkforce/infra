@@ -173,7 +173,9 @@ on_exit "rm -rf '$TK'"
 [[ -z "$ARG_RDS_ADMIN_SECRET_ARN" ]] || export RDS_ADMIN_SECRET_ARN="$ARG_RDS_ADMIN_SECRET_ARN"
 # lib.sh read env.sh; arguments and the environment win for these:
 ERASER_ROLE_ARN="${ARG_ERASER_ROLE_ARN:-${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}}"
-ROLE_ARN_RE='^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$'
+# POSIX classes, no ranges: a range follows the locale's collation (under glibc en_US.UTF-8, [!-~]
+# leaves out lowercase letters). A path is /-separated segments; no quote can reach env.sh.
+ROLE_ARN_RE='^arn:(aws|aws-us-gov|aws-cn):iam::[[:digit:]]{12}:role/([[:alnum:]_+=,.@-]+/)*[[:alnum:]_+=,.@-]{1,64}$'
 # One install = kube context + namespace + release. State, snapshot records and
 # the default eraser role are scoped to it (installs may share STATE_DIR or an account).
 INSTALL_ID="${EKS_CLUSTER:-$KUBE_CONTEXT}/$NAMESPACE/$RELEASE"
