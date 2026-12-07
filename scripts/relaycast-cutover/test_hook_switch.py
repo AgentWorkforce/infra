@@ -93,6 +93,13 @@ class HookSwitchTests(unittest.TestCase):
             self.run_action("cut")
         self.assertEqual(self.managed.read_bytes(), before)
 
+    def test_malformed_backup_blocks_cut_before_write(self):
+        (self.backup / "codex-hooks.json").write_text("[]")
+        before = self.managed.read_bytes()
+        with self.assertRaisesRegex(ValueError, "must contain a hooks object"):
+            self.run_action("cut")
+        self.assertEqual(self.managed.read_bytes(), before)
+
     def test_inspect_requires_all_live_prod_hooks(self):
         for path in (self.managed, self.codex):
             data = json.loads(path.read_text())

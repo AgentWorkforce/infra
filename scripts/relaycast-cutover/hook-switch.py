@@ -175,6 +175,10 @@ def main():
         current_bytes = target.read_bytes()
         current_data = json.loads(current_bytes)
         reference_data = json.loads(reference.read_text())
+        if not isinstance(current_data, dict) or not isinstance(current_data.get("hooks"), dict):
+            raise ValueError(f"{target} must contain a hooks object")
+        if not isinstance(reference_data, dict) or not isinstance(reference_data.get("hooks"), dict):
+            raise ValueError(f"{reference} must contain a hooks object")
         if signatures(reference_data, "prod", args.home) != signatures(reference_data, "alpha", args.home):
             raise ValueError(f"{reference} has unmatched production and Alpha event/matcher/hook entries")
         source = "alpha" if args.direction in ("inspect", "cut") else "prod"
