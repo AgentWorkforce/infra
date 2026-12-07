@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Staging-only two-peer receipt check. Run this script concurrently inside
 # real coding-agent sessions on two EC2 hosts, as user agent. No prod calls.
+# Optional manual-consume uses each canary agent's own staging credential to
+# read/ack only the peer's unique test messages. It proves transport, not
+# native hook injection, while the host-wide Alpha hooks remain off.
 set -euo pipefail
 python3 - "$@" <<'PY'
 import hashlib
@@ -18,9 +21,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-if len(sys.argv) != 5:
-    raise SystemExit("usage: staging-bidirectional-canary.sh EXPECTED_HOST OWN_NAME PEER_NAME CHANNEL")
-expected_host, own_name, peer_name, channel = sys.argv[1:]
+if len(sys.argv) not in (5, 6):
+    raise SystemExit("usage: staging-bidirectional-canary.sh EXPECTED_HOST OWN_NAME PEER_NAME CHANNEL [manual-consume]")
+expected_host, own_name, peer_name, channel = sys.argv[1:5]
+manual_consume = len(sys.argv) == 6 and sys.argv[5] == "manual-consume"
+if len(sys.argv) == 6 and not manual_consume:
+    raise SystemExit("unsupported canary mode")
 if socket.gethostname().split(".")[0] != expected_host or pwd.getpwuid(os.getuid()).pw_name != "agent":
     raise SystemExit("wrong host or OS user; refusing staging registration")
 if (not all(re.fullmatch(r"staging-canary-[a-z0-9-]+", value) for value in (own_name, peer_name, channel))
@@ -87,6 +93,7 @@ if len(registrations) != 1 or registrations[0].get("baseURL") != base or not reg
     raise SystemExit("new canary registration key is absent or ambiguous")
 if str(get("/v1/workspace", registrations[0]["workspaceKey"]).get("id")) != "250889182081146880":
     raise SystemExit("new canary registration key reaches an unexpected workspace")
+agent_key = registrations[0]["workspaceKey"]
 print("registration_binding=verified", flush=True)
 print("own_name=" + own_name, flush=True)
 print("own_address=" + who["address"], flush=True)
@@ -124,6 +131,35 @@ if not dm_id.isdigit() or not channel_id.isdigit():
 print("dm_message_id=" + dm_id, flush=True)
 print("channel_message_id=" + channel_id, flush=True)
 
+def consume_peer_canaries():
+    """Read only the unique staging peer's two marker messages as this agent."""
+    rows = get("/v1/deliveries?limit=200", agent_key)
+    if not isinstance(rows, list):
+        raise ValueError("staging agent delivery queue has an unexpected shape")
+    for row in rows:
+        message = row.get("message") if isinstance(row, dict) else None
+        if not isinstance(message, dict) or message.get("agent_name") != peer_name:
+            continue
+        body = message.get("text")
+        if not isinstance(body, str):
+            continue
+        matched = re.fullmatch(re.escape(peer_name) + r"-\d+ (dm|channel)", body)
+        if not matched:
+            continue
+        kind = matched.group(1)
+        message_id = str(message.get("id", ""))
+        if not message_id.isdigit() or kind in consumed:
+            continue
+        request = urllib.request.Request(base + "/v1/messages/" + message_id + "/read", data=b"",
+                                         headers={"Authorization": "Bearer " + agent_key,
+                                                  "Accept": "application/json"}, method="POST")
+        with opener.open(request, timeout=12) as response:
+            receipt = json.load(response)
+        if not receipt.get("ok"):
+            raise ValueError("staging peer marker read was refused")
+        consumed[kind] = message_id
+        print("manual_peer_" + kind + "_read_message_id=" + message_id, flush=True)
+
 def peer_delivery(message_id):
     rows = get("/v1/messages/" + message_id + "/deliveries")
     if isinstance(rows, dict):
@@ -134,13 +170,19 @@ def peer_delivery(message_id):
     return str(matches[0].get("status"))
 
 deadline = time.monotonic() + 120
+consumed = {}
 while time.monotonic() < deadline:
+    if manual_consume and len(consumed) < 2:
+        consume_peer_canaries()
     dm_status = peer_delivery(dm_id)
     channel_status = peer_delivery(channel_id)
     if dm_status == channel_status == "acked":
+        if manual_consume and len(consumed) != 2:
+            time.sleep(2)
+            continue
         print("peer_dm_delivery=acked", flush=True)
         print("peer_channel_delivery=acked", flush=True)
-        print("bidirectional_local_half=passed", flush=True)
+        print("bidirectional_local_half=" + ("transport_passed_native_unverified" if manual_consume else "passed"), flush=True)
         # Let the other live session finish its reciprocal send and read.
         time.sleep(10)
         break
