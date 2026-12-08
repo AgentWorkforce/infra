@@ -832,19 +832,27 @@ o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 cp "$T/08-final.sh" "$SK/08-session-erase.sh"
 expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refuses: inputs are provisional; no select Job, no pending" \
   '[[ $rc != 0 ]] && grep -q "worker-transition inputs are provisional; awaiting pipeline review" <<<"$o" && [[ "$(wt_selects)" == 0 && ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
-# compatibleReceiptReaders is never written true silently
+# compatibleReceiptReaders is never written true silently. The floor compares env.sh's
+# RELEASE_VERSION (the release 09 installed), never Helm's app_version.
+grep -qx 'RECEIPT_READERS_MIN_RELEASE="2026.12.9"' "$T/08-final.sh" && t_ok "the shipped receipt-reader floor is 2026.12.9" || t_bad "the shipped receipt-reader floor is 2026.12.9"
 reset
 o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence: compatibleReceiptReaders needs its own confirmation (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
-  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (the release runs 2026.11.24; the first release known to ship them is not set yet)" <<<"$o" && grep -q "ERASE_RECEIPT_READERS_CONFIRMED=yes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+expect "FAW fence: below the floor, compatibleReceiptReaders needs its own confirmation (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
+  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (the release runs 2026.11.24; the first release known to ship them is 2026.12.9)" <<<"$o" && grep -q "ERASE_RECEIPT_READERS_CONFIRMED=yes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 reset
-sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.11.9"/' "$T/08-final.sh" > "$SK/08-session-erase.sh"
+cp "$SK/env.sh" "$T/env.sh.orig"
+sed -i.bak 's/RELEASE_VERSION=2026.11.24/RELEASE_VERSION=2026.12.9/' "$SK/env.sh"
+o="$(STUB_APP=0.1.0 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: RELEASE_VERSION at the floor needs no confirmation, whatever Helm's app_version says (0.1.0)" '[[ $rc == 0 ]] && grep -q "the release runs 2026.12.9 (>= 2026.12.9)" <<<"$o"'
+reset
+sed -i.bak 's/RELEASE_VERSION=2026.12.9/RELEASE_VERSION=2026.12.10/' "$SK/env.sh"
 o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence: the release at or above the receipt-reader floor needs no confirmation" '[[ $rc == 0 ]] && grep -q "the release runs 2026.11.24 (>= 2026.11.9)" <<<"$o"'
+expect "FAW fence: a later release (2026.12.10, numeric compare) needs no confirmation" '[[ $rc == 0 ]] && grep -q "the release runs 2026.12.10 (>= 2026.12.9)" <<<"$o"'
 reset
-o="$(STUB_APP=2026.11.8 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-cp "$T/08-final.sh" "$SK/08-session-erase.sh"
-expect "FAW fence: a release below the receipt-reader floor still asks" '[[ $rc != 0 ]] && grep -q "the release runs 2026.11.8; the first release known to ship them is 2026.11.9" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+sed -i.bak 's/RELEASE_VERSION=2026.12.10/RELEASE_VERSION=2026.12.8/' "$SK/env.sh"
+o="$(STUB_APP=2026.12.9 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+cp "$T/env.sh.orig" "$SK/env.sh"; rm -f "$SK/env.sh.bak"
+expect "FAW fence: a release below the floor still asks, even when Helm's app_version looks newer" '[[ $rc != 0 ]] && grep -q "the release runs 2026.12.8; the first release known to ship them is 2026.12.9" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 reset; echo '{"fence": true, "wfence": true}' > "$W/state.json"
 o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence over a fence without the worker-transition keys: not 'already on'; the upgrade applies them, then selects" \

@@ -79,14 +79,15 @@ WT_INGEST_ENV="SESSION_ERASE_WORKER_TRANSITION"   # the chart renders it =1 on t
 # 1: the inputs above are final (pipeline cut-1 review passed on c96fd08f). 0 makes the
 # one-way select refuse.
 WT_FINAL=1
-# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read
-# erased_unverified receipts: relay-control containing #433 and relay-web containing #197.
-# The cluster shows image digests, not those commits, so the floor is the first agent-relay
-# release that ships both; empty until that release is known. Below it (or empty) the fence
-# asks (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
-RECEIPT_READERS_RELAY_CONTROL_COMMIT="cbe54593"   # relay-control #433
-RECEIPT_READERS_RELAY_WEB_COMMIT="518b9be1"       # relay-web #197
-RECEIPT_READERS_MIN_RELEASE=""                    # e.g. 2026.12.9
+# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read the cut-1
+# erasure receipts: relay-control containing #434 and relay-web containing #199. The cluster
+# shows image digests, not those commits, so the floor is the first agent-relay release that
+# ships both, compared with env.sh's RELEASE_VERSION (the release 09 installed; Helm's
+# app_version is the chart's, not the release's). Below it (or unknown) the fence asks
+# (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
+RECEIPT_READERS_RELAY_CONTROL_COMMIT="956c37ac"   # relay-control #434
+RECEIPT_READERS_RELAY_WEB_COMMIT="a13b4c6b"       # relay-web #199
+RECEIPT_READERS_MIN_RELEASE="2026.12.9"
 
 MODE=""; STAGE=""
 while (( $# )); do
@@ -131,7 +132,7 @@ RC='.["relay-control"]'
 
 # --- What the cluster runs now (read-only) ---------------------------------
 VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"
-REV=""; RSTATUS=""; RCHART=""; RAPP=""
+REV=""; RSTATUS=""; RCHART=""
 load_release() {
   local l err; err="$(private_tmp)"
   # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
@@ -142,7 +143,7 @@ load_release() {
   fi
   [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
   REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
-  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"; RAPP="$(jq -r '.[0].app_version // ""' <<<"$l")"
+  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json > "$VALS_ALL" 2>"$err" \
     || die "helm get values --all failed ($(head -c 200 "$err"))"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json > "$VALS_USER" 2>"$err" \
@@ -1207,11 +1208,12 @@ sync_values() { # stage
 receipt_readers_gate() {
   local q="relay-control (with #433, $RECEIPT_READERS_RELAY_CONTROL_COMMIT) and relay-web (with #197, $RECEIPT_READERS_RELAY_WEB_COMMIT) read erased_unverified receipts"
   if vt '.global.operatorSessionErase.compatibleReceiptReaders'; then ok "compatibleReceiptReaders is already true in the release"; return 0; fi
-  if [[ -n "$RECEIPT_READERS_MIN_RELEASE" && -n "$RAPP" && "$RAPP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-     && [[ "$(printf '%s\n%s\n' "$RECEIPT_READERS_MIN_RELEASE" "$RAPP" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$RECEIPT_READERS_MIN_RELEASE" ]]; then
-    ok "the release runs $RAPP (>= $RECEIPT_READERS_MIN_RELEASE): $q; compatibleReceiptReaders: true"; return 0
+  local rv="${RELEASE_VERSION:-}"
+  if [[ -n "$RECEIPT_READERS_MIN_RELEASE" && "$rv" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+     && [[ "$(printf '%s\n%s\n' "$RECEIPT_READERS_MIN_RELEASE" "$rv" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$RECEIPT_READERS_MIN_RELEASE" ]]; then
+    ok "the release runs $rv (>= $RECEIPT_READERS_MIN_RELEASE): $q; compatibleReceiptReaders: true"; return 0
   fi
-  local why="the release runs ${RAPP:-an unknown version}; the first release known to ship them is ${RECEIPT_READERS_MIN_RELEASE:-not set yet}"
+  local why="the release runs ${rv:-an unknown version}; the first release known to ship them is ${RECEIPT_READERS_MIN_RELEASE:-not set yet}"
   if [[ "${ERASE_RECEIPT_READERS_CONFIRMED:-}" == yes ]]; then info "confirmed by ERASE_RECEIPT_READERS_CONFIRMED=yes ($why): $q"; return 0; fi
   [[ -t 0 ]] || die "compatibleReceiptReaders needs a confirmation ($why): check that $q, then rerun with ERASE_RECEIPT_READERS_CONFIRMED=yes; nothing changed"
   local a; read -r -p "    $why. Do $q? Type yes: " a
