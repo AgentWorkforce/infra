@@ -491,8 +491,11 @@ live install here.
 A nonempty `gkeIngress.controlDiscoveryPaths` list routes those exact discovery
 paths to Control on the dashboard and API hosts. The dedicated API host then
 routes public Control paths explicitly, including health, Desktop sign-in,
-OAuth, and the node WebSocket. GKE's default backend serves unmatched API
-requests, including `/internal`. The dashboard keeps its application fallback.
+OAuth, and the node WebSocket. This removes the explicit API `/internal` route
+to the edge deny service. [GKE's default backend](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress-routing-security#default_backend)
+returns HTTP 404 for unmatched API requests, including `/internal` and unlisted
+discovery paths. The dashboard sends unlisted discovery paths to the existing
+dashboard application fallback.
 
 Use [the GCP discovery overlay](../../charts/agent-relay/values-gcp-control-discovery.yaml)
 for OAuth with `/mcp` and `/cloud/api/v1/mcp/shared-sessions`. Put it after the
