@@ -221,7 +221,9 @@ pause() { # message [env prefix] [extra options]
 stop() { summary; printf '\nSTOPPED: %s\n' "$1" >&2; printf 'Fix that, then rerun: %s\n' "$(rerun_cmd --from "$2")" >&2; exit 1; }
 # Run a numbered script as the operator would: it re-reads env.sh (nothing
 # from this shell's environment overrides the versions 09 wrote).
-child() { local s="$1"; shift; env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION bash "$KIT/$s" "$@"; }
+# LC_ALL=C: the pinned kit scripts check role ARNs with a [!-~] range, which under glibc UTF-8
+# collation leaves out lowercase letters. In the C locale it is plain ASCII, as they intend.
+child() { local s="$1"; shift; env -u RELEASE_VERSION -u CHART_VERSION -u HELM_CHART_VERSION LC_ALL=C bash "$KIT/$s" "$@"; }
 reload_env() { # env.sh as written now (09 and the eraser-role step edit it)
   # shellcheck disable=SC1090
   source "$ENVF"
@@ -671,6 +673,8 @@ step_eraser_role() {
   if (( CREATE_ROLE && ! explicit )); then
     local gd gerr gowner; gd="$(mktemp -d "$_PRIV/gen.XXXXXX")"; gerr="$gd/err"
     if aws iam get-role --role-name "${ERASER_ROLE_ARN##*/}" --output json > "$gd/role.json" 2>"$gerr"; then
+      [[ "$(jq -r '.Role.Arn' "$gd/role.json")" == "$ERASER_ROLE_ARN" ]] \
+        || stop "a role named ${ERASER_ROLE_ARN##*/} already exists as $(jq -r '.Role.Arn' "$gd/role.json"), not $ERASER_ROLE_ARN: use that ARN (ERASER_ROLE_ARN) or another ERASER_ROLE_NAME; nothing changed in env.sh or IAM" eraser-role
       gowner="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$gd/role.json")"
       if [[ -n "$gowner" && "$gowner" != "$INSTALL_ID" ]]; then
         stop "role ${ERASER_ROLE_ARN##*/} belongs to another install ($gowner, tag agent-relay-install): changing it would break that install's erase. Use another ERASER_ROLE_NAME; nothing changed in env.sh or IAM" eraser-role

@@ -169,6 +169,9 @@ esac
 X
 cat > "$RK/02-opensearch-roles.sh" <<'X'
 . "$(dirname "$0")/env.sh"
+# the pinned 02's own ARN check (84136a3c), locale and all: update.sh must run it where it passes
+[[ -z "${ERASER_ROLE_ARN:-}" || "$ERASER_ROLE_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$ ]] \
+  || { echo "02: ERASER_ROLE_ARN is not an IAM role ARN (LC_ALL=${LC_ALL:-})" >&2; exit 2; }
 echo "02 role=${ERASER_ROLE_ARN:-}" >> "$W/calls.log"
 [[ "${STUB_02_RC:-0}" == 0 ]] || exit "$STUB_02_RC"
 printf '%s %s\n' "$OPENSEARCH_DOMAIN" "$ERASER_ROLE_ARN" > "$STATE_DIR/opensearch-eraser-mapping"
@@ -385,6 +388,10 @@ expect "--create-eraser-role: the refused default name is not saved in env.sh" \
 o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role retry: the refused untagged role is still not adopted" \
   '[[ $rc == 1 ]] && grep -q "was not made by update.sh for this install" <<<"$o" && ! grep -qE "^aws iam (put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log" && [[ ! -f "$W/iam/tag-$EN" ]]'
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-$EN"; printf 'stub/agent-relay/agent-relay' > "$W/iam/tag-$EN"; printf '/other/' > "$W/iam/path-$EN"
+o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role: this install's role under another path is refused before env.sh is written" \
+  '[[ $rc == 1 ]] && grep -q "already exists as arn:aws:iam::111122223333:role/other/$EN" <<<"$o" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh" && ! grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
 reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-agent-relay-session-eraser"
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-session-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role: an untagged role named explicitly is adopted (tagged) and updated" \
@@ -403,8 +410,8 @@ UL="$(locale -a 2>/dev/null | grep -ixE 'en_US\.utf-?8' | head -1)"; [[ -n "$UL"
 if [[ -n "$UL" ]]; then
   reset
   o="$(LC_ALL=$UL LANG=$UL STUB_IAM=store ERASER_ROLE_ARN=arn:aws:iam::111122223333:role/team/sub/ar-eraser RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-  expect "under $UL: an ARN with a (nested) path is accepted and created under that path" \
-    '[[ $rc == 0 ]] && grep -q "iam create-role --role-name ar-eraser --path /team/sub/ " "$W/aws.log"'
+  expect "under $UL: an ARN with a (nested) path is accepted and created under that path, and the pinned 02 accepts it" \
+    '[[ $rc == 0 ]] && grep -q "iam create-role --role-name ar-eraser --path /team/sub/ " "$W/aws.log" && grep -q "^02 role=arn:aws:iam::111122223333:role/team/sub/ar-eraser" "$W/calls.log"'
   reset
   o="$(LC_ALL=$UL LANG=$UL ERASER_ROLE_ARN="arn:aws:iam::111122223333:role/te'am/ar-eraser" RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
   expect "under $UL: a quote in the role path is refused before env.sh is written" \
