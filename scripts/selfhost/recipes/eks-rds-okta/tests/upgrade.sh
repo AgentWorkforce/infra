@@ -75,8 +75,10 @@ case "$a" in
         echo "            - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
       fi
     fi
+    # relay-control's migration Job (STUB_RC_NAME: its nameOverride)
+    [[ -n "${STUB_RC_NAME:-}" ]] && printf -- '---\nkind: Job\nmetadata:\n  name: control-migrate-abc\n  labels:\n    helm.sh/chart: relay-control-0.5.45\n    app.kubernetes.io/name: %s\n    app.kubernetes.io/instance: agent-relay\n    app.kubernetes.io/component: migration\n' "$STUB_RC_NAME"
     # relaygate's inline policy ConfigMap (STUB_RELAYGATE: hosted | nohosted)
-    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: agent-relay-relaygate\n'
+    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: gate\n  labels:\n    app.kubernetes.io/name: relaygate\n'
     if [[ -n "${STUB_RELAYGATE:-}" && "${STUB_RELAYGATE:-}" != external ]]; then
       k='{ "match": { "orgIds": ["o1"] }, "gid": 11 }'
       [[ "$STUB_RELAYGATE" == hosted ]] && k='{ "match": { "kinds": ["hosted"], "orgIds": ["o1"], "clients": ["chatgpt"] }, "gid": 11 }, '"$k"
@@ -143,6 +145,8 @@ case "${STUB_03:-ok}" in
   early) echo "ERROR: no verified backup of the install Secrets"; exit 1 ;;
   early_ro) chmod 400 "$(dirname "$0")/env.sh"; echo "ERROR: no verified backup"; exit 1 ;;
   interrupt) kill -INT "$PPID"; exit 130 ;;
+  interrupt_failed) echo "$((rev + 1)) failed $CHART_VERSION Upgrade failed: context deadline exceeded" >> "$W/rel"; kill -INT "$PPID"; exit 130 ;;
+  interrupt_deployed) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; kill -INT "$PPID"; exit 130 ;;
   helmfail) echo "$((rev + 1)) failed $CHART_VERSION Upgrade failed: context deadline exceeded" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
   hookfail) echo "$((rev + 1)) failed $CHART_VERSION Upgrade agent-relay failed: pre-upgrade hooks failed: job search-preflight failed" >> "$W/rel"; echo "Error: UPGRADE FAILED: pre-upgrade hooks failed"; exit 1 ;;
   table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
@@ -243,6 +247,11 @@ else
   echo "SKIP  terminal prompt tests (no script(1))"
 fi
 
+# --- relay-control nameOverride: the printed migrate-Job delete --------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_07_RC=1 STUB_RC_NAME=control run09 2026.12.5)"; rc=$?
+expect "relay-control nameOverride (control): the migrate-Job delete selects the rendered name label" 'grep -q "component=migration,app.kubernetes.io/name=control " <<<"$o"'
+
 # --- relaygate hosted rule (render) -----------------------------------------------
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=nohosted run09 2026.12.5)"; rc=$?
@@ -255,7 +264,7 @@ o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=hosted run09 2026.12.5)"; rc=$?
 expect "relaygate policy with a hosted rule: OK, upgrade PASS" '[[ $rc == 0 ]] && grep -q "has a controlPrincipals rule for kind hosted" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external run09 2026.12.5)"; rc=$?
-expect "relaygate runs but its policy is not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
+expect "relaygate under a fullnameOverride (Deployment gate) and its policy not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external UPGRADE_HOSTED_RULE_CHECKED=yes run09 2026.12.5)"; rc=$?
 expect "external relaygate policy + UPGRADE_HOSTED_RULE_CHECKED=yes: warns, PASS" '[[ $rc == 0 ]] && grep -q "not checked here" <<<"$o"'
@@ -317,6 +326,7 @@ expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades"
 expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
 expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
 expect "rollback: plain helm rollback first; the migrate-Job delete only as the stated last resort after it" 'awk "/rollback agent-relay 7 --wait/{a=NR} /delete job/{b=NR} END{exit !(a && b && a<b)}" <<<"$o" && grep -q "Only if it stops on" <<<"$o" && grep -q "OLDER" <<<"$o"'
+expect "migrate-Job delete selects relay-control's Jobs by label, not by resource name" 'grep -q "component=migration,app.kubernetes.io/name=relay-control" <<<"$o" && ! grep -q "grep -E .relay-control-migrate-" <<<"$o"'
 expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
 expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'
@@ -384,6 +394,17 @@ expect "03 stops before Helm and env.sh can't be restored: FAIL, says NOT restor
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=interrupt run09 2026.12.5)"; rc=$?
 expect "interrupted during 03 before Helm changed: exit 130, env.sh and VALUES restored" '[[ $rc == 130 ]] && grep -q "interrupted before Helm changed anything" <<<"$o" && [[ "$(envsum)" == "$E0" && "$(valsum)" == "$V0" ]]'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=interrupt_deployed run09 2026.12.5)"; rc=$?
+expect "interrupted after the new revision deployed: rollback target pinned to the pre-attempt revision 7 (not 8)" '[[ $rc == 130 ]] && grep -q "Helm may have changed" <<<"$o" && grep -q "rollback agent-relay 7;" <<<"$o" && ! grep -q "rollback agent-relay 8" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=interrupt_failed run09 2026.12.5)"; rc=$?
+expect "interrupted after a failed revision, attempt from the deployed revision: the do-not-roll-back note is shown" '[[ $rc == 130 ]] && grep -q "rollback agent-relay 7;" <<<"$o" && grep -q "do not roll back" <<<"$o"'
+reset "$ENV0" "$VALUES0" "6 superseded 0.7.80
+7 deployed 0.7.91
+8 failed 0.7.115 Upgrade failed: context deadline exceeded"; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=interrupt_failed run09 2026.12.5)"; rc=$?
+expect "interrupted retry after an EARLIER failed revision: rollback to 7, no do-not-roll-back note" '[[ $rc == 130 ]] && grep -q "rollback agent-relay 7;" <<<"$o" && ! grep -q "do not roll back" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=helmfail run09 2026.12.5)"; rc=$?
 expect "helm upgrade fails (failed revision): FAIL, rollback to revision 7 printed, env.sh kept for the rerun" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "rollback agent-relay 7 " <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'
