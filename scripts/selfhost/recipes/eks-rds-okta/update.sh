@@ -81,10 +81,18 @@ ORIG_ARGS=("$@")
 _die0() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
-# The recipe scripts this file runs: public repo, one commit (the tree of tag
-# agent-relay-2026.12.6), and the SHA-256 of each file there.
+# The recipe scripts this file runs: public repo, one commit, and the SHA-256
+# of each file there.
+# PRESTAGE-TBD(kit-commit): KIT_COMMIT below is a LOCAL prestage merge commit
+# (#716 + #717 on main a7d23804) that is not on GitHub, so the download fails
+# until it is replaced. Set it to the main commit that carries #717's merged
+# scripts (or the release tag commit) and recompute the pins from it:
+#   for f in $(sed -n "/^kit_pins() { cat <<'PINS'$/,/^PINS$/p" update.sh | sed '1d;$d' | awk '{print $2}'); do
+#     printf '%s  %s\n' "$(git show <commit>:scripts/selfhost/recipes/eks-rds-okta/$f | shasum -a 256 | cut -d' ' -f1)" "$f"; done
+# tests/update.sh checks every pin against that commit. The SHA-256 values
+# below stay valid if those eight files land unchanged.
 KIT_REPO_RAW="${UPDATE_KIT_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
-KIT_COMMIT="84136a3c0fe422d843bac8d26b1bd15a16c922b0"
+KIT_COMMIT="a31acf21695eeece7c94745c3af351d7b47611a2"
 KIT_PATH="scripts/selfhost/recipes/eks-rds-okta"
 kit_pins() { cat <<'PINS'
 ec0febeb1b0e3dec2ccc16b13a2e7f035f87bc9173e4ff332a3490cebfea6c4f  lib.sh
@@ -93,8 +101,8 @@ dc7f52068c8cb17b56cab76c1795488b7e873708faa7ee0a37a810e94a331ff7  vendor/SHA256S
 bdfd0b9ab4fb12c7ea42ec7fd53fdf1dada8e5646874f2b52544f77e93aa9b15  02-opensearch-roles.sh
 9d7e86dacbd8e0bf82d72be946d58dc71825a1519fede9de98f77541ed545115  03-install.sh
 536765492b6319d1866c8e3231b77761d27a341757f75a5b8559ed16a95353e7  07-verify.sh
-7caabeaa38052ba2d1e8bc9014eb27c1b6da7a85e63e3058b436518d5bbb9b2b  08-session-erase.sh
-dd33502179dd86ecb0a8c98727a7ad0a66b73774854ab2f21214e28d89a5f183  09-upgrade.sh
+3f208a6175eff76eca6cacc28b66cc3b5a916b4db6667234e4c5c889c8c99f6a  08-session-erase.sh
+a6a40cfdf99a442268969f73a63080ee1206ea214c3c8c8a965552d5b540235c  09-upgrade.sh
 PINS
 }
 # Agent Relay support can point at another commit without editing this file:

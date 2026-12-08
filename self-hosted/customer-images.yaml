@@ -308,7 +308,7 @@ images:
       - Job/*-worker-migrate-*:migrate
     current:
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
       chartStatus: shipped
       note: >-
         Rendered by the GCP, EKS and EKS RDS-native profiles for read, ingest,
@@ -371,7 +371,7 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: approved
+      status: provenance-review-required  # PRESTAGE-TBD: approved once the new image's provenance, license and platforms are recorded
       basis: >-
         Replaces the alpha.9 override recorded for efdd4bb2 (Khaliq, relay
         khaliq-gant msg 249194370429870080, 2026-11-19) with its named
@@ -391,7 +391,8 @@ images:
         verified from the public registry. This record quotes no new owner
         statement: the owner's merge of the change that pins this digest is
         the approval.
-      blockingReasons: []
+      blockingReasons:
+        - "PRESTAGE-TBD sessions-pipeline: current.digest is a placeholder; record the erased_unverified-capable build (source revision, release run, platforms) before approval"
 
   - id: sessions-migration-postgresql
     active: true
@@ -464,7 +465,7 @@ images:
       - Deployment/relay-control:relay-control
     current:
       repository: ghcr.io/agentworkforce/relay-control
-      digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+      digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-control
@@ -516,7 +517,7 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: approved
+      status: provenance-review-required  # PRESTAGE-TBD: approved once the new image's provenance, license and platforms are recorded
       basis: >-
         Public digest from the successful reviewed 0.5.45 release workflow at
         the recorded revision (validate and build/publish jobs green), with
@@ -524,7 +525,8 @@ images:
         verified with gh attestation verify, and amd64+arm64 verified
         anonymously. License FSL-1.1-ALv2 (from 0.5.28) approved by Khaliq on
         2026-11-19 for self-hosted distribution.
-      blockingReasons: []
+      blockingReasons:
+        - "PRESTAGE-TBD relay-control: current.digest is a placeholder; record the erased_unverified-capable build (source revision, release run, platforms) before approval"
 
   - id: relay-webapp
     active: true
@@ -534,7 +536,7 @@ images:
       - Deployment/relay-webapp:relay-webapp
     current:
       repository: ghcr.io/agentworkforce/relay-webapp
-      digest: sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e
+      digest: sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef  # PRESTAGE-TBD(relay-webapp-digest)
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-webapp
@@ -572,13 +574,14 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: approved
+      status: provenance-review-required  # PRESTAGE-TBD: approved once the new image's provenance, license and platforms are recorded
       basis: >-
         Public digest from successful Container Image run 42999369264 at the
         recorded main revision. Its GitHub build-provenance attestation resolves
         to be770cac, and the public OCI index exposes linux/amd64 and linux/arm64
         manifests plus BuildKit SBOM/provenance attestations.
-      blockingReasons: []
+      blockingReasons:
+        - "PRESTAGE-TBD relay-webapp: current.digest is a placeholder; record the erased_unverified-capable build (source revision, release run, platforms) before approval"
 
   # relaygate (charts/relaygate, agent-relay components.relaygate): the
   # built-in History gate. Inactive here: the GCP customer profile keeps it

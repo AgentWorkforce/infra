@@ -13,7 +13,7 @@ relay-control:
     # relay-control 0.5.45, 02c0c82 (publish run 47867646799). The session
     # read handoff needs 0.5.1 or later and stays off unless enabled below.
     # The earlier 17bdc78 proof build was only in the private proof registry.
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   resources:
     requests: { cpu: 25m, memory: 128Mi }
     limits: { memory: 512Mi }

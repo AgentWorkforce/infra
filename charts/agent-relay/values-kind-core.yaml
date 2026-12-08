@@ -26,7 +26,7 @@ relay-control:
   image:
     # relay-control 0.5.45, 02c0c82 (publish run 47867646799).
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   existingSecret: kind-control
   publicUrl: https://relay.kind.agentrelay.com:8443
   dashboardUrl: https://relay.kind.agentrelay.com:8443

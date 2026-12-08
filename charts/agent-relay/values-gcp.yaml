@@ -141,6 +141,7 @@ relayauth:
 sessions-pipeline:
   worker:
     image:
+      # PRESTAGE-TBD(services-provenance): rewrite this note for the fence-capable services build (relayhistory-pipeline commit, publish run, migrations).
       # Customer services image from relayhistory-pipeline main abd4e8a8,
       # publish run 45199432277. Over efdd4bb2 (issue 610 Phase 3) it carries
       # the session-analysis runner on any S3-compatible store (9b29a3dd,
@@ -168,7 +169,7 @@ sessions-pipeline:
       # upgrade from 0.3.6 adds session_token_verifier.sql and
       # session_ingest_roles.sql; the others already ran at install.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: existing Secret name; see README for required keys.
     existingSecret: example-agent-relay-secrets
     summaryEncryption:
@@ -218,7 +219,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: existing Secret name; see README for required keys.
     existingSecret: example-agent-relay-secrets
     hoopdb:
@@ -261,7 +262,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: https://<gkeIngress.hosts.history>.
     origin: https://history.placeholder.company
     completeSince: epoch
@@ -329,7 +330,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: the same origin as sessionReadApi.origin.
     origin: https://history.placeholder.company
     allowInClusterHttp: true
@@ -365,7 +366,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     completeSince: epoch
     config: { existingSecret: search-indexer-runtime }
     search: { backend: postgres, backendId: gcp-native }
@@ -405,8 +406,9 @@ relay-control:
     # upgrading. On a gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
     # Mirror it by digest to your registry and override repository.
+    # PRESTAGE-TBD(relay-control-provenance): the relay-control build that accepts erased_unverified (AgentWorkforce/relay-control #433); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   database:
     runtimeRole: control_api_runtime
   # Non-secret id of the encryption key (SELFHOST_ENCRYPTION_KEY_ID), stored
@@ -507,8 +509,9 @@ relay-webapp:
     # Release image (public GHCR, relay-webapp main be770cac) with the owner-only
     # Usage and Policies pages, split-host download fixes, session links and
     # the script-free hosted-brand CSP. Mirror it by digest to your registry.
+    # PRESTAGE-TBD(relay-webapp-provenance): the relay-webapp build that accepts erased_unverified (AgentWorkforce/relay-web #197); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e
+    digest: sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef  # PRESTAGE-TBD(relay-webapp-digest)
   runtime:
     coordinationOverlapsEnabled: false
     # REQUIRED OVERRIDE: publicUrl must use gkeIngress.hosts.root.

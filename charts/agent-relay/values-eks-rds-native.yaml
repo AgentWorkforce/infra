@@ -37,10 +37,11 @@
 # migration 058000 indexes or set worker.migrations.allowBlockingIndexBuild
 # once. The RDS separate-database activation layout has no documented upgrade
 # path for that role yet.
+# PRESTAGE-TBD(services-provenance): rewrite this note for the fence-capable services build (relayhistory-pipeline commit, publish run, migrations).
 x-pins:
   services-image: &services_image
     repository: ghcr.io/agentworkforce/sessions-pipeline
-    digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+    digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
 
 components:
   relayauth: false
@@ -326,8 +327,9 @@ relay-control:
     # membership-free login (docs/self-hosted-rds-manual-setup.md). On a
     # gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
+    # PRESTAGE-TBD(relay-control-provenance): the relay-control build that accepts erased_unverified (AgentWorkforce/relay-control #433); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   existingSecret: agent-relay-secrets
   bootstrap:
     # REQUIRED OVERRIDE: customer display name and first owner role mailbox.
@@ -364,8 +366,9 @@ relay-control:
 
 relay-webapp:
   image:
+    # PRESTAGE-TBD(relay-webapp-provenance): the relay-webapp build that accepts erased_unverified (AgentWorkforce/relay-web #197); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e
+    digest: sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef  # PRESTAGE-TBD(relay-webapp-digest)
   runtime:
     sessionReadApiEnabled: true
     # The backend endpoint is on; the customer-visible tab stays default off.

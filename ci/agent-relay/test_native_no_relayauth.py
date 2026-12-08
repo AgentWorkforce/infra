@@ -18,7 +18,7 @@ NATIVE = {'services': {
 
 
 SERVICES_IMAGE = ('ghcr.io/agentworkforce/sessions-pipeline@sha256:'
-                  '459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f')
+                  'feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed')
 AKS_FIXTURE = 'charts/agent-relay/ci/aks-native-values.yaml'
 # The HoopDb layout postgres-setup.sh writes for a fresh install.
 AKS_LAYOUT = {'sessions-pipeline': {
@@ -232,7 +232,7 @@ class NativeNoRelayauth(unittest.TestCase):
             self.assertIn(name, deployments)
 
         services_image = ('ghcr.io/agentworkforce/sessions-pipeline@sha256:'
-                          '459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f')
+                          'feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed')
         services_pods = []
         for workload in [*deployments.values(), *jobs.values()]:
             pod = workload['spec']['template']['spec']
@@ -374,15 +374,15 @@ class NativeNoRelayauth(unittest.TestCase):
         for name in ('agent-relay-read-api', 'proof-ingest-edge', 'proof-search-indexer'):
             self.assertIn(name, deployments)
             self.assertTrue(deployments[name]['spec']['template']['spec']['containers'][0]['image'].startswith(
-                'ghcr.io/agentworkforce/sessions-pipeline@sha256:459104bc'))
+                'ghcr.io/agentworkforce/sessions-pipeline@sha256:feedfeed'))
         services = {doc['metadata']['name']: doc for doc in docs if doc.get('kind') == 'Service'}
         self.assertIn('agent-relay-read-api', services)
         self.assertEqual(
             deployments['relay-control']['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-control@sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886')
+            'ghcr.io/agentworkforce/relay-control@sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de')
         self.assertEqual(
             deployments['relay-webapp']['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-webapp@sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e')
+            'ghcr.io/agentworkforce/relay-webapp@sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef')
         control_env = {
             item['name']: item.get('value')
             for item in deployments['relay-control']['spec']['template']['spec']['containers'][0]['env']
@@ -474,10 +474,10 @@ class NativeNoRelayauth(unittest.TestCase):
         webapp_deploy = next(doc for doc in docs if doc.get('kind') == 'Deployment' and doc['metadata']['name'] == 'relay-webapp')
         self.assertEqual(
             control_deploy['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-control@sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886')
+            'ghcr.io/agentworkforce/relay-control@sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de')
         self.assertEqual(
             webapp_deploy['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-webapp@sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e')
+            'ghcr.io/agentworkforce/relay-webapp@sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef')
         env = {e['name']: e.get('value') for e in control_deploy['spec']['template']['spec']['containers'][0]['env']}
         self.assertEqual(env['SELFHOST_FEATURES'], 'usage,launch')
         self.assertEqual(env['RELAYHISTORY_BACKEND'], 'native')

@@ -10,8 +10,9 @@ image:
   # License FSL-1.1-ALv2 from 0.5.28 on. Never pin a digest that is not
   # published under this name. Mirror by digest to your registry and override
   # repository if needed.
+  # PRESTAGE-TBD(relay-control-provenance): the relay-control build that accepts erased_unverified (AgentWorkforce/relay-control #433); rewrite the release note above.
   repository: ghcr.io/agentworkforce/relay-control
-  digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+  digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 nameOverride: ""

@@ -143,6 +143,7 @@ relayauth:
 sessions-pipeline:
   worker:
     image:
+      # PRESTAGE-TBD(services-provenance): rewrite this note for the fence-capable services build (relayhistory-pipeline commit, publish run, migrations).
       # Customer services image from relayhistory-pipeline main abd4e8a8,
       # publish run 45199432277. Over efdd4bb2 (issue 610 Phase 3) it carries
       # the session-analysis runner on any S3-compatible store (9b29a3dd,
@@ -162,7 +163,7 @@ sessions-pipeline:
       # (CONCURRENTLY) or set worker.migrations.allowBlockingIndexBuild once.
       # Mirror it by digest to your ECR to pull with the node role instead.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: existing Secret name; see the chart README for keys.
     existingSecret: example-agent-relay-secrets
     summaryEncryption:
@@ -199,7 +200,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
     # REQUIRED OVERRIDE: existing Secret name; see the chart README for keys.
     existingSecret: example-agent-relay-secrets
     locker:
@@ -224,6 +225,14 @@ sessions-pipeline:
       # REQUIRED OVERRIDE: the bare History origin (https://history.<your
       # domain>), the same as relay-control.services.sessionReadApiPublicUrl.
       historyOrigin: https://history.placeholder.company
+  # The ingest edge runs the same services image as worker (bob-costas and
+  # referee): operator session erase admits fence-aware workers only when the
+  # two are the same <repository>@sha256:<digest>, listed in
+  # global.operatorSessionErase.fenceCapableWorkerDigests (values.yaml).
+  ingestEdge:
+    image:
+      repository: ghcr.io/agentworkforce/sessions-pipeline
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
   sessionReadApi:
     # Self-host defaults set by this profile (the subchart defaults stay off):
     # summaries.searchBackend postgres serves GET /v1/sessions/summaries/search
@@ -251,7 +260,7 @@ sessions-pipeline:
     sqlImage:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:feedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeedfeed  # PRESTAGE-TBD(services-digest)
   session-object-storage:
     enabled: false
 
@@ -267,8 +276,9 @@ relay-control:
     # Reads EKS Pod Identity / IRSA credentials (Desktop-feed role) and
     # supports the setup key and password sign-in without SMTP. Mirror it by
     # digest to your registry and override repository.
+    # PRESTAGE-TBD(relay-control-provenance): the relay-control build that accepts erased_unverified (AgentWorkforce/relay-control #433); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
   # The customer profile opts into the owner-only Usage page and qualified
   # MCP agent launch. Remove launch if the enrolled owner/admin Desktop target
   # fails its install-time lifecycle check; Usage remains independent.
@@ -338,8 +348,9 @@ relay-webapp:
     # Release image (public GHCR, relay-webapp main be770cac) with the owner-only
     # Usage and Policies pages, split-host download fixes, session links and
     # the script-free hosted-brand CSP.
+    # PRESTAGE-TBD(relay-webapp-provenance): the relay-webapp build that accepts erased_unverified (AgentWorkforce/relay-web #197); rewrite the release note above.
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e
+    digest: sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef  # PRESTAGE-TBD(relay-webapp-digest)
   runtime:
     coordinationOverlapsEnabled: false
     # REQUIRED OVERRIDE: the public dashboard origin.
