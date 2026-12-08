@@ -187,10 +187,10 @@ role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\
 OS_PROFILE_URL="https://search.placeholder.company"; OS_PROFILE_REGION="us-west-2"
 derive() {
   FENCE=0; vt '.global.operatorSessionErase.fenceEnforced' && FENCE=1
-  # revisionTombstone: the erase leaves a revision tombstone that legacy writers already honor,
-  # so hoopdb-indexer, referee and bob-costas may keep running (the chart pins capable images).
-  # ERASE_LEGACY_WRITERS=revisionTombstone (update.sh sets it) asks the fence stage to turn the mode on.
-  TOMB=0; [[ "$(v '.global.operatorSessionErase.legacyWriters.mode // ""')" == revisionTombstone || "${ERASE_LEGACY_WRITERS:-}" == revisionTombstone ]] && TOMB=1
+  # Fence-aware workers: bob-costas and referee images qualified in fenceCapableWorkerDigests run
+  # beside the erase (worker.components.<name>.eraseFence.enforced; the chart checks the digest).
+  # ERASE_FENCE_AWARE_WORKERS=1 (update.sh sets it) asks the fence stage to turn that on.
+  FAW=0; [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 || "$(v "[($SP.worker.components // {}) | to_entries[] | select(.value.eraseFence.enforced == true)] | length")" -gt 0 ]] && FAW=1
   BYTES=0; vt "$SP.operatorSessionErase.bytes.enabled" && BYTES=1
   API=0; vt "$SP.operatorSessionErase.api.enabled" && API=1
   HANDOFF=0; vt "$RC.sessionErasureApi.enabled" && HANDOFF=1
@@ -488,18 +488,18 @@ fence_prereqs() {
     echo "NO the legacy alleyoop ingest Deployment is on :: set sessions-pipeline.alleyoop.deployment.enabled: false (the native ingest edge is the only writer the fence covers)"
   else echo "OK legacy alleyoop ingest off"; fi
   comps="$(v "[($SP.worker.components // {}) | to_entries[] | select(.value.enabled == true and ((.value.replicas // 1) > 0)) | .key] | join(\" \")")"
-  if (( TOMB )); then
+  if (( FAW )); then
     local kept="" c rest=""
-    for c in $comps; do case "$c" in hoopdb-indexer|referee|bob-costas) kept="$kept $c" ;; *) rest="$rest $c" ;; esac; done
-    [[ -n "$kept" ]] && echo "OK legacy writers stay on under legacyWriters.mode revisionTombstone:$kept (summaries keep running)"
+    for c in $comps; do case "$c" in referee|bob-costas) kept="$kept $c" ;; *) rest="$rest $c" ;; esac; done
+    [[ -n "$kept" ]] && echo "OK fence-aware workers stay on:$kept (summaries and status keep running)"
     comps="${rest# }"
-    [[ "$(v '(.global.operatorSessionErase.legacyWriters.tombstoneCapableDigests // []) | length')" -gt 0 ]] \
-      && echo "OK tombstone-capable eraser images listed" \
-      || echo "NO legacyWriters.mode is revisionTombstone but no tombstone-capable image is listed :: upgrade to a release whose chart lists one (global.operatorSessionErase.legacyWriters.tombstoneCapableDigests)"
+    [[ "$(v '(.global.operatorSessionErase.fenceCapableWorkerDigests // []) | length')" -gt 0 ]] \
+      && echo "OK fence-capable worker images listed" \
+      || echo "NO no fence-capable worker image is listed :: upgrade to a release whose chart lists one (global.operatorSessionErase.fenceCapableWorkerDigests)"
   fi
   if [[ -n "$comps" ]]; then
     echo "NO legacy worker Deployments active: $comps :: set sessions-pipeline.worker.components.<name>.replicas: 0 for each ($(sed 's/ /, /g' <<<"$comps")). They stop running; agree that with the install owner and Agent Relay support first"
-  elif (( TOMB )); then echo "OK no other legacy worker component running"
+  elif (( FAW )); then echo "OK no other legacy worker component running"
   else echo "OK no legacy worker component running"; fi
   vt "$SP.worker.sessionAnalysis.enabled" && echo "NO sessions-pipeline.worker.sessionAnalysis.enabled is true :: set it false (no erase obligation yet)" \
     || echo "OK session analysis off"
@@ -509,14 +509,14 @@ fence_prereqs() {
   else echo "NO $((NATIVE + INDEXER)) search consumers enabled :: exactly one of sessions-pipeline.nativeConsumer / searchIndexer must be enabled"; fi
   [[ "$PROVIDER" == s3 ]] && echo "OK Locker provider s3" \
     || echo "NO ingestEdge.locker.provider is $PROVIDER :: this recipe's erase path is S3 only"
-  if (( TOMB )); then
+  if (( FAW )); then
     legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0)
-      | select(.component | test("^(hoopdb-indexer|referee|bob-costas|session-metadata-indexer|session-status-worker|session-summary-worker)$") | not)
+      | select(.component | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$") | not)
       | .name] | join(" ")')"
   else
     legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0) | .name] | join(" ")')"
   fi
-  [[ -z "$legacy" ]] && echo "OK no $( ((TOMB)) && echo "other " )legacy writer Deployment running in the cluster" \
+  [[ -z "$legacy" ]] && echo "OK no $( ((FAW)) && echo "other " )legacy writer Deployment running in the cluster" \
     || echo "NO legacy Deployments still running: $legacy :: they must be scaled to zero through the values above (helm), not by hand"
 }
 # The fence counts only once every reader, consumer and ingest pod runs it: a
@@ -793,12 +793,13 @@ PY
 stage_settings() {
   case "$1" in
     fence)
-      # revisionTombstone: the chart takes the mode only together with the fence and the
-      # erased_unverified outcome. The release that lists a tombstone-capable image ships
+      # Fence-aware workers: their fence goes on with the install fence, and every receipt is
+      # erased_unverified. The release that lists fence-capable worker images ships
       # relay-control/relay-web that read erased_unverified, which compatibleReceiptReaders attests.
-      if (( TOMB )); then
+      if (( FAW )); then
         jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false],
-                 [["global","operatorSessionErase","legacyWriters","mode"], "revisionTombstone", false],
+                 [["sessions-pipeline","worker","components","bob-costas","eraseFence","enforced"], true, false],
+                 [["sessions-pipeline","worker","components","referee","eraseFence","enforced"], true, false],
                  [["global","operatorSessionErase","unverifiedOutcome","enabled"], true, false],
                  [["global","operatorSessionErase","compatibleReceiptReaders"], true, false]]'
       else jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false]]'; fi ;;

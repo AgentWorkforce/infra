@@ -34,10 +34,11 @@
 #   opensearch    02-opensearch-roles.sh with that ARN (skipped when 02 already recorded the mapping,
 #                 or the domain has no fine-grained access control)
 #   legacy-workers  the fence refuses while legacy worker components run (hoopdb-indexer, referee,
-#                 bob-costas run by default). When the target chart has
-#                 global.operatorSessionErase.legacyWriters (helm show values), sets its mode to
-#                 revisionTombstone in VALUES and runs 03-install.sh: the workers keep running and
-#                 summaries stay on; no pause. Older charts: stops and explains, unless --stop-legacy-workers: then
+#                 bob-costas run by default). When the target chart lists fence-capable worker images
+#                 (global.operatorSessionErase.fenceCapableWorkerDigests, helm show values), bob-costas
+#                 and referee keep running (summaries and status stay on; 08 --stage fence turns their
+#                 erase fence on) and only hoopdb-indexer goes to replicas 0 (the searchIndexer enqueues
+#                 its jobs); no pause. Older charts: stops and explains, unless --stop-legacy-workers: then
 #                 it sets sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES and runs
 #                 03-install.sh. That is reduced functionality (stale session status, no new summaries,
 #                 no legacy backfill): agree it with the install owner and Agent Relay support first.
@@ -938,36 +939,47 @@ step_opensearch() {
 }
 
 # --- legacy workers (the fence refuses them) ---------------------------------------
-# A chart with global.operatorSessionErase.legacyWriters.mode lets erase run beside the legacy
-# workers (revisionTombstone): summaries stay on. Known by the chart's own values; a version
-# floor can be required as well.
-TOMBSTONE_CHART_FLOOR=""   # TODO(chart): first chart version with legacyWriters.mode (empty: helm show values alone decides)
-tombstone_capable() {
+# A chart that lists fence-capable worker images (global.operatorSessionErase.fenceCapableWorkerDigests)
+# runs bob-costas and referee beside the erase: summaries and status stay on. hoopdb-indexer still
+# stops (the managed searchIndexer enqueues the status and summary jobs it used to fan out).
+fence_aware_capable() {
   local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}"
   [[ -n "$cv" ]] || return 1
-  if [[ -n "$TOMBSTONE_CHART_FLOOR" ]]; then
-    [[ "$(printf '%s\n%s\n' "$TOMBSTONE_CHART_FLOOR" "$cv" | sort -V | head -n1)" == "$TOMBSTONE_CHART_FLOOR" ]] || return 1
-  fi
-  helm show values "$HELM_CHART" --version "$cv" 2>/dev/null | grep -q 'legacyWriters'
+  helm show values "$HELM_CHART" --version "$cv" 2>/dev/null \
+    | grep -A20 'fenceCapableWorkerDigests:' | grep -qE '@sha256:[0-9a-f]{64}'
 }
-step_legacy_tombstone() { # 08's fence stage turns the mode on (the chart takes it only with the fence)
-  export ERASE_LEGACY_WRITERS=revisionTombstone
-  ok "legacy workers ($1) keep running: summaries stay on (the erase tombstones their summary revisions)"
-  info "08 --stage fence sets global.operatorSessionErase.legacyWriters.mode: revisionTombstone with the fence"
-  mark legacy-workers "revisionTombstone"; result legacy-workers "revisionTombstone ($1 keep running; summaries stay on)"
+step_legacy_fence_aware() { # comps: the running legacy components
+  export ERASE_FENCE_AWARE_WORKERS=1
+  local kept stop
+  kept="$(tr ' ' '\n' <<<"$1" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"
+  stop="$(tr ' ' '\n' <<<"$1" | grep -x 'hoopdb-indexer' || true)"
+  if [[ -n "$stop" ]]; then
+    local bak="$SD/values.yaml.before-legacy-workers"
+    [[ -f "$bak" ]] || cp "$VALUES" "$bak"
+    set_values '[[["sessions-pipeline","worker","components","hoopdb-indexer","replicas"],"0",true]]' \
+      || die "could not write hoopdb-indexer's replicas into VALUES (copy: $bak); edit VALUES by hand"
+    ok "VALUES: sessions-pipeline.worker.components.hoopdb-indexer.replicas: 0 (the searchIndexer enqueues its jobs; before: $bak)"
+    local rc; set +e; child 03-install.sh; rc=$?; set -e
+    (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
+    erase_check >/dev/null
+    ! grep -qw hoopdb-indexer <<<"$(legacy_active)" || stop "after 03, 08 --check still lists hoopdb-indexer running" legacy-workers
+  fi
+  ok "fence-aware workers keep running${kept:+ ($kept)}: summaries and status stay on"
+  info "08 --stage fence turns their erase fence on with the install fence"
+  mark legacy-workers "fence-aware"; result legacy-workers "fence-aware (${kept:-none} keep running${stop:+; hoopdb-indexer scaled to zero}; summaries stay on)"
 }
 step_legacy() {
   say_step "legacy worker components (the fence refuses them)"
   if (( DRY )); then
-    (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || info "WOULD keep legacy worker components running and have 08 --stage fence set global.operatorSessionErase.legacyWriters.mode: revisionTombstone (the chart supports it; summaries stay on)"
+    (( STOP_LEGACY )) || ! fence_aware_capable || info "WOULD keep bob-costas and referee running (fence-capable images; summaries stay on), scale only hoopdb-indexer to 0 if it runs, and have 08 --stage fence turn their fence on"
     info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")$( ((STOP_INDEXER && ! STOP_LEGACY)) && echo ", or (--stop-legacy-indexer) set hoopdb-indexer's replicas to 0 in VALUES and run 03-install.sh")"
     result legacy-workers "would check"; return 0
   fi
   erase_check >/dev/null
   local comps; comps="$(legacy_active)"
   if [[ "$NEXT_STAGE" != fence || -z "$comps" ]]; then ok "no legacy worker component in the way of the fence"; result legacy-workers "none running"; return 0; fi
-  # Neither stop flag given and the target chart can tombstone: no pause, nothing scaled.
-  if (( ! STOP_LEGACY && ! STOP_INDEXER )) && tombstone_capable; then step_legacy_tombstone "$comps"; return 0; fi
+  # The target chart runs fence-aware workers: no pause, only hoopdb-indexer stops.
+  if (( ! STOP_LEGACY )) && fence_aware_capable; then step_legacy_fence_aware "$comps"; return 0; fi
   local all="$comps" left=""
   if (( STOP_INDEXER && ! STOP_LEGACY )); then   # hoopdb-indexer alone; the others keep running
     left="$(tr ' ' '\n' <<<"$comps" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"
@@ -1019,7 +1031,7 @@ step_legacy() {
 # --- session erase stages (08) ----------------------------------------------------------
 step_erase() {
   # A resumed run (--from erase) skips the legacy-workers step: decide the mode again here.
-  (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || export ERASE_LEGACY_WRITERS=revisionTombstone
+  (( STOP_LEGACY )) || ! fence_aware_capable || export ERASE_FENCE_AWARE_WORKERS=1
   say_step "operator session erase (08-session-erase.sh, one stage per run)"
   if (( DRY )); then info "WOULD run 08 --check, then each stage it names in order (fence, bytes, api) until all three are on, stopping on any refusal"; result erase "would run"; return 0; fi
   local last="" ran="" rc

@@ -58,8 +58,9 @@ a="$*"
 case "$a" in
   *" history "*) tail -n1 "$W/rel" | awk '{ printf "[{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\"}]\n", $1, $2, $3 }' ;;
   *" get values "*) cat "$W/uservals.json" ;;
-  # STUB_TOMBSTONE=1: the target chart has global.operatorSessionErase.legacyWriters
-  "show values "*) [[ -z "${STUB_TOMBSTONE:-}" ]] || printf 'global:\n  operatorSessionErase:\n    legacyWriters:\n      mode: stop\n' ;;
+  # STUB_FAW=1: the target chart lists a fence-capable worker image
+  "show values "*) [[ -z "${STUB_FAW:-}" ]] && printf 'global:\n  operatorSessionErase:\n    fenceCapableWorkerDigests: []\n' \
+    || printf 'global:\n  operatorSessionErase:\n    fenceCapableWorkerDigests:\n      - ghcr.io/example/worker@sha256:%s\n' "$(printf '0%.0s' {1..64})" ;;
   *) exit 0 ;;
 esac
 X
@@ -173,9 +174,9 @@ case "$1" in
     else echo "    PASS  all three stages are on"; fi
     echo "    RESULT: READY WITH 1 TODO"; exit 0 ;;
   --stage)
-    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}${ERASE_LEGACY_WRITERS:+ legacy=$ERASE_LEGACY_WRITERS}" >> "$W/calls.log"
-    # (the tombstone-aware 08: with ERASE_LEGACY_WRITERS=revisionTombstone the fence accepts running legacy workers)
-    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && [[ "${ERASE_LEGACY_WRITERS:-}" != revisionTombstone ]]; }; then
+    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}${ERASE_FENCE_AWARE_WORKERS:+ faw=$ERASE_FENCE_AWARE_WORKERS}" >> "$W/calls.log"
+    # (08 with ERASE_FENCE_AWARE_WORKERS=1 accepts running referee and bob-costas, never hoopdb-indexer)
+    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && { [[ "${ERASE_FENCE_AWARE_WORKERS:-}" != 1 ]] || grep -qw hoopdb-indexer "$W/legacy"; }; }; then
       echo "    FAIL  something unmet"; echo "ERROR: stage $2 refused: 1 unmet requirement(s) above; nothing changed" >&2; exit 1; fi
     echo "$2" >> "$W/erase" ;;
 esac
@@ -560,19 +561,19 @@ o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-indexer 
 expect "--stop-legacy-indexer with only hoopdb-indexer running: scaled, 03, then the fence" \
   '[[ $rc == 0 ]] && python3 -c "import sys,yaml; w=yaml.safe_load(open(sys.argv[1]))[\"sessions-pipeline\"][\"worker\"]; assert w[\"components\"] == {\"hoopdb-indexer\": {\"replicas\": 0}}" "$T/values.yaml" && [[ "$(grep -E "^(03|08 --stage fence)" "$W/calls.log" | tr "\n" "|")" == "03|08 --stage fence role=$ER|" ]]'
 
-# legacyWriters.mode revisionTombstone: erase beside the legacy workers, summaries on ------------------
+# fence-capable worker images: erase beside bob-costas and referee, summaries on -----------------------
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
-o="$(STUB_TOMBSTONE=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-expect "tombstone-capable chart, one command: 08 fences with the mode, replicas untouched, workers keep running, no pause, erase on" \
-  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert \"components\" not in v[\"sessions-pipeline\"][\"worker\"]" "$T/values.yaml" && [[ -e "$W/legacy" ]] && grep -q "summaries stay on" <<<"$o" && grep -q "^08 --stage fence role=.* legacy=revisionTombstone" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
+o="$(STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "fence-capable chart, one command: only hoopdb-indexer scaled, bob-costas and referee keep running, 08 fences fence-aware, no pause, erase on" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert v[\"sessions-pipeline\"][\"worker\"][\"components\"] == {\"hoopdb-indexer\": {\"replicas\": 0}}" "$T/values.yaml" && [[ "$(cat "$W/legacy")" == "referee bob-costas" ]] && grep -q "summaries and status stay on" <<<"$o" && grep -q "^08 --stage fence role=.* faw=1" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "older chart (no legacyWriters): today's pause, VALUES untouched, no 03" \
+expect "older chart (no fence-capable image): today's pause, VALUES untouched, no 03" \
   '[[ $rc == 3 ]] && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && ! grep -q "^03" "$W/calls.log" && grep -q -- "--stop-legacy-workers" <<<"$o"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
-o="$(STUB_TOMBSTONE=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-workers </dev/null)"; rc=$?
-expect "tombstone-capable chart with --stop-legacy-workers: the explicit flag wins (scaled to zero, no mode)" \
-  '[[ $rc == 0 ]] && ! grep -q revisionTombstone "$T/values.yaml" && grep -q "hoopdb-indexer:" "$T/values.yaml"'
+o="$(STUB_FAW=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-workers </dev/null)"; rc=$?
+expect "fence-capable chart with --stop-legacy-workers: the explicit flag wins (all scaled to zero, no fence-aware)" \
+  '[[ $rc == 0 ]] && ! grep -q "faw=1" "$W/calls.log" && python3 -c "import sys,yaml; c=yaml.safe_load(open(sys.argv[1]))[\"sessions-pipeline\"][\"worker\"][\"components\"]; assert all(c[k][\"replicas\"] == 0 for k in (\"hoopdb-indexer\",\"referee\",\"bob-costas\"))" "$T/values.yaml"'
 
 # The pins in update.sh are the files at its pinned commit (needs that commit in
 # the checkout: CI fetches all history; a shallow clone skips this).
