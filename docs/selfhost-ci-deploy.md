@@ -121,8 +121,9 @@ again (only those release Secrets change, each replaced at the resourceVersion i
 that rollback revision. "Previous" is the newest revision that was `deployed` before the upgrade, not the newest
 revision of any status, so an earlier failed revision is never promoted. On a first install, or when no revision
 was deployed before, only the new revision is marked `failed` and the apply says there is nothing to roll back to. For
-an existing release the apply reads the Helm history before upgrading; if it cannot, it stops before upgrading
-anything, rather than guessing that nothing was deployed.
+an existing release the apply reads the Helm history before changing anything (before orphan Jobs are replaced): a
+release whose status cannot be read (other than "not found"), or whose history cannot be read, stops the apply
+with nothing changed, rather than guessing that nothing was deployed.
 If the rewrite itself fails, the apply says Helm still reports the revision deployed and still fails. The tradeoff: an excluded workload can roll out broken without
 failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
 healthy again. Unset or empty keeps the release-wide `--wait`.

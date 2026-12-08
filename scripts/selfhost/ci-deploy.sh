@@ -502,17 +502,18 @@ case "$MODE" in
       ns=$(rel "$r" .namespace); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       was=$(live_revision "$r" "$ns") || was=""  # empty for a release that does not exist yet (first install)
       log "apply $r (was revision $was)"
-      replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
       timeout=$(rel "$r" '.timeout // "20m"')
       # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
       if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
       deployed=""
-      # waitExclude records a failed gated rollout itself (below), so it needs the last deployed revision now. A first
-      # install has none; for an existing release an unreadable history stops here, before anything is upgraded.
-      if [ ${#wait[@]} = 0 ] && [ -n "$was" ]; then
+      # waitExclude records a failed gated rollout itself (below), so it needs the last deployed revision, read here
+      # before anything changes (before orphan Jobs are replaced). release_exists tells a first install (no history)
+      # from a failed status read, which stops the apply; so does an unreadable history of an existing release.
+      if [ ${#wait[@]} = 0 ] && release_exists "$r" "$ns"; then
         deployed=$(deployed_revision "$r" "$ns") ||
-          die "cannot read the Helm history of $r before the upgrade (waitExclude needs it to record a failed rollout); nothing was upgraded"
+          die "cannot read the Helm history of $r before the upgrade (waitExclude needs it to record a failed rollout); nothing was changed"
       fi
+      replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
       if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then

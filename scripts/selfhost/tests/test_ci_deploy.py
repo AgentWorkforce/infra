@@ -109,6 +109,10 @@ case "$1" in
   repo|dependency) exit 0 ;;
   status)
     [ -n "${FAKE_STATUS_ERROR:-}" ] && { echo "Error: $FAKE_STATUS_ERROR" >&2; exit 1; }
+    if [ -n "${FAKE_STATUS_ERROR_FROM:-}" ]; then  # fail from the Nth status call (0-based) on, e.g. only after the plan
+      n=$(cat "$FAKE/status-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/status-calls"
+      [ "$n" -ge "$FAKE_STATUS_ERROR_FROM" ] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
+    fi
     [ -f "$st" ] || { echo "Error: release: not found" >&2; exit 1; }
     jq '{name: "agent-relay", version: .revision, info: {status: "deployed"}, chart: {metadata: {name: "agent-relay", version: "1.0.0", appVersion: "1"}}}' "$st" ;;
   get)
@@ -491,9 +495,27 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("cannot read the Helm history of agent-relay before the upgrade", p.stderr)
         self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
 
+    def test_wait_exclude_history_preflight_runs_before_orphan_jobs_are_replaced(self):
+        self.orphan_setup()
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("delete job", self.log())  # nothing deleted when the preflight stops the apply
+        self.assertTrue((self.fake / "objects/job-boot-1.json").exists())
+
+    def test_wait_exclude_stops_when_the_release_status_cannot_be_read(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        # The plan and the apply's revision read succeed; the apply's existence check (the 4th status call) fails.
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_STATUS_ERROR_FROM="3")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("helm status agent-relay failed", p.stderr)
+        self.assertNotIn("helm history", self.log())  # not taken for a first install
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
     def test_default_wait_does_not_read_history(self):
         p, _ = self.changed_apply(FAKE_HISTORY_FAIL="1")
         self.assertEqual(p.returncode, 0, p.stderr)  # the default path never needed the history
+        self.assertNotIn("helm history", self.log())
 
     def test_first_install_reaches_helm_upgrade(self):
         (self.fake / "state.json").unlink()  # the release does not exist yet
