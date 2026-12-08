@@ -25,6 +25,11 @@ VERIFY_SPEC = importlib.util.spec_from_file_location(
 assert VERIFY_SPEC and VERIFY_SPEC.loader
 VERIFY = importlib.util.module_from_spec(VERIFY_SPEC)
 VERIFY_SPEC.loader.exec_module(VERIFY)
+MANIFEST_SPEC = importlib.util.spec_from_file_location(
+    "build_agent_relay_release_manifest_rc", ROOT / "scripts/release/build-agent-relay-release-manifest.py"
+)
+MANIFEST = importlib.util.module_from_spec(MANIFEST_SPEC)
+MANIFEST_SPEC.loader.exec_module(MANIFEST)
 
 
 DIGEST_A = "sha256:" + "1" * 64
@@ -360,7 +365,7 @@ class ReleaseCandidateTest(unittest.TestCase):
                 data["pins"]["sessions-pipeline"]["sourceRef"] = bad
                 (output / "pins.json").write_text(json.dumps(data))
                 with self.subTest(bad=bad):
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, "(?i)source.?ref"):
                         MODULE.load_pins(output / "pins.json", "2026.11.1")
 
     def test_other_components_refuse_a_non_main_source_ref(self):
@@ -650,6 +655,29 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         MODULE.validate_source_ref("sessions-pipeline", ref, source_sha)
         self.assertEqual(VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern)
+
+    def test_allowlisted_ref_must_name_a_prefix_of_its_commit(self):
+        # Even an allowlisted pair is refused when the branch suffix is not a
+        # prefix of the source commit (the binding the workflows also enforce).
+        sha = "36d1e3d4" + "a" * 32
+        wrong = "refs/heads/release/schema-cut1-deadbeef"
+        with mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {sha: wrong}), \
+             mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {sha: wrong}), \
+             mock.patch.dict(MANIFEST.RELEASE_BRANCH_SOURCES, {sha: wrong}):
+            with self.assertRaisesRegex(ValueError, "prefix of source_sha"):
+                VERIFY.validate_source_ref(wrong, sha)
+            with self.assertRaisesRegex(ValueError, "prefix of source_sha"):
+                MODULE.validate_source_ref("sessions-pipeline", wrong, sha)
+
+    def test_anchor_pattern_is_identical_in_every_validator_and_the_workflow(self):
+        patterns = {VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern,
+                    MANIFEST.ANCHOR_SOURCE_REF.pattern}
+        self.assertEqual(len(patterns), 1, patterns)
+        workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("anchor_re='" + patterns.pop() + "'", workflow)
+        # the workflow binds the suffix to SOURCE_SHA as a prefix
+        self.assertIn('anchor_sha="${BASH_REMATCH[1]}"', workflow)
+        self.assertIn('"$SOURCE_SHA" != "$anchor_sha"*', workflow)
 
     def test_exact_receipt_claims_and_both_cosign_bundles_are_required(self):
         with tempfile.TemporaryDirectory() as directory:

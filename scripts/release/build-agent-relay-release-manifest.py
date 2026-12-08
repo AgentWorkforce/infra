@@ -22,8 +22,9 @@ ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 # Owner-selected release-branch sources: full source commit -> the exact
-# exact anchor ref its publish recorded. Empty until the pipeline owner and
-# Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
+# anchor ref its publish recorded. Only pairs the pipeline owner qualified and
+# Khaliq selected; adding one is a reviewed code change. 36d1e3d4: self-host
+# cut-1 pilot, composite qualification PASS 2026-12-08.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.
 RELEASE_BRANCH_SOURCES: dict[str, str] = {
@@ -146,6 +147,7 @@ def apply_candidate_pins(
             not isinstance(pin["sourceRef"], str)
             or len(pin["sourceRef"]) > 160
             or not ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"])
+            or not str(pin["sourceRevision"]).startswith(ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"]).group(1))
             or RELEASE_BRANCH_SOURCES.get(pin["sourceRevision"]) != pin["sourceRef"]
         ):
             fail(f"{path}: invalid sessions-pipeline sourceRef")

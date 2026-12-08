@@ -24,8 +24,9 @@ ANCHOR_SOURCE_REF = re.compile(
 )
 SOURCE_REF_MAX = 160
 # Owner-selected release-branch sources: full source commit -> the exact
-# exact anchor ref its publish recorded. Empty until the pipeline owner and
-# Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
+# anchor ref its publish recorded. Only pairs the pipeline owner qualified and
+# Khaliq selected; adding one is a reviewed code change. 36d1e3d4: self-host
+# cut-1 pilot, composite qualification PASS 2026-12-08.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.
 RELEASE_BRANCH_SOURCES: dict[str, str] = {
@@ -81,10 +82,13 @@ def validate_source_ref(component: str, source_ref: str, source_sha: str) -> Non
         return
     if component != "sessions-pipeline":
         fail(f"{component} images must come from {MAIN_SOURCE_REF}")
-    if len(source_ref) > SOURCE_REF_MAX or not ANCHOR_SOURCE_REF.fullmatch(source_ref):
+    anchor = ANCHOR_SOURCE_REF.fullmatch(source_ref) if len(source_ref) <= SOURCE_REF_MAX else None
+    if not anchor:
         fail(
             "source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix, 8-40 hex>"
         )
+    if not source_sha.startswith(anchor.group(1)):
+        fail("source_ref suffix is not a prefix of source_sha")
     if RELEASE_BRANCH_SOURCES.get(source_sha) != source_ref:
         fail("source_ref is not the owner-selected release-branch source for source_sha")
 

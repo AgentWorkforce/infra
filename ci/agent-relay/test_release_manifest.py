@@ -433,6 +433,12 @@ class ReleaseManifestTest(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "sourceRef"):
                             self.build_fixture(*args, candidate_pins=pins)
+            # The allowlisted ref paired with another commit (pair, not ref, is selected).
+            other = ("b" if COMMIT[0] != "b" else "c") * 40
+            pins.write_text(json.dumps({"schema": 1, "version": "2026.11.0", "pins": {"sessions-pipeline": {
+                **pin, "sourceRevision": other, "sourceRef": "refs/heads/release/schema-cut1-" + COMMIT[:8]}}}) + "\n")
+            with self.assertRaisesRegex(ValueError, "sourceRef"):
+                self.build_fixture(*args, candidate_pins=pins)
 
     def test_gcp_overlay_keeps_the_gcp_relaycast_image(self):
         names = [
