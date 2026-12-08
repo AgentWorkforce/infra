@@ -98,7 +98,9 @@ asks anything, it runs two more checks:
   permission stops 09 here instead of failing inside Helm. Fix it by running
   `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09. If the
   admin manages the roles and has checked them, set
-  `UPGRADE_SKIP_ROLES_CHECK=yes`.
+  `UPGRADE_SKIP_ROLES_CHECK=yes`. With `OS_AUTH=basic`, the check asks for the
+  OpenSearch admin password before 09's own questions, and `UPGRADE_CONFIRM=yes`
+  does not answer it: a non-interactive run also sets `OS_ADMIN_PASSWORD_CMD`.
 - **relaygate hosted rule.** relay-control 0.5.36+ enrols hosted MCP clients
   (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
   `hosted`, and relaygate refuses them unless a `controlPrincipals` rule's

@@ -76,7 +76,7 @@ case "$a" in
       fi
     fi
     # relaygate's inline policy ConfigMap (STUB_RELAYGATE: hosted | nohosted)
-    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: agent-relay-relaygate\n'
+    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: gate\n  labels:\n    app.kubernetes.io/name: relaygate\n'
     if [[ -n "${STUB_RELAYGATE:-}" && "${STUB_RELAYGATE:-}" != external ]]; then
       k='{ "match": { "orgIds": ["o1"] }, "gid": 11 }'
       [[ "$STUB_RELAYGATE" == hosted ]] && k='{ "match": { "kinds": ["hosted"], "orgIds": ["o1"], "clients": ["chatgpt"] }, "gid": 11 }, '"$k"
@@ -255,7 +255,7 @@ o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=hosted run09 2026.12.5)"; rc=$?
 expect "relaygate policy with a hosted rule: OK, upgrade PASS" '[[ $rc == 0 ]] && grep -q "has a controlPrincipals rule for kind hosted" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external run09 2026.12.5)"; rc=$?
-expect "relaygate runs but its policy is not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
+expect "relaygate under a fullnameOverride (Deployment gate) and its policy not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external UPGRADE_HOSTED_RULE_CHECKED=yes run09 2026.12.5)"; rc=$?
 expect "external relaygate policy + UPGRADE_HOSTED_RULE_CHECKED=yes: warns, PASS" '[[ $rc == 0 ]] && grep -q "not checked here" <<<"$o"'
@@ -317,6 +317,7 @@ expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades"
 expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
 expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
 expect "rollback: plain helm rollback first; the migrate-Job delete only as the stated last resort after it" 'awk "/rollback agent-relay 7 --wait/{a=NR} /delete job/{b=NR} END{exit !(a && b && a<b)}" <<<"$o" && grep -q "Only if it stops on" <<<"$o" && grep -q "OLDER" <<<"$o"'
+expect "migrate-Job delete selects relay-control's Jobs by label, not by resource name" 'grep -q "component=migration,app.kubernetes.io/name=relay-control" <<<"$o" && ! grep -q "grep -E .relay-control-migrate-" <<<"$o"'
 expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
 expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'

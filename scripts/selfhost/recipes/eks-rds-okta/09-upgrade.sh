@@ -97,7 +97,7 @@ ver_lt() {
 # revision's Job, which runs the OLDER migrator against the newer schema.
 # Only this release's migration Jobs (chart labels), only completed ones (status.succeeded=1),
 # only relay-control's; a while-read loop (no GNU xargs -r) does nothing on empty input.
-MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | grep -E 'relay-control-migrate-' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
+MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration,app.kubernetes.io/name=relay-control -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
 LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""; LDESC=""
@@ -224,6 +224,8 @@ fi
 # "hosted". relaygate fails closed: with no controlPrincipals rule whose kinds
 # include "hosted", join_relay gets 403 relaygate_denied (no_hosted_rule), and a
 # catch-all orgIds rule never matches a hosted credential.
+# relaygate is found by its chart name label or container name, not by its
+# resource name (relaygate.fullnameOverride can rename it).
 HOSTED="$(python3 - "$RENDER" <<'PYH'
 import json, re, sys
 docs = re.split(r"(?m)^---\s*$", open(sys.argv[1]).read())
@@ -241,7 +243,9 @@ for d in docs:
     rules = pol.get("controlPrincipals") or []
     found = any("hosted" in ((r.get("match") or {}).get("kinds") or []) for r in rules)
 if found is None:
-    gate = any(re.search(r"(?m)^kind:\s*Deployment\s*$", d) and re.search(r"(?m)^\s+name:\s*\S*relaygate\S*\s*$", d) for d in docs)
+    gate = any(re.search(r"(?m)^kind:\s*Deployment\s*$", d) and (
+        re.search(r"(?m)^\s+app\.kubernetes\.io/name:\s*\W?relaygate\W?\s*$", d)
+        or re.search(r"(?m)^\s+-\s+name:\s*\W?relaygate\W?\s*$", d)) for d in docs)
     print("external" if gate else "none")
 else:
     print("yes" if found else "no")
@@ -397,7 +401,7 @@ fi
 # --- 6 Upgrade (03) and verify (07) -----------------------------------------
 # Interrupted (Ctrl-C, a killed terminal) from here until the result is read:
 # put env.sh and VALUES back if Helm still has the same latest revision.
-LREV_BEFORE_03="$LREV"; STAGE=written
+LREV_BEFORE_03="$LREV"; DREV_BEFORE_03="$DREV"; STAGE=written
 exec 3>&2
 # shellcheck disable=SC2329  # run by the exit trap (on_exit)
 upgrade_interrupted() {
@@ -408,8 +412,12 @@ upgrade_interrupted() {
       warn "interrupted before Helm changed anything (latest revision still $LREV)"; restore_files || true
     else
       warn "interrupted: Helm may have changed; env.sh and VALUES stay as written for a rerun of bash 09-upgrade.sh $TO."
-      warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
-      warn "(if the new revision failed in a pre-upgrade hook, Helm applied nothing: don't roll back, fix and rerun 09)"
+      warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV_BEFORE_03; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+      # only true when this attempt started from the deployed revision: an earlier
+      # failed revision may already have changed workloads
+      if [[ "$LREV_BEFORE_03" == "$DREV_BEFORE_03" ]]; then
+        warn "(if the new revision failed in a pre-upgrade hook, Helm applied nothing: do not roll back, fix and rerun 09)"
+      fi
     fi
   } >&3 2>&3
 }
