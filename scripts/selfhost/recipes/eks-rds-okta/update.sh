@@ -760,18 +760,60 @@ step_opensearch() {
 # A chart that lists fence-capable worker images (global.operatorSessionErase.fenceCapableWorkerDigests)
 # runs bob-costas and referee beside the erase: summaries and status stay on. hoopdb-indexer still
 # stops (the managed searchIndexer enqueues the status and summary jobs it used to fan out).
-# Read once per chart version (one helm show values); the steps reuse the answer. Captured
-# first, then grepped: a pipe into grep -q could SIGPIPE helm and fail under pipefail.
-FAC_CV=""; FAC=1
+# Read once per chart version (one helm show values, one render); the steps reuse the answer.
+# Captured first, then grepped: a pipe into grep -q could SIGPIPE helm and fail under pipefail.
+# Capable only when the images the target chart RENDERS with VALUES for the ingest edge and the
+# fence-aware workers (a mirror registry or global.imageRegistry included) are all in the list
+# (VALUES' own fenceCapableWorkerDigests if it sets one, else the chart's). A listed digest the
+# install does not run (a mirrored repository) is the old path, said once (FAC_WHY), not an 08 refusal.
+FAC_CV=""; FAC=1; FAC_WHY=""; FAC_SAID=""
+fac_refs() { grep -A20 'fenceCapableWorkerDigests:' | grep -oE '[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}' | sort -u || true; }
+# The ingest-edge and referee/bob-costas images the target chart renders with this install's values.
+faw_rendered_images() { # chart-version
+  local d args=() f kv=()
+  d="$(mktemp -d "$_PRIV/faw-chart.XXXXXX")"
+  helm pull "$HELM_CHART" --version "$1" --untar --untardir "$d" >/dev/null 2>"$d/err" || { echo "helm pull failed: $(head -c 160 "$d/err")" >&2; return 1; }
+  for f in ${HELM_EXTRA_VALUES:-}; do
+    if [[ -f "$f" ]]; then args+=(-f "$f"); elif [[ -f "$d/agent-relay/${f#charts/agent-relay/}" ]]; then args+=(-f "$d/agent-relay/${f#charts/agent-relay/}"); fi
+  done
+  args+=(-f "$VALUES")
+  [[ -s "$STATE_DIR/hoopdb-layout-values.yaml" ]] && args+=(-f "$STATE_DIR/hoopdb-layout-values.yaml")
+  placeholder "${ADMIN_EMAIL:-}" || args+=(--set-string "relay-control.bootstrap.adminEmail=$ADMIN_EMAIL")
+  kv=("$(kubectl --context "$KUBE_CONTEXT" version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion // empty' 2>/dev/null | sed -E 's/^(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/' || true)")
+  [[ -n "${kv[0]}" ]] && args+=(--kube-version "${kv[0]}")
+  helm template "$RELEASE" "$d/agent-relay" -n "$NAMESPACE" "${args[@]}" > "$d/out.yaml" 2>"$d/err" \
+    || { echo "helm template failed: $(grep -m1 -i error "$d/err" | head -c 200)" >&2; return 1; }
+  python3 -I - "$d/out.yaml" <<'PY'
+import re, sys
+want = re.compile(r"^(ingest-edge|referee|bob-costas|session-status-worker|session-summary-worker)$")
+for doc in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
+    if not re.search(r"(?m)^kind:\s*Deployment\s*$", doc): continue
+    comp = re.search(r"(?m)^\s+app\.kubernetes\.io/component:\s*\"?([^\"\s]+)", doc)
+    name = re.search(r"(?m)^  name:\s*\"?([^\"\s]+)", doc)
+    if not ((comp and want.match(comp.group(1))) or (name and name.group(1).endswith("ingest-edge"))): continue
+    img = re.search(r"(?m)^\s+(?:- )?image:\s*\"?([^\"\s]+)", doc)
+    if img: print(img.group(1))
+PY
+}
 fence_aware_capable() {
-  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}" vals
+  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}" vals list imgs i miss="" err
   [[ -n "$cv" ]] || return 1
   if [[ "$FAC_CV" != "$cv" ]]; then
-    FAC_CV="$cv"; FAC=1
+    FAC_CV="$cv"; FAC=1; FAC_WHY=""; FAC_SAID=""
     vals="$(helm show values "$HELM_CHART" --version "$cv" 2>/dev/null)" || vals=""
-    vals="$(grep -A20 'fenceCapableWorkerDigests:' <<<"$vals" || true)"
-    if grep -qE '@sha256:[0-9a-f]{64}' <<<"$vals"; then FAC=0; fi
+    list="$(fac_refs <<<"$vals")"
+    [[ -n "$list" ]] || return "$FAC"   # an older chart: no fence-aware workers (no message)
+    if grep -q 'fenceCapableWorkerDigests:' "$VALUES" 2>/dev/null; then list="$(fac_refs < "$VALUES")"; fi
+    err="$(private_tmp)"
+    if ! imgs="$(faw_rendered_images "$cv" 2>"$err" | sort -u)" || [[ -z "$imgs" ]]; then
+      FAC_WHY="can't render chart $cv with VALUES to compare its worker images with fenceCapableWorkerDigests ($(head -c 200 "$err"))"
+    else
+      for i in $imgs; do grep -qxF "$i" <<<"$list" || miss="$miss $i"; done
+      if [[ -z "$miss" ]]; then FAC=0
+      else FAC_WHY="the ingest edge and fence-aware workers would run${miss}, which is not in global.operatorSessionErase.fenceCapableWorkerDigests ($(tr '\n' ' ' <<<"$list" | sed 's/ *$//')). A mirrored registry: if it is the same qualified digest, add that reference to the list in VALUES and rerun"; fi
+    fi
   fi
+  if (( FAC )) && [[ -n "$FAC_WHY" && -z "$FAC_SAID" ]]; then FAC_SAID=1; warn "fence-aware workers not used: $FAC_WHY. Taking the path without them (legacy workers stop before the fence)."; fi
   return "$FAC"
 }
 step_legacy_fence_aware() { # comps: the running legacy components
