@@ -438,8 +438,9 @@ accept_check() {
 }
 # The indexer/reader OpenSearch roles the target chart needs (a release can add an
 # action: 2026.12.x added indices:admin/analyze). 09 only CHECKS them and stops;
-# this brings them up to date first with 02 (adds actions and mappings, removes
-# nothing), as the OpenSearch FGAC admin, then 09 checks again.
+# this brings them up to date first with 02, as the OpenSearch FGAC admin: it
+# rewrites relayhistory_indexer/relayhistory_reader to the release's exact
+# permission set and only ADDS to their mappings. Then 09 checks again.
 search_roles() {
   [[ "${UPGRADE_SKIP_ROLES_CHECK:-}" == yes ]] && return 0
   placeholder "${OPENSEARCH_DOMAIN:-}" && return 0
@@ -447,10 +448,11 @@ search_roles() {
     --query 'DomainStatus.AdvancedSecurityOptions.Enabled' --output text 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
   [[ "$fgac" == false ]] && return 0
   if (( DRY )); then info "WOULD run: bash 02-opensearch-roles.sh --check, then 02 if the roles need an update for $TO"; return 0; fi
+  info "checking the OpenSearch roles for $TO (02-opensearch-roles.sh --check, read-only; up to a few minutes)"
   local rc; set +e; ERASER_ROLE_ARN='' child 02-opensearch-roles.sh --check >"$_PRIV/roles-check.log" 2>&1; rc=$?; set -e
   if (( rc == 0 )); then ok "OpenSearch roles already right for $TO (02 --check)"; return 0; fi
   info "OpenSearch roles need an update for $TO:"; grep -E '^(FAIL|PASS)' "$_PRIV/roles-check.log" | sed 's/^/    /' || true
-  info "updating them with 02-opensearch-roles.sh (adds the missing actions and mappings; removes nothing)"
+  info "updating them with 02-opensearch-roles.sh (sets both roles to the release's permissions; mappings only gain)"
   set +e; ERASER_ROLE_ARN='' child 02-opensearch-roles.sh; rc=$?; set -e
   (( rc == 0 )) && { ok "OpenSearch roles updated and verified"; return 0; }
   info "If this login is not the OpenSearch FGAC admin: rerun with OS_AUTH=basic (internal master user), or the"
