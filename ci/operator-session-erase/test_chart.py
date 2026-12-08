@@ -509,8 +509,34 @@ class OperatorSessionErase(unittest.TestCase):
                 ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
                 ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "s3", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
             ]
+        otel = "refuses OTEL_SERVICE_NAME in worker.extraEnv and worker.components.{0}.env"
+        raw = "requires PIPELINE_RAW_PROVIDER in worker.extraEnv and worker.components.{0}.env to be absent or the literal \"s3\""
+        ref = {"configMapKeyRef": {"name": "m", "key": "k"}}
+        env = lambda n, e: (lambda v: components(v)[n].setdefault("env", []).append(e))
+        # The reviewer's named cases.
+        cases += [
+            (env("referee", {"name": "SERVICE", "value": "hoopdb-indexer"}), svc.format("referee")),
+            (env("bob-costas", {"name": "LOCKER_PROVIDER", "value": "gcs"}), lp.format("bob-costas")),
+        ]
+        for name in ("referee", "bob-costas"):
+            cases += [
+                # OTEL_SERVICE_NAME is reserved: any value, and valueFrom.
+                (env(name, {"name": "OTEL_SERVICE_NAME", "value": "hoopdb-indexer"}), otel.format(name)),
+                (env(name, {"name": "OTEL_SERVICE_NAME", "value": name}), otel.format(name)),
+                (env(name, {"name": "OTEL_SERVICE_NAME", "valueFrom": ref}), otel.format(name)),
+                # PIPELINE_RAW_PROVIDER: only the literal s3, never valueFrom.
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "gcs"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "azure"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "valueFrom": ref}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "s3", "valueFrom": ref}), raw.format(name)),
+            ]
         # worker.extraEnv reaches both admitted workers; bob-costas is checked first.
         cases += [
+            (lambda v: extra(v).append({"name": "OTEL_SERVICE_NAME", "value": "hoopdb-indexer"}), "OTEL_SERVICE_NAME"),
+            (lambda v: extra(v).append({"name": "OTEL_SERVICE_NAME", "valueFrom": ref}), "OTEL_SERVICE_NAME"),
+            (lambda v: extra(v).append({"name": "PIPELINE_RAW_PROVIDER", "value": "gcs"}), "PIPELINE_RAW_PROVIDER"),
+            (lambda v: extra(v).append({"name": "PIPELINE_RAW_PROVIDER", "valueFrom": ref}), "PIPELINE_RAW_PROVIDER"),
             (lambda v: extra(v).append({"name": "SERVICE", "value": "hoopdb-indexer"}), svc.format("bob-costas")),
             (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "value": "gcs"}), "LOCKER_PROVIDER"),
             (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}), "LOCKER_PROVIDER"),
@@ -520,11 +546,42 @@ class OperatorSessionErase(unittest.TestCase):
                 values = self.fenced_worker_values()
                 mutate(values)
                 self.render("sessions-pipeline", values, fail=message)
-        # A literal s3 LOCKER_PROVIDER in a component env is admitted.
+        # A literal s3 LOCKER_PROVIDER or PIPELINE_RAW_PROVIDER in a component env is admitted.
         values = self.fenced_worker_values()
         for name in ("referee", "bob-costas"):
-            components(values)[name].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "s3"})
+            components(values)[name].setdefault("env", []).extend([{"name": "LOCKER_PROVIDER", "value": "s3"}, {"name": "PIPELINE_RAW_PROVIDER", "value": "s3"}])
         self.render("sessions-pipeline", values)
+
+    def test_same_image_through_one_resolver_with_image_registry(self):
+        # global.imageRegistry prefixes the relative worker repository; the ingest edge names the registry itself.
+        # Both resolve to the same reference, so the identical image is admitted.
+        image = f"registry.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "registry.example.invalid"
+        values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "registry.example.invalid/agentworkforce/96bulls-services"
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [image]
+        docs = self.render("sessions-pipeline", values)
+        rendered = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d["spec"]["template"]["spec"]["containers"][0]["image"] for d in self.deployments(docs)}
+        for component in ("ingest-edge", "session-summary-worker", "session-status-worker"):
+            self.assertEqual(rendered[component], image, component)
+        # A registry with a trailing slash resolves the same way.
+        values["global"]["imageRegistry"] = "registry.example.invalid/"
+        self.render("sessions-pipeline", values)
+        # Fully qualified on both sides with a different global.imageRegistry: neither is prefixed, still the same image.
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "mirror.example.invalid"
+        docs = self.render("sessions-pipeline", values)
+        rendered = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d["spec"]["template"]["spec"]["containers"][0]["image"] for d in self.deployments(docs)}
+        self.assertEqual(rendered["ingest-edge"], self.FENCE_IMAGE)
+        self.assertEqual(rendered["session-summary-worker"], self.FENCE_IMAGE)
+        # The registry prefix is real: the same relative repository under another registry is a different image.
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "mirror.example.invalid"
+        values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "registry.example.invalid/agentworkforce/96bulls-services"
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"mirror.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
+        self.render("sessions-pipeline", values, fail=f"but ingestEdge.image is registry.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}")
 
     def test_optional_erase_keys_reject_falsy_wrong_types(self):
         erase = lambda v: v["global"]["operatorSessionErase"]

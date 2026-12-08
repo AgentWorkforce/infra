@@ -11,18 +11,31 @@
 {{- $value -}}
 {{- end -}}
 
-{{- /* The worker image the worker subchart renders (sessions-pipeline-worker.imageRef): a relative repository gets
-the worker's effective global.imageRegistry, and a digest wins over the tag. Empty without a digest. */ -}}
-{{- define "sessions-pipeline.operatorSessionErase.workerImage" -}}
-{{- $image := .Values.worker.image | default dict -}}
-{{- if $image.digest -}}
-{{- $repo := $image.repository | default "" | toString -}}
-{{- $registry := dig "global" "imageRegistry" (.Values.global.imageRegistry | default "") .Values.worker | default "" -}}
+{{- /* One image resolver for the erase guard, the same rule as sessions-pipeline-worker.imageRef: a relative
+repository gets the registry prefix, a repository whose first segment is a host (has "." or ":", or is localhost)
+is used as is, and the reference is <repository>@<digest>. Empty without a digest. Both the worker and the ingest
+edge image go through it, so a registry prefix never makes the same image look different. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.imageRef" -}}
+{{- $digest := .digest | default "" | toString -}}
+{{- if $digest -}}
+{{- $repo := .repository | default "" | toString -}}
 {{- $first := first (splitList "/" $repo) -}}
 {{- $qualified := and (gt (len (splitList "/" $repo)) 1) (or (contains "." $first) (contains ":" $first) (eq "localhost" $first)) -}}
-{{- if and $registry (not $qualified) }}{{ $repo = printf "%s/%s" (trimSuffix "/" $registry) $repo }}{{ end -}}
-{{- printf "%s@%s" $repo $image.digest -}}
+{{- if and .registry (not $qualified) }}{{ $repo = printf "%s/%s" (trimSuffix "/" (toString .registry)) $repo }}{{ end -}}
+{{- printf "%s@%s" $repo $digest -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* The worker image the worker subchart renders, with the worker's effective global.imageRegistry. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.workerImage" -}}
+{{- $image := .Values.worker.image | default dict -}}
+{{- include "sessions-pipeline.operatorSessionErase.imageRef" (dict "repository" $image.repository "digest" $image.digest "registry" (dig "global" "imageRegistry" (.Values.global.imageRegistry | default "") .Values.worker | default "")) -}}
+{{- end -}}
+
+{{- /* The ingest edge (eraser) image, through the same resolver and registry. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.ingestImage" -}}
+{{- $image := .Values.ingestEdge.image | default dict -}}
+{{- include "sessions-pipeline.operatorSessionErase.imageRef" (dict "repository" $image.repository "digest" $image.digest "registry" (.Values.global.imageRegistry | default "")) -}}
 {{- end -}}
 
 {{- /* An active legacy worker alongside the erase. Only bob-costas and referee are fence-aware, and only
@@ -40,7 +53,7 @@ writer stays scaled to zero. */ -}}
 {{- $image := include "sessions-pipeline.operatorSessionErase.workerImage" $root -}}
 {{- if not $image }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
 {{- if not (has $image ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires the rendered worker image %s (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests" $name $image) }}{{ end -}}
-{{- $ingestImage := printf "%s@%s" (toString (dig "image" "repository" "" $root.Values.ingestEdge)) (toString (dig "image" "digest" "" $root.Values.ingestEdge)) -}}
+{{- $ingestImage := include "sessions-pipeline.operatorSessionErase.ingestImage" $root -}}
 {{- if ne $image $ingestImage }}{{ fail (printf "operator session erase with an active worker.components.%s requires the ingest edge and every fenced worker to run the same services image: the worker renders %s but ingestEdge.image is %s" $name $image $ingestImage) }}{{ end -}}
 {{- if not (dig "workerTransition" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.workerTransition.enabled=true (SESSION_ERASE_WORKER_TRANSITION on the ingest edge)" $name) }}{{ end -}}
 {{- if not (dig "unverifiedOutcome" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.unverifiedOutcome.enabled=true" $name) }}{{ end -}}
@@ -48,13 +61,14 @@ writer stays scaled to zero. */ -}}
 {{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
 {{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
 {{- end -}}
-{{- /* The env lists can change what the admitted Deployment runs: SERVICE would replace the service and
-LOCKER_PROVIDER the Locker. Reserve SERVICE, and admit LOCKER_PROVIDER only as the literal s3. */ -}}
+{{- /* The env lists can change what the admitted Deployment runs: SERVICE and OTEL_SERVICE_NAME would replace or
+relabel the service, LOCKER_PROVIDER and PIPELINE_RAW_PROVIDER the storage. Reserve SERVICE and OTEL_SERVICE_NAME,
+and admit the two providers only as the literal s3 (never valueFrom). */ -}}
 {{- range $env := concat ($root.Values.worker.extraEnv | default list) (.entry.env | default list) -}}
 {{- $envName := $env.name | default "" -}}
-{{- if eq $envName "SERVICE" }}{{ fail (printf "operator session erase with an active worker.components.%s refuses SERVICE in worker.extraEnv and worker.components.%s.env: it would replace the admitted service" $name $name) }}{{ end -}}
-{{- if eq $envName "LOCKER_PROVIDER" -}}
-{{- if or (hasKey $env "valueFrom") (not (kindIs "string" $env.value)) (ne (toString $env.value) "s3") }}{{ fail (printf "operator session erase with an active worker.components.%s requires LOCKER_PROVIDER in worker.extraEnv and worker.components.%s.env to be absent or the literal \"s3\" (not valueFrom)" $name $name) }}{{ end -}}
+{{- if has $envName (list "SERVICE" "OTEL_SERVICE_NAME") }}{{ fail (printf "operator session erase with an active worker.components.%s refuses %s in worker.extraEnv and worker.components.%s.env: it would replace the admitted service" $name $envName $name) }}{{ end -}}
+{{- if has $envName (list "LOCKER_PROVIDER" "PIPELINE_RAW_PROVIDER") -}}
+{{- if or (hasKey $env "valueFrom") (not (kindIs "string" $env.value)) (ne (toString $env.value) "s3") }}{{ fail (printf "operator session erase with an active worker.components.%s requires %s in worker.extraEnv and worker.components.%s.env to be absent or the literal \"s3\" (not valueFrom)" $name $envName $name) }}{{ end -}}
 {{- end -}}
 {{- if and (eq $name "bob-costas") (eq $envName "BOB_COSTAS_MODEL") -}}
 {{- $model := "" -}}

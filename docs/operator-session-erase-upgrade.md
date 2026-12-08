@@ -132,12 +132,14 @@ each worker's `eraseFence.enforced`.
       - The ingest edge (`ingestEdge.image`) and every fenced worker run the
         same services image, `<repository>@sha256:<digest>`. The worker image
         is matched as the chart renders it, including the registry and any
-        repository override.
+        repository override. Both images go through the same resolver, so
+        `global.imageRegistry` prefixing never makes the same image differ.
       - `global.operatorSessionErase.fenceCapableWorkerDigests` lists that
         image, and only it. The list is empty until a services image is
         qualified.
-      - Neither the worker's `env` nor `worker.extraEnv` sets `SERVICE`.
-        `LOCKER_PROVIDER` is absent or the literal `s3`.
+      - Neither the worker's `env` nor `worker.extraEnv` sets `SERVICE` or
+        `OTEL_SERVICE_NAME`. `LOCKER_PROVIDER` and `PIPELINE_RAW_PROVIDER`
+        are absent or the literal `s3` (never `valueFrom`).
       - Deploy relay-control and relay-web versions that accept the
         `erased_unverified` receipt state first. An older relay-control
         answers such a receipt with 502, and an older relay-web rejects it.
