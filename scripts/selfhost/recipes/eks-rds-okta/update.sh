@@ -942,7 +942,6 @@ step_opensearch() {
 # workers (revisionTombstone): summaries stay on. Known by the chart's own values; a version
 # floor can be required as well.
 TOMBSTONE_CHART_FLOOR=""   # TODO(chart): first chart version with legacyWriters.mode (empty: helm show values alone decides)
-TOMBSTONE_PATH='["global","operatorSessionErase","legacyWriters","mode"]'
 tombstone_capable() {
   local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}"
   [[ -n "$cv" ]] || return 1
