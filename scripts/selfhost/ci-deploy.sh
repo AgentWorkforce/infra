@@ -11,7 +11,8 @@
 #
 # Environment: REPORT_DIR (reports, uploaded by the job), RUN_ID. apply: EXPECT_REVISIONS
 # ("release=revision ..." from the reviewed plan; the apply refuses if anything was upgraded since).
-# apply with no changes does nothing unless FORCE_UPGRADE=1. Secret values are never printed.
+# apply with no changes does nothing unless FORCE_UPGRADE=1 (every release) or FORCE_UPGRADE_RELEASE=<name>
+# (that release only, which must be in deploy.json). Secret values are never printed.
 set -euo pipefail
 
 MODE=${1:?usage: ci-deploy.sh plan|apply|rollback <bundle>}
@@ -85,12 +86,18 @@ helm_args(){ # release -> chart and values flags
 }
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
+# deployed_revision <release> <ns>: the newest revision Helm records as "deployed" (empty for a new release, or when
+# none is, e.g. every revision since the last deployed one failed). After a failed upgrade this differs from
+# live_revision, which is the newest revision of any status.
+deployed_revision(){ helm history "$1" -n "$2" -o json 2>/dev/null | jq -r '[.[] | select(.status == "deployed") | .revision] | max // empty'; }
 
-# mark_upgrade_failed <release> <ns> <new revision> <previous revision> <reason>: with waitExclude, helm upgrade
-# runs without --wait, so Helm records <new> as "deployed" (and <previous> as "superseded") before the per-workload
-# check runs. When that check fails, record what helm --wait records on the same failure: <new> "failed" with the
-# reason, <previous> "deployed" again. Rewrites only those two Helm release Secrets (sh.helm.release.v1.<r>.v<N>:
-# the status label and info.status/description in the gzip+base64 payload). A first install has no <previous>.
+# mark_upgrade_failed <release> <ns> <new revision> <last deployed revision> <reason>: with waitExclude, helm
+# upgrade runs without --wait, so Helm records <new> as "deployed" (superseding the last deployed revision) before
+# the per-workload check runs. When that check fails, record what helm --wait records on the same failure: <new>
+# "failed" with the reason, and the revision that was deployed before the upgrade "deployed" again. Rewrites only
+# those Helm release Secrets (sh.helm.release.v1.<r>.v<N>: the status label and info.status/description in the
+# gzip+base64 payload), keeping each resourceVersion so a concurrent change makes the replace fail. With no
+# revision deployed before (a first install, or only failed ones), only <new> is marked; nothing else is promoted.
 mark_upgrade_failed(){
   local r=$1 ns=$2 new=$3 prev=$4 reason=$5 secrets
   secrets=$(kubectl -n "$ns" get secrets -l "owner=helm,name=$r" -o json) || return 1
@@ -108,7 +115,7 @@ def edit(rev, status, description=None):
     payload = base64.b64encode(gzip.compress(json.dumps(rel).encode())).decode()
     sec["data"]["release"] = base64.b64encode(payload.encode()).decode()
     sec["metadata"]["labels"]["status"] = status
-    for k in ("resourceVersion", "uid", "creationTimestamp", "managedFields"):
+    for k in ("uid", "creationTimestamp", "managedFields"):
         sec["metadata"].pop(k, None)
     return sec
 out = [edit(new, "failed", "Upgrade \"%s\" failed: %s" % (r, reason))]
@@ -325,11 +332,16 @@ record_state(){ # versions now running, for the run record
 # wait_release_jobs <release> <ns> <RFC3339 start> <timeout seconds>: helm --wait does not wait for plain Jobs
 # (migrations). Wait until every Job of this release created since the upgrade started has succeeded; fail as
 # soon as one fails, or at the timeout.
+# With a 5th argument "existing", also Jobs Helm itself rendered for the release before the upgrade (annotated with
+# the release name, not created by a CronJob): a forced re-upgrade leaves a hash-named migration Job from an
+# earlier failed or unfinished attempt in place, so it must still finish here.
 wait_release_jobs(){
-  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) jobs failed active
+  local r=$1 ns=$2 t=$3 deadline=$((SECONDS + $4)) existing=${5:-} jobs failed active
   while :; do
-    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" '[.items[]
-      | select(.metadata.creationTimestamp >= $t)
+    jobs=$(kubectl -n "$ns" get jobs -o json | jq -c --arg t "$t" --arg r "$r" --arg e "$existing" '[.items[]
+      | select((.metadata.creationTimestamp >= $t) or ($e == "existing"
+          and .metadata.annotations["meta.helm.sh/release-name"] == $r
+          and ([.metadata.ownerReferences[]? | select(.kind == "CronJob")] | length) == 0))
       | select(.metadata.annotations["meta.helm.sh/release-name"] == $r or .metadata.labels["app.kubernetes.io/instance"] == $r)
       | {name: .metadata.name, failed: ((.status.conditions // []) | any(.type == "Failed" and .status == "True")),
          done: ((.status.conditions // []) | any(.type == "Complete" and .status == "True"))}]') || return 1
@@ -467,24 +479,30 @@ case "$MODE" in
     expect=${EXPECT_REVISIONS:?EXPECT_REVISIONS from the reviewed plan is required}
     now=$(tr '\n' ' ' < "$REPORT_DIR/revisions" | sed 's/ $//')
     [ "$now" = "$expect" ] || die "live revisions changed since the plan: planned [$expect], now [$now]. Re-run the plan."
-    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+    force_r=${FORCE_UPGRADE_RELEASE:-}
+    if [ -n "$force_r" ]; then
+      [ -n "$(rel "$force_r" .name)" ] || die "FORCE_UPGRADE_RELEASE=$force_r is not a release in deploy.json"
+      log "apply: forcing an upgrade of $force_r (FORCE_UPGRADE_RELEASE)"
+    fi
+    if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ -z "$force_r" ]; then
       log "apply: no changes; nothing to do"; record_state; health; exit 0
     fi
     snapshot
     sync_secrets
     if [ -f "$B/env/plan-rbac.yaml" ]; then kubectl apply -f "$B/env/plan-rbac.yaml" >/dev/null; log "plan RBAC applied"; fi
     for r in $(releases); do
-      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ]; then
+      if [ "$(jq --arg r "$r" '.[$r]' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ "$r" != "$force_r" ]; then
         log "apply $r: no changes, skipped"; continue
       fi
       args=(); while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")
       ns=$(rel "$r" .namespace); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      was=$(live_revision "$r" "$ns")
+      was=$(live_revision "$r" "$ns") || was=""  # empty for a release that does not exist yet (first install)
       log "apply $r (was revision $was)"
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
       timeout=$(rel "$r" '.timeout // "20m"')
       # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
       if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
+      [ ${#wait[@]} != 0 ] || deployed=$(deployed_revision "$r" "$ns") || deployed=""
       if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then
@@ -495,15 +513,17 @@ case "$MODE" in
       if [ ${#wait[@]} = 0 ] && ! wait_release_workloads "$r" "$ns" "$timeout"; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         new=$(live_revision "$r" "$ns")
-        if mark_upgrade_failed "$r" "$ns" "$new" "$was" "workloads not ready within $timeout (waitExclude)"; then
-          log "recorded $r revision $new as failed and revision ${was:-<none>} as deployed, as helm --wait would"
+        if mark_upgrade_failed "$r" "$ns" "$new" "${deployed:-}" "workloads not ready within $timeout (waitExclude)"; then
+          if [ -n "${deployed:-}" ]; then log "recorded $r revision $new as failed and revision $deployed as deployed, as helm --wait would"
+          else log "recorded $r revision $new as failed (no revision was deployed before it)"; fi
         else
           log "could not record $r revision $new as failed: Helm still reports it deployed"
         fi
         helm history "$r" -n "$ns" --max 3 >&2 || true
-        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=${was:-<previous>}"
+        [ -n "${deployed:-}" ] || die "workloads of $r did not become ready. No revision was deployed before this upgrade, so there is nothing to roll back to: fix the workload and apply again."
+        die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=$deployed"
       fi
-      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" ||
+      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" "$([ "$r" = "$force_r" ] && echo existing)" ||
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
       record_jobs "$r" "$ns" >> "$REPORT_DIR/state.jsonl"
       log "apply $r: now revision $(live_revision "$r" "$ns")"

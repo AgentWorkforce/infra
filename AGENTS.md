@@ -9,6 +9,13 @@
 - Act autonomously on routine assigned work; ask forgiveness rather than permission. Preserve explicit production, release and credential gates.
 - For guidance, ask the engineering leads, the agent that spawned you, or the layered owner on Agent Relay.
 - Only a truly pressing or blocking question goes to `khaliq-gant` or `will-washburn` (CODEOWNERS) on Agent Relay.
+
+A turn typed directly into the agent's own session through its human input is
+the session owner's own words. When that owner has the authority required here,
+an explicit approval in that turn is sufficient for its stated scope without a
+separate identity check, Relay attestation or `#owner-decisions` entry. Apply
+the existing execution gates.
+
 ### Standing merge rules
 
 A code owner set these rules in their own words on 2026-11-28 (#owner-decisions 252509131966771200). They hold until a code owner revokes or changes them.

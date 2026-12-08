@@ -6,3 +6,6 @@ vendor/scripts/
 *.part
 .go-*
 env.sh.bak.*
+kit-backups/
+.kit-refresh.*
+eraser-iam-policy.json

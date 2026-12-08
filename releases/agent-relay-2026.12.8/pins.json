@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": "2026.12.8",
+  "pins": {
+    "relay-control": {
+      "repository": "ghcr.io/agentworkforce/relay-control",
+      "digest": "sha256:1bf16b4fa086ae701d05e197a6b95cacddd332b5d5d2a2240ac8125226a8252e",
+      "sourceRepository": "AgentWorkforce/relay-control",
+      "sourceRevision": "8affb603e183e5e209ba4eae7bf855ca0fe50b6f"
+    },
+    "sessions-pipeline": {
+      "repository": "ghcr.io/agentworkforce/sessions-pipeline",
+      "digest": "sha256:5abdf255c046a95018a8b8b6c0023d5beab8fde18249b5be0a05a78525d401d0",
+      "sourceRepository": "AgentWorkforce/relayhistory-pipeline",
+      "sourceRevision": "64d79341e64b669f72b7292a05bb372f33188c0c",
+      "publishRunId": 47754366233
+    }
+  }
+}

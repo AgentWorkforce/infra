@@ -1,5 +1,65 @@
 # Recipe: Agent Relay on an existing EKS cluster with RDS, OpenSearch and Okta
 
+## Upgrade path: one file, one command
+
+`update.sh` is self-contained: it can be sent on its own. Put it in the folder
+that holds your filled-in `env.sh` (your old kit is fine) and run:
+
+```sh
+cd ~/ar-kit                       # the folder with your env.sh
+RDS_ADMIN_SECRET_ARN=<arn> bash update.sh 2026.12.6 --dry-run    # what it would do; changes nothing
+RDS_ADMIN_SECRET_ARN=<arn> bash update.sh 2026.12.6
+```
+
+It downloads the scripts it runs (`lib.sh`, `02`, `03`, `07`, `08`, `09`)
+from this repository at one pinned commit into a private temp folder, checks
+each against the SHA-256 written in `update.sh`, and runs nothing if any
+differs. Then, in order, each step skipped when the cluster already shows it
+done: preflight (tools, AWS identity, kube context, `env.sh`), the RDS snapshot
+(asks for its identifier, or `--snapshot` takes it), `09-upgrade.sh 2026.12.6
+--enforce-capture-policy`, the session eraser's IAM role, `02-opensearch-roles.sh`
+for it, the legacy-worker check, `08-session-erase.sh --check` and each stage
+(`fence`, `bytes`, `api`, one per run), and `07-verify.sh`. It stops with exit 3
+when a person must act (it says what, and the exact rerun) and exit 1 on a
+failure; rerun the same command and it resumes (`--from <step>` to start
+later). `bash update.sh --help` lists every option.
+
+- **Eraser role.** By default it prints the three policies
+  (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the
+  AWS admin and pauses; rerun with `ERASER_ROLE_ARN=<arn>`. An operator with
+  IAM rights can add `--create-eraser-role` (role name `ERASER_ROLE_NAME`,
+  default `agent-relay-eraser-<install hash>`, in the signed-in account, tagged
+  `agent-relay-install`; it refuses a role another install owns): it creates or updates exactly that
+  role, its trust and permission policies, and the `sts:AssumeRole` statement
+  on the ingest role, and says what it changed. The eraser is never the ingest
+  writer's role. Already mapped in OpenSearch some other way? Set
+  `ERASE_OPENSEARCH_ROLE_MAPPED=yes` and `02` is skipped.
+- **Confirmations without a terminal.** A snapshot this login can't match to
+  the database needs `RDS_SNAPSHOT_CONFIRMED=<id>`; a `09` CHECK result needs
+  `UPDATE_ACCEPT_CHECK=yes` (after reading `03`'s table). With a terminal it asks.
+- **Legacy workers.** The fence refuses while `hoopdb-indexer`, `referee` and
+  `bob-costas` run (they do by default). Scaling them to zero stops those
+  workers. The native consumer takes over `hoopdb-indexer`'s session index, so
+  new sessions still list, but nothing replaces `bob-costas` (summaries) or
+  `referee` (status): new sessions get no summary and no status. Agree it with
+  the install owner and Agent Relay support, then add
+  `--stop-legacy-workers` (it sets their `replicas: 0` in `VALUES` and runs `03`).
+- **Still manual** (the summary lists them): an organization owner opens the
+  Policies page, chooses **Automatically upload new sessions** and saves it;
+  everyone reinstalls the desktop app from the release's customer-profile build.
+
+To refresh the whole kit folder as well (keeps `env.sh`, `VALUES`, `STATE_DIR`
+and `evidence/`, backs the old kit up to `kit-backups/`), from the old kit:
+
+```sh
+R=agent-relay-2026.12.9   # the release tag that ships refresh-kit.sh (its release notes name it); main only for testing
+curl -fsSLo refresh-kit.sh "https://raw.githubusercontent.com/AgentWorkforce/infra/$R/scripts/selfhost/recipes/eks-rds-okta/refresh-kit.sh" && bash refresh-kit.sh --ref "$R"
+```
+
+It resolves the ref to one commit and checks every file against that commit's
+git tree (GitHub API) before changing anything; `--sha256 <kit digest>` also
+pins the exact files.
+
 Install, or repair in place, Agent Relay release **2026.11.24** (chart 0.7.91)
 on an EKS cluster you already run, with:
 
@@ -30,16 +90,46 @@ RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
 
 `09-upgrade.sh` refuses a version that is not a published release (its
 `release-manifest.json` and its chart in the OCI registry) and any downgrade,
-renders the new chart with `VALUES` before anything changes, shows the Helm
-revision, chart and image digests before and after, and asks you to confirm
-(`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
-revision, digests and copies of `env.sh` and `VALUES` under
+and renders the new chart with `VALUES` before anything changes. Before it
+asks anything, it runs two more checks:
+
+- **OpenSearch roles.** When fine-grained access control is on (or its state
+  can't be read), 09 runs `02-opensearch-roles.sh --check`. A role missing a
+  permission stops 09 here instead of failing inside Helm. Fix it by running
+  `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09. If the
+  admin manages the roles and has checked them, set
+  `UPGRADE_SKIP_ROLES_CHECK=yes`.
+- **relaygate hosted rule.** relay-control 0.5.36+ enrols hosted MCP clients
+  (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
+  `hosted`, and relaygate refuses them unless a `controlPrincipals` rule's
+  `kinds` include `hosted`. 09 refuses a relaygate policy without one; the rule
+  to add is in [Hosted MCP participants](../../../../docs/self-hosted-relaygate.md#hosted-mcp-participants).
+  If you allow no hosted clients, set `UPGRADE_NO_HOSTED_RULE=yes`: the upgrade
+  proceeds and hosted clients are refused. When relaygate runs but its policy
+  is not in the render (pulled from Control or an existing ConfigMap), 09 can't
+  read it and refuses until you check it yourself and set
+  `UPGRADE_HOSTED_RULE_CHECKED=yes`.
+
+It then shows the Helm revision, chart and image digests before and after, and
+asks you to confirm (`UPGRADE_CONFIRM=yes` for a non-interactive run). It
+records the revision, digests and copies of `env.sh` and `VALUES` under
 `$STATE_DIR/upgrades/`, writes `RELEASE_VERSION` and `CHART_VERSION` into
 `env.sh` (so every later `03`, `06`, `07` and `08` run stays on the new
 release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
 through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
-but 03 exited non-zero: read its table) or `FAIL`, plus the exact
-`helm rollback` command to the recorded revision. If 03 stops before Helm
+but 03 exited non-zero: read its table) or `FAIL`. It prints the exact
+`helm rollback` command to the recorded revision, except in one case: when
+the new revision failed in a pre-upgrade hook and no earlier failed attempt
+sits between it and the deployed revision, Helm applied nothing, so 09 says
+not to roll back. Fix what the hook reported and rerun 09, or give up on the
+target by restoring the `env.sh` and `VALUES` copies it names (a rollback there
+only stops on "cannot patch immutable completed Job
+...-relay-control-migrate-<hash>"). After a rollback, the older release runs on
+a schema the new one may have migrated (migrations are forward-only); if it
+fails, restore the RDS snapshot you took before the run.
+Deleting that completed Job is the printed last resort for a rollback that
+stops on it: Helm then recreates the old revision's Job, which runs the older
+migrator against the newer schema. If 03 stops before Helm
 changes anything (Helm history still shows the same latest revision),
 `env.sh` and `VALUES` are put back; if Helm history can't be read after 03,
 09 leaves them as written and prints the `cp` commands to restore them.
@@ -248,7 +338,8 @@ your secret store) when the runner is retired.
 **Default installs stop at the fence.** The chart's default legacy worker
 components (`hoopdb-indexer`, `referee`, `bob-costas`) run on a stock EKS
 install, and the fence refuses them. Scaling them to zero stops those
-workers; agree it with the install owner and Agent Relay support, set
+workers (new sessions still list through the native consumer, but get no
+summary from `bob-costas` and no status from `referee`); agree it with the install owner and Agent Relay support, set
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 
@@ -318,5 +409,5 @@ only with fence-capable images and values.
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
 `helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
-for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, both
-under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.
+for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, `tests/update.sh` for `update.sh` and
+`tests/refresh-kit.sh` for `refresh-kit.sh`, all under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.
