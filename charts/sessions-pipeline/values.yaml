@@ -32,12 +32,31 @@ global:
   # same value. Enabling the operator API or byte deletion requires this true.
   operatorSessionErase:
     fenceEnforced: false
-    # Worker image digests (sha256:<64 hex>) qualified as erase-fence capable.
-    # With fenceEnforced, bob-costas and referee may stay active only when
-    # worker.components.<name>.eraseFence.enforced=true and worker.image.digest
-    # is listed here (bob-costas also extractive, BOB_COSTAS_MODEL off, on an
-    # S3 Locker). Empty: every legacy worker must be scaled to zero.
+    # Worker images qualified as erase-fence capable, each the full rendered
+    # reference <repository>@sha256:<64 hex> (registry included, e.g.
+    # ghcr.io/agentworkforce/96bulls-services@sha256:...). With fenceEnforced,
+    # bob-costas and referee may stay active only when
+    # worker.components.<name>.eraseFence.enforced=true and the worker image
+    # the chart renders (worker.image repository, global.imageRegistry prefix
+    # and digest) is listed here; a repository override must be listed too.
+    # bob-costas must also be extractive (BOB_COSTAS_MODEL unset, empty, off
+    # or extractive) on an S3 Locker. Empty: every legacy worker must be
+    # scaled to zero.
+    # NOTE: Helm cannot see S3 bucket versioning, so this chart does not
+    # assert it. The operator preflight checks Locker bucket versioning at
+    # runtime.
     fenceCapableWorkerDigests: []
+    # Producer gate for the erased_unverified receipt outcome. true renders
+    # SESSION_ERASE_UNVERIFIED_OUTCOME="1" on the ingest edge, which produces
+    # the operator erase receipts. It requires fenceEnforced and
+    # compatibleReceiptReaders.
+    unverifiedOutcome:
+      enabled: false
+    # Operator attestation: relay-control and relay-web versions that accept
+    # the erased_unverified receipt state are deployed. Helm cannot check it.
+    # An older relay-control answers such a receipt with 502 and an older
+    # relay-web rejects it, so unverifiedOutcome.enabled requires this true.
+    compatibleReceiptReaders: false
   tenant:
     orgId: ""          # REQUIRED: your Agent Relay org id
   otel:

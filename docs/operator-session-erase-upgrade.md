@@ -16,7 +16,9 @@ The feature has three independent controls:
   Control handoff. The umbrella requires these two switches, URL, and Secret
   references to agree.
 
-All three controls default to `false`. A default render is unchanged.
+All three controls default to `false`. A default render is unchanged. The
+`erased_unverified` receipt outcome is a separate default-off producer gate,
+`global.operatorSessionErase.unverifiedOutcome.enabled` (Roll out, step 7).
 
 ## Prepare
 
@@ -109,13 +111,16 @@ All three controls default to `false`. A default render is unchanged.
    supports only the managed ingest edge, one managed consumer, and PostgreSQL
    or OpenSearch projections; it cannot fence legacy writers or erase
    ClickHouse projections. The one exception is a fence-aware
-   `bob-costas` (extractive, `BOB_COSTAS_MODEL` off, S3 Locker) and
-   `referee`: each may stay active with
-   `worker.components.<name>.eraseFence.enforced=true` when
-   `worker.image.digest` is listed in
+   `bob-costas` (extractive: `BOB_COSTAS_MODEL` unset, empty, `off` or
+   `extractive`, on an S3 Locker) and `referee`: each may stay active with
+   `worker.components.<name>.eraseFence.enforced=true` when the worker image
+   the chart renders, as `<repository>@sha256:<digest>` (registry and any
+   repository override included), is listed in
    `global.operatorSessionErase.fenceCapableWorkerDigests`. That list is empty
-   until a services digest is qualified; `hoopdb-indexer` and every other
-   legacy writer always stay at zero.
+   until a services image is qualified; `hoopdb-indexer` and every other
+   legacy writer always stay at zero. Note: Helm cannot see S3 bucket
+   versioning, so the chart does not assert it; the operator preflight checks
+   Locker bucket versioning at runtime.
 3. Enable only `global.operatorSessionErase.fenceEnforced`. Keep both API and
    byte deletion off. Roll and verify the read API first, then the active
    consumer, then ingest. Every runtime Deployment must contain
@@ -139,6 +144,14 @@ All three controls default to `false`. A default render is unchanged.
 6. Confirm the API refuses unauthenticated calls, a completed erase cannot be
    read through any replica, and no erase credentials appear in rendered
    values, pod arguments, logs, or non-runtime Jobs.
+7. Optional, default off: the `erased_unverified` receipt outcome. First
+   deploy relay-control and relay-web versions that accept the
+   `erased_unverified` receipt state (an older relay-control answers such a
+   receipt with 502 and an older relay-web rejects it). Then set
+   `global.operatorSessionErase.compatibleReceiptReaders: true` to attest it
+   and `global.operatorSessionErase.unverifiedOutcome.enabled: true`, which
+   renders `SESSION_ERASE_UNVERIFIED_OUTCOME=1` on the ingest edge. The chart
+   refuses `unverifiedOutcome.enabled` without the attestation.
 
 ## Roll back
 

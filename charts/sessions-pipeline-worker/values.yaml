@@ -479,7 +479,8 @@ components:
     # requires workerHealth.enabled and a /readyz readinessProbe. Set it only
     # with a fence-capable services image. The sessions-pipeline chart admits
     # these workers alongside the erase only with it set and an allowlisted
-    # image digest (global.operatorSessionErase.fenceCapableWorkerDigests).
+    # <repository>@sha256:<digest> worker image
+    # (global.operatorSessionErase.fenceCapableWorkerDigests).
     eraseFence:
       enforced: false
     resources:

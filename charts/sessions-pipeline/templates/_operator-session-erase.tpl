@@ -11,25 +11,42 @@
 {{- $value -}}
 {{- end -}}
 
+{{- /* The worker image the worker subchart renders (sessions-pipeline-worker.imageRef): a relative repository gets
+the worker's effective global.imageRegistry, and a digest wins over the tag. Empty without a digest. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.workerImage" -}}
+{{- $image := .Values.worker.image | default dict -}}
+{{- if $image.digest -}}
+{{- $repo := $image.repository | default "" | toString -}}
+{{- $registry := dig "global" "imageRegistry" (.Values.global.imageRegistry | default "") .Values.worker | default "" -}}
+{{- $first := first (splitList "/" $repo) -}}
+{{- $qualified := and (gt (len (splitList "/" $repo)) 1) (or (contains "." $first) (contains ":" $first) (eq "localhost" $first)) -}}
+{{- if and $registry (not $qualified) }}{{ $repo = printf "%s/%s" (trimSuffix "/" $registry) $repo }}{{ end -}}
+{{- printf "%s@%s" $repo $image.digest -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* An active legacy worker alongside the erase. Only bob-costas and referee are fence-aware, and only
-when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1 plus the /readyz gate) on a worker image
-whose digest is qualified in global.operatorSessionErase.fenceCapableWorkerDigests. Bob Costas is qualified only
-extractive (BOB_COSTAS_MODEL off) on an S3 Locker. Every other legacy writer stays scaled to zero. */ -}}
+when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1 plus the /readyz gate) on the worker image
+whose <repository>@sha256:<digest> is qualified in global.operatorSessionErase.fenceCapableWorkerDigests. Bob Costas
+is qualified only extractive (BOB_COSTAS_MODEL unset, empty, off or extractive) on an S3 Locker. Every other legacy
+writer stays scaled to zero. */ -}}
 {{- define "sessions-pipeline.operatorSessionErase.fencedWorker" -}}
 {{- $root := .root -}}
 {{- $name := .component -}}
 {{- if not (has $name (list "bob-costas" "referee")) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active (only bob-costas and referee can run alongside the erase)" $name) }}{{ end -}}
 {{- $enforced := dig "eraseFence" "enforced" false .entry -}}
 {{- if not (and (kindIs "bool" $enforced) $enforced) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active without worker.components.%s.eraseFence.enforced=true" $name $name) }}{{ end -}}
-{{- $digest := $root.Values.worker.image.digest | default "" -}}
-{{- if not $digest }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
-{{- if not (has $digest ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest %s in global.operatorSessionErase.fenceCapableWorkerDigests" $name $digest) }}{{ end -}}
+{{- $image := include "sessions-pipeline.operatorSessionErase.workerImage" $root -}}
+{{- if not $image }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
+{{- if not (has $image ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires the rendered worker image %s (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests" $name $image) }}{{ end -}}
 {{- if eq $name "bob-costas" -}}
 {{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
 {{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
 {{- range $env := concat ($root.Values.worker.extraEnv | default list) (.entry.env | default list) -}}
 {{- if eq ($env.name | default "") "BOB_COSTAS_MODEL" -}}
-{{- if or (not (hasKey $env "value")) (hasKey $env "valueFrom") (ne (toString $env.value) "off") }}{{ fail "operator session erase with an active worker.components.bob-costas requires extractive summaries: BOB_COSTAS_MODEL must be unset or the literal \"off\" in worker.extraEnv and worker.components.bob-costas.env" }}{{ end -}}
+{{- $model := "" -}}
+{{- if not (kindIs "invalid" $env.value) }}{{ $model = $env.value | toString | trim | lower }}{{ end -}}
+{{- if or (hasKey $env "valueFrom") (not (has $model (list "" "off" "extractive"))) }}{{ fail "operator session erase with an active worker.components.bob-costas requires extractive summaries: BOB_COSTAS_MODEL in worker.extraEnv and worker.components.bob-costas.env must be unset, empty, \"off\" or \"extractive\" (a literal value, not valueFrom)" }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -42,7 +59,17 @@ extractive (BOB_COSTAS_MODEL off) on an S3 Locker. Every other legacy writer sta
 {{- if not (kindIs "bool" $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.fenceEnforced must be a boolean" }}{{ end -}}
 {{- $fenceDigests := $global.fenceCapableWorkerDigests | default list -}}
 {{- if not (kindIs "slice" $fenceDigests) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests must be a list" }}{{ end -}}
-{{- range $fenceDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests entries must be sha256:<64 lowercase hex>" }}{{ end }}{{ end -}}
+{{- range $fenceDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^[a-z0-9]([a-z0-9._:-]*[a-z0-9])?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*@sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests entries must be <repository>@sha256:<64 lowercase hex>, the full rendered worker image (registry included)" }}{{ end }}{{ end -}}
+{{- $unverified := $global.unverifiedOutcome | default dict -}}
+{{- if not (kindIs "map" $unverified) }}{{ fail "global.operatorSessionErase.unverifiedOutcome must be an object" }}{{ end -}}
+{{- $unverifiedOn := $unverified.enabled | default false -}}
+{{- if not (kindIs "bool" $unverifiedOn) }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled must be a boolean" }}{{ end -}}
+{{- $readers := $global.compatibleReceiptReaders | default false -}}
+{{- if not (kindIs "bool" $readers) }}{{ fail "global.operatorSessionErase.compatibleReceiptReaders must be a boolean" }}{{ end -}}
+{{- if $unverifiedOn -}}
+{{- if not $readers }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.compatibleReceiptReaders=true: the ingest edge then returns erase receipts in the erased_unverified state, which an older relay-control answers with 502 and an older relay-web rejects. Deploy relay-control and relay-web versions that accept erased_unverified first, then set compatibleReceiptReaders to attest it" }}{{ end -}}
+{{- if not $global.fenceEnforced }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.fenceEnforced=true (the ingest edge that produces erase receipts renders the erase environment only with the fence)" }}{{ end -}}
+{{- end -}}
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if not (kindIs "map" $erase) }}{{ fail "operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.api) }}{{ fail "operatorSessionErase.api must be an object" }}{{ end -}}
@@ -199,6 +226,9 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 
 {{- define "sessions-pipeline.operatorSessionErase.ingestEnv" -}}
 {{- include "sessions-pipeline.operatorSessionErase.fenceEnv" . }}
+{{- if dig "unverifiedOutcome" "enabled" false .Values.global.operatorSessionErase }}
+- { name: SESSION_ERASE_UNVERIFIED_OUTCOME, value: "1" }
+{{- end }}
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if $erase.api.enabled }}
 - { name: SESSION_ERASE_API_ENABLED, value: "1" }
