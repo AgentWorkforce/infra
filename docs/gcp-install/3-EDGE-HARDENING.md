@@ -485,3 +485,34 @@ The load balancer goes back to Google's default policy, which accepts TLS 1.0.
 
 The detach behaviour is from Google's documentation and has not been run on a
 live install here.
+
+## Exact Control discovery paths
+
+A nonempty `gkeIngress.controlDiscoveryPaths` list routes those exact discovery
+paths to Control on the dashboard and API hosts. The dedicated API host then
+routes public Control paths explicitly, including health, Desktop sign-in,
+OAuth, and the node WebSocket. This removes the explicit API `/internal` route
+to the edge deny service. [GKE's default backend](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress-routing-security#default_backend)
+returns HTTP 404 for unmatched API requests, including `/internal` and unlisted
+discovery paths. The dashboard sends unlisted discovery paths to the existing
+dashboard application fallback.
+
+Use [the GCP discovery overlay](../../charts/agent-relay/values-gcp-control-discovery.yaml)
+for OAuth with `/mcp` and `/cloud/api/v1/mcp/shared-sessions`. Put it after the
+site values. Match the list to the resources and issuer used by the exact Control
+image. Add `/cloud/.well-known/jwks.json` only when OIDC signing is enabled. If
+Relay Events is enabled, check its advertised protected-resource metadata URLs
+and add the required exact paths.
+
+If the site issues signed owner approvals, copy the OAuth overlay into the site
+values and append both public verification-key paths to the same list:
+
+- `/.well-known/relay-delegation-keys.json`
+- `/cloud/.well-known/relay-delegation-keys.json`
+
+Helm replaces the entire `controlDiscoveryPaths` list when a later values file
+sets it. Include every required OAuth and delegation path in that final list.
+Verify discovery, sign-in and connector tools on the rendered routes before a
+separately approved rollout. For owner delegation, also confirm that relay-node
+can fetch the published keys and verify a signed approval. Keep the list empty
+on deployments that use the existing catch-all routing.

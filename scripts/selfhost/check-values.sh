@@ -59,7 +59,7 @@ if [ "$allow_examples" = false ]; then
   # The values files the chart ships (no git needed: the customer handoff has
   # no history). ci/agent-relay/test_site_values.py keeps this list equal to
   # charts/agent-relay/values*.yaml.
-  shipped_profiles="values.yaml values-branding-example.yaml values-eks-actors-suite.yaml values-eks-actors.yaml values-eks-native.yaml values-eks-rds-native.yaml values-eks-relaygate.yaml values-eks.yaml values-gcp-internal.yaml values-gcp-native.yaml values-gcp-proof-durable-actors.yaml values-gcp-proof-flows.yaml values-gcp-proof-live.yaml values-gcp-proof-relayfile.yaml values-gcp-proof.yaml values-gcp-relaygate.yaml values-gcp-supported-100.yaml values-gcp.yaml values-kind-addons.yaml values-kind-core.yaml values-scrub-wasm-bindgen.yaml values-single-host-example.yaml"
+  shipped_profiles="values.yaml values-branding-example.yaml values-eks-actors-suite.yaml values-eks-actors.yaml values-eks-native.yaml values-eks-rds-native.yaml values-eks-relaygate.yaml values-eks.yaml values-gcp-control-discovery.yaml values-gcp-internal.yaml values-gcp-native.yaml values-gcp-proof-durable-actors.yaml values-gcp-proof-flows.yaml values-gcp-proof-live.yaml values-gcp-proof-relayfile.yaml values-gcp-proof.yaml values-gcp-relaygate.yaml values-gcp-supported-100.yaml values-gcp.yaml values-kind-addons.yaml values-kind-core.yaml values-scrub-wasm-bindgen.yaml values-single-host-example.yaml"
   chart_dir=""
   [ -d "$chart" ] && chart_dir=$(cd "$chart" && pwd)
   for f in "${files[@]}"; do

@@ -435,6 +435,12 @@ gkeIngress:
     actors: ""
     # Optional. Relayfile's public host; requires components.relayfile.
     files: ""
+  # A nonempty list replaces the discovery prefixes on both Control hosts.
+  # Listed paths use Exact matching. Unlisted discovery paths use the dashboard
+  # fallback on the dashboard host and GKE's default backend on the API host.
+  # Empty preserves legacy routing.
+  # See values-gcp-control-discovery.yaml for an OAuth-only example.
+  controlDiscoveryPaths: []
   # serviceName is derived from each child chart's fullname (fullnameOverride,
   # else <release>-<chart>); an explicit value must match it. servicePort must
   # match the child's service.port.
