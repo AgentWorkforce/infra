@@ -779,6 +779,10 @@ reset
 o="$(STUB_NO_WT_ENV=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the ingest edge without SESSION_ERASE_WORKER_TRANSITION=1 is refused" \
   '[[ $rc != 0 ]] && grep -q "lacks SESSION_ERASE_WORKER_TRANSITION=1" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log" && [[ ! -e "$WTD/selected" ]]'
+# The pipeline declares named parameters (p_attested boolean, ...), and
+# pg_get_function_identity_arguments includes those names, so the lookup must compare types only.
+expect "FAW: the worker-transition lookup compares argument types (oidvectortypes), never names" \
+  'grep -q "oidvectortypes(p.proargtypes) = .\$WT_FUNCTION_ARGS." "$SK/08-session-erase.sh" && ! grep -q "pg_get_function_identity_arguments(p.oid) = " "$SK/08-session-erase.sh"'
 reset
 o="$(STUB_WT_FUNC=missing ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the function missing from pg_proc: the release's migrations have not run; nothing selected" \
