@@ -489,6 +489,71 @@ class OperatorSessionErase(unittest.TestCase):
         plain.setdefault("global", {})["operatorSessionErase"] = {"fenceEnforced": False, "workerTransition": {"enabled": True}}
         self.render("sessions-pipeline", plain, fail="workerTransition.enabled=true requires global.operatorSessionErase.fenceEnforced=true")
 
+    def test_fenced_worker_env_cannot_change_service_or_locker(self):
+        components = lambda v: v["worker"]["components"]
+        extra = lambda v: v["worker"].setdefault("extraEnv", [])
+        svc = "refuses SERVICE in worker.extraEnv and worker.components.{0}.env"
+        lp = "requires LOCKER_PROVIDER in worker.extraEnv and worker.components.{0}.env to be absent or the literal \"s3\""
+        cases = []
+        for name in ("referee", "bob-costas"):
+            cases += [
+                # SERVICE is reserved in the component env and in worker.extraEnv.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "value": "hoopdb-indexer"}))(name), svc.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "value": "referee"}))(name), svc.format(name)),
+                # A dynamic SERVICE is already refused by the worker chart's own guard, which renders first.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), "must not select session-brief or a dynamic service"),
+                # LOCKER_PROVIDER: only the literal s3.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "gcs"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "S3"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "s3", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
+            ]
+        # worker.extraEnv reaches both admitted workers; bob-costas is checked first.
+        cases += [
+            (lambda v: extra(v).append({"name": "SERVICE", "value": "hoopdb-indexer"}), svc.format("bob-costas")),
+            (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "value": "gcs"}), "LOCKER_PROVIDER"),
+            (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}), "LOCKER_PROVIDER"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # A literal s3 LOCKER_PROVIDER in a component env is admitted.
+        values = self.fenced_worker_values()
+        for name in ("referee", "bob-costas"):
+            components(values)[name].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "s3"})
+        self.render("sessions-pipeline", values)
+
+    def test_optional_erase_keys_reject_falsy_wrong_types(self):
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        cases = []
+        for bad in (False, "", 0):
+            cases += [
+                ((lambda b: lambda v: erase(v).update(fenceCapableWorkerDigests=b))(bad), "fenceCapableWorkerDigests must be a list"),
+                ((lambda b: lambda v: erase(v).update(unverifiedOutcome=b))(bad), "unverifiedOutcome must be an object"),
+                ((lambda b: lambda v: erase(v).update(workerTransition=b))(bad), "workerTransition must be an object"),
+                ((lambda b: lambda v: erase(v).update(compatibleReceiptReaders=b if b is not False else "false"))(bad), "compatibleReceiptReaders must be a boolean"),
+            ]
+            if bad is not False:
+                cases += [
+                    ((lambda b: lambda v: erase(v).update(unverifiedOutcome={"enabled": b}))(bad), "unverifiedOutcome.enabled must be a boolean"),
+                    ((lambda b: lambda v: erase(v).update(workerTransition={"enabled": b}))(bad), "workerTransition.enabled must be a boolean"),
+                ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                # Erase on, no fenced workers: the type checks alone decide.
+                values = self.pipeline_values()
+                self.enable_pipeline(values)
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # Omitted keys and explicitly empty objects still take their defaults.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        erase(values).update(unverifiedOutcome={}, workerTransition={})
+        self.render("sessions-pipeline", values)
+
     def test_worker_transition_default_values_unchanged(self):
         # Default off: no transition env anywhere, with or without the erase.
         for erase_on in (False, True):

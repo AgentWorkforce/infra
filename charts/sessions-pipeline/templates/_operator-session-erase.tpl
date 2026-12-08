@@ -47,12 +47,19 @@ writer stays scaled to zero. */ -}}
 {{- if eq $name "bob-costas" -}}
 {{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
 {{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
+{{- end -}}
+{{- /* The env lists can change what the admitted Deployment runs: SERVICE would replace the service and
+LOCKER_PROVIDER the Locker. Reserve SERVICE, and admit LOCKER_PROVIDER only as the literal s3. */ -}}
 {{- range $env := concat ($root.Values.worker.extraEnv | default list) (.entry.env | default list) -}}
-{{- if eq ($env.name | default "") "BOB_COSTAS_MODEL" -}}
+{{- $envName := $env.name | default "" -}}
+{{- if eq $envName "SERVICE" }}{{ fail (printf "operator session erase with an active worker.components.%s refuses SERVICE in worker.extraEnv and worker.components.%s.env: it would replace the admitted service" $name $name) }}{{ end -}}
+{{- if eq $envName "LOCKER_PROVIDER" -}}
+{{- if or (hasKey $env "valueFrom") (not (kindIs "string" $env.value)) (ne (toString $env.value) "s3") }}{{ fail (printf "operator session erase with an active worker.components.%s requires LOCKER_PROVIDER in worker.extraEnv and worker.components.%s.env to be absent or the literal \"s3\" (not valueFrom)" $name $name) }}{{ end -}}
+{{- end -}}
+{{- if and (eq $name "bob-costas") (eq $envName "BOB_COSTAS_MODEL") -}}
 {{- $model := "" -}}
 {{- if not (kindIs "invalid" $env.value) }}{{ $model = $env.value | toString | trim | lower }}{{ end -}}
 {{- if or (hasKey $env "valueFrom") (not (has $model (list "" "off" "extractive"))) }}{{ fail "operator session erase with an active worker.components.bob-costas requires extractive summaries: BOB_COSTAS_MODEL in worker.extraEnv and worker.components.bob-costas.env must be unset, empty, \"off\" or \"extractive\" (a literal value, not valueFrom)" }}{{ end -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -62,22 +69,30 @@ writer stays scaled to zero. */ -}}
 {{- $global := .Values.global.operatorSessionErase | default dict -}}
 {{- if not (kindIs "map" $global) }}{{ fail "global.operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "bool" $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.fenceEnforced must be a boolean" }}{{ end -}}
-{{- $fenceDigests := $global.fenceCapableWorkerDigests | default list -}}
+{{- /* Optional keys: an omitted (or null) key takes its default; an explicitly supplied value must have the
+right type, so false, "" or 0 never pass as an empty list, an empty object or false. */ -}}
+{{- $fenceDigests := list -}}
+{{- if and (hasKey $global "fenceCapableWorkerDigests") (not (kindIs "invalid" (get $global "fenceCapableWorkerDigests"))) }}{{ $fenceDigests = get $global "fenceCapableWorkerDigests" }}{{ end -}}
 {{- if not (kindIs "slice" $fenceDigests) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests must be a list" }}{{ end -}}
 {{- range $fenceDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^[a-z0-9]([a-z0-9._:-]*[a-z0-9])?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*@sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests entries must be <repository>@sha256:<64 lowercase hex>, the full rendered worker image (registry included)" }}{{ end }}{{ end -}}
-{{- $unverified := $global.unverifiedOutcome | default dict -}}
+{{- $unverified := dict -}}
+{{- if and (hasKey $global "unverifiedOutcome") (not (kindIs "invalid" (get $global "unverifiedOutcome"))) }}{{ $unverified = get $global "unverifiedOutcome" }}{{ end -}}
 {{- if not (kindIs "map" $unverified) }}{{ fail "global.operatorSessionErase.unverifiedOutcome must be an object" }}{{ end -}}
-{{- $unverifiedOn := $unverified.enabled | default false -}}
+{{- $unverifiedOn := false -}}
+{{- if and (hasKey $unverified "enabled") (not (kindIs "invalid" (get $unverified "enabled"))) }}{{ $unverifiedOn = get $unverified "enabled" }}{{ end -}}
 {{- if not (kindIs "bool" $unverifiedOn) }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled must be a boolean" }}{{ end -}}
-{{- $readers := $global.compatibleReceiptReaders | default false -}}
+{{- $readers := false -}}
+{{- if and (hasKey $global "compatibleReceiptReaders") (not (kindIs "invalid" (get $global "compatibleReceiptReaders"))) }}{{ $readers = get $global "compatibleReceiptReaders" }}{{ end -}}
 {{- if not (kindIs "bool" $readers) }}{{ fail "global.operatorSessionErase.compatibleReceiptReaders must be a boolean" }}{{ end -}}
 {{- if $unverifiedOn -}}
 {{- if not $readers }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.compatibleReceiptReaders=true: the ingest edge then returns erase receipts in the erased_unverified state, which an older relay-control answers with 502 and an older relay-web rejects. Deploy relay-control and relay-web versions that accept erased_unverified first, then set compatibleReceiptReaders to attest it" }}{{ end -}}
 {{- if not $global.fenceEnforced }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.fenceEnforced=true (the ingest edge that produces erase receipts renders the erase environment only with the fence)" }}{{ end -}}
 {{- end -}}
-{{- $transition := $global.workerTransition | default dict -}}
+{{- $transition := dict -}}
+{{- if and (hasKey $global "workerTransition") (not (kindIs "invalid" (get $global "workerTransition"))) }}{{ $transition = get $global "workerTransition" }}{{ end -}}
 {{- if not (kindIs "map" $transition) }}{{ fail "global.operatorSessionErase.workerTransition must be an object" }}{{ end -}}
-{{- $transitionOn := $transition.enabled | default false -}}
+{{- $transitionOn := false -}}
+{{- if and (hasKey $transition "enabled") (not (kindIs "invalid" (get $transition "enabled"))) }}{{ $transitionOn = get $transition "enabled" }}{{ end -}}
 {{- if not (kindIs "bool" $transitionOn) }}{{ fail "global.operatorSessionErase.workerTransition.enabled must be a boolean" }}{{ end -}}
 {{- if and $transitionOn (not $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.workerTransition.enabled=true requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
 {{- $erase := .Values.operatorSessionErase -}}
