@@ -13,7 +13,11 @@
 #     (the file configure-rds.sh reads), its chart in the OCI registry; refuses
 #     an unknown version and any downgrade (release or chart)
 #   3 renders the target chart with VALUES (+ the capture-policy keys) at the
-#     cluster's Kubernetes version: a values problem stops here
+#     cluster's Kubernetes version: a values problem stops here; then checks
+#     the OpenSearch roles with 02-opensearch-roles.sh --check (when FGAC is on
+#     or its state can't be read): a role missing a permission the chart's
+#     pre-upgrade search preflight needs stops here, before Helm (the check
+#     changes nothing in OpenSearch; it runs a short-lived relay pod)
 #   4 shows current -> target (Helm revision, chart, image digests) and asks two
 #     questions: an RDS snapshot exists (migrations are forward-only; this script
 #     asks and records nothing about it, as 08 does), and go ahead
@@ -32,7 +36,21 @@
 # pins come from that release).
 #
 # Knobs: UPGRADE_CONFIRM=yes answers both questions (non-interactive runs);
-# RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt).
+# RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt); OS_AUTH /
+# OS_ADMIN_PASSWORD_CMD are passed to 02 --check (as for 02 itself);
+# UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
+# manages the roles and has checked them for this release; UPGRADE_NO_HOSTED_RULE=yes
+# accepts a relaygate policy with no rule for hosted MCP clients (they are then
+# refused: relay-control 0.5.36+ enrols them at relaygate as kind hosted);
+# UPGRADE_HOSTED_RULE_CHECKED=yes when relaygate's policy is not in the render
+# (pulled from Control or an existing ConfigMap) and you have checked it.
+#
+# Rollback: when the new revision failed in a pre-upgrade hook, nothing was
+# applied, so 09 says not to roll back (fix and rerun): a rollback then only
+# trips over the old revision's completed migrate Job ("cannot patch immutable
+# completed Job"). Otherwise the printed steps are a plain helm rollback; only if
+# that stops on the migrate Job do they delete it, and that re-runs the OLD
+# migrator against the newer schema (forward-only migrations), so it is last.
 source "$(dirname "$0")/lib.sh"
 usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -74,9 +92,15 @@ ver_lt() {
   done
   return 1
 }
+# Last resort only, when helm rollback stops on "cannot patch immutable completed
+# Job ...-relay-control-migrate-...": deleting it lets Helm recreate the old
+# revision's Job, which runs the OLDER migrator against the newer schema.
+# Only this release's migration Jobs (chart labels), only completed ones (status.succeeded=1),
+# only relay-control's; a while-read loop (no GNU xargs -r) does nothing on empty input.
+MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | grep -E 'relay-control-migrate-' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
-LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""
+LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""; LDESC=""
 read_release() { # quiet: return 1 instead of dying
   local l err; err="$(private_tmp)"
   if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 100000 -o json 2>"$err")"; then
@@ -91,6 +115,8 @@ read_release() { # quiet: return 1 instead of dying
     else "" end' <<<"$l" 2>/dev/null)" || row=""
   if [[ -z "$row" ]]; then [[ -n "${1:-}" ]] && return 1; die "no Helm release $RELEASE in $NAMESPACE (empty history)"; fi
   read -r LREV LSTATUS LCHART DREV DCHART <<<"$row"
+  # the latest revision's description: "... pre-upgrade hooks failed: ..." means Helm applied nothing
+  LDESC="$(jq -r 'sort_by(.revision) | .[-1].description // ""' <<<"$l" 2>/dev/null || true)"
 }
 
 # --- 1 What runs now (read-only) ------------------------------------------
@@ -190,6 +216,79 @@ if [[ -n "$CAP" ]]; then
       || die "the render has no $var=$CAP: chart $TCHART predates capturePolicyUploads (2026.12.5, chart 0.7.115, and later have it) or sessions-pipeline.ingestEdge is off; nothing changed"
   done
   ok "the render sets RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS and SELFHOST_CAPTURE_POLICY_UPLOADS to $CAP"
+fi
+
+# --- 3a relaygate hosted rule (render only) ----------------------------------
+# relay-control 0.5.36+ (migration 0079) enrols every hosted MCP participant
+# (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
+# "hosted". relaygate fails closed: with no controlPrincipals rule whose kinds
+# include "hosted", join_relay gets 403 relaygate_denied (no_hosted_rule), and a
+# catch-all orgIds rule never matches a hosted credential.
+HOSTED="$(python3 - "$RENDER" <<'PYH'
+import json, re, sys
+docs = re.split(r"(?m)^---\s*$", open(sys.argv[1]).read())
+found = None
+for d in docs:
+    if not re.search(r"(?m)^kind:\s*ConfigMap\s*$", d) or not re.search(r"(?m)^\s+name:\s*\S+-policy\s*$", d):
+        continue
+    m = re.search(r"(?m)^(\s*)policy\.json:\s*\|\s*\n((?:\1\s+.*\n?|\s*\n)*)", d)
+    if not m:
+        continue
+    try:
+        pol = json.loads(m.group(2))
+    except ValueError:
+        print("unreadable"); sys.exit()
+    rules = pol.get("controlPrincipals") or []
+    found = any("hosted" in ((r.get("match") or {}).get("kinds") or []) for r in rules)
+if found is None:
+    gate = any(re.search(r"(?m)^kind:\s*Deployment\s*$", d) and re.search(r"(?m)^\s+name:\s*\S*relaygate\S*\s*$", d) for d in docs)
+    print("external" if gate else "none")
+else:
+    print("yes" if found else "no")
+PYH
+)" || HOSTED="unreadable"
+case "$HOSTED" in
+  none) ;;   # no relaygate in the render
+  external)
+    if [[ "${UPGRADE_HOSTED_RULE_CHECKED:-}" == yes || "${UPGRADE_NO_HOSTED_RULE:-}" == yes ]]; then
+      warn "relaygate runs but its policy is not in the render (pulled from Control or an existing ConfigMap): not checked here (UPGRADE_HOSTED_RULE_CHECKED / UPGRADE_NO_HOSTED_RULE=yes)"
+    else
+      die "relaygate runs but its policy is not in the render (pulled from Control or an existing ConfigMap), so 09 can't check for a controlPrincipals rule whose kinds include hosted (relay-control 0.5.36+ refuses hosted MCP clients without one; see docs/self-hosted-relaygate.md, \"Hosted MCP participants\"). Check that policy, then rerun with UPGRADE_HOSTED_RULE_CHECKED=yes (or UPGRADE_NO_HOSTED_RULE=yes if you allow no hosted clients); nothing changed"
+    fi ;;
+  yes) ok "relaygate policy has a controlPrincipals rule for kind hosted (hosted MCP clients can join)" ;;
+  no)
+    if [[ "${UPGRADE_NO_HOSTED_RULE:-}" == yes ]]; then
+      warn "relaygate policy has no rule for kind hosted (UPGRADE_NO_HOSTED_RULE=yes): with relay-control 0.5.36+ every hosted MCP client (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) gets 403 relaygate_denied"
+    else
+      die "the relaygate policy in VALUES has no controlPrincipals rule whose kinds include hosted. relay-control 0.5.36+ enrols hosted MCP clients (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind hosted, and relaygate refuses them (403 relaygate_denied, no_hosted_rule) without one; a catch-all orgIds rule does not match them. Add, under relaygate.policy.controlPrincipals and before the catch-all: { match: { kinds: [hosted], orgIds: [\"<org id>\"], clients: [<only the clients you allow: chatgpt, grok-bot, muse, cursor-cloud, mcp>] }, gid: <group> }. See docs/self-hosted-relaygate.md, \"Hosted MCP participants\" (agent-relay 0.7.125 / relay-control 0.5.43 and later). If you allow no hosted clients, rerun with UPGRADE_NO_HOSTED_RULE=yes; nothing changed"
+    fi ;;
+  *) warn "could not read the relaygate policy in the render: check that relaygate.policy.controlPrincipals has a rule for kind hosted (relay-control 0.5.36+ needs it for hosted MCP clients)" ;;
+esac
+
+# --- 3b OpenSearch roles (changes nothing in OpenSearch) --------------------
+# The chart's pre-upgrade search preflight refuses an indexer role that lacks a
+# permission (e.g. indices:data/read/mget, #572) and 03 does not touch the roles,
+# so a drifted role would fail the upgrade inside Helm. Check it here instead.
+log "OpenSearch roles: 02-opensearch-roles.sh --check (changes nothing in OpenSearch)"
+if [[ "${UPGRADE_SKIP_ROLES_CHECK:-}" == yes ]]; then
+  warn "skipped (UPGRADE_SKIP_ROLES_CHECK=yes): the OpenSearch admin vouches for relayhistory_indexer/relayhistory_reader and their mappings"
+elif placeholder "${OPENSEARCH_DOMAIN:-}" && [[ -z "${OPENSEARCH_ENDPOINT:-}" ]]; then
+  die "OPENSEARCH_DOMAIN (or OPENSEARCH_ENDPOINT) is not set in env.sh, so the OpenSearch roles can't be checked: set it, or rerun with UPGRADE_SKIP_ROLES_CHECK=yes if your OpenSearch admin has checked the roles; nothing changed"
+else
+  FGAC="unknown"
+  if ! placeholder "${OPENSEARCH_DOMAIN:-}"; then
+    FGAC="$(aws opensearch describe-domain --region "$AWS_REGION" --domain-name "$OPENSEARCH_DOMAIN" \
+      --query 'DomainStatus.AdvancedSecurityOptions.Enabled' --output text 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    [[ "$FGAC" == true || "$FGAC" == false ]] || FGAC="unknown"
+  fi
+  if [[ "$FGAC" == false ]]; then
+    ok "fine-grained access control is off on $OPENSEARCH_DOMAIN: no OpenSearch roles to check (IAM only)"
+  else
+    [[ "$FGAC" == unknown ]] && info "can't read the domain's fine-grained access control state with this login: checking the roles anyway"
+    set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --check; rc2=$?; set -e
+    (( rc2 == 0 )) || die "the OpenSearch roles are not right (02 --check above, exit $rc2): chart $TCHART's pre-upgrade search preflight would fail inside Helm. With the OpenSearch admin, run  bash 02-opensearch-roles.sh  (applies and verifies), then rerun 09; if 02 could not sign in, see its OS_AUTH notes. If your OpenSearch admin manages the roles and has checked them, rerun with UPGRADE_SKIP_ROLES_CHECK=yes; nothing changed"
+    ok "OpenSearch roles and mappings are right (02 --check)"
+  fi
 fi
 
 # --- 4 Show and confirm ----------------------------------------------------
@@ -310,6 +409,7 @@ upgrade_interrupted() {
     else
       warn "interrupted: Helm may have changed; env.sh and VALUES stay as written for a rerun of bash 09-upgrade.sh $TO."
       warn "To go back instead: helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $DREV; cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
+      warn "(if the new revision failed in a pre-upgrade hook, Helm applied nothing: don't roll back, fix and rerun 09)"
     fi
   } >&3 2>&3
 }
@@ -374,9 +474,21 @@ if (( RESTORE_FAILED )); then
 elif (( RESTORED )); then
   log "Nothing to roll back"
   info "Helm did not change; env.sh and VALUES are as they were. 03's Secret backups: $STATE_DIR/backups/"
+elif [[ -n "$LREV" && "$LSTATUS" == failed && "$LDESC" == *"pre-upgrade hooks failed"* && "$BEFORE_LATEST" == "$BEFORE_REV" ]]; then
+  # only when no earlier failed attempt sits between the deployed revision and this one: an
+  # earlier attempt may have updated workloads, and then the normal rollback steps apply
+  log "Don't roll back: revision $LREV failed in a pre-upgrade hook, so Helm applied nothing"
+  info "Helm: ${LDESC:0:300}"
+  info "Revision $BEFORE_REV still runs. A helm rollback here changes nothing and stops on the completed"
+  info "migrate Job of revision $BEFORE_REV. Fix what the hook reported (bash 00-collect.sh), then rerun"
+  info "bash 09-upgrade.sh $TO. To give up on $TO instead: cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
 else
   log "Rollback (only if $TO misbehaves)"
   info "1. helm --kube-context $KUBE_CONTEXT -n $NAMESPACE rollback $RELEASE $BEFORE_REV --wait --timeout 15m"
+  info "   Only if it stops on \"cannot patch immutable completed Job ...-relay-control-migrate-...\": that"
+  info "   deletes the completed migrate Job so Helm can recreate revision $BEFORE_REV's, which runs the OLDER"
+  info "   migrator against the newer schema (see 3), then rerun the rollback:"
+  info "   $MIGRATE_JOB_DELETE"
   info "2. cp '$RB_ENV' '$ENVF'; cp '$RB_VALUES' '$VALUES'"
   info "   (RELEASE_VERSION ${RB_RV:-?}, what revision $BEFORE_REV runs: a later 03 then does not reinstall $TO)"
   info "3. Database migrations are forward-only: ${RB_RV:-the old release} on a schema $TO migrated is not supported. If"

@@ -31,6 +31,7 @@ export CHART_VERSION='0.7.91'                     # chart of release 2026.11.24
 export HELM_EXTRA_VALUES='values-eks.yaml values-eks-native.yaml'
 export VALUES=$T/values.yaml ADMIN_EMAIL=admin@example.org
 export RDS_HOST=db.example.org DOMAIN=ar.example.org
+export OPENSEARCH_DOMAIN=search-stub
 export STATE_DIR=$T/state"
 VALUES0='relay-control:
   dashboardUrl: https://ar.example.org/   # the dashboard
@@ -48,7 +49,8 @@ case "$a" in
   *" history "*)
     [[ -n "${STUB_NO_RELEASE:-}" ]] && { echo "Error: release: not found" >&2; exit 1; }
     [[ -n "${STUB_HISTORY_FAIL_AFTER_03:-}" && -e "$W/03.log" ]] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
-    awk 'BEGIN { printf "[" } { printf "%s{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\"}", (NR>1?",":""), $1, $2, $3 } END { print "]" }' "$W/rel" ;;
+    awk 'BEGIN { printf "[" } { d=""; if (NF > 3) { d=$4; for (i = 5; i <= NF; i++) d=d " " $i }
+      printf "%s{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\",\"description\":\"%s\"}", (NR>1?",":""), $1, $2, $3, d } END { print "]" }' "$W/rel" ;;
   "show chart "*)
     v="${a##*--version }"; v="${v%% *}"
     case " ${STUB_REGISTRY:-0.7.91 0.7.114 0.7.115} " in *" $v "*) printf 'name: agent-relay\nversion: %s\n' "$v" ;;
@@ -72,6 +74,13 @@ case "$a" in
         echo "            - { name: RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
         echo "            - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: \"$m\" }"
       fi
+    fi
+    # relaygate's inline policy ConfigMap (STUB_RELAYGATE: hosted | nohosted)
+    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: agent-relay-relaygate\n'
+    if [[ -n "${STUB_RELAYGATE:-}" && "${STUB_RELAYGATE:-}" != external ]]; then
+      k='{ "match": { "orgIds": ["o1"] }, "gid": 11 }'
+      [[ "$STUB_RELAYGATE" == hosted ]] && k='{ "match": { "kinds": ["hosted"], "orgIds": ["o1"], "clients": ["chatgpt"] }, "gid": 11 }, '"$k"
+      printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-relay-relaygate-policy\ndata:\n  policy.json: |\n    {\n      "controlPrincipals": [ %s ]\n    }\n---\nkind: Service\n' "$k"
     fi
     # the erase fence on the read API, the consumer and the ingest edge
     if grep -q "fenceEnforced: true" "$W/rendered-values" 2>/dev/null; then
@@ -111,7 +120,14 @@ esac
 j="{\"schema\":1,\"version\":\"$v\",\"chart\":{\"path\":\"charts/agent-relay\",\"version\":\"$c\"},\"images\":[{\"name\":\"relay-control\",\"ref\":\"ghcr.io/agentworkforce/relay-control@sha256:2222222222222222222222222222222222222222222222222222222222222222\"}]}"
 if [[ -n "$out" ]]; then printf '%s' "$j" > "$out"; else printf '%s' "$j"; fi
 X
-printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/aws"
+# aws: only describe-domain answers (the FGAC state 09 reads before 02 --check).
+cat > "$T/bin/aws" <<'X'
+#!/usr/bin/env bash
+case "$*" in
+  *"opensearch describe-domain"*) [[ -n "${STUB_FGAC:-}" ]] || exit 254; echo "$STUB_FGAC" ;;
+esac
+exit 0
+X
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" W
 
@@ -127,9 +143,14 @@ case "${STUB_03:-ok}" in
   early) echo "ERROR: no verified backup of the install Secrets"; exit 1 ;;
   early_ro) chmod 400 "$(dirname "$0")/env.sh"; echo "ERROR: no verified backup"; exit 1 ;;
   interrupt) kill -INT "$PPID"; exit 130 ;;
-  helmfail) echo "$((rev + 1)) failed $CHART_VERSION" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
+  helmfail) echo "$((rev + 1)) failed $CHART_VERSION Upgrade failed: context deadline exceeded" >> "$W/rel"; echo "Error: UPGRADE FAILED"; exit 1 ;;
+  hookfail) echo "$((rev + 1)) failed $CHART_VERSION Upgrade agent-relay failed: pre-upgrade hooks failed: job search-preflight failed" >> "$W/rel"; echo "Error: UPGRADE FAILED: pre-upgrade hooks failed"; exit 1 ;;
   table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
 esac
+X
+# 02 stub: records the call; STUB_02_RC is its exit (1 = a role is not right).
+cat > "$SK/02-opensearch-roles.sh" <<'X'
+echo "STUB02 $*" | tee -a "$W/02.log"; exit "${STUB_02_RC:-0}"
 X
 cat > "$SK/07-verify.sh" <<'X'
 echo "STUB07 $*" | tee -a "$W/07.log"; exit "${STUB_07_RC:-0}"
@@ -222,6 +243,62 @@ else
   echo "SKIP  terminal prompt tests (no script(1))"
 fi
 
+# --- relaygate hosted rule (render) -----------------------------------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=nohosted run09 2026.12.5)"; rc=$?
+expect "relaygate policy without a hosted rule: refused before the questions, nothing changed" '[[ $rc != 0 ]] && grep -q "no controlPrincipals rule whose kinds include hosted" <<<"$o" && grep -q "kinds: \[hosted\]" <<<"$o" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=nohosted UPGRADE_NO_HOSTED_RULE=yes run09 2026.12.5)"; rc=$?
+expect "UPGRADE_NO_HOSTED_RULE=yes: warns that hosted clients get 403, upgrade PASS" '[[ $rc == 0 ]] && grep -q "gets 403 relaygate_denied" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=hosted run09 2026.12.5)"; rc=$?
+expect "relaygate policy with a hosted rule: OK, upgrade PASS" '[[ $rc == 0 ]] && grep -q "has a controlPrincipals rule for kind hosted" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external run09 2026.12.5)"; rc=$?
+expect "relaygate runs but its policy is not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external UPGRADE_HOSTED_RULE_CHECKED=yes run09 2026.12.5)"; rc=$?
+expect "external relaygate policy + UPGRADE_HOSTED_RULE_CHECKED=yes: warns, PASS" '[[ $rc == 0 ]] && grep -q "not checked here" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "no relaygate policy in the render: no hosted-rule message" '[[ $rc == 0 ]] && ! grep -q "kind hosted" <<<"$o"'
+
+# --- OpenSearch roles (02 --check before Helm) ------------------------------------
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 run09 2026.12.5)"; rc=$?
+expect "roles not right (02 --check exit 1): refused before Helm, nothing changed" '[[ $rc != 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "the OpenSearch roles are not right" <<<"$o" && unchanged'
+expect "the refusal says to run 02 (apply) and names the skip knob" 'grep -q "run  bash 02-opensearch-roles.sh" <<<"$o" && grep -q "UPGRADE_SKIP_ROLES_CHECK=yes" <<<"$o"'
+expect "02 ran in check mode only (never apply)" '! grep -qv "^STUB02 --check$" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_FGAC=False run09 2026.12.5)"; rc=$?
+expect "FGAC off: 02 not run, upgrade PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "fine-grained access control is off" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_FGAC=True run09 2026.12.5)"; rc=$?
+expect "FGAC on and roles right: 02 --check ran, PASS" '[[ $rc == 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "roles and mappings are right" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "FGAC state unreadable: checks the roles anyway" '[[ $rc == 0 ]] && grep -q "checking the roles anyway" <<<"$o" && grep -q "STUB02 --check" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 UPGRADE_SKIP_ROLES_CHECK=yes run09 2026.12.5)"; rc=$?
+expect "UPGRADE_SKIP_ROLES_CHECK=yes: 02 not run, warns, PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "skipped (UPGRADE_SKIP_ROLES_CHECK=yes)" <<<"$o"'
+reset "$(grep -v OPENSEARCH_DOMAIN <<<"$ENV0")"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "no OPENSEARCH_DOMAIN/ENDPOINT: refused (roles can't be checked), nothing changed" '[[ $rc != 0 ]] && grep -q "OPENSEARCH_DOMAIN (or OPENSEARCH_ENDPOINT) is not set" <<<"$o" && unchanged'
+reset; snap
+expect "the roles check runs after the render check and before the questions" 'o2="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; awk "/renders with VALUES/{a=NR} /OpenSearch roles: 02/{b=NR} /fresh manual snapshot/{c=NR} END{exit !(a<b && b<c)}" <<<"$o2"'
+
+# 02's indexer role is what the chart's search preflight demands (no drift):
+# the preflight compares the live role with indexerRoleBody(), so a permission
+# the chart adds and 02 lacks would pass 02 --check but fail inside Helm.
+if command -v node >/dev/null; then
+  IDX02="$(sed -nE "s/^IDX_ROLE='(.*)'$/\1/p" "$KIT/02-opensearch-roles.sh")"
+  IDXCHART="$(cd "$REPO/charts/sessions-pipeline/files" && node --input-type=module -e 'import("./search-preflight.mjs").then(m => console.log(JSON.stringify(m.indexerRoleBody("relayhistory"))))' 2>/dev/null)"
+  expect "02's relayhistory_indexer role equals the chart preflight's indexerRoleBody (same permissions)" \
+    '[[ -n "$IDX02" && -n "$IDXCHART" ]] && [[ "$(jq -S . <<<"$IDX02")" == "$(jq -S . <<<"$IDXCHART")" ]]'
+else
+  echo "SKIP  02 vs chart preflight role body (no node)"
+fi
+
 # --- the upgrade ----------------------------------------------------------------
 reset; snap
 o="$(HELM_CHART_VERSION=0.7.91 UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
@@ -239,6 +316,7 @@ expect "record under STATE_DIR/upgrades: revision, chart, images; env.sh and VAL
 expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades")" == 700 && "$(mode "$REC")" == 700 && "$(mode "$REC/before.txt")" == 600 && "$(mode "$REC/env.sh.before")" == 600 ]]'
 expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
 expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
+expect "rollback: plain helm rollback first; the migrate-Job delete only as the stated last resort after it" 'awk "/rollback agent-relay 7 --wait/{a=NR} /delete job/{b=NR} END{exit !(a && b && a<b)}" <<<"$o" && grep -q "Only if it stops on" <<<"$o" && grep -q "OLDER" <<<"$o"'
 expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
 expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'
@@ -309,10 +387,23 @@ expect "interrupted during 03 before Helm changed: exit 130, env.sh and VALUES r
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=helmfail run09 2026.12.5)"; rc=$?
 expect "helm upgrade fails (failed revision): FAIL, rollback to revision 7 printed, env.sh kept for the rerun" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "rollback agent-relay 7 " <<<"$o" && grep -q "2026.12.5" "$SK/env.sh"'
+expect "a failure that is not a pre-upgrade hook prints the rollback steps, not 'don't roll back'" 'grep -q "Rollback (only if" <<<"$o" && ! grep -q "Don.t roll back" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "rerun after a failed revision: allowed (warns), upgrades, PASS" '[[ $rc == 0 ]] && grep -q "latest revision 8 is failed" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
 FIRST="$(ls -d "$T"/state/upgrades/*/ | head -n1)"
 expect "retry: rollback restores the FIRST attempt's env.sh copy (RELEASE_VERSION 2026.11.24), not the retry's" 'grep -q "cp .${FIRST%/}/env.sh.before" <<<"$o" && grep -q "RELEASE_VERSION 2026.11.24, what revision 7 runs" <<<"$o" && grep -q "2026.12.5" "$(ls -d "$T"/state/upgrades/*/ | tail -n1)env.sh.before"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail run09 2026.12.5)"; rc=$?
+expect "failed in a pre-upgrade hook: FAIL, says don't roll back (Helm applied nothing), no helm rollback command" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Don.t roll back: revision 8 failed in a pre-upgrade hook" <<<"$o" && ! grep -q "rollback agent-relay 7 --wait" <<<"$o" && ! grep -q "delete job" <<<"$o"'
+expect "pre-upgrade hook failure: tells how to give up on the target (restore env.sh/VALUES copies)" 'grep -q "To give up on 2026.12.5 instead: cp .*env.sh.before" <<<"$o"'
+reset "$ENV0" "$VALUES0" "6 superseded 0.7.80
+7 deployed 0.7.91
+8 failed 0.7.115 Upgrade failed: context deadline exceeded"; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail run09 2026.12.5)"; rc=$?
+expect "hook failure after an EARLIER failed attempt (revision 8): normal rollback steps, never 'don't roll back'" '[[ $rc == 1 ]] && ! grep -q "Don.t roll back" <<<"$o" && grep -q "rollback agent-relay 7 --wait" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail STUB_HISTORY_FAIL_AFTER_03=1 run09 2026.12.5)"; rc=$?
+expect "history unreadable after a hook failure: never claims Helm applied nothing" '! grep -q "Don.t roll back" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_07_RC=1 run09 2026.12.5)"; rc=$?
 expect "07 fails after the upgrade: FAIL with rollback steps" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Rollback" <<<"$o"'
