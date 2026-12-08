@@ -155,6 +155,7 @@ X
 cat > "$RK/08-session-erase.sh" <<'X'
 . "$(dirname "$0")/env.sh"
 WT_FUNCTION=stub   # with ERASE_FENCE_AWARE_WORKERS below: the markers of a fence-aware 08
+WT_FINAL=1         # its worker-transition inputs are final
 on() { grep -qx "$1" "$W/erase" 2>/dev/null; }
 case "$1" in
   --print-iam-policy)
@@ -223,6 +224,12 @@ mkdir -p "$(dirname "$RK2")"; cp -R "$RK" "$RK2"
 sed 's/^WT_FUNCTION=stub.*/: an older 08/; s/ERASE_FENCE_AWARE_WORKERS/ERASE_OLD_KNOB/g' "$RK/08-session-erase.sh" > "$RK2/08-session-erase.sh"
 ( cd "$RK2" && for f in lib.sh redact.py vendor/SHA256SUMS 02-opensearch-roles.sh 03-install.sh 07-verify.sh 08-session-erase.sh 09-upgrade.sh; do
     printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"; done ) > "$T/sums2"
+# C3: a pinned kit whose fence-aware 08 still has provisional worker-transition inputs (WT_FINAL=0)
+C3=fedcba9876543210fedcba9876543210fedcba98; RK3="$T/raw/AgentWorkforce/infra/$C3/scripts/selfhost/recipes/eks-rds-okta"
+mkdir -p "$(dirname "$RK3")"; cp -R "$RK" "$RK3"
+sed 's/^WT_FINAL=1 .*/WT_FINAL=0/' "$RK/08-session-erase.sh" > "$RK3/08-session-erase.sh"
+( cd "$RK3" && for f in lib.sh redact.py vendor/SHA256SUMS 02-opensearch-roles.sh 03-install.sh 07-verify.sh 08-session-erase.sh 09-upgrade.sh; do
+    printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"; done ) > "$T/sums3"
 
 reset() {
   rm -rf "${T:?}/state" "${W:?}"/* "$SK/eraser-iam-policy.json" "$SK/evidence"; mkdir -p "$T/state"; chmod 700 "$T/state"
@@ -527,6 +534,10 @@ reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(UPDATE_KIT_COMMIT=$C2 UPDATE_KIT_SUMS="$T/sums2" STUB_FAW=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "fence-capable chart, but the pinned kit's 08 has no fence-aware workers: the existing pause, said once, no render" \
   '[[ $rc == 3 ]] && [[ "$(grep -c "fence-aware workers not used: the pinned recipe kit.s 08-session-erase.sh (commit 89abcdef0123) has no fence-aware workers or worker transition" <<<"$o")" == 1 ]] && grep -q -- "--stop-legacy-workers" <<<"$o" && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && [[ ! -s "$W/template.log" ]] && ! grep -q "faw=1" "$W/calls.log"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(UPDATE_KIT_COMMIT=$C3 UPDATE_KIT_SUMS="$T/sums3" STUB_FAW=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "fence-capable chart, but the pinned kit's worker-transition inputs are provisional (WT_FINAL=0): the existing pause, said once, hoopdb-indexer untouched" \
+  '[[ $rc == 3 ]] && [[ "$(grep -c "fence-aware workers not used: the pinned recipe kit.s 08-session-erase.sh (commit fedcba987654) has provisional worker-transition inputs" <<<"$o")" == 1 ]] && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && ! grep -q "^03" "$W/calls.log" && ! grep -q "faw=1" "$W/calls.log"'
 # compatibleReceiptReaders: update.sh answers 08 only for a target known to ship compatible readers
 FAWRUN() { echo "hoopdb-indexer referee bob-costas" > "$W/legacy"; STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null; }
 cp "$SK/update.sh" "$T/update.sh.orig"

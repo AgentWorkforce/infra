@@ -841,9 +841,13 @@ fence_aware_capable() {
     list="$(fac_list "$vals")"
     [[ -n "$list" ]] || return "$FAC"   # an older chart: no fence-aware workers (no message)
     # The pinned kit's 08 must run fence-aware workers and the worker transition itself.
+    # Its worker-transition inputs must be final (WT_FINAL=1): with WT_FINAL=0 its fence stage
+    # can't select the transition, so the erase could not go past the fence.
     if ! grep -q 'ERASE_FENCE_AWARE_WORKERS' "$KIT/08-session-erase.sh" 2>/dev/null \
        || ! grep -qE '^WT_FUNCTION=' "$KIT/08-session-erase.sh" 2>/dev/null; then
       FAC_WHY="the pinned recipe kit's 08-session-erase.sh (commit ${KIT_COMMIT:0:12}) has no fence-aware workers or worker transition; an update.sh that pins a kit with them takes this path"
+    elif ! grep -qE '^WT_FINAL=1([[:space:]]|$)' "$KIT/08-session-erase.sh" 2>/dev/null; then
+      FAC_WHY="the pinned recipe kit's 08-session-erase.sh (commit ${KIT_COMMIT:0:12}) has provisional worker-transition inputs (WT_FINAL is not 1); an update.sh that pins a kit with final inputs takes this path"
     fi
     err="$(private_tmp)"
     if [[ -n "$FAC_WHY" ]]; then :
