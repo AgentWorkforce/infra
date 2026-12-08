@@ -20,14 +20,14 @@ RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 REPOSITORY = "https://github.com/AgentWorkforce/relayhistory-pipeline"
 SOURCE_REF = "refs/heads/main"
 # A release-branch image (publish-image.yml on main, signer unchanged) records
-# its protected anchor branch as source_ref: release/schema-cut1-<sha prefix>,
+# its anchor branch as source_ref: release/schema-cut1-<sha prefix>,
 # bound to the exact source commit (the suffix must be a prefix of source_sha).
 ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 SOURCE_REF_MAX = 160
 # Owner-selected release-branch sources: full source commit -> the exact
-# protected anchor ref its publish recorded. Empty until the pipeline owner and
+# exact anchor ref its publish recorded. Empty until the pipeline owner and
 # Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.

@@ -17,14 +17,14 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 MAIN_SOURCE_REF = "refs/heads/main"
 # Same rule as verify-sessions-pipeline-sigstore.py: a sessions-pipeline image
-# published from a protected release-branch anchor records that ref, and the
+# published from a release-branch anchor records that ref, and the
 # anchor's suffix must be a prefix of the pinned source commit.
 ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 SOURCE_REF_MAX = 160
 # Owner-selected release-branch sources: full source commit -> the exact
-# protected anchor ref its publish recorded. Empty until the pipeline owner and
+# exact anchor ref its publish recorded. Empty until the pipeline owner and
 # Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.

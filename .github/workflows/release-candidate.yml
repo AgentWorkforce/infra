@@ -28,7 +28,7 @@ on:
         required: false
         type: string
       source_ref:
-        description: sessions-pipeline only; blank means refs/heads/main, else the protected refs/heads/release/schema-cut1-<source_sha prefix> anchor the publish recorded
+        description: sessions-pipeline only; blank means refs/heads/main, else the exact owner-selected refs/heads/release/schema-cut1-<source_sha prefix> anchor the publish recorded (the commit and ref the publisher signed; not a branch-protection claim)
         required: false
         type: string
       override_frozen:
@@ -138,7 +138,7 @@ jobs:
             echo "::error::publish_run_id applies only to sessions-pipeline."
             exit 1
           fi
-          # Only main, or (sessions-pipeline only) the protected anchor branch
+          # Only main, or (sessions-pipeline only) the anchor branch
           # release/schema-cut1-<prefix of source_sha>, bound to that exact commit.
           # The signer identity stays publish-image.yml@refs/heads/main either way.
           if [[ "$SOURCE_REF" != "refs/heads/main" ]]; then

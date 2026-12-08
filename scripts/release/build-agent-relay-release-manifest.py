@@ -16,13 +16,13 @@ SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
 COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
-# A sessions-pipeline pin from a protected release-branch anchor records its
+# A sessions-pipeline pin from a release-branch anchor records its
 # sourceRef (scripts/release/update-release-candidate.py, same rule).
 ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 # Owner-selected release-branch sources: full source commit -> the exact
-# protected anchor ref its publish recorded. Empty until the pipeline owner and
+# exact anchor ref its publish recorded. Empty until the pipeline owner and
 # Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.
