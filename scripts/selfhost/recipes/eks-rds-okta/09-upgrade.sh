@@ -97,7 +97,6 @@ ver_lt() {
 # revision's Job, which runs the OLDER migrator against the newer schema.
 # Only this release's migration Jobs (chart labels), only completed ones (status.succeeded=1),
 # only relay-control's; a while-read loop (no GNU xargs -r) does nothing on empty input.
-MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration,app.kubernetes.io/name=relay-control -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
 LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""; LDESC=""
@@ -174,6 +173,25 @@ if ! helm --kube-context "$KUBE_CONTEXT" template "$RELEASE" "$CHART_DIR" -n "$N
   die "chart $TCHART does not render with VALUES (above): fix VALUES, then rerun; nothing changed"
 fi
 ok "chart $TCHART renders with VALUES"
+# relay-control's migration Job name label, as rendered (relay-control.name
+# follows nameOverride; helm.sh/chart keeps the chart name), for the printed
+# last-resort Job delete. Falls back to the default name.
+RC_MIG_NAME="$(python3 - "$RENDER" <<'PYN'
+import re, sys
+for d in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
+    if not re.search(r"(?m)^kind:\s*Job\s*$", d):
+        continue
+    if not re.search(r"(?m)^\s+helm\.sh/chart:\s*\W?relay-control-", d):
+        continue
+    if not re.search(r"(?m)^\s+app\.kubernetes\.io/component:\s*\W?migration\W?\s*$", d):
+        continue
+    m = re.search(r"(?m)^\s+app\.kubernetes\.io/name:\s*\W?([a-z0-9][a-z0-9.-]*)\W?\s*$", d)
+    if m:
+        print(m.group(1)); break
+PYN
+)" || RC_MIG_NAME=""
+[[ "$RC_MIG_NAME" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || RC_MIG_NAME=relay-control
+MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration,app.kubernetes.io/name=$RC_MIG_NAME -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
 # Operator session erase (08) settings the cluster runs must survive: an upgrade
 # from a VALUES that lacks the fence would take it off and can bring erased
 # sessions back. Every "workload VAR=value" the deployed manifest carries must
