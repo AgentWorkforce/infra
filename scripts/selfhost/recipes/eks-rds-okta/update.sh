@@ -767,7 +767,40 @@ step_opensearch() {
 # (VALUES' own fenceCapableWorkerDigests if it sets one, else the chart's). A listed digest the
 # install does not run (a mirrored repository) is the old path, said once (FAC_WHY), not an 08 refusal.
 FAC_CV=""; FAC=1; FAC_WHY=""; FAC_SAID=""
-fac_refs() { grep -A20 'fenceCapableWorkerDigests:' | grep -oE '[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}' | sort -u || true; }
+# fac_list FILE...: global.operatorSessionErase.fenceCapableWorkerDigests as Helm merges the files
+# (in order, the last file that sets the key wins). Only an active key counts, never a comment.
+fac_list() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+REF = re.compile(r"[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}")
+want = None
+for path in sys.argv[1:]:
+    try: lines = open(path).read().split("\n")
+    except OSError: continue
+    stack = []   # (indent, key) of the open block maps
+    for i, line in enumerate(lines):
+        body = line.split(" #")[0].rstrip() if not line.lstrip().startswith("#") else ""
+        if not body.strip(): continue
+        ind = len(body) - len(body.lstrip())
+        m = re.match(r"^\s*([A-Za-z0-9_.-]+|\"[^\"]+\")\s*:(.*)$", body)
+        if not m or body.lstrip().startswith("- "): continue
+        while stack and stack[-1][0] >= ind: stack.pop()
+        key, rest = m.group(1).strip('"'), m.group(2).strip()
+        path_keys = [k for _, k in stack] + [key]
+        if path_keys == ["global", "operatorSessionErase", "fenceCapableWorkerDigests"]:
+            refs = REF.findall(rest) if rest else []
+            if not rest:
+                for nxt in lines[i + 1:]:
+                    if not nxt.strip() or nxt.lstrip().startswith("#"): continue
+                    if len(nxt) - len(nxt.lstrip()) <= ind and not nxt.lstrip().startswith("- "): break
+                    item = nxt.split(" #")[0].strip()
+                    if not item.startswith("- "): break
+                    refs += REF.findall(item)
+            want = refs
+        if not rest: stack.append((ind, key))
+for r in sorted(set(want or [])): print(r)
+PY
+}
 # The ingest-edge and referee/bob-costas images the target chart renders with this install's values.
 faw_rendered_images() { # chart-version
   local d args=() f kv=()
@@ -783,6 +816,10 @@ faw_rendered_images() { # chart-version
   [[ -n "${kv[0]}" ]] && args+=(--kube-version "${kv[0]}")
   helm template "$RELEASE" "$d/agent-relay" -n "$NAMESPACE" "${args[@]}" > "$d/out.yaml" 2>"$d/err" \
     || { echo "helm template failed: $(grep -m1 -i error "$d/err" | head -c 200)" >&2; return 1; }
+  # the list from the same files, in the same order (chart defaults first)
+  local files=("$d/agent-relay/values.yaml") n
+  for (( n = 0; n < ${#args[@]}; n++ )); do [[ "${args[n]}" == -f ]] && files+=("${args[n+1]}"); done
+  fac_list "${files[@]}" | sed 's/^/LIST /'
   python3 -I - "$d/out.yaml" <<'PY'
 import re, sys
 want = re.compile(r"^(ingest-edge|referee|bob-costas|session-status-worker|session-summary-worker)$")
@@ -792,25 +829,33 @@ for doc in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
     name = re.search(r"(?m)^  name:\s*\"?([^\"\s]+)", doc)
     if not ((comp and want.match(comp.group(1))) or (name and name.group(1).endswith("ingest-edge"))): continue
     img = re.search(r"(?m)^\s+(?:- )?image:\s*\"?([^\"\s]+)", doc)
-    if img: print(img.group(1))
+    if img: print("IMG " + img.group(1))
 PY
 }
 fence_aware_capable() {
-  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}" vals list imgs i miss="" err
+  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}" vals list imgs i miss="" err out
   [[ -n "$cv" ]] || return 1
   if [[ "$FAC_CV" != "$cv" ]]; then
     FAC_CV="$cv"; FAC=1; FAC_WHY=""; FAC_SAID=""
-    vals="$(helm show values "$HELM_CHART" --version "$cv" 2>/dev/null)" || vals=""
-    list="$(fac_refs <<<"$vals")"
+    vals="$(private_tmp)"; helm show values "$HELM_CHART" --version "$cv" > "$vals" 2>/dev/null || : > "$vals"
+    list="$(fac_list "$vals")"
     [[ -n "$list" ]] || return "$FAC"   # an older chart: no fence-aware workers (no message)
-    if grep -q 'fenceCapableWorkerDigests:' "$VALUES" 2>/dev/null; then list="$(fac_refs < "$VALUES")"; fi
+    # The pinned kit's 08 must run fence-aware workers and the worker transition itself.
+    if ! grep -q 'ERASE_FENCE_AWARE_WORKERS' "$KIT/08-session-erase.sh" 2>/dev/null \
+       || ! grep -qE '^WT_FUNCTION=' "$KIT/08-session-erase.sh" 2>/dev/null; then
+      FAC_WHY="the pinned recipe kit's 08-session-erase.sh (commit ${KIT_COMMIT:0:12}) has no fence-aware workers or worker transition; an update.sh that pins a kit with them takes this path"
+    fi
     err="$(private_tmp)"
-    if ! imgs="$(faw_rendered_images "$cv" 2>"$err" | sort -u)" || [[ -z "$imgs" ]]; then
+    if [[ -n "$FAC_WHY" ]]; then :
+    elif ! out="$(faw_rendered_images "$cv" 2>"$err")"; then
       FAC_WHY="can't render chart $cv with VALUES to compare its worker images with fenceCapableWorkerDigests ($(head -c 200 "$err"))"
+    elif imgs="$(sed -n 's/^IMG //p' <<<"$out" | sort -u)"; [[ -z "$imgs" ]]; then
+      FAC_WHY="chart $cv rendered with VALUES has no ingest-edge or referee/bob-costas Deployment image to compare with fenceCapableWorkerDigests"
     else
+      list="$(sed -n 's/^LIST //p' <<<"$out")"   # as Helm merges it: chart, extra values, VALUES, overlay
       for i in $imgs; do grep -qxF "$i" <<<"$list" || miss="$miss $i"; done
       if [[ -z "$miss" ]]; then FAC=0
-      else FAC_WHY="the ingest edge and fence-aware workers would run${miss}, which is not in global.operatorSessionErase.fenceCapableWorkerDigests ($(tr '\n' ' ' <<<"$list" | sed 's/ *$//')). A mirrored registry: if it is the same qualified digest, add that reference to the list in VALUES and rerun"; fi
+      else FAC_WHY="the ingest edge and fence-aware workers would run${miss}, which is not in global.operatorSessionErase.fenceCapableWorkerDigests ($(tr '\n' ' ' <<<"$list" | sed 's/ *$//')). A mirrored registry: if it is the same qualified digest, add that reference to the list (VALUES or an extra values file) and rerun"; fi
     fi
   fi
   if (( FAC )) && [[ -n "$FAC_WHY" && -z "$FAC_SAID" ]]; then FAC_SAID=1; warn "fence-aware workers not used: $FAC_WHY. Taking the path without them (legacy workers stop before the fence)."; fi
@@ -897,9 +942,19 @@ step_legacy() {
 }
 
 # --- session erase stages (08) ----------------------------------------------------------
+# compatibleReceiptReaders (08's fence-aware fence): the first agent-relay release whose
+# relay-control (#433, cbe54593) and relay-web (#197, 518b9be1) read erased_unverified receipts.
+# Empty until that release is known. update.sh answers 08's question only for a target at or
+# above it; otherwise 08 asks (a terminal, or ERASE_RECEIPT_READERS_CONFIRMED=yes from the operator).
+RECEIPT_READERS_MIN_RELEASE=""
+ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$2" ]]; }   # a >= b
 step_erase() {
   # A resumed run (--from erase) skips the legacy-workers step: decide the mode again here.
   (( STOP_LEGACY )) || ! fence_aware_capable || export ERASE_FENCE_AWARE_WORKERS=1
+  if [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 && -n "$RECEIPT_READERS_MIN_RELEASE" ]] && ver_ge "$TO" "$RECEIPT_READERS_MIN_RELEASE"; then
+    export ERASE_RECEIPT_READERS_CONFIRMED=yes
+    info "$TO >= $RECEIPT_READERS_MIN_RELEASE: its relay-control and relay-web read erased_unverified receipts (08's compatibleReceiptReaders answered)"
+  fi
   say_step "operator session erase (08-session-erase.sh, one stage per run)"
   if (( DRY )); then info "WOULD run 08 --check, then each stage it names in order (fence, bytes, api) until all three are on, stopping on any refusal"; result erase "would run"; return 0; fi
   local last="" ran="" rc

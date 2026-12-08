@@ -16,6 +16,12 @@ expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 SK="$T/kit"; W="$T/w"; mkdir -p "$SK" "$W" "$T/bin" "$T/state"
 cp -R "$KIT"/*.sh "$KIT"/redact.py "$KIT"/vendor "$SK"/
+# The worker-transition inputs ship provisional (WT_FINAL=0: the select refuses); the tests run a
+# copy as the release that finalizes them would (WT_FINAL=1). $T/08-as-shipped.sh is the original.
+cp "$SK/08-session-erase.sh" "$T/08-as-shipped.sh"
+sed 's/^WT_FINAL=0$/WT_FINAL=1/' "$T/08-as-shipped.sh" > "$SK/08-session-erase.sh"
+grep -qx 'WT_FINAL=1' "$SK/08-session-erase.sh" || { echo "no WT_FINAL=0 line in 08"; exit 1; }
+cp "$SK/08-session-erase.sh" "$T/08-final.sh"
 ( cd "$SK/vendor" && while read -r _ path; do
     [[ -f "$path" ]] || { mkdir -p "$(dirname "$path")"; cp "$REPO/$path" "$path"; }; done < SHA256SUMS
   : > SHA256SUMS
@@ -128,7 +134,7 @@ if "list" in a and ("-a" in a or "--all" in a):
 if "history" in a:
     if os.environ.get("STUB_NO_RELEASE"): print("Error: release: not found", file=sys.stderr); sys.exit(1)
     print(json.dumps([{"revision": st["revision"], "updated": "2026-12-01T00:00:00Z", "status": os.environ.get("STUB_STATUS", "deployed"),
-                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91"), "app_version": "2026.11.24", "description": "Upgrade complete"}])); sys.exit(0)
+                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91"), "app_version": os.environ.get("STUB_APP", "2026.11.24"), "description": "Upgrade complete"}])); sys.exit(0)
 if "get" in a and "values" in a:
     print(json.dumps(S.values(st))); sys.exit(0)
 if "pull" in a:
@@ -315,8 +321,11 @@ if "logs" in a and "job/kit-erase-wt-" in j:
     if os.environ.get("STUB_WT_FUNC") == "missing": print("FUNC missing\nDONE"); sys.exit(0)
     print("FUNC public")
     if step == "read":
-        print("MODE " + ("selected" if st.get("wtSelected") else os.environ.get("STUB_WT_MODE", "none")))
+        # STUB_WT_MODE_AFTER: what a read shows after the select reported an error
+        after = os.environ.get("STUB_WT_MODE_AFTER") if st.get("wtRefused") else None
+        print("MODE " + (after or ("selected" if st.get("wtSelected") else os.environ.get("STUB_WT_MODE", "none"))))
     elif os.environ.get("STUB_WT_REFUSE"):
+        st["wtRefused"] = True; S.save(st)
         print("ERROR ERROR:  operator erase receipts already exist")
     else:
         st["wtSelected"] = True; S.save(st); print("SELECTED t")
@@ -451,13 +460,13 @@ reset
 o="$(STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: refused while a legacy worker runs; nothing changed" '[[ $rc != 0 ]] && grep -q "stage fence refused" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
 reset
-o="$(ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "fence: fence-aware workers keep running through the fence" '[[ $rc == 0 ]] && changed && ! grep -qE "scale .*(referee|bob-costas|session-status-worker|session-summary-worker)" "$W/k.log" && grep -q "fence-aware worker agent-relay-session-status-worker rolled out" <<<"$o" && grep -q "PASS  fence-aware workers (agent-relay-session-status-worker) carry SESSION_ERASE_FENCE_ENFORCED=1" <<<"$o"'
 reset
-o="$(STUB_FAW=1 STUB_FAW_NODIGEST=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(STUB_FAW=1 STUB_FAW_NODIGEST=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "fence: fence-aware mode without a capable worker image is refused, nothing changed" '[[ $rc != 0 ]] && grep -q "stage fence refused" <<<"$o" && grep -q "no fence-capable worker image is listed" <<<"$o" && ! changed'
 reset
-o="$(STUB_UNROLLED=worker ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(STUB_UNROLLED=worker ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "fence: a fence-aware worker rollout not finished (old pods) fails the fence; the worker transition is not selected" \
   '[[ $rc != 0 ]] && grep -q "FAIL  fence-aware worker rollout not finished (old pods still run): agent-relay-session-status-worker" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
 o="$(STUB_UNROLLED=worker STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
@@ -467,7 +476,7 @@ o="$(STUB_WORKER_NOFENCE=1 STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_AC
 expect "bytes: refused while an active fence-aware worker lacks the fence (its pods may still write unfenced)" \
   '[[ $rc != 0 ]] && grep -q "the fence is not on everywhere yet" <<<"$o" && [[ "$(jq -r .bytes "$W/state.json")" != true ]]'
 reset
-o="$(ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "fence: fence-aware mode writes the worker fences, the unverified outcome, the reader attestation and the worker transition with the fence" \
   '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); g=v[\"global\"][\"operatorSessionErase\"]; c=v[\"sessions-pipeline\"][\"worker\"][\"components\"]; assert g[\"fenceEnforced\"] is True and g[\"unverifiedOutcome\"][\"enabled\"] is True and g[\"compatibleReceiptReaders\"] is True and g[\"workerTransition\"][\"enabled\"] is True and c[\"bob-costas\"][\"eraseFence\"][\"enforced\"] is True and c[\"referee\"][\"eraseFence\"][\"enforced\"] is True" "$T/values.yaml"'
 reset
@@ -707,11 +716,11 @@ reset
 o="$(run08 --check)"; rc=$?
 expect "check outside FAW: no bucket encryption or lifecycle read" '[[ $rc == 0 ]] && ! grep -qE "get-bucket-(encryption|lifecycle)" "$W/aws.log" && ! grep -q "default encryption" <<<"$o"'
 reset
-o="$(STUB_ENC=AES256 STUB_LIFECYCLE=elsewhere ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(STUB_ENC=AES256 STUB_LIFECYCLE=elsewhere ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "FAW fence: SSE-S3 and lifecycle rules outside the key root (or without expiry) pass" \
   '[[ $rc == 0 ]] && grep -q "default encryption AES256 (SSE-S3)" <<<"$o" && grep -q "no lifecycle rule expires objects or versions under 96bulls/" <<<"$o"'
 reset
-o="$(STUB_LIFECYCLE=disabled ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(STUB_LIFECYCLE=disabled ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "FAW fence: a Disabled lifecycle rule does not count" '[[ $rc == 0 ]]'
 for c in "STUB_ENC=aws:kms|default encryption is aws:kms|SSEAlgorithm" \
          "STUB_ENC=aws:kms:dsse|default encryption is aws:kms:dsse|SSEAlgorithm" \
@@ -722,18 +731,18 @@ for c in "STUB_ENC=aws:kms|default encryption is aws:kms|SSEAlgorithm" \
   IFS='|' read -r kv want fix <<<"$c"
   reset
   # shellcheck disable=SC2163  # kv is NAME=value
-  o="$(export "$kv"; ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+  o="$(export "$kv"; ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
   expect "FAW fence: $kv is refused (NO with the fix), nothing changed" \
     '[[ $rc != 0 ]] && grep -q "FAIL  .*$want" <<<"$o" && grep -q "fix: .*$fix" <<<"$o" && grep -q "stage fence refused" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
 done
 reset
-o="$(STUB_VERSIONING=deny STUB_ENC=deny STUB_LIFECYCLE=deny ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+o="$(STUB_VERSIONING=deny STUB_ENC=deny STUB_LIFECYCLE=deny ERASE_AWS_ROLE_ARN=$WTR STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
 expect "FAW fence: settings this login can't read are UNKNOWN (warned with what to confirm), not FAIL" \
   '[[ $rc == 0 ]] && [[ "$(grep -c "WARN  UNKNOWN can.t read" <<<"$o")" == 3 ]] && grep -q "AccessDenied; s3:GetEncryptionConfiguration" <<<"$o" && grep -q "to do: confirm with the AWS admin" <<<"$o" && ! grep -q "FAIL  .*bucket" <<<"$o"'
 
 # --- FAW: the one-time worker transition (operator_erase_select_worker_transition_v1) ------------------
 WTD="$T/state/session-erase/worker-transition-$(printf 'stub|agent-relay|agent-relay' | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:8])')"
-faw08() { ERASE_AWS_ROLE_ARN="$WTR" STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 "$@"; }
+faw08() { ERASE_RECEIPT_READERS_CONFIRMED="${ERASE_RECEIPT_READERS_CONFIRMED-yes}" ERASE_AWS_ROLE_ARN="$WTR" STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 "$@"; }
 wt_selects() { grep -c "create cm kit-erase-wt-select" "$W/k.log" 2>/dev/null; }
 reset
 o="$(faw08 --check)"; rc=$?
@@ -799,6 +808,39 @@ reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.js
 o="$(faw08 --check)"; rc=$?
 expect "FAW check: with the fence live and nothing selected, the bytes stage waits for the worker transition" \
   'grep -q "next: bash 08-session-erase.sh --stage bytes" <<<"$o" && grep -q "TODO  the worker transition is not selected" <<<"$o"'
+# a select that reports an error: the mode is read again before the attempt is forgotten
+reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
+o="$(STUB_WT_REFUSE=1 STUB_WT_MODE_AFTER=selected ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW: the call reports an error but the mode reads selected: recorded as done, no pending marker" \
+  '[[ $rc == 0 ]] && grep -q "but sessions.operator_erase_install_mode shows it selected" <<<"$o" && [[ -f "$WTD/selected" && ! -e "$WTD/pending" ]]'
+reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
+o="$(STUB_WT_REFUSE=1 STUB_WT_MODE_AFTER=unknown ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW: the call reports an error and the mode can't be read: outcome unknown, the pending marker stays" \
+  '[[ $rc != 0 ]] && grep -q "the outcome is unknown, so" <<<"$o" && [[ -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
+reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
+o="$(STUB_WT_REFUSE=1 STUB_WT_MODE_AFTER=none ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW: the call reports an error and the mode reads none: refused, the pending marker cleared" \
+  '[[ $rc != 0 ]] && grep -q "shows nothing selected" <<<"$o" && [[ ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
+# the inputs are provisional in the shipped script: the one-way select refuses
+reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
+cp "$T/08-as-shipped.sh" "$SK/08-session-erase.sh"
+o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+cp "$T/08-final.sh" "$SK/08-session-erase.sh"
+expect "FAW: as shipped (WT_FINAL=0) the worker-transition select refuses: inputs are provisional; no select Job, no pending" \
+  '[[ $rc != 0 ]] && grep -q "worker-transition inputs are provisional; awaiting pipeline review" <<<"$o" && [[ "$(wt_selects)" == 0 && ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
+# compatibleReceiptReaders is never written true silently
+reset
+o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: compatibleReceiptReaders needs its own confirmation (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
+  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (the release runs 2026.11.24; the first release known to ship them is not set yet)" <<<"$o" && grep -q "ERASE_RECEIPT_READERS_CONFIRMED=yes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+reset
+sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.11.9"/' "$T/08-final.sh" > "$SK/08-session-erase.sh"
+o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: the release at or above the receipt-reader floor needs no confirmation" '[[ $rc == 0 ]] && grep -q "the release runs 2026.11.24 (>= 2026.11.9)" <<<"$o"'
+reset
+o="$(STUB_APP=2026.11.8 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+cp "$T/08-final.sh" "$SK/08-session-erase.sh"
+expect "FAW fence: a release below the receipt-reader floor still asks" '[[ $rc != 0 ]] && grep -q "the release runs 2026.11.8; the first release known to ship them is 2026.11.9" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 reset; echo '{"fence": true, "wfence": true}' > "$W/state.json"
 o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence over a fence without the worker-transition keys: not 'already on'; the upgrade applies them, then selects" \

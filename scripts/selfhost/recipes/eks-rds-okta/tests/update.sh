@@ -61,7 +61,9 @@ case "$a" in
   # STUB_FAW=1: the target chart lists a fence-capable worker image
   "show values "*) echo "$a" >> "$W/show-values.log"; [[ -z "${STUB_FAW:-}" ]] && printf 'global:\n  operatorSessionErase:\n    fenceCapableWorkerDigests: []\n' \
     || printf 'global:\n  operatorSessionErase:\n    fenceCapableWorkerDigests:\n      - ghcr.io/example/worker@sha256:%s\n' "$(printf '0%.0s' {1..64})" ;;
-  "pull "*) d="${a#*--untardir }"; d="${d%% *}"; mkdir -p "$d/agent-relay" ;;
+  # the pulled chart's values.yaml carries the same list as show values
+  "pull "*) d="${a#*--untardir }"; d="${d%% *}"; mkdir -p "$d/agent-relay"
+    [[ -z "${STUB_FAW:-}" ]] || printf 'global:\n  # fenceCapableWorkerDigests: [example.org/not-this@sha256:%s]\n  operatorSessionErase:\n    fenceCapableWorkerDigests:\n      - ghcr.io/example/worker@sha256:%s  # the qualified image\n' "$(printf '9%.0s' {1..64})" "$(printf '0%.0s' {1..64})" > "$d/agent-relay/values.yaml" ;;
   # the rendered ingest edge and referee images: the listed one, or STUB_RENDER_IMAGE (a mirror)
   "template "*) echo "$a" >> "$W/template.log"; [[ -z "${STUB_RENDER_FAIL:-}" ]] || { echo "Error: render failed" >&2; exit 1; }
     i="${STUB_RENDER_IMAGE:-ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64})}"
@@ -152,6 +154,7 @@ exit "${STUB_09_RC:-0}"
 X
 cat > "$RK/08-session-erase.sh" <<'X'
 . "$(dirname "$0")/env.sh"
+WT_FUNCTION=stub   # with ERASE_FENCE_AWARE_WORKERS below: the markers of a fence-aware 08
 on() { grep -qx "$1" "$W/erase" 2>/dev/null; }
 case "$1" in
   --print-iam-policy)
@@ -171,7 +174,7 @@ case "$1" in
     else echo "    PASS  all three stages are on"; fi
     echo "    RESULT: READY WITH 1 TODO"; exit 0 ;;
   --stage)
-    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}${ERASE_FENCE_AWARE_WORKERS:+ faw=$ERASE_FENCE_AWARE_WORKERS}" >> "$W/calls.log"
+    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}${ERASE_FENCE_AWARE_WORKERS:+ faw=$ERASE_FENCE_AWARE_WORKERS}${ERASE_RECEIPT_READERS_CONFIRMED:+ readers=$ERASE_RECEIPT_READERS_CONFIRMED}" >> "$W/calls.log"
     # (08 with ERASE_FENCE_AWARE_WORKERS=1 accepts running referee and bob-costas, never hoopdb-indexer)
     if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && { [[ "${ERASE_FENCE_AWARE_WORKERS:-}" != 1 ]] || grep -qw hoopdb-indexer "$W/legacy"; }; }; then
       echo "    FAIL  something unmet"; echo "ERROR: stage $2 refused: 1 unmet requirement(s) above; nothing changed" >&2; exit 1; fi
@@ -214,6 +217,12 @@ chmod +x "$T/bin/curl"
     printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"; done ) > "$T/sums"
 export RAW_DIR="$T/raw" UPDATE_KIT_RAW=https://raw.test/AgentWorkforce/infra UPDATE_KIT_COMMIT=$C UPDATE_KIT_SUMS="$T/sums" \
   RELEASE_SCRIPTS_URL=https://raw.test/vendor
+# C2: a pinned kit whose 08 predates fence-aware workers (no ERASE_FENCE_AWARE_WORKERS, no WT_FUNCTION)
+C2=89abcdef0123456789abcdef0123456789abcdef; RK2="$T/raw/AgentWorkforce/infra/$C2/scripts/selfhost/recipes/eks-rds-okta"
+mkdir -p "$(dirname "$RK2")"; cp -R "$RK" "$RK2"
+sed 's/^WT_FUNCTION=stub.*/: an older 08/; s/ERASE_FENCE_AWARE_WORKERS/ERASE_OLD_KNOB/g' "$RK/08-session-erase.sh" > "$RK2/08-session-erase.sh"
+( cd "$RK2" && for f in lib.sh redact.py vendor/SHA256SUMS 02-opensearch-roles.sh 03-install.sh 07-verify.sh 08-session-erase.sh 09-upgrade.sh; do
+    printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"; done ) > "$T/sums2"
 
 reset() {
   rm -rf "${T:?}/state" "${W:?}"/* "$SK/eraser-iam-policy.json" "$SK/evidence"; mkdir -p "$T/state"; chmod 700 "$T/state"
@@ -502,8 +511,34 @@ printf '%s\nglobal:\n  operatorSessionErase:\n    fenceCapableWorkerDigests:\n  
 o="$(STUB_FAW=1 STUB_RENDER_IMAGE=$M STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "the mirrored reference listed in VALUES' fenceCapableWorkerDigests: fence-aware" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1" "$W/calls.log" && ! grep -q "fence-aware workers not used" <<<"$o"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+printf '%s\nglobal:\n  operatorSessionErase:\n    # fenceCapableWorkerDigests:\n    #   - %s\n' "$VALUES0" "$M" > "$T/values.yaml"
+o="$(STUB_FAW=1 STUB_RENDER_IMAGE=$M ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "a commented-out fenceCapableWorkerDigests in VALUES does not count: the mirrored image is not listed, the old path" \
+  '[[ $rc == 3 ]] && grep -q "fence-aware workers not used: the ingest edge and fence-aware workers would run $M" <<<"$o" && ! grep -q "faw=1" "$W/calls.log"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+printf 'global:\n  operatorSessionErase:\n    fenceCapableWorkerDigests:\n      - %s\n' "$M" > "$T/mirror-values.yaml"
+o="$(HELM_EXTRA_VALUES="$T/mirror-values.yaml" STUB_FAW=1 STUB_RENDER_IMAGE=$M STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "the mirrored reference listed in an extra values file (merged as the render merges it): fence-aware" \
+  '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1" "$W/calls.log" && ! grep -q "fence-aware workers not used" <<<"$o" && grep -q -- "-f $T/mirror-values.yaml" "$W/template.log"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(STUB_FAW=1 STUB_RENDER_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "the target chart can't be rendered to compare images: the old path, with the reason" '[[ $rc == 3 ]] && grep -q "fence-aware workers not used: can.t render chart" <<<"$o" && ! grep -q "faw=1" "$W/calls.log"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(UPDATE_KIT_COMMIT=$C2 UPDATE_KIT_SUMS="$T/sums2" STUB_FAW=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "fence-capable chart, but the pinned kit's 08 has no fence-aware workers: the existing pause, said once, no render" \
+  '[[ $rc == 3 ]] && [[ "$(grep -c "fence-aware workers not used: the pinned recipe kit.s 08-session-erase.sh (commit 89abcdef0123) has no fence-aware workers or worker transition" <<<"$o")" == 1 ]] && grep -q -- "--stop-legacy-workers" <<<"$o" && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && [[ ! -s "$W/template.log" ]] && ! grep -q "faw=1" "$W/calls.log"'
+# compatibleReceiptReaders: update.sh answers 08 only for a target known to ship compatible readers
+FAWRUN() { echo "hoopdb-indexer referee bob-costas" > "$W/legacy"; STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null; }
+cp "$SK/update.sh" "$T/update.sh.orig"
+reset; o="$(FAWRUN)"; rc=$?
+expect "fence-aware, no receipt-reader floor known: update.sh does not answer 08's compatibleReceiptReaders question" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1$" "$W/calls.log"'
+sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.12.1"/' "$T/update.sh.orig" > "$SK/update.sh"
+reset; o="$(FAWRUN)"; rc=$?
+expect "fence-aware, target at or above the receipt-reader floor: update.sh passes the confirmation to 08" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1 readers=yes$" "$W/calls.log" && grep -q "2026.12.6 >= 2026.12.1" <<<"$o"'
+sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.12.10"/' "$T/update.sh.orig" > "$SK/update.sh"
+reset; o="$(FAWRUN)"; rc=$?
+cp "$T/update.sh.orig" "$SK/update.sh"
+expect "fence-aware, target below the receipt-reader floor (2026.12.6 < 2026.12.10): not passed, 08 asks" '[[ $rc == 0 ]] && ! grep -q "readers=" "$W/calls.log"'
 reset; STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null >/dev/null
 expect "older chart, --create-eraser-role: no fence-aware permission on the role" '[[ -f "$W/iam/pol-$EN-agent-relay-session-eraser" ]] && ! grep -q "PutObject\|GetLifecycleConfiguration" "$W/iam/pol-$EN-agent-relay-session-eraser"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"

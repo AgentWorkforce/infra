@@ -76,6 +76,17 @@ WT_MIGRATIONS='["96bulls:0007_summary_erase_cutover.sql","upstream:2026120803000
 WT_MODE_TABLE="sessions.operator_erase_install_mode"   # read-only: its mode column says if it is selected
 WT_MODE_SELECTED="worker_transition"
 WT_INGEST_ENV="SESSION_ERASE_WORKER_TRANSITION"   # the chart renders it =1 on the ingest edge
+# 0 while the inputs above are provisional: the one-way select refuses. The release flips it
+# to 1 once the pipeline function is final (pipeline review passed).
+WT_FINAL=0
+# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read
+# erased_unverified receipts: relay-control containing #433 and relay-web containing #197.
+# The cluster shows image digests, not those commits, so the floor is the first agent-relay
+# release that ships both; empty until that release is known. Below it (or empty) the fence
+# asks (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
+RECEIPT_READERS_RELAY_CONTROL_COMMIT="cbe54593"   # relay-control #433
+RECEIPT_READERS_RELAY_WEB_COMMIT="518b9be1"       # relay-web #197
+RECEIPT_READERS_MIN_RELEASE=""                    # e.g. 2026.12.9
 
 MODE=""; STAGE=""
 while (( $# )); do
@@ -120,7 +131,7 @@ RC='.["relay-control"]'
 
 # --- What the cluster runs now (read-only) ---------------------------------
 VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"
-REV=""; RSTATUS=""; RCHART=""
+REV=""; RSTATUS=""; RCHART=""; RAPP=""
 load_release() {
   local l err; err="$(private_tmp)"
   # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
@@ -131,7 +142,7 @@ load_release() {
   fi
   [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
   REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
-  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
+  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"; RAPP="$(jq -r '.[0].app_version // ""' <<<"$l")"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json > "$VALS_ALL" 2>"$err" \
     || die "helm get values --all failed ($(head -c 200 "$err"))"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json > "$VALS_USER" 2>"$err" \
@@ -510,6 +521,7 @@ worker_transition_select() {
     ok "the database already shows the worker transition selected ($WT_MODE_TABLE); not run again"; return 0
   fi
   [[ ! -f "$WT_PENDING" ]] || die "an earlier run started the worker transition and its outcome is unknown ($WT_PENDING), and the database does not show it ($WT_MODE_TABLE: ${mode:-unknown}). It is one-way: never re-run blindly. Ask Agent Relay support to check, then remove $WT_PENDING to retry"
+  (( WT_FINAL )) || die "worker-transition inputs are provisional; awaiting pipeline review (WT_FINAL=0 in this script: the release that finalizes $WT_FUNCTION sets it to 1). Nothing selected; the fence stays on"
   # the attestation record: canonical JSON, no trailing newline; $2 is the SHA-256 of these bytes
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$WT_DIR/attestation-$RUN_TS.json"
   jq -cnj --arg i "$WT_INSTALL" --arg d "sha256:${WT_DIGEST##*@sha256:}" --argjson m "$WT_MIGRATIONS" --arg at "$at" \
@@ -524,8 +536,20 @@ worker_transition_select() {
     printf '%s %s %s %s\n' "$at" "$rsha" "$osha" "$WT_DIGEST" > "$WT_DONE"; rm -f "$WT_PENDING"
     ok "worker transition SELECTED ($(sed -n 's/^SELECTED //p' <<<"$out" | head -n1)); recorded in $WT_DONE"
   elif grep -q '^ERROR ' <<<"$out" && grep -qx DONE <<<"$out"; then
-    rm -f "$WT_PENDING"   # the transaction failed and rolled back: nothing selected
-    die "$WT_FUNCTION refused: $(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-). Nothing selected; the fence stays on"
+    # The call reported an error. Read the mode again before forgetting the attempt (a commit
+    # can land even when the client sees an error): selected is done, none clears, unknown keeps.
+    local why; why="$(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)"
+    mode="$(worker_transition_job read | sed -n 's/^MODE //p' | head -n1)"
+    case "$mode" in
+      selected)
+        printf '%s %s %s %s\n' "$at" "$rsha" "$osha" "$WT_DIGEST" > "$WT_DONE"; rm -f "$WT_PENDING"
+        ok "worker transition SELECTED (the call reported '$why', but $WT_MODE_TABLE shows it selected); recorded in $WT_DONE" ;;
+      none)
+        rm -f "$WT_PENDING"   # rolled back: nothing selected
+        die "$WT_FUNCTION refused: $why. $WT_MODE_TABLE shows nothing selected; the fence stays on" ;;
+      *)
+        die "$WT_FUNCTION reported '$why' and $WT_MODE_TABLE can't be read now (${mode:-no answer}): the outcome is unknown, so $WT_PENDING stays. Rerun --stage fence: it reads $WT_MODE_TABLE first and never re-runs blindly" ;;
+    esac
   else
     die "the worker transition Job did not finish ($(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)): its outcome is unknown, so $WT_PENDING stays. Rerun --stage fence: it reads $WT_MODE_TABLE first and never re-runs blindly"
   fi
@@ -1177,6 +1201,22 @@ sync_values() { # stage
   finish
 }
 
+# compatibleReceiptReaders is never written true silently: the deployed release is at or above
+# RECEIPT_READERS_MIN_RELEASE, or the operator confirms (ERASE_RECEIPT_READERS_CONFIRMED=yes or a
+# typed yes; ERASE_CONFIRM=yes does not answer this one). Already true in the release: nothing to ask.
+receipt_readers_gate() {
+  local q="relay-control (with #433, $RECEIPT_READERS_RELAY_CONTROL_COMMIT) and relay-web (with #197, $RECEIPT_READERS_RELAY_WEB_COMMIT) read erased_unverified receipts"
+  if vt '.global.operatorSessionErase.compatibleReceiptReaders'; then ok "compatibleReceiptReaders is already true in the release"; return 0; fi
+  if [[ -n "$RECEIPT_READERS_MIN_RELEASE" && -n "$RAPP" && "$RAPP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+     && [[ "$(printf '%s\n%s\n' "$RECEIPT_READERS_MIN_RELEASE" "$RAPP" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$RECEIPT_READERS_MIN_RELEASE" ]]; then
+    ok "the release runs $RAPP (>= $RECEIPT_READERS_MIN_RELEASE): $q; compatibleReceiptReaders: true"; return 0
+  fi
+  local why="the release runs ${RAPP:-an unknown version}; the first release known to ship them is ${RECEIPT_READERS_MIN_RELEASE:-not set yet}"
+  if [[ "${ERASE_RECEIPT_READERS_CONFIRMED:-}" == yes ]]; then info "confirmed by ERASE_RECEIPT_READERS_CONFIRMED=yes ($why): $q"; return 0; fi
+  [[ -t 0 ]] || die "compatibleReceiptReaders needs a confirmation ($why): check that $q, then rerun with ERASE_RECEIPT_READERS_CONFIRMED=yes; nothing changed"
+  local a; read -r -p "    $why. Do $q? Type yes: " a
+  [[ "$a" == yes ]] || die "compatibleReceiptReaders not confirmed; nothing changed"
+}
 confirm() { # question
   [[ "${ERASE_CONFIRM:-}" == yes ]] && { info "confirmed by ERASE_CONFIRM=yes: $1"; return 0; }
   [[ -t 0 ]] || die "not a terminal: confirm with ERASE_CONFIRM=yes ($1)"
@@ -1441,6 +1481,7 @@ overlay_from "$SETTINGS" > "$OVERLAY"
 info "keys this stage sets (no secret values): $(jq -c . "$OVERLAY")"
 render_checks "$STAGE" "$VSETTINGS" "$OVERLAY"
 
+if [[ "$STAGE" == fence ]] && (( FAW )); then receipt_readers_gate; fi
 case "$STAGE" in
   fence) confirm "PostgreSQL (RDS) has a fresh snapshot (its identifier written down; this script does not record it), the Locker bucket is versioned, and async admission work and direct-upload grants are drained?" ;;
   bytes) confirm "PostgreSQL has a fresh snapshot (identifier written down)? From now on an erase removes Locker object versions and search rows for good." ;;
