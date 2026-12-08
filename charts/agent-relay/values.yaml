@@ -252,6 +252,19 @@ global:
   # operator erase API and byte deletion remain separately default-off.
   operatorSessionErase:
     fenceEnforced: false
+    # The one services image qualified as erase-fence capable in this release:
+    # the full rendered worker reference <repository>@sha256:<digest> that the
+    # customer profiles (values-eks.yaml, values-eks-rds-native.yaml,
+    # values-gcp.yaml) and the release image overlay pin for the worker
+    # (bob-costas, referee) and the ingest edge. With fenceEnforced, a
+    # fence-aware bob-costas or referee (worker.components.<name>.eraseFence.enforced)
+    # runs beside the erase only on this image, and only with
+    # workerTransition and unverifiedOutcome on (sessions-pipeline values.yaml).
+    # A mirrored or otherwise overridden worker repository renders a different
+    # reference: list that one instead (the chart compares the exact string).
+    # update.sh reads this list (helm show values) to choose the fence-aware path.
+    fenceCapableWorkerDigests:
+      - ghcr.io/agentworkforce/sessions-pipeline@sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
   # Gate-only (off by default; nothing changes unless enabled): relaygate
   # becomes the only way into Relaycast and Sessions. One switch, read by every
   # chart involved: the public cast and history routes (gkeIngress,
