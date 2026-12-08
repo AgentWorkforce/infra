@@ -337,6 +337,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertIn(DIGEST_B, second)
             self.assertNotIn(DIGEST_A, second)
 
+    @mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {SHA_A: "refs/heads/release/schema-cut1-" + SHA_A[:8]})
     def test_sessions_release_branch_ref_is_recorded_and_validated(self):
         ref = "refs/heads/release/schema-cut1-" + SHA_A[:8]
         with tempfile.TemporaryDirectory() as directory:
@@ -536,6 +537,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
             (root / name).write_text(json.dumps({"dsseEnvelope": {"payload": payload}}))
         return digest, source_sha
 
+    @mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {"c" * 40: "refs/heads/release/schema-cut1-" + "c" * 8})
     def test_release_branch_source_ref_passes_when_all_three_claims_carry_it(self):
         ref = "refs/heads/release/schema-cut1-" + "c" * 8
         with tempfile.TemporaryDirectory() as directory:
@@ -556,6 +558,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "source_ref"):
                     VERIFY.verify(root, digest, source_sha, str(RUN_ID))
 
+    @mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {"c" * 40: "refs/heads/release/schema-cut1-" + "c" * 8})
     def test_release_branch_source_ref_must_match_in_every_claim(self):
         ref = "refs/heads/release/schema-cut1-" + "c" * 8
         mutations = {
@@ -581,36 +584,59 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
 
-    def test_only_main_or_the_sha_bound_cut1_anchor_is_an_accepted_source_ref(self):
-        sha = "c96fd08f" + "a" * 32
-        for ref in (
-            "refs/heads/main",
-            "refs/heads/release/schema-cut1-c96fd08f",
-            "refs/heads/release/schema-cut1-" + sha,
-        ):
+    def test_release_branch_sources_ship_empty_so_failed_c96fd08f_is_ineligible(self):
+        self.assertEqual(VERIFY.RELEASE_BRANCH_SOURCES, {})
+        self.assertEqual(MODULE.RELEASE_BRANCH_SOURCES, {})
+        c96 = "c96fd08f8d08eb3dd2e6680373657218c0c934e2"
+        for ref in ("refs/heads/release/schema-cut1-c96fd08f", "refs/heads/release/schema-cut1-" + c96):
             with self.subTest(ref=ref):
-                VERIFY.validate_source_ref(ref, sha)
-                MODULE.validate_source_ref("sessions-pipeline", ref, sha)
-        for ref in (
-            "",
-            "refs/heads/feature/x",
-            "refs/heads/release/agent-relay-1.2.3",
-            "refs/heads/release/schema-cut1-",
-            "refs/heads/release/schema-cut1-c96fd08",  # under 8 hex
-            "refs/heads/release/schema-cut1-36d1e3d4",  # names another commit
-            "refs/heads/release/schema-cut1-C96FD08F",
-            "refs/heads/release/schema-cut1-c96fd08f-x",
-            "refs/heads/release/schema-other-c96fd08f",
-            "refs/heads/review/schema-cut1-c96fd08f",
-            "refs/heads/review/selfhost-erase-worker-fence-cut1",
-            "refs/tags/release/schema-cut1-c96fd08f",
-            "refs/heads/release/schema-cut1-" + sha + "a",
+                with self.assertRaisesRegex(ValueError, "owner-selected"):
+                    VERIFY.validate_source_ref(ref, c96)
+                with self.assertRaisesRegex(ValueError, "owner-selected"):
+                    MODULE.validate_source_ref("sessions-pipeline", ref, c96)
+        VERIFY.validate_source_ref("refs/heads/main", c96)
+        MODULE.validate_source_ref("sessions-pipeline", "refs/heads/main", c96)
+
+    def test_the_three_release_branch_allowlists_are_identical(self):
+        root = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "release"
+        lines = []
+        for name in (
+            "verify-sessions-pipeline-sigstore.py",
+            "update-release-candidate.py",
+            "build-agent-relay-release-manifest.py",
         ):
-            with self.subTest(ref=ref):
-                with self.assertRaises(ValueError):
-                    VERIFY.validate_source_ref(ref, sha)
-                with self.assertRaises(ValueError):
-                    MODULE.validate_source_ref("sessions-pipeline", ref, sha)
+            text = (root / name).read_text()
+            start = text.index("RELEASE_BRANCH_SOURCES: dict[str, str] = ")
+            lines.append(text[start:text.index("\n", start)])
+        self.assertEqual(len(set(lines)), 1, lines)
+
+    def test_only_main_or_the_exact_owner_selected_pair_is_accepted(self):
+        sha = "36d1e3d4" + "a" * 32
+        other = "b" * 40
+        selected = "refs/heads/release/schema-cut1-36d1e3d4"
+        with mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {sha: selected}), \
+             mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {sha: selected}):
+            for ref, source_sha in (("refs/heads/main", sha), (selected, sha)):
+                with self.subTest(ref=ref):
+                    VERIFY.validate_source_ref(ref, source_sha)
+                    MODULE.validate_source_ref("sessions-pipeline", ref, source_sha)
+            for ref, source_sha in (
+                (selected, other),  # the selected ref claimed for another commit
+                ("refs/heads/release/schema-cut1-" + sha, sha),  # a different ref for the selected commit
+                ("refs/heads/release/schema-cut1-c96fd08f", sha),
+                ("", sha),
+                ("refs/heads/feature/x", sha),
+                ("refs/heads/release/schema-cut1-36d1e3d", sha),
+                ("refs/heads/release/schema-cut1-36D1E3D4", sha),
+                ("refs/heads/review/schema-cut1-36d1e3d4", sha),
+                ("refs/tags/release/schema-cut1-36d1e3d4", sha),
+                (selected + "\n", sha),
+            ):
+                with self.subTest(ref=ref, source_sha=source_sha):
+                    with self.assertRaises(ValueError):
+                        VERIFY.validate_source_ref(ref, source_sha)
+                    with self.assertRaises(ValueError):
+                        MODULE.validate_source_ref("sessions-pipeline", ref, source_sha)
         self.assertEqual(VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern)
 
     def test_exact_receipt_claims_and_both_cosign_bundles_are_required(self):

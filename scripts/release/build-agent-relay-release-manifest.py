@@ -21,6 +21,12 @@ RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
+# Owner-selected release-branch sources: full source commit -> the exact
+# protected anchor ref its publish recorded. Empty until the pipeline owner and
+# Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
+# Keep identical in verify-sessions-pipeline-sigstore.py,
+# update-release-candidate.py and build-agent-relay-release-manifest.py.
+RELEASE_BRANCH_SOURCES: dict[str, str] = {}
 CHART_PATH = re.compile(r"^[A-Za-z0-9._/-]+$")
 VALUES_OVERLAY = "release-images.values.yaml"
 VALUES_OVERLAY_PROFILES = {"gcp", "eks"}
@@ -138,9 +144,7 @@ def apply_candidate_pins(
             not isinstance(pin["sourceRef"], str)
             or len(pin["sourceRef"]) > 160
             or not ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"])
-            or not str(pin["sourceRevision"]).startswith(
-                ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"]).group(1)
-            )
+            or RELEASE_BRANCH_SOURCES.get(pin["sourceRevision"]) != pin["sourceRef"]
         ):
             fail(f"{path}: invalid sessions-pipeline sourceRef")
         image_repository, source_repository = RELEASE_CANDIDATE_COMPONENTS[component]

@@ -23,6 +23,12 @@ ANCHOR_SOURCE_REF = re.compile(
     r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 SOURCE_REF_MAX = 160
+# Owner-selected release-branch sources: full source commit -> the exact
+# protected anchor ref its publish recorded. Empty until the pipeline owner and
+# Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
+# Keep identical in verify-sessions-pipeline-sigstore.py,
+# update-release-candidate.py and build-agent-relay-release-manifest.py.
+RELEASE_BRANCH_SOURCES: dict[str, str] = {}
 ALLOWED_SCRUBBER = re.compile(r"^0\.5\.0-alpha\.(5|[89]|[1-9][0-9]+)$")
 MARKER_START = "<!-- release-candidate-pins:start -->"
 MARKER_END = "<!-- release-candidate-pins:end -->"
@@ -73,13 +79,12 @@ def validate_source_ref(component: str, source_ref: str, source_sha: str) -> Non
         return
     if component != "sessions-pipeline":
         fail(f"{component} images must come from {MAIN_SOURCE_REF}")
-    match = ANCHOR_SOURCE_REF.fullmatch(source_ref) if len(source_ref) <= SOURCE_REF_MAX else None
-    if not match:
+    if len(source_ref) > SOURCE_REF_MAX or not ANCHOR_SOURCE_REF.fullmatch(source_ref):
         fail(
             "source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix, 8-40 hex>"
         )
-    if not source_sha.startswith(match.group(1)):
-        fail("source_ref anchor does not name source_sha")
+    if RELEASE_BRANCH_SOURCES.get(source_sha) != source_ref:
+        fail("source_ref is not the owner-selected release-branch source for source_sha")
 
 
 def check_policy(
