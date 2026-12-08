@@ -233,6 +233,8 @@ def selected(labels):
 IMG = "ghcr.io/example/img@sha256:" + "0" * 64   # the stub chart lists it in fenceCapableWorkerDigests
 def deploy(name, labels, env, role=""):
     image = os.environ.get("STUB_INGEST_IMAGE") if role == "ingest" and os.environ.get("STUB_INGEST_IMAGE") else os.environ.get("STUB_IMAGE", IMG)
+    if role == "control" and os.environ.get("STUB_CONTROL_IMAGE"): image = os.environ["STUB_CONTROL_IMAGE"]
+    if role == "webapp": image = os.environ["STUB_WEBAPP_IMAGE"]
     unrolled = role and role in os.environ.get("STUB_UNROLLED", "").split(",")
     # an unfinished rollout: the new template exists, one old pod still serves
     status = {"observedGeneration": 3, "replicas": 2 if unrolled else 1, "updatedReplicas": 1, "readyReplicas": 2 if unrolled else 1,
@@ -259,6 +261,8 @@ if "get" in a and "deploy" in a and "json" in a:
         # referee as the worker chart names it; its fence env once eraseFence.enforced is deployed (st wfence)
         wenv = [{"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}] if st.get("wfence") and not os.environ.get("STUB_WORKER_NOFENCE") else []
         items.append(deploy("agent-relay-session-status-worker", dict(inst, **{"app.kubernetes.io/name": "sessions-pipeline-worker", "app.kubernetes.io/component": "session-status-worker"}), wenv, "worker"))
+    if os.environ.get("STUB_WEBAPP_IMAGE"):
+        items.append(deploy("agent-relay-relay-webapp", dict(inst, **{"app.kubernetes.io/name": "relay-webapp"}), [], "webapp"))
     if os.environ.get("STUB_OTHER_RELEASE"):
         # another install in the same namespace, erase all off
         for name, comp in (("other-read-api", "read-api"), ("other-ingest-edge", "ingest-edge")):
@@ -832,27 +836,41 @@ o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 cp "$T/08-final.sh" "$SK/08-session-erase.sh"
 expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refuses: inputs are provisional; no select Job, no pending" \
   '[[ $rc != 0 ]] && grep -q "worker-transition inputs are provisional; awaiting pipeline review" <<<"$o" && [[ "$(wt_selects)" == 0 && ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
-# compatibleReceiptReaders is never written true silently. The floor compares env.sh's
-# RELEASE_VERSION (the release 09 installed), never Helm's app_version.
-grep -qx 'RECEIPT_READERS_MIN_RELEASE="2026.12.9"' "$T/08-final.sh" && t_ok "the shipped receipt-reader floor is 2026.12.9" || t_bad "the shipped receipt-reader floor is 2026.12.9"
+# compatibleReceiptReaders is never written true silently. The proof is the deployed
+# relay-control and relay-webapp image digests, never a local version string.
+CTL_OK="registry.example/mirror/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"
+WEB_OK="ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"
+grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"' "$T/08-final.sh" \
+  && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"' "$T/08-final.sh" \
+  && ! grep -q 'RELEASE_VERSION' <(grep -n 'receipt_readers' "$T/08-final.sh") \
+  && t_ok "the shipped receipt readers are relay-control 64108eb7 and relay-webapp 6cc056f4, not a version floor" \
+  || t_bad "the shipped receipt readers are relay-control 64108eb7 and relay-webapp 6cc056f4, not a version floor"
 reset
 o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence: below the floor, compatibleReceiptReaders needs its own confirmation (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
-  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (the release runs 2026.11.24; the first release known to ship them is 2026.12.9)" <<<"$o" && grep -q "ERASE_RECEIPT_READERS_CONFIRMED=yes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+expect "FAW fence: readers not proven (old Control image, no relay-webapp): its own confirmation is needed (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
+  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (" <<<"$o" && grep -q "not a listed receipt-reader digest" <<<"$o" && grep -q "no relay-webapp Deployment in this release" <<<"$o" && grep -q "ERASE_RECEIPT_READERS_CONFIRMED=yes" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+reset
+o="$(STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: both readers deployed at the listed digests (a mirror keeps the digest): no confirmation needed" \
+  '[[ $rc == 0 ]] && grep -q "the cluster runs the receipt-reader images (" <<<"$o" && grep -q "compatibleReceiptReaders: true" <<<"$o"'
 reset
 cp "$SK/env.sh" "$T/env.sh.orig"
-sed -i.bak 's/RELEASE_VERSION=2026.11.24/RELEASE_VERSION=2026.12.9/' "$SK/env.sh"
-o="$(STUB_APP=0.1.0 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence: RELEASE_VERSION at the floor needs no confirmation, whatever Helm's app_version says (0.1.0)" '[[ $rc == 0 ]] && grep -q "the release runs 2026.12.9 (>= 2026.12.9)" <<<"$o"'
-reset
-sed -i.bak 's/RELEASE_VERSION=2026.12.9/RELEASE_VERSION=2026.12.10/' "$SK/env.sh"
-o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence: a later release (2026.12.10, numeric compare) needs no confirmation" '[[ $rc == 0 ]] && grep -q "the release runs 2026.12.10 (>= 2026.12.9)" <<<"$o"'
-reset
-sed -i.bak 's/RELEASE_VERSION=2026.12.10/RELEASE_VERSION=2026.12.8/' "$SK/env.sh"
-o="$(STUB_APP=2026.12.9 ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+sed -i.bak 's/RELEASE_VERSION=2026.11.24/RELEASE_VERSION=2026.12.10/' "$SK/env.sh"
+o="$(STUB_APP=2026.12.10 STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
 cp "$T/env.sh.orig" "$SK/env.sh"; rm -f "$SK/env.sh.bak"
-expect "FAW fence: a release below the floor still asks, even when Helm's app_version looks newer" '[[ $rc != 0 ]] && grep -q "the release runs 2026.12.8; the first release known to ship them is 2026.12.9" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+expect "FAW fence: a newer RELEASE_VERSION/app_version with an unlisted Control image still asks (a version string is not proof)" \
+  '[[ $rc != 0 ]] && grep -q "compatibleReceiptReaders needs a confirmation (" <<<"$o" && grep -q "relay-control runs ghcr.io/example/img@sha256:0* (not a listed receipt-reader digest)" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+reset
+o="$(STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=ghcr.io/agentworkforce/relay-webapp:latest ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: a relay-webapp pinned by tag (no digest) is not proof: asks" \
+  '[[ $rc != 0 ]] && grep -q "agent-relay-relay-webapp runs ghcr.io/agentworkforce/relay-webapp:latest (not a listed receipt-reader digest)" <<<"$o"'
+reset
+o="$(STUB_UNROLLED=webapp STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: a relay-webapp rollout still in progress (an old pod serves) is not proof: asks" \
+  '[[ $rc != 0 ]] && grep -q "agent-relay-relay-webapp has not finished its rollout" <<<"$o"'
+reset
+o="$(STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: readers proven AND ERASE_RECEIPT_READERS_CONFIRMED=yes: proceeds on the proof" '[[ $rc == 0 ]] && grep -q "the cluster runs the receipt-reader images" <<<"$o"'
 reset; echo '{"fence": true, "wfence": true}' > "$W/state.json"
 o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence over a fence without the worker-transition keys: not 'already on'; the upgrade applies them, then selects" \
