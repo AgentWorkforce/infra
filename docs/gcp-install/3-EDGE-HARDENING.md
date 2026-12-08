@@ -485,3 +485,20 @@ The load balancer goes back to Google's default policy, which accepts TLS 1.0.
 
 The detach behaviour is from Google's documentation and has not been run on a
 live install here.
+
+## Exact Control discovery paths
+
+A nonempty `gkeIngress.controlDiscoveryPaths` list routes those exact discovery
+paths to Control on the dashboard and API hosts. The dedicated API host then
+routes public Control paths explicitly, including health, Desktop sign-in,
+OAuth, and the node WebSocket. GKE's default backend serves unmatched API
+requests, including `/internal`. The dashboard keeps its application fallback.
+
+Use [the GCP discovery overlay](../../charts/agent-relay/values-gcp-control-discovery.yaml)
+for OAuth with `/mcp` and `/cloud/api/v1/mcp/shared-sessions`. Put it after the
+site values. Match the list to the resources and issuer used by the exact Control
+image. Add `/cloud/.well-known/jwks.json` only when OIDC signing is enabled. If
+Relay Events is enabled, check its advertised protected-resource metadata URLs
+and add the required exact paths. Verify discovery, sign-in and connector tools
+on the rendered routes before a separately approved rollout. Keep the list empty
+on deployments that use the existing catch-all routing.

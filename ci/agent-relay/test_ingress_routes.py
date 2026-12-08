@@ -77,6 +77,50 @@ class Routes(unittest.TestCase):
                 config = json.loads(service["metadata"]["annotations"]["cloud.google.com/backend-config"])["default"]
                 self.assertEqual(next(d for d in docs if d["kind"] == "BackendConfig" and d["metadata"]["name"] == config)["spec"]["timeoutSec"], 3600)
 
+    def test_gke_exact_control_discovery(self):
+        args = ("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
+                "-f", "charts/agent-relay/values-gcp-proof.yaml",
+                "-f", "charts/agent-relay/ci/gcp-proof-values.yaml",
+                "--show-only", "templates/gke-ingress.yaml")
+        legacy = next(d for d in documents(run(*args)) if d["kind"] == "Ingress")
+        restricted = next(d for d in documents(run(
+            *args, "-f", "charts/agent-relay/values-gcp-control-discovery.yaml")) if d["kind"] == "Ingress")
+        root, api, cast, history = restricted["spec"]["rules"]
+        discovery = {
+            "/.well-known/oauth-authorization-server/cloud",
+            "/.well-known/openid-configuration/cloud",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource/cloud/api/v1/mcp/shared-sessions",
+            "/cloud/.well-known/oauth-authorization-server",
+            "/cloud/.well-known/openid-configuration",
+            "/cloud/.well-known/oauth-protected-resource/cloud/api/v1/mcp/shared-sessions",
+        }
+        for rule in (root, api):
+            paths = {p["path"]: p for p in rule["http"]["paths"]}
+            self.assertEqual({name for name in paths if "/.well-known" in name}, discovery)
+            for name in discovery:
+                self.assertEqual(paths[name]["pathType"], "Exact")
+                self.assertEqual(paths[name]["backend"]["service"],
+                                 {"name": "relay-control", "port": {"number": 80}})
+        api_paths = {p["path"]: p["pathType"] for p in api["http"]["paths"]}
+        self.assertEqual(api_paths["/"], "Exact")
+        self.assertEqual(api_paths["/readyz"], "Exact")
+        self.assertEqual(api_paths["/cloud/api"], "Prefix")
+        self.assertEqual(api_paths["/relay-node"], "Prefix")
+        self.assertNotIn("/internal", api_paths)
+        self.assertNotIn("defaultBackend", restricted["spec"])
+        self.assertEqual(root["http"]["paths"][-1]["backend"]["service"]["name"], "relay-webapp")
+        self.assertEqual([cast, history], legacy["spec"]["rules"][2:])
+
+        for invalid in (["/.well-known"], ["/cloud/.well-known/*"],
+                        ["/.well-known/../internal"], ["/.well-known/a", "/.well-known/a"]):
+            with self.subTest(invalid=invalid):
+                result = subprocess.run((*args, "--set-json",
+                                         "gkeIngress.controlDiscoveryPaths=" + json.dumps(invalid)),
+                                        cwd=ROOT, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("gkeIngress.controlDiscoveryPaths", result.stderr)
+
     def test_eks_with_chief_and_flows(self):
         for chief in (False, True):
             for flows in (False, True):

@@ -435,6 +435,11 @@ gkeIngress:
     actors: ""
     # Optional. Relayfile's public host; requires components.relayfile.
     files: ""
+  # A nonempty list routes only these exact /.well-known or /cloud/.well-known
+  # paths to Control on the dashboard and API hosts. The separate API host
+  # then admits only the public Control paths. Empty preserves legacy routing.
+  # See values-gcp-control-discovery.yaml for an OAuth-only example.
+  controlDiscoveryPaths: []
   # serviceName is derived from each child chart's fullname (fullnameOverride,
   # else <release>-<chart>); an explicit value must match it. servicePort must
   # match the child's service.port.

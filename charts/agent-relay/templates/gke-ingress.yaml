@@ -124,6 +124,14 @@ proxy-only subnet, which every backend NetworkPolicy must admit. */ -}}
 {{- $hostApi := dig "hosts" "api" "" $gke -}}
 {{- $hostCast := dig "hosts" "cast" "" $gke -}}
 {{- $hostHistory := dig "hosts" "history" "" $gke -}}
+{{- $controlDiscoveryPaths := dig "controlDiscoveryPaths" (list) $gke -}}
+{{- if not (kindIs "slice" $controlDiscoveryPaths) }}{{ fail "gkeIngress.controlDiscoveryPaths must be a list of exact discovery paths" }}{{ end -}}
+{{- range $path := $controlDiscoveryPaths }}
+{{- if not (and (kindIs "string" $path) (regexMatch `^(/cloud)?/\.well-known(/[A-Za-z0-9._~-]+)+$` $path) (not (regexMatch `/(\.|\.\.)(/|$)` $path))) }}
+{{- fail "gkeIngress.controlDiscoveryPaths entries must be exact paths below /.well-known or /cloud/.well-known, with no wildcard, trailing slash, or dot segment" }}
+{{- end -}}
+{{- end -}}
+{{- if ne (len $controlDiscoveryPaths) (len (uniq $controlDiscoveryPaths)) }}{{ fail "gkeIngress.controlDiscoveryPaths must not repeat a path" }}{{ end -}}
 {{- /* Single-host mode (global.singleHost.host): the dashboard and the control
 API share one host, the root host. The API is routed there under /cloud/api,
 /login, /relay-node and /api (flows workers and the integrations OAuth callback use
@@ -587,8 +595,17 @@ spec:
           # Control's MCP streams share the existing api BackendConfig timeout.
           {{- $dashboardContext := dict "Values" (merge (dict "global" .Values.global) (deepCopy $dashboard)) }}
           {{- range include "relay-webapp.controlPaths" $dashboardContext | fromJsonArray }}
+          {{- if and $controlDiscoveryPaths (regexMatch `(^|/)\.well-known(/|$)` .) }}{{ continue }}{{ end }}
           - path: {{ . }}
             pathType: Prefix
+            backend:
+              service:
+                name: {{ index $backendNames "api" }}
+                port: { number: {{ $gke.backends.api.servicePort }} }
+          {{- end }}
+          {{- range $controlDiscoveryPaths }}
+          - path: {{ . | quote }}
+            pathType: Exact
             backend:
               service:
                 name: {{ index $backendNames "api" }}
@@ -604,6 +621,23 @@ spec:
     - host: {{ $hostApi | quote }}
       http:
         paths:
+          {{- if $controlDiscoveryPaths }}
+          {{- /* Without a catch-all, GKE's default backend handles /internal
+          and unlisted discovery paths. The other public Control families are
+          the same ones used by the separate API origin and Desktop clients. */}}
+          {{- $exact := concat (list "/" "/healthz" "/openapi.yaml" "/readyz") $controlDiscoveryPaths }}
+          {{- $prefix := list "/api" "/cloud/api" "/cloud/dashboard" "/cloud/mcp" "/cloud/oauth" "/dashboard" "/login" "/mcp" "/oauth" "/relay-node" }}
+          {{- range $pathType, $paths := dict "Exact" $exact "Prefix" $prefix }}
+          {{- range $paths }}
+          - path: {{ . | quote }}
+            pathType: {{ $pathType }}
+            backend:
+              service:
+                name: {{ index $backendNames "api" }}
+                port: { number: {{ $gke.backends.api.servicePort }} }
+          {{- end }}
+          {{- end }}
+          {{- else }}
           # relay-control /internal/v1 is for in-cluster callers holding
           # SELFHOST_INTERNAL_TOKEN only. GCE expands this Prefix path to
           # /internal and /internal/*, which covers /internal/.
@@ -619,6 +653,7 @@ spec:
               service:
                 name: {{ index $backendNames "api" }}
                 port: { number: {{ $gke.backends.api.servicePort }} }
+          {{- end }}
     {{- end }}
     - host: {{ $hostCast | quote }}
       http:

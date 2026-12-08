@@ -1,0 +1,12 @@
+# This overlay enables exact discovery routes for Control OAuth on GKE.
+# It covers /mcp and /cloud/api/v1/mcp/shared-sessions without OIDC signing.
+# Apply after the site values when both resources are enabled.
+gkeIngress:
+  controlDiscoveryPaths:
+    - /.well-known/oauth-authorization-server/cloud
+    - /.well-known/openid-configuration/cloud
+    - /.well-known/oauth-protected-resource/mcp
+    - /.well-known/oauth-protected-resource/cloud/api/v1/mcp/shared-sessions
+    - /cloud/.well-known/oauth-authorization-server
+    - /cloud/.well-known/openid-configuration
+    - /cloud/.well-known/oauth-protected-resource/cloud/api/v1/mcp/shared-sessions
