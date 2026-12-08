@@ -80,6 +80,10 @@ expect_pass "planned: template comments are not references" planned
 fresh
 sed -i 's/^      - name: BOB_COSTAS_MODEL$/      # - name: BOB_COSTAS_MODEL (BOB_COSTAS_MODEL is set by the image)/; /^        value: "off"$/d' "$WORK/r/charts/sessions-pipeline-worker/values.yaml"
 grep -q 'BOB_COSTAS_MODEL' "$WORK/r/charts/sessions-pipeline-worker/values.yaml" || err "fixture: BOB_COSTAS_MODEL comment missing"
+# The operator session erase guard reads (never renders) BOB_COSTAS_MODEL; rename
+# it in this copy so the values.yaml comment is the only mention left.
+sed -i 's/BOB_COSTAS_MODEL/REGISTRY_TEST_GUARD_MODEL/g' "$WORK/r/charts/sessions-pipeline/templates/_operator-session-erase.tpl"
+! grep -rq 'BOB_COSTAS_MODEL' "$WORK/r/charts"/*/templates || err "fixture: BOB_COSTAS_MODEL still in a template"
 expect_fail "shipped: env only in a values.yaml comment" shipped \
   "opt.sessions-pipeline.bob-costas-model: env BOB_COSTAS_MODEL is neither rendered"
 

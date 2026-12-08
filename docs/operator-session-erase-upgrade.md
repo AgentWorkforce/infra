@@ -18,6 +18,15 @@ The feature has three independent controls:
 
 All three controls default to `false`. A default render is unchanged.
 
+Two rollout paths exist. Without fenced workers, every legacy worker is at zero
+(Roll out, step 2A). With fenced workers, a fence-aware `bob-costas` and/or
+`referee` keeps running beside the erase (step 2B). That needs four more
+default-off settings, enabled together with the fence in step 3:
+`global.operatorSessionErase.workerTransition.enabled`,
+`global.operatorSessionErase.unverifiedOutcome.enabled` (the `erased_unverified`
+receipt outcome), `global.operatorSessionErase.compatibleReceiptReaders` and
+each worker's `eraseFence.enforced`.
+
 ## Prepare
 
 1. Back up PostgreSQL and confirm the Locker bucket is versioned. Record the
@@ -104,14 +113,55 @@ All three controls default to `false`. A default render is unchanged.
    `relay-control.historyUpload.mode=off`. The chart refuses erase fencing
    while either the scanner or Control's grant issuer is enabled because those
    paths have no erase writer-drain protocol.
-2. Scale every legacy `alleyoop` ingest and `worker.components.*` Deployment to
-   zero, and disable `sessionReadApi.search.clickhouse`. The initial eraser
-   supports only the managed ingest edge, one managed consumer, and PostgreSQL
-   or OpenSearch projections; it cannot fence legacy writers or erase
-   ClickHouse projections.
-3. Enable only `global.operatorSessionErase.fenceEnforced`. Keep both API and
-   byte deletion off. Roll and verify the read API first, then the active
-   consumer, then ingest. Every runtime Deployment must contain
+2. Disable `sessionReadApi.search.clickhouse` and scale every legacy
+   `alleyoop` ingest Deployment to zero. The initial eraser supports only the
+   managed ingest edge, one managed consumer, and PostgreSQL or OpenSearch
+   projections; it cannot erase ClickHouse projections. Set
+   `worker.sessionAnalysis.enabled: false` (the chart refuses it while enabled,
+   even at zero replicas). `hoopdb-indexer` and every legacy worker other than a
+   fenced `bob-costas` or `referee` must be at zero on both paths. Then choose one
+   path:
+
+   A. **Without fenced workers.** Scale every `worker.components.*`
+      Deployment to zero. This path is for installs that run no fenced
+      worker.
+
+   B. **With fenced workers.** A fence-aware `bob-costas` (extractive:
+      `BOB_COSTAS_MODEL` unset, empty, `off` or `extractive`, on an S3 Locker)
+      and/or `referee` may stay active. All of these must hold:
+      - The ingest edge (`ingestEdge.image`) and every fenced worker run the
+        same services image, `<repository>@sha256:<digest>`. The worker image
+        is matched as the chart renders it, including the registry and any
+        repository override. Both images go through the same resolver, so
+        `global.imageRegistry` prefixing never makes the same image differ.
+      - `global.operatorSessionErase.fenceCapableWorkerDigests` lists that
+        image, and only it. The list is empty until a services image is
+        qualified.
+      - Neither the worker's `env` nor `worker.extraEnv` sets `SERVICE` or
+        `OTEL_SERVICE_NAME`. `LOCKER_PROVIDER` and `PIPELINE_RAW_PROVIDER`
+        are absent or the literal `s3` (never `valueFrom`).
+      - Deploy relay-control and relay-web versions that accept the
+        `erased_unverified` receipt state first. An older relay-control
+        answers such a receipt with 502, and an older relay-web rejects it.
+
+   Note: Helm cannot see S3 bucket versioning, so the chart does not assert
+   it; the operator preflight checks Locker bucket versioning at runtime.
+3. Enable the fence. Keep both API and byte deletion off.
+   - Path A: enable only `global.operatorSessionErase.fenceEnforced`.
+   - Path B: in the same upgrade, enable all of these together:
+     `global.operatorSessionErase.fenceEnforced`,
+     `global.operatorSessionErase.workerTransition.enabled`,
+     `global.operatorSessionErase.unverifiedOutcome.enabled`,
+     `global.operatorSessionErase.compatibleReceiptReaders: true` (your
+     statement that the receipt readers from step 2B are deployed) and
+     `worker.components.<name>.eraseFence.enforced=true` for each fenced
+     worker. The chart refuses an active fenced worker without each of them.
+     The ingest edge then also renders `SESSION_ERASE_WORKER_TRANSITION=1`
+     and `SESSION_ERASE_UNVERIFIED_OUTCOME=1`.
+
+   Roll and verify the read API first, then the active consumer, then ingest,
+   then the fenced workers (path B). Each fenced worker's `/readyz` stays 503
+   until it verifies its fence. Every runtime Deployment must contain
    `SESSION_ERASE_FENCE_ENFORCED=1`; bootstrap and migration Jobs must not.
 4. Enable `operatorSessionErase.bytes.enabled` with each store's eraser
    identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
@@ -132,6 +182,16 @@ All three controls default to `false`. A default render is unchanged.
 6. Confirm the API refuses unauthenticated calls, a completed erase cannot be
    read through any replica, and no erase credentials appear in rendered
    values, pod arguments, logs, or non-runtime Jobs.
+7. Path A only, optional: the `erased_unverified` receipt outcome. Path B
+   already enabled it in step 3. First deploy relay-control and relay-web
+   versions that accept the `erased_unverified` receipt state. An older
+   relay-control answers such a receipt with 502, and an older relay-web
+   rejects it. Then set
+   `global.operatorSessionErase.compatibleReceiptReaders: true` to state
+   that they are deployed, and set
+   `global.operatorSessionErase.unverifiedOutcome.enabled: true`. This renders
+   `SESSION_ERASE_UNVERIFIED_OUTCOME=1` on the ingest edge. The chart refuses
+   `unverifiedOutcome.enabled` without that setting.
 
 ## Roll back
 

@@ -309,6 +309,399 @@ class OperatorSessionErase(unittest.TestCase):
                 mutate(values)
                 self.render("sessions-pipeline", values, fail=message)
 
+    FENCE_DIGEST = "sha256:" + "e" * 64
+    FENCE_REPOSITORY = "example.invalid/fence-capable-services"
+    FENCE_IMAGE = f"{FENCE_REPOSITORY}@{FENCE_DIGEST}"
+
+    def fenced_worker_values(self):
+        """Erase on (search indexer composition), with fence-aware bob-costas and referee on an allowlisted worker image."""
+        values, _ = self.opensearch_values()
+        values["worker"]["image"] = {"repository": self.FENCE_REPOSITORY, "tag": "", "digest": self.FENCE_DIGEST}
+        # Design A: the ingest edge and the fenced workers run the same services image.
+        values["ingestEdge"]["image"].update(repository=self.FENCE_REPOSITORY, digest=self.FENCE_DIGEST)
+        values["global"]["operatorSessionErase"].update(
+            fenceCapableWorkerDigests=[self.FENCE_IMAGE], workerTransition={"enabled": True},
+            unverifiedOutcome={"enabled": True}, compatibleReceiptReaders=True)
+        for name in ("bob-costas", "referee"):
+            values["worker"]["components"][name].update(enabled=True, replicas=1, eraseFence={"enforced": True})
+        return values
+
+    def test_fenced_bob_costas_and_referee_render_alongside_erase(self):
+        docs = self.render("sessions-pipeline", self.fenced_worker_values())
+        workers = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d for d in self.deployments(docs)}
+        for component in ("session-summary-worker", "session-status-worker"):
+            container = workers[component]["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual(self.env(container)["SESSION_ERASE_FENCE_ENFORCED"]["value"], "1")
+            self.assertEqual(container["image"], self.FENCE_IMAGE)
+            self.assertEqual(container["readinessProbe"]["httpGet"], {"path": "/readyz", "port": "health"})
+            self.assertEqual(next(p for p in container["ports"] if p["name"] == "health")["containerPort"], 8081)
+        # The indexer stays scaled to zero and unfenced.
+        indexer = workers["session-metadata-indexer"]
+        self.assertEqual(indexer["spec"]["replicas"], 0)
+        self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(indexer["spec"]["template"]["spec"]["containers"][0]))
+
+    def test_allowlist_binds_the_rendered_repository_and_digest(self):
+        # A relative repository is matched with the registry prefix the worker renders.
+        values = self.fenced_worker_values()
+        values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "ghcr.io/agentworkforce/96bulls-services"
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"ghcr.io/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
+        docs = self.render("sessions-pipeline", values)
+        summary = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "session-summary-worker")
+        self.assertEqual(summary["spec"]["template"]["spec"]["containers"][0]["image"], f"ghcr.io/agentworkforce/96bulls-services@{self.FENCE_DIGEST}")
+        # The bare repository (no registry) does not match what renders.
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
+        self.render("sessions-pipeline", values, fail=f"requires the rendered worker image ghcr.io/agentworkforce/96bulls-services@{self.FENCE_DIGEST} (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests")
+        # A global.imageRegistry override changes the rendered repository and so the match.
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"ghcr.io/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
+        values["global"]["imageRegistry"] = "mirror.example.invalid"
+        self.render("sessions-pipeline", values, fail=f"requires the rendered worker image mirror.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}")
+
+    def test_fenced_worker_guards(self):
+        components = lambda v: v["worker"]["components"]
+        cases = [
+            # Default: an active bob-costas without the opt-in still blocks the erase.
+            (lambda v: components(v)["bob-costas"].pop("eraseFence"), "worker.components.bob-costas is active without worker.components.bob-costas.eraseFence.enforced=true"),
+            (lambda v: components(v)["referee"]["eraseFence"].update(enforced=False), "worker.components.referee is active without worker.components.referee.eraseFence.enforced=true"),
+            # Enforced but not digest-pinned.
+            (lambda v: v["worker"]["image"].update(digest="", tag="1.2.3"), "requires worker.image.digest (the image pinned by @sha256:)"),
+            # Pinned but not allowlisted (the default allowlist is empty).
+            (lambda v: v["global"]["operatorSessionErase"].pop("fenceCapableWorkerDigests"), f"requires the rendered worker image {self.FENCE_IMAGE} (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests"),
+            # The same digest on another repository is refused, either way round.
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=[f"example.invalid/other-services@{self.FENCE_DIGEST}"]), f"rendered worker image {self.FENCE_IMAGE} (repository and digest)"),
+            (lambda v: v["worker"]["image"].update(repository="example.invalid/other-services"), f"rendered worker image example.invalid/other-services@{self.FENCE_DIGEST} (repository and digest)"),
+            # The same repository with another digest is refused.
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=[f"{self.FENCE_REPOSITORY}@sha256:" + "0" * 64]), "in global.operatorSessionErase.fenceCapableWorkerDigests"),
+            # Entry shape: a bare digest, uppercase hex or a tag are not image references.
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=[self.FENCE_DIGEST]), "entries must be <repository>@sha256:<64 lowercase hex>"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=[f"{self.FENCE_REPOSITORY}@sha256:ABC"]), "entries must be <repository>@sha256:<64 lowercase hex>"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=[f"{self.FENCE_REPOSITORY}:1.2.3"]), "entries must be <repository>@sha256:<64 lowercase hex>"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=self.FENCE_IMAGE), "fenceCapableWorkerDigests must be a list"),
+            # hoopdb-indexer stays at zero, without or with the opt-in.
+            (lambda v: components(v)["hoopdb-indexer"].update(enabled=True, replicas=1), "worker.components.hoopdb-indexer is active (only bob-costas and referee"),
+            (lambda v: components(v)["hoopdb-indexer"].update(enabled=True, replicas=1, eraseFence={"enforced": True}), "components.hoopdb-indexer.eraseFence.enforced is supported only on bob-costas and referee"),
+            # The opt-in on any other component fails, even scaled to zero.
+            (lambda v: components(v)["session-brief"].update(eraseFence={"enforced": True}), "components.session-brief.eraseFence.enforced is supported only on bob-costas and referee"),
+            (lambda v: components(v)["coordination-advisor"].update(enabled=True, replicas=1), "worker.components.coordination-advisor is active (only bob-costas and referee"),
+            (lambda v: components(v)["referee"]["eraseFence"].update(enforced="true"), "eraseFence.enforced must be a boolean"),
+            (lambda v: components(v)["referee"]["env"].append({"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}), "must not set SESSION_ERASE_FENCE_ENFORCED"),
+            (lambda v: v["worker"].update(workerHealth={"enabled": False}), "requires workerHealth.enabled=true"),
+            (lambda v: v["worker"].update(workerHealth={"readinessProbe": {"httpGet": {"path": "/healthz", "port": "health"}}}), "readinessProbe httpGet /readyz on the health port"),
+            # Bob Costas only extractive on an S3 Locker.
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "value": "gpt-5-mini"}]), "BOB_COSTAS_MODEL in worker.extraEnv and worker.components.bob-costas.env must be unset, empty, \"off\" or \"extractive\""),
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "value": "extractive-v2"}]), "must be unset, empty, \"off\" or \"extractive\""),
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "value": "on"}]), "must be unset, empty, \"off\" or \"extractive\""),
+            (lambda v: v["worker"].setdefault("extraEnv", []).append({"name": "BOB_COSTAS_MODEL", "value": "gpt-5-mini"}), "must be unset, empty, \"off\" or \"extractive\""),
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]), "(a literal value, not valueFrom)"),
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "value": "off", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]), "(a literal value, not valueFrom)"),
+            (lambda v: (v["worker"].setdefault("locker", {}).update(provider="gcs", credentials={"mode": "podIdentity"}, endpoint=""),
+                        v["worker"].update(lockerInit={"enabled": False}, extraEnv=[{"name": n, "value": "x"} for n in (
+                            "CLOUD_SQL_CONNECTION_NAME", "REDIS_HOST", "REDIS_PORT", "REDIS_AUTH_ENABLED", "REDIS_TRANSIT_ENCRYPTION",
+                            "REDIS_TLS_CA_PEM", "PUBSUB_TOPIC", "PUBSUB_SUBSCRIPTION")])), "requires worker.locker.provider=s3, not gcs"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                components(values)["referee"].setdefault("env", [])
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+
+    def test_bob_costas_extractive_spellings_are_accepted(self):
+        # Unset, empty, whitespace-only, off and extractive (any case, trimmed) all mean extractive.
+        spellings = [None, "", "   ", "off", "OFF", " Off ", "extractive", "EXTRACTIVE", "  Extractive\t"]
+        for spelling in spellings:
+            for where in ("component", "extraEnv", "no value key"):
+                with self.subTest(spelling=spelling, where=where):
+                    values = self.fenced_worker_values()
+                    entry = {"name": "BOB_COSTAS_MODEL"} if where == "no value key" else {"name": "BOB_COSTAS_MODEL", "value": spelling}
+                    if where == "extraEnv":
+                        values["worker"]["components"]["bob-costas"]["env"] = []
+                        values["worker"]["extraEnv"] = [entry]
+                    else:
+                        values["worker"]["components"]["bob-costas"]["env"] = [entry]
+                    self.render("sessions-pipeline", values)
+        # No BOB_COSTAS_MODEL entry at all.
+        values = self.fenced_worker_values()
+        values["worker"]["components"]["bob-costas"]["env"] = []
+        self.render("sessions-pipeline", values)
+
+    def test_umbrella_allowlist_reaches_the_guard(self):
+        pipeline = self.fenced_worker_values()
+        erase = pipeline["global"].pop("operatorSessionErase")
+        allowlist = erase.pop("fenceCapableWorkerDigests")
+        pipeline["operatorSessionErase"]["api"]["enabled"] = False  # the API handoff needs Control
+        components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components.update(sessionsPipeline=True)
+        values = {"components": components, "global": {"operatorSessionErase": erase}, "sessions-pipeline": pipeline}
+        self.render("agent-relay", values, fail="(repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests")
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = allowlist
+        docs = self.render("agent-relay", values)
+        self.assertEqual(self.ingest_env(docs)["SESSION_ERASE_WORKER_TRANSITION"]["value"], "1")
+
+    def test_worker_transition_design_a(self):
+        # The all-same image renders the transition (and unverified outcome) on the ingest edge only.
+        docs = self.render("sessions-pipeline", self.fenced_worker_values())
+        for deploy in self.deployments(docs):
+            component = deploy["metadata"]["labels"].get("app.kubernetes.io/component")
+            container = deploy["spec"]["template"]["spec"]["containers"][0]
+            env = self.env(container)
+            if component == "ingest-edge":
+                self.assertEqual(env["SESSION_ERASE_WORKER_TRANSITION"], {"name": "SESSION_ERASE_WORKER_TRANSITION", "value": "1"})
+                self.assertEqual(env["SESSION_ERASE_UNVERIFIED_OUTCOME"]["value"], "1")
+                self.assertEqual(container["image"], self.FENCE_IMAGE)
+            else:
+                self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", env)
+        for job in (d for d in docs if d.get("kind") == "Job"):
+            for container in job["spec"]["template"]["spec"].get("containers", []):
+                self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", self.env(container))
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        other = "sha256:" + "d" * 64
+        cases = [
+            # Fenced workers without the transition are refused (off or absent).
+            (lambda v: erase(v).update(workerTransition={"enabled": False}), "worker.components.bob-costas requires global.operatorSessionErase.workerTransition.enabled=true"),
+            (lambda v: erase(v).pop("workerTransition"), "requires global.operatorSessionErase.workerTransition.enabled=true"),
+            # ... and without the unverified outcome.
+            (lambda v: erase(v).update(unverifiedOutcome={"enabled": False}), "worker.components.bob-costas requires global.operatorSessionErase.unverifiedOutcome.enabled=true"),
+            # Ingest and worker digests differ: refused even when both are allowlisted.
+            (lambda v: (v["ingestEdge"]["image"].update(digest=other), erase(v)["fenceCapableWorkerDigests"].append(f"{self.FENCE_REPOSITORY}@{other}")),
+             f"same services image: the worker renders {self.FENCE_IMAGE} but ingestEdge.image is {self.FENCE_REPOSITORY}@{other}"),
+            # Same digest, another ingest repository: refused.
+            (lambda v: v["ingestEdge"]["image"].update(repository="example.invalid/ingest-only"), f"but ingestEdge.image is example.invalid/ingest-only@{self.FENCE_DIGEST}"),
+            (lambda v: erase(v).update(workerTransition={"enabled": "true"}), "workerTransition.enabled must be a boolean"),
+            (lambda v: erase(v).update(workerTransition=True), "workerTransition must be an object"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # A single fenced worker (referee only) is held to the same rule.
+        values = self.fenced_worker_values()
+        values["worker"]["components"]["bob-costas"]["replicas"] = 0
+        erase(values)["workerTransition"] = {"enabled": False}
+        self.render("sessions-pipeline", values, fail="worker.components.referee requires global.operatorSessionErase.workerTransition.enabled=true")
+        # The transition alone, with no fenced worker, renders on the ingest edge; without the fence it is refused.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        values["global"]["operatorSessionErase"]["workerTransition"] = {"enabled": True}
+        self.assertEqual(self.ingest_env(self.render("sessions-pipeline", values))["SESSION_ERASE_WORKER_TRANSITION"]["value"], "1")
+        plain = self.pipeline_values()
+        plain.setdefault("global", {})["operatorSessionErase"] = {"fenceEnforced": False, "workerTransition": {"enabled": True}}
+        self.render("sessions-pipeline", plain, fail="workerTransition.enabled=true requires global.operatorSessionErase.fenceEnforced=true")
+
+    def test_fenced_worker_env_cannot_change_service_or_locker(self):
+        components = lambda v: v["worker"]["components"]
+        extra = lambda v: v["worker"].setdefault("extraEnv", [])
+        svc = "refuses SERVICE in worker.extraEnv and worker.components.{0}.env"
+        lp = "requires LOCKER_PROVIDER in worker.extraEnv and worker.components.{0}.env to be absent or the literal \"s3\""
+        cases = []
+        for name in ("referee", "bob-costas"):
+            cases += [
+                # SERVICE is reserved in the component env and in worker.extraEnv.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "value": "hoopdb-indexer"}))(name), svc.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "value": "referee"}))(name), svc.format(name)),
+                # A dynamic SERVICE is already refused by the worker chart's own guard, which renders first.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "SERVICE", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), "must not select session-brief or a dynamic service"),
+                # LOCKER_PROVIDER: only the literal s3.
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "gcs"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "S3"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER"}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
+                ((lambda n: lambda v: components(v)[n].setdefault("env", []).append({"name": "LOCKER_PROVIDER", "value": "s3", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}))(name), lp.format(name)),
+            ]
+        otel = "refuses OTEL_SERVICE_NAME in worker.extraEnv and worker.components.{0}.env"
+        raw = "requires PIPELINE_RAW_PROVIDER in worker.extraEnv and worker.components.{0}.env to be absent or the literal \"s3\""
+        ref = {"configMapKeyRef": {"name": "m", "key": "k"}}
+        env = lambda n, e: (lambda v: components(v)[n].setdefault("env", []).append(e))
+        # The reviewer's named cases.
+        cases += [
+            (env("referee", {"name": "SERVICE", "value": "hoopdb-indexer"}), svc.format("referee")),
+            (env("bob-costas", {"name": "LOCKER_PROVIDER", "value": "gcs"}), lp.format("bob-costas")),
+        ]
+        for name in ("referee", "bob-costas"):
+            cases += [
+                # OTEL_SERVICE_NAME is reserved: any value, and valueFrom.
+                (env(name, {"name": "OTEL_SERVICE_NAME", "value": "hoopdb-indexer"}), otel.format(name)),
+                (env(name, {"name": "OTEL_SERVICE_NAME", "value": name}), otel.format(name)),
+                (env(name, {"name": "OTEL_SERVICE_NAME", "valueFrom": ref}), otel.format(name)),
+                # PIPELINE_RAW_PROVIDER: only the literal s3, never valueFrom.
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "gcs"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "azure"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER"}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "valueFrom": ref}), raw.format(name)),
+                (env(name, {"name": "PIPELINE_RAW_PROVIDER", "value": "s3", "valueFrom": ref}), raw.format(name)),
+            ]
+        # worker.extraEnv reaches both admitted workers; bob-costas is checked first.
+        cases += [
+            (lambda v: extra(v).append({"name": "OTEL_SERVICE_NAME", "value": "hoopdb-indexer"}), "OTEL_SERVICE_NAME"),
+            (lambda v: extra(v).append({"name": "OTEL_SERVICE_NAME", "valueFrom": ref}), "OTEL_SERVICE_NAME"),
+            (lambda v: extra(v).append({"name": "PIPELINE_RAW_PROVIDER", "value": "gcs"}), "PIPELINE_RAW_PROVIDER"),
+            (lambda v: extra(v).append({"name": "PIPELINE_RAW_PROVIDER", "valueFrom": ref}), "PIPELINE_RAW_PROVIDER"),
+            (lambda v: extra(v).append({"name": "SERVICE", "value": "hoopdb-indexer"}), svc.format("bob-costas")),
+            (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "value": "gcs"}), "LOCKER_PROVIDER"),
+            (lambda v: extra(v).append({"name": "LOCKER_PROVIDER", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}), "LOCKER_PROVIDER"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # A literal s3 LOCKER_PROVIDER or PIPELINE_RAW_PROVIDER in a component env is admitted.
+        values = self.fenced_worker_values()
+        for name in ("referee", "bob-costas"):
+            components(values)[name].setdefault("env", []).extend([{"name": "LOCKER_PROVIDER", "value": "s3"}, {"name": "PIPELINE_RAW_PROVIDER", "value": "s3"}])
+        self.render("sessions-pipeline", values)
+
+    def test_fenced_referee_requires_s3_locker(self):
+        # P1: the S3-only Locker rule covers every admitted fenced worker, referee as well as bob-costas.
+        values = self.fenced_worker_values()
+        values["worker"]["components"]["bob-costas"]["replicas"] = 0
+        values["worker"].setdefault("locker", {}).update(provider="gcs", credentials={"mode": "podIdentity"}, endpoint="")
+        values["worker"].update(lockerInit={"enabled": False}, extraEnv=[{"name": n, "value": "x"} for n in (
+            "CLOUD_SQL_CONNECTION_NAME", "REDIS_HOST", "REDIS_PORT", "REDIS_AUTH_ENABLED", "REDIS_TRANSIT_ENCRYPTION",
+            "REDIS_TLS_CA_PEM", "PUBSUB_TOPIC", "PUBSUB_SUBSCRIPTION")])
+        self.render("sessions-pipeline", values, fail="worker.components.referee requires worker.locker.provider=s3, not gcs")
+
+    def test_same_image_through_one_resolver_with_image_registry(self):
+        # global.imageRegistry prefixes the relative worker repository; the ingest edge names the registry itself.
+        # Both resolve to the same reference, so the identical image is admitted.
+        image = f"registry.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "registry.example.invalid"
+        values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "registry.example.invalid/agentworkforce/96bulls-services"
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [image]
+        docs = self.render("sessions-pipeline", values)
+        rendered = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d["spec"]["template"]["spec"]["containers"][0]["image"] for d in self.deployments(docs)}
+        for component in ("ingest-edge", "session-summary-worker", "session-status-worker"):
+            self.assertEqual(rendered[component], image, component)
+        # A registry with a trailing slash resolves the same way.
+        values["global"]["imageRegistry"] = "registry.example.invalid/"
+        self.render("sessions-pipeline", values)
+        # Fully qualified on both sides with a different global.imageRegistry: neither is prefixed, still the same image.
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "mirror.example.invalid"
+        docs = self.render("sessions-pipeline", values)
+        rendered = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d["spec"]["template"]["spec"]["containers"][0]["image"] for d in self.deployments(docs)}
+        self.assertEqual(rendered["ingest-edge"], self.FENCE_IMAGE)
+        self.assertEqual(rendered["session-summary-worker"], self.FENCE_IMAGE)
+        # The registry prefix is real: the same relative repository under another registry is a different image.
+        values = self.fenced_worker_values()
+        values["global"]["imageRegistry"] = "mirror.example.invalid"
+        values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "registry.example.invalid/agentworkforce/96bulls-services"
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"mirror.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
+        self.render("sessions-pipeline", values, fail=f"but ingestEdge.image is registry.example.invalid/agentworkforce/96bulls-services@{self.FENCE_DIGEST}")
+
+    def test_optional_erase_keys_reject_falsy_wrong_types(self):
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        cases = []
+        for bad in (False, "", 0):
+            cases += [
+                ((lambda b: lambda v: erase(v).update(fenceCapableWorkerDigests=b))(bad), "fenceCapableWorkerDigests must be a list"),
+                ((lambda b: lambda v: erase(v).update(unverifiedOutcome=b))(bad), "unverifiedOutcome must be an object"),
+                ((lambda b: lambda v: erase(v).update(workerTransition=b))(bad), "workerTransition must be an object"),
+                ((lambda b: lambda v: erase(v).update(compatibleReceiptReaders=b if b is not False else "false"))(bad), "compatibleReceiptReaders must be a boolean"),
+            ]
+            if bad is not False:
+                cases += [
+                    ((lambda b: lambda v: erase(v).update(unverifiedOutcome={"enabled": b}))(bad), "unverifiedOutcome.enabled must be a boolean"),
+                    ((lambda b: lambda v: erase(v).update(workerTransition={"enabled": b}))(bad), "workerTransition.enabled must be a boolean"),
+                ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                # Erase on, no fenced workers: the type checks alone decide.
+                values = self.pipeline_values()
+                self.enable_pipeline(values)
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # Omitted keys and explicitly empty objects still take their defaults.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        erase(values).update(unverifiedOutcome={}, workerTransition={})
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        # Empty objects default both gates off: neither producer flag renders.
+        self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", env)
+        self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", env)
+
+    def test_worker_transition_default_values_unchanged(self):
+        # Default off: no transition env anywhere, with or without the erase.
+        for erase_on in (False, True):
+            values = self.pipeline_values()
+            if erase_on:
+                self.enable_pipeline(values)
+            for deploy in self.deployments(self.render("sessions-pipeline", values)):
+                for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                    self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", self.env(container))
+        defaults = yaml.safe_load((ROOT / "charts/sessions-pipeline/values.yaml").read_text())["global"]["operatorSessionErase"]
+        self.assertEqual(defaults["workerTransition"], {"enabled": False})
+        self.assertEqual(defaults["fenceCapableWorkerDigests"], [])
+
+    def test_worker_chart_erase_fence_default_off(self):
+        values = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/ci/default-values.yaml").read_text())
+        docs = self.render("sessions-pipeline-worker", values)
+        for deploy in self.deployments(docs):
+            self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(deploy["spec"]["template"]["spec"]["containers"][0]))
+
+    def test_unverified_outcome_producer_gate(self):
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        # Default off: nothing renders.
+        docs = self.render("sessions-pipeline", values)
+        for deploy in self.deployments(docs):
+            for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", self.env(container))
+        erase = values["global"]["operatorSessionErase"]
+        # Refused without the reader attestation, absent or false.
+        erase["unverifiedOutcome"] = {"enabled": True}
+        why = "requires global.operatorSessionErase.compatibleReceiptReaders=true"
+        self.render("sessions-pipeline", values, fail=why)
+        self.render("sessions-pipeline", values, fail="an older relay-control answers with 502 and an older relay-web rejects")
+        erase["compatibleReceiptReaders"] = False
+        self.render("sessions-pipeline", values, fail=why)
+        # Rendered on the receipt producer (the ingest edge) only, with the attestation.
+        erase["compatibleReceiptReaders"] = True
+        docs = self.render("sessions-pipeline", values)
+        for deploy in self.deployments(docs):
+            component = deploy["metadata"]["labels"].get("app.kubernetes.io/component")
+            env = self.env(deploy["spec"]["template"]["spec"]["containers"][0])
+            if component == "ingest-edge":
+                self.assertEqual(env["SESSION_ERASE_UNVERIFIED_OUTCOME"], {"name": "SESSION_ERASE_UNVERIFIED_OUTCOME", "value": "1"})
+            else:
+                self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", env)
+        for job in (d for d in docs if d.get("kind") == "Job"):
+            for container in job["spec"]["template"]["spec"].get("containers", []):
+                self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", self.env(container))
+        # The attestation alone changes nothing.
+        erase["unverifiedOutcome"] = {"enabled": False}
+        docs = self.render("sessions-pipeline", values)
+        self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", self.ingest_env(docs))
+        cases = [
+            (lambda e: e.update(unverifiedOutcome={"enabled": "true"}, compatibleReceiptReaders=True), "unverifiedOutcome.enabled must be a boolean"),
+            (lambda e: e.update(unverifiedOutcome=True, compatibleReceiptReaders=True), "unverifiedOutcome must be an object"),
+            (lambda e: e.update(unverifiedOutcome={"enabled": True}, compatibleReceiptReaders="yes"), "compatibleReceiptReaders must be a boolean"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                mutate(erase)
+                self.render("sessions-pipeline", values, fail=message)
+        # Without the fence the producer gate is refused, even attested.
+        plain = self.pipeline_values()
+        plain.setdefault("global", {})["operatorSessionErase"] = {"fenceEnforced": False, "unverifiedOutcome": {"enabled": True}, "compatibleReceiptReaders": True}
+        self.render("sessions-pipeline", plain, fail="unverifiedOutcome.enabled=true requires global.operatorSessionErase.fenceEnforced=true")
+
+    def test_umbrella_unverified_outcome_reaches_the_gate(self):
+        pipeline = self.pipeline_values()
+        self.enable_pipeline(pipeline, api=False)
+        pipeline["global"].pop("operatorSessionErase")
+        components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components.update(sessionsPipeline=True)
+        values = {"components": components, "global": {"operatorSessionErase": {"fenceEnforced": True, "unverifiedOutcome": {"enabled": True}}}, "sessions-pipeline": pipeline}
+        self.render("agent-relay", values, fail="requires global.operatorSessionErase.compatibleReceiptReaders=true")
+        values["global"]["operatorSessionErase"]["compatibleReceiptReaders"] = True
+        docs = self.render("agent-relay", values)
+        self.assertEqual(self.ingest_env(docs)["SESSION_ERASE_UNVERIFIED_OUTCOME"]["value"], "1")
+
     def control_values(self):
         return yaml.safe_load((ROOT / "charts/relay-control/ci/default-values.yaml").read_text())
 

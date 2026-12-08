@@ -447,6 +447,9 @@ components:
     enabled: true
     replicas: 1
     env: []
+    # See components.bob-costas.eraseFence.
+    eraseFence:
+      enforced: false
     resources:
       requests: { cpu: 25m, memory: 96Mi }
       limits: { memory: 384Mi }
@@ -470,6 +473,16 @@ components:
     env:
       - name: BOB_COSTAS_MODEL
         value: "off"
+    # Operator session erase fence (bob-costas and referee only). true renders
+    # SESSION_ERASE_FENCE_ENFORCED="1": the worker verifies its fence
+    # capability and /readyz stays 503 (no new claims) until it does, so it
+    # requires workerHealth.enabled and a /readyz readinessProbe. Set it only
+    # with a fence-capable services image. The sessions-pipeline chart admits
+    # these workers alongside the erase only with it set and an allowlisted
+    # <repository>@sha256:<digest> worker image
+    # (global.operatorSessionErase.fenceCapableWorkerDigests).
+    eraseFence:
+      enforced: false
     resources:
       requests: { cpu: 25m, memory: 96Mi }
       limits: { memory: 384Mi }

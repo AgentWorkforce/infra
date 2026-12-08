@@ -108,6 +108,9 @@ spec:
             {{- if eq $component "coordination-advisor" }}
             {{- include "sessions-pipeline-worker.advisorEnv" $ | nindent 12 }}
             {{- end }}
+            {{- if dig "eraseFence" "enforced" false $c }}
+            - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
+            {{- end }}
             {{- with $c.env }}
             {{- include "sessions-pipeline-worker.renderEnv" . | nindent 12 }}
             {{- end }}
