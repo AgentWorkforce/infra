@@ -28,7 +28,7 @@ on:
         required: false
         type: string
       source_ref:
-        description: sessions-pipeline only; blank means refs/heads/main, else a protected refs/heads/(release|review)/selfhost-<name> anchor the publish recorded
+        description: sessions-pipeline only; blank means refs/heads/main, else the protected refs/heads/release/schema-cut1-<source_sha prefix> anchor the publish recorded
         required: false
         type: string
       override_frozen:
@@ -138,17 +138,22 @@ jobs:
             echo "::error::publish_run_id applies only to sessions-pipeline."
             exit 1
           fi
-          # Only main, or (sessions-pipeline only) a protected selfhost anchor branch.
+          # Only main, or (sessions-pipeline only) the protected anchor branch
+          # release/schema-cut1-<prefix of source_sha>, bound to that exact commit.
           # The signer identity stays publish-image.yml@refs/heads/main either way.
           if [[ "$SOURCE_REF" != "refs/heads/main" ]]; then
             if [[ "$COMPONENT" != "sessions-pipeline" ]]; then
               echo "::error::$COMPONENT images must come from refs/heads/main."
               exit 1
             fi
-            if [[ ${#SOURCE_REF} -gt 160 \
-              || ! "$SOURCE_REF" =~ ^refs/heads/(release|review)/selfhost-[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ \
-              || "$SOURCE_REF" == *..* ]]; then
-              echo "::error::source_ref must be refs/heads/main or refs/heads/(release|review)/selfhost-<name>."
+            anchor_re='^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$'
+            if [[ ${#SOURCE_REF} -gt 160 || ! "$SOURCE_REF" =~ $anchor_re ]]; then
+              echo "::error::source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix>."
+              exit 1
+            fi
+            anchor_sha="${BASH_REMATCH[1]}"
+            if [[ "$SOURCE_SHA" != "$anchor_sha"* ]]; then
+              echo "::error::source_ref anchor $anchor_sha does not name source_sha."
               exit 1
             fi
           fi

@@ -391,7 +391,7 @@ class ReleaseManifestTest(unittest.TestCase):
                     candidate_pins=pins,
                 )
 
-    def test_sessions_candidate_pin_accepts_only_a_selfhost_source_ref(self):
+    def test_sessions_candidate_pin_accepts_only_its_sha_bound_cut1_source_ref(self):
         with tempfile.TemporaryDirectory() as directory:
             pins = pathlib.Path(directory) / "pins.json"
             pin = {
@@ -409,7 +409,9 @@ class ReleaseManifestTest(unittest.TestCase):
                 ],
             )
             for ref, ok in (
-                ("refs/heads/review/selfhost-erase-worker-fence-cut1", True),
+                ("refs/heads/release/schema-cut1-" + COMMIT[:8], True),
+                ("refs/heads/release/schema-cut1-" + ("0" if COMMIT[0] != "0" else "1") * 8, False),
+                ("refs/heads/review/selfhost-erase-worker-fence-cut1", False),
                 ("refs/heads/main", False),
                 ("refs/heads/feature/x", False),
             ):

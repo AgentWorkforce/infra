@@ -18,8 +18,8 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 # A sessions-pipeline pin from a protected release-branch anchor records its
 # sourceRef (scripts/release/update-release-candidate.py, same rule).
-SELFHOST_SOURCE_REF = re.compile(
-    r"^refs/heads/(release|review)/selfhost-[a-z0-9](?:(?:[a-z0-9-]|\.(?!\.))*[a-z0-9])?$"
+ANCHOR_SOURCE_REF = re.compile(
+    r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 CHART_PATH = re.compile(r"^[A-Za-z0-9._/-]+$")
 VALUES_OVERLAY = "release-images.values.yaml"
@@ -137,7 +137,10 @@ def apply_candidate_pins(
         if with_ref and (
             not isinstance(pin["sourceRef"], str)
             or len(pin["sourceRef"]) > 160
-            or not SELFHOST_SOURCE_REF.fullmatch(pin["sourceRef"])
+            or not ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"])
+            or not str(pin["sourceRevision"]).startswith(
+                ANCHOR_SOURCE_REF.fullmatch(pin["sourceRef"]).group(1)
+            )
         ):
             fail(f"{path}: invalid sessions-pipeline sourceRef")
         image_repository, source_repository = RELEASE_CANDIDATE_COMPONENTS[component]

@@ -17,9 +17,10 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 MAIN_SOURCE_REF = "refs/heads/main"
 # Same rule as verify-sessions-pipeline-sigstore.py: a sessions-pipeline image
-# published from a protected release-branch anchor records that ref.
-SELFHOST_SOURCE_REF = re.compile(
-    r"^refs/heads/(release|review)/selfhost-[a-z0-9](?:(?:[a-z0-9-]|\.(?!\.))*[a-z0-9])?$"
+# published from a protected release-branch anchor records that ref, and the
+# anchor's suffix must be a prefix of the pinned source commit.
+ANCHOR_SOURCE_REF = re.compile(
+    r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 SOURCE_REF_MAX = 160
 ALLOWED_SCRUBBER = re.compile(r"^0\.5\.0-alpha\.(5|[89]|[1-9][0-9]+)$")
@@ -67,15 +68,18 @@ def validate_pin(component: str, digest: str, source_sha: str) -> None:
         fail("source_sha must be a full lowercase Git commit")
 
 
-def validate_source_ref(component: str, source_ref: str) -> None:
+def validate_source_ref(component: str, source_ref: str, source_sha: str) -> None:
     if source_ref == MAIN_SOURCE_REF:
         return
     if component != "sessions-pipeline":
         fail(f"{component} images must come from {MAIN_SOURCE_REF}")
-    if len(source_ref) > SOURCE_REF_MAX or not SELFHOST_SOURCE_REF.fullmatch(source_ref):
+    match = ANCHOR_SOURCE_REF.fullmatch(source_ref) if len(source_ref) <= SOURCE_REF_MAX else None
+    if not match:
         fail(
-            "source_ref must be refs/heads/main or refs/heads/(release|review)/selfhost-<name>"
+            "source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix, 8-40 hex>"
         )
+    if not source_sha.startswith(match.group(1)):
+        fail("source_ref anchor does not name source_sha")
 
 
 def check_policy(
@@ -172,7 +176,7 @@ def load_pins(
         ):
             fail(f"{path}: sessions-pipeline sourceRef must name a release-branch anchor")
         if with_ref:
-            validate_source_ref(component, pin["sourceRef"])
+            validate_source_ref(component, pin["sourceRef"], str(pin.get("sourceRevision", "")))
         metadata = COMPONENTS[component]
         if pin["repository"] != metadata["imageRepository"]:
             fail(f"{path}: repository drift for {component}")
@@ -267,7 +271,7 @@ def update(
 ) -> pathlib.Path:
     validate_version(version)
     validate_pin(component, digest, source_sha)
-    validate_source_ref(component, source_ref)
+    validate_source_ref(component, source_ref, source_sha)
     if component == "sessions-pipeline":
         if (
             not isinstance(publish_run_id, int)

@@ -338,7 +338,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertNotIn(DIGEST_A, second)
 
     def test_sessions_release_branch_ref_is_recorded_and_validated(self):
-        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        ref = "refs/heads/release/schema-cut1-" + SHA_A[:8]
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             output = MODULE.update(
@@ -370,11 +370,11 @@ class ReleaseCandidateTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "refs/heads/main"):
                         MODULE.update(
                             root, "2026.11.1", component, DIGEST_A, SHA_A,
-                            source_ref="refs/heads/review/selfhost-erase-worker-fence-cut1",
+                            source_ref="refs/heads/release/schema-cut1-" + SHA_A[:8],
                         )
             output = MODULE.update(root, "2026.11.1", "relay-control", DIGEST_A, SHA_A)
             data = json.loads((output / "pins.json").read_text())
-            data["pins"]["relay-control"]["sourceRef"] = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+            data["pins"]["relay-control"]["sourceRef"] = "refs/heads/release/schema-cut1-" + SHA_A[:8]
             (output / "pins.json").write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "malformed pin"):
                 MODULE.load_pins(output / "pins.json", "2026.11.1")
@@ -537,7 +537,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
         return digest, source_sha
 
     def test_release_branch_source_ref_passes_when_all_three_claims_carry_it(self):
-        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        ref = "refs/heads/release/schema-cut1-" + "c" * 8
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             digest, source_sha = self.write_receipt(root, ref)
@@ -557,7 +557,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     VERIFY.verify(root, digest, source_sha, str(RUN_ID))
 
     def test_release_branch_source_ref_must_match_in_every_claim(self):
-        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        ref = "refs/heads/release/schema-cut1-" + "c" * 8
         mutations = {
             "release-receipt.json": None,
             "build-provenance.sigstore.json": lambda st: st["predicate"]["buildDefinition"][
@@ -581,35 +581,37 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
 
-    def test_only_main_or_a_selfhost_anchor_is_an_accepted_source_ref(self):
+    def test_only_main_or_the_sha_bound_cut1_anchor_is_an_accepted_source_ref(self):
+        sha = "c96fd08f" + "a" * 32
         for ref in (
             "refs/heads/main",
-            "refs/heads/release/selfhost-2026.12.9",
-            "refs/heads/review/selfhost-erase-worker-fence-cut1",
-            "refs/heads/release/selfhost-a",
+            "refs/heads/release/schema-cut1-c96fd08f",
+            "refs/heads/release/schema-cut1-" + sha,
         ):
             with self.subTest(ref=ref):
-                VERIFY.validate_source_ref(ref)
-                MODULE.validate_source_ref("sessions-pipeline", ref)
+                VERIFY.validate_source_ref(ref, sha)
+                MODULE.validate_source_ref("sessions-pipeline", ref, sha)
         for ref in (
             "",
             "refs/heads/feature/x",
             "refs/heads/release/agent-relay-1.2.3",
-            "refs/tags/selfhost-x",
-            "refs/heads/release/selfhost-",
-            "refs/heads/release/selfhost-a..b",
-            "refs/heads/release/selfhost-a.",
-            "refs/heads/release/selfhost-a-",
-            "refs/heads/release/selfhost-Upper",
-            "refs/heads/release/selfhost-a/b",
-            "refs/heads/release/selfhost-" + "a" * 200,
+            "refs/heads/release/schema-cut1-",
+            "refs/heads/release/schema-cut1-c96fd08",  # under 8 hex
+            "refs/heads/release/schema-cut1-36d1e3d4",  # names another commit
+            "refs/heads/release/schema-cut1-C96FD08F",
+            "refs/heads/release/schema-cut1-c96fd08f-x",
+            "refs/heads/release/schema-other-c96fd08f",
+            "refs/heads/review/schema-cut1-c96fd08f",
+            "refs/heads/review/selfhost-erase-worker-fence-cut1",
+            "refs/tags/release/schema-cut1-c96fd08f",
+            "refs/heads/release/schema-cut1-" + sha + "a",
         ):
             with self.subTest(ref=ref):
                 with self.assertRaises(ValueError):
-                    VERIFY.validate_source_ref(ref)
+                    VERIFY.validate_source_ref(ref, sha)
                 with self.assertRaises(ValueError):
-                    MODULE.validate_source_ref("sessions-pipeline", ref)
-        self.assertEqual(VERIFY.SELFHOST_SOURCE_REF.pattern, MODULE.SELFHOST_SOURCE_REF.pattern)
+                    MODULE.validate_source_ref("sessions-pipeline", ref, sha)
+        self.assertEqual(VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern)
 
     def test_exact_receipt_claims_and_both_cosign_bundles_are_required(self):
         with tempfile.TemporaryDirectory() as directory:

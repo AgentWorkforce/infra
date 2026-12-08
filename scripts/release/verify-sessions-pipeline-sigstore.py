@@ -20,9 +20,10 @@ RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 REPOSITORY = "https://github.com/AgentWorkforce/relayhistory-pipeline"
 SOURCE_REF = "refs/heads/main"
 # A release-branch image (publish-image.yml on main, signer unchanged) records
-# its protected anchor branch as source_ref. Only main or one of these anchors.
-SELFHOST_SOURCE_REF = re.compile(
-    r"^refs/heads/(release|review)/selfhost-[a-z0-9](?:(?:[a-z0-9-]|\.(?!\.))*[a-z0-9])?$"
+# its protected anchor branch as source_ref: release/schema-cut1-<sha prefix>,
+# bound to the exact source commit (the suffix must be a prefix of source_sha).
+ANCHOR_SOURCE_REF = re.compile(
+    r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
 )
 SOURCE_REF_MAX = 160
 WORKFLOW = ".github/workflows/publish-image.yml"
@@ -74,13 +75,16 @@ def statement(bundle: object, path: pathlib.Path) -> dict[str, object]:
     return value
 
 
-def validate_source_ref(source_ref: str) -> None:
+def validate_source_ref(source_ref: str, source_sha: str) -> None:
     if source_ref == SOURCE_REF:
         return
-    if len(source_ref) > SOURCE_REF_MAX or not SELFHOST_SOURCE_REF.fullmatch(source_ref):
+    match = ANCHOR_SOURCE_REF.fullmatch(source_ref) if len(source_ref) <= SOURCE_REF_MAX else None
+    if not match:
         fail(
-            "source_ref must be refs/heads/main or refs/heads/(release|review)/selfhost-<name>"
+            "source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix, 8-40 hex>"
         )
+    if not source_sha.startswith(match.group(1)):
+        fail("source_ref anchor does not name source_sha")
 
 
 def check_subject(value: dict[str, object], digest_hex: str, path: pathlib.Path) -> None:
@@ -123,12 +127,12 @@ def verify(
     publish_run_id: str,
     source_ref: str = SOURCE_REF,
 ) -> None:
-    validate_source_ref(source_ref)
     match = DIGEST.fullmatch(digest)
     if not match:
         fail("digest must be lowercase sha256:<64 hex>")
     if not COMMIT.fullmatch(source_sha):
         fail("source_sha must be a full lowercase Git commit")
+    validate_source_ref(source_ref, source_sha)
     if not RUN_ID.fullmatch(publish_run_id):
         fail("publish_run_id must be a positive run id")
     if receipt_dir.is_symlink() or not receipt_dir.is_dir():
