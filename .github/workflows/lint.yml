@@ -120,6 +120,11 @@ jobs:
       - name: RDS eraser role with a non-superuser owner
         run: scripts/selfhost/tests/rds-erase-search-postgres-test.sh
 
+      # 08-session-erase.sh's worker-transition Job script against a real catalog: the
+      # pipeline's function (named parameters) is found by its argument types.
+      - name: Session-erase worker-transition lookup on PostgreSQL 16-18
+        run: scripts/selfhost/tests/erase-wt-lookup-postgres-test.sh
+
       # configure-rds.sh's database Jobs (read-only check, re-own, login re-key)
       # on PostgreSQL 16, 17 and 18 with an RDS-shaped non-superuser master.
       - name: configure-rds database Jobs on PostgreSQL 16-18
