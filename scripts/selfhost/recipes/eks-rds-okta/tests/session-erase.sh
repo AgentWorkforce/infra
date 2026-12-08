@@ -344,6 +344,8 @@ if "logs" in a:
     p = os.environ.get("STUB_ROLE_PROBE", "assumed")
     if "fghij" in j: p = os.environ.get("STUB_ROLE_PROBE2", p)
     if p == "assumed": print('{"event":"session_erase_aws_role","outcome":"assumed"}')
+    elif p == "assumed-filtered": print('{"ts":"2026-12-08T21:27:00.000Z","level":"info","service":"session-ingest","message":"session erase","outcome":"assumed"}')
+    elif p == "failed-filtered": print('{"ts":"2026-12-08T21:27:00.000Z","level":"info","service":"session-ingest","message":"session erase","outcome":"failed"}')
     elif p == "failed": print('{"event":"session_erase_aws_role","outcome":"failed","code":"session_erase_aws_sts_http_403"}')
     # "none": no probe line
     sys.exit(0)
@@ -931,6 +933,10 @@ expect "role bytes: static bytes already on -> refused, names bytes-off then byt
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"sigv4\"}" > "$W/state.json"
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "role bytes: already on but the assume failed -> refused, not 'already on'" '[[ $rc != 0 ]] && ! grep -q "byte deletion is already on" <<<"$o" && grep -q "could not assume the eraser role (session_erase_aws_sts_http_403)" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+o="$(STUB_ROLE_PROBE=assumed-filtered run08 --check)"; rc=$?
+expect "role: the released image's filtered probe line (message session erase, outcome assumed) counts as assumed" 'grep -q "assumed the eraser role at startup" <<<"$o"'
+o="$(STUB_ROLE_PROBE=failed-filtered run08 --check)"; rc=$?
+expect "role: a filtered failed probe line refuses (fail closed)" 'grep -q "could not assume the eraser role" <<<"$o" && ! grep -q "assumed the eraser role at startup" <<<"$o"'
 o="$(STUB_ROLE_PROBE=none ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: no assume evidence in the ingest logs -> refused" '[[ $rc != 0 ]] && grep -q "no session_erase_aws_role line in the ingest logs" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
