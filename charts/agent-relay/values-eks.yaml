@@ -143,17 +143,19 @@ relayauth:
 sessions-pipeline:
   worker:
     image:
-      # Customer services image from relayhistory-pipeline main abd4e8a8,
-      # publish run 45199432277. Over efdd4bb2 (issue 610 Phase 3) it carries
-      # the session-analysis runner on any S3-compatible store (9b29a3dd,
-      # 745cc671) and the read API's opt-in summary search backend and
-      # retryable session_partial answer (549e6d38; this profile sets
-      # session-read-api summaries.searchBackend postgres and
+      # Customer services image from relayhistory-pipeline 36d1e3d4, the
+      # owner-selected cut-1 session-delete source
+      # (refs/heads/release/schema-cut1-36d1e3d4), publish run 48105886094
+      # (Sigstore release receipt), amd64 and arm64. Over abd4e8a8 it adds
+      # the fence-aware bob-costas and referee workers, so session delete
+      # works with summaries on, and 22 migrations (062300-20261208030000 and
+      # HoopDb 0007_summary_erase_cutover) that the migrate Job applies. It
+      # keeps abd4e8a8's session-analysis runner, the read API's summary
+      # search backend and retryable session_partial answer (this profile
+      # sets session-read-api summaries.searchBackend postgres and
       # search.sessionPartialRetryable true under sessionReadApi below, and
-      # leaves summary search itself off). Vendors relayscrubber
-      # 0.5.0-alpha.10, the replacement the alpha.9 override named (see
-      # self-hosted/customer-images.yaml), and adds eight migrations
-      # (062150-062220) that the migrate Job applies.
+      # leaves summary search itself off), and the same relayscrubber
+      # 0.5.0-alpha.10 pin and LICENSE (see self-hosted/customer-images.yaml).
       # Before its first migrate, run the privileged HoopDb role bootstraps
       # the chart does not (session_token_verifier, session ingest roles and,
       # since efdd4bb2, legacy_export_privacy_roles.sql) as the Postgres
@@ -162,7 +164,7 @@ sessions-pipeline:
       # (CONCURRENTLY) or set worker.migrations.allowBlockingIndexBuild once.
       # Mirror it by digest to your ECR to pull with the node role instead.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
     # REQUIRED OVERRIDE: existing Secret name; see the chart README for keys.
     existingSecret: example-agent-relay-secrets
     summaryEncryption:
@@ -199,7 +201,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
     # REQUIRED OVERRIDE: existing Secret name; see the chart README for keys.
     existingSecret: example-agent-relay-secrets
     locker:
@@ -224,6 +226,14 @@ sessions-pipeline:
       # REQUIRED OVERRIDE: the bare History origin (https://history.<your
       # domain>), the same as relay-control.services.sessionReadApiPublicUrl.
       historyOrigin: https://history.placeholder.company
+  # The ingest edge runs the same services image as worker (bob-costas and
+  # referee): operator session erase admits fence-aware workers only when the
+  # two are the same <repository>@sha256:<digest>, listed in
+  # global.operatorSessionErase.fenceCapableWorkerDigests (values.yaml).
+  ingestEdge:
+    image:
+      repository: ghcr.io/agentworkforce/sessions-pipeline
+      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
   sessionReadApi:
     # Self-host defaults set by this profile (the subchart defaults stay off):
     # summaries.searchBackend postgres serves GET /v1/sessions/summaries/search
@@ -251,24 +261,26 @@ sessions-pipeline:
     sqlImage:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:459104bc432c96e475352e5147e0aaeabd53f51681d4ed8e05119e8406feda7f
+      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
   session-object-storage:
     enabled: false
 
 relay-control:
   fullnameOverride: relay-control
   image:
-    # Release image (public GHCR, relay-control 0.5.45, 02c0c82; publish run
-    # 47867646799, GitHub build-provenance attestation; FSL-1.1-ALv2). Adds
-    # Control migrations 0078-0110 over 0.5.35 and optional env only. The
+    # Release image (public GHCR, relay-control 0.5.47, 956c37a; publish run
+    # 48013495030, GitHub build-provenance attestation; FSL-1.1-ALv2). Control
+    # migrations through 0111 and optional env only. The
     # migrations are forward only: back up the Control database before
     # upgrading. On a gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
     # Reads EKS Pod Identity / IRSA credentials (Desktop-feed role) and
     # supports the setup key and password sign-in without SMTP. Mirror it by
     # digest to your registry and override repository.
+    # Reads the cut-1 session erasure receipts: erased_unverified is never
+    # shown as completed.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:19f50008914e4d00a0db4665be6042ecf791356818148ac25dd00810ab48b886
+    digest: sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2
   # The customer profile opts into the owner-only Usage page and qualified
   # MCP agent launch. Remove launch if the enrolled owner/admin Desktop target
   # fails its install-time lifecycle check; Usage remains independent.
@@ -335,11 +347,13 @@ relay-control:
 relay-webapp:
   fullnameOverride: relay-webapp
   image:
-    # Release image (public GHCR, relay-webapp main be770cac) with the owner-only
+    # Release image (public GHCR, relay-webapp main a13b4c6b) with the owner-only
     # Usage and Policies pages, split-host download fixes, session links and
     # the script-free hosted-brand CSP.
+    # Shows erased_unverified as a terminal warning, never as verified
+    # (container run 48013534215, GitHub build-provenance attestation).
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:da0cc80476eac734299c0c6ceb94e2bca7dae7913cce56a8ca8592cf086dd02e
+    digest: sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77
   runtime:
     coordinationOverlapsEnabled: false
     # REQUIRED OVERRIDE: the public dashboard origin.
