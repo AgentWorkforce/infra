@@ -174,6 +174,21 @@ Render proof (`helm template` of the umbrella with `values-eks.yaml` +
   `services-image` (and relay-control/relay-webapp) to the target release manifest's
   refs, with a backup (best); (b) a documented manual edit before `update.sh`;
   (c) the fence stage writes the image keys. This belongs to #717's owner.
+  - **#717 owner reply (2026-12-07): already handled for ghcr repositories, no change made.**
+    The pins do move, one level down: `update.sh` runs 09, which writes `RELEASE_VERSION=<target>`
+    into env.sh, then runs 03. 03 runs the vendored `configure-rds.sh` (2026.11.24, sha256
+    `fcb384af…` in `vendor/SHA256SUMS`). Its "Release pins" block (lines 176-200 of that file)
+    keeps `VALUES.bak-<ts>`, downloads
+    `releases/agent-relay-<target>/pins.json`, and rewrites every `sha256:` on or within two
+    lines after a `repository: <pinned repository>` line. `autoenv.sh`'s `normalize_image_maps`
+    exists for that matcher: it moves `repository:` above `digest:` and folds `services-image`
+    to one line ("otherwise an upgrade leaves the workloads on old images"). So `services-image`,
+    and any ingestEdge/worker image map naming `ghcr.io/agentworkforce/sessions-pipeline`, are
+    on the target's pins before Helm runs and before 08. Limits: (1) the matcher is literal,
+    so a mirrored repository (ECR, `__IMAGE_MIRROR_ROOT__/…`) is **not** realigned (that's G3);
+    (2) 09's own pre-flight render (its step 3) runs before 03, on the old digests.
+    A rehearsal that runs 08 against an exported VALUES without the 09→03 step will still
+    see the old pin.
 - **G3: mirrored registries.** `release-images.values.yaml` rewrites every repository to
   `__IMAGE_MIRROR_ROOT__/…`, and customers such as the ECR mirror in
   `requirements.yaml` run mirrored images. The default list then never matches.
@@ -183,6 +198,15 @@ Render proof (`helm template` of the umbrella with `values-eks.yaml` +
   08 fence stage writes the rendered reference after checking its digest equals the
   chart's listed digest. Today `fence_aware_capable` only checks that some digest is
   listed, so `update.sh` takes the FAW path and then 08 refuses.
+  - **#717 owner reply (2026-12-07): update.sh side fixed in e4d34577.** `fence_aware_capable`
+    now renders the target chart with VALUES, the extra values, the layout overlay and the
+    cluster's Kubernetes version. It takes the fence-aware path only when every rendered
+    ingest-edge and referee/bob-costas image (`global.imageRegistry` or mirror included) is in
+    `fenceCapableWorkerDigests`. That list is VALUES' own if VALUES sets one, else the chart's.
+    Otherwise it warns once and takes the old path (legacy workers stop before the fence)
+    instead of 08 refusing later. A mirrored install opts in by listing its mirrored reference
+    in VALUES. The overlay-generator half (emitting the mirrored entry) is still open for the
+    release tooling owner.
 - **G4: the candidate overlay.** `releases/<v>/values.yaml` (generated) sets the worker
   and ingest images but not the list. This is consistent only when the
   `sessions-pipeline` candidate pin is the same digest as the chart default. Add a
