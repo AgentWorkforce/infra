@@ -16,11 +16,11 @@ expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 SK="$T/kit"; W="$T/w"; mkdir -p "$SK" "$W" "$T/bin" "$T/state"
 cp -R "$KIT"/*.sh "$KIT"/redact.py "$KIT"/vendor "$SK"/
-# The worker-transition inputs ship provisional (WT_FINAL=0: the select refuses); the tests run a
-# copy as the release that finalizes them would (WT_FINAL=1). $T/08-as-shipped.sh is the original.
-cp "$SK/08-session-erase.sh" "$T/08-as-shipped.sh"
-sed 's/^WT_FINAL=0$/WT_FINAL=1/' "$T/08-as-shipped.sh" > "$SK/08-session-erase.sh"
-grep -qx 'WT_FINAL=1' "$SK/08-session-erase.sh" || { echo "no WT_FINAL=0 line in 08"; exit 1; }
+# The worker-transition inputs ship final (WT_FINAL=1). $T/08-provisional.sh is a copy with
+# WT_FINAL=0, the state before the pipeline review passed: its select must refuse.
+grep -qx 'WT_FINAL=1' "$SK/08-session-erase.sh" || { echo "08 does not ship WT_FINAL=1"; exit 1; }
+sed 's/^WT_FINAL=1$/WT_FINAL=0/' "$SK/08-session-erase.sh" > "$T/08-provisional.sh"
+grep -qx 'WT_FINAL=0' "$T/08-provisional.sh" || { echo "could not make a WT_FINAL=0 copy of 08"; exit 1; }
 cp "$SK/08-session-erase.sh" "$T/08-final.sh"
 ( cd "$SK/vendor" && while read -r _ path; do
     [[ -f "$path" ]] || { mkdir -p "$(dirname "$path")"; cp "$REPO/$path" "$path"; }; done < SHA256SUMS
@@ -779,6 +779,10 @@ reset
 o="$(STUB_NO_WT_ENV=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the ingest edge without SESSION_ERASE_WORKER_TRANSITION=1 is refused" \
   '[[ $rc != 0 ]] && grep -q "lacks SESSION_ERASE_WORKER_TRANSITION=1" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log" && [[ ! -e "$WTD/selected" ]]'
+# The pipeline declares named parameters (p_attested boolean, ...), and
+# pg_get_function_identity_arguments includes those names, so the lookup must compare types only.
+expect "FAW: the worker-transition lookup compares argument types (oidvectortypes), never names" \
+  'grep -q "oidvectortypes(p.proargtypes) = .\$WT_FUNCTION_ARGS." "$SK/08-session-erase.sh" && ! grep -q "pg_get_function_identity_arguments(p.oid) = " "$SK/08-session-erase.sh"'
 reset
 o="$(STUB_WT_FUNC=missing ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the function missing from pg_proc: the release's migrations have not run; nothing selected" \
@@ -821,12 +825,12 @@ reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.js
 o="$(STUB_WT_REFUSE=1 STUB_WT_MODE_AFTER=none ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW: the call reports an error and the mode reads none: refused, the pending marker cleared" \
   '[[ $rc != 0 ]] && grep -q "shows nothing selected" <<<"$o" && [[ ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
-# the inputs are provisional in the shipped script: the one-way select refuses
+# with provisional inputs (WT_FINAL=0) the one-way select refuses
 reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
-cp "$T/08-as-shipped.sh" "$SK/08-session-erase.sh"
+cp "$T/08-provisional.sh" "$SK/08-session-erase.sh"
 o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 cp "$T/08-final.sh" "$SK/08-session-erase.sh"
-expect "FAW: as shipped (WT_FINAL=0) the worker-transition select refuses: inputs are provisional; no select Job, no pending" \
+expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refuses: inputs are provisional; no select Job, no pending" \
   '[[ $rc != 0 ]] && grep -q "worker-transition inputs are provisional; awaiting pipeline review" <<<"$o" && [[ "$(wt_selects)" == 0 && ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
 # compatibleReceiptReaders is never written true silently
 reset

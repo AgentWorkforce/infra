@@ -68,17 +68,17 @@ usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
 
 # Fence-aware workers (FAW): the one-time owner operation that selects the worker transition
 # (the pipeline's supabase/operations/operator_erase_select_worker_transition.sql; the release's
-# migrations install the function, 08 only calls it). PROVISIONAL: the pipeline writer's inputs,
-# final only once the pipeline review passes. Change them here and nowhere else.
+# migrations install the function, 08 only calls it). Final: checked against relayhistory-pipeline
+# c96fd08f (the reviewed cut-1 services build). Change them here and nowhere else.
 WT_FUNCTION="operator_erase_select_worker_transition_v1"
-WT_FUNCTION_ARGS="boolean, text, text"            # pg_get_function_identity_arguments
+WT_FUNCTION_ARGS="boolean, text, text"            # oidvectortypes(proargtypes): types only, no parameter names
 WT_MIGRATIONS='["96bulls:0007_summary_erase_cutover.sql","upstream:20261208030000_operator_erase_unverified_receipts.sql"]'
 WT_MODE_TABLE="sessions.operator_erase_install_mode"   # read-only: its mode column says if it is selected
 WT_MODE_SELECTED="worker_transition"
 WT_INGEST_ENV="SESSION_ERASE_WORKER_TRANSITION"   # the chart renders it =1 on the ingest edge
-# 0 while the inputs above are provisional: the one-way select refuses. The release flips it
-# to 1 once the pipeline function is final (pipeline review passed).
-WT_FINAL=0
+# 1: the inputs above are final (pipeline cut-1 review passed on c96fd08f). 0 makes the
+# one-way select refuse.
+WT_FINAL=1
 # compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read
 # erased_unverified receipts: relay-control containing #433 and relay-web containing #197.
 # The cluster shows image digests, not those commits, so the floor is the first agent-relay
@@ -456,7 +456,7 @@ worker_transition_job() { # read|select [record-sha role-sha]
   cat > "$script" <<'SH'
 set -u
 q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 "$@"; }
-fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND pg_get_function_identity_arguments(p.oid) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(printf '%s' "$fn" | tr '\n' ' ' | head -c 160)"; echo DONE; exit 0; }
+fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(printf '%s' "$fn" | tr '\n' ' ' | head -c 160)"; echo DONE; exit 0; }
 if [ "$(printf '%s\n' "$fn" | grep -c .)" != 1 ]; then echo "FUNC missing"; echo DONE; exit 0; fi
 echo "FUNC $fn"
 if [ "$WT_STEP" = read ]; then
