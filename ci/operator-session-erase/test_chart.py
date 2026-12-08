@@ -552,7 +552,10 @@ class OperatorSessionErase(unittest.TestCase):
         values = self.pipeline_values()
         self.enable_pipeline(values)
         erase(values).update(unverifiedOutcome={}, workerTransition={})
-        self.render("sessions-pipeline", values)
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        # Empty objects default both gates off: neither producer flag renders.
+        self.assertNotIn("SESSION_ERASE_UNVERIFIED_OUTCOME", env)
+        self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", env)
 
     def test_worker_transition_default_values_unchanged(self):
         # Default off: no transition env anywhere, with or without the erase.

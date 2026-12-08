@@ -116,9 +116,10 @@ each worker's `eraseFence.enforced`.
 2. Disable `sessionReadApi.search.clickhouse` and scale every legacy
    `alleyoop` ingest Deployment to zero. The initial eraser supports only the
    managed ingest edge, one managed consumer, and PostgreSQL or OpenSearch
-   projections; it cannot erase ClickHouse projections. `hoopdb-indexer`,
-   `worker.sessionAnalysis` and every legacy worker other than a fenced
-   `bob-costas` or `referee` must be at zero on both paths. Then choose one
+   projections; it cannot erase ClickHouse projections. Set
+   `worker.sessionAnalysis.enabled: false` (the chart refuses it while enabled,
+   even at zero replicas). `hoopdb-indexer` and every legacy worker other than a
+   fenced `bob-costas` or `referee` must be at zero on both paths. Then choose one
    path:
 
    A. **Without fenced workers.** Scale every `worker.components.*`
