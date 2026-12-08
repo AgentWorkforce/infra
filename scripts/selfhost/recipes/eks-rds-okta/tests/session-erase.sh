@@ -138,7 +138,8 @@ if "pull" in a:
 FLAGS = {"fence": r'fenceEnforced["\']?\s*:\s*(true|false)',
          "bytes": r'(?<![A-Za-z])["\']?bytes["\']?\s*:\s*\{?\s*["\']?enabled["\']?\s*:\s*(true|false)',
          "api": r'(?<![A-Za-z])["\']?api["\']?\s*:\s*\{?\s*["\']?enabled["\']?\s*:\s*(true|false)',
-         "handoff": r'sessionErasureApi["\']?\s*:\s*\{?\s*["\']?enabled["\']?\s*:\s*(true|false)'}
+         "handoff": r'sessionErasureApi["\']?\s*:\s*\{?\s*["\']?enabled["\']?\s*:\s*(true|false)',
+         "transition": r'workerTransition["\']?\s*:\s*\{?\s*["\']?enabled["\']?\s*:\s*(true|false)'}
 def fold(base):
     f = {k: False for k in FLAGS}; f.update(base)
     for p in files():
@@ -329,6 +330,8 @@ if "logs" in a:
     sys.exit(0)
 if "rollout" in a: sys.exit(0)
 if "apply" in a and "--dry-run=client" in a: sys.exit(0)
+if "get" in a and "cm" in a and "rds-ca" in a and os.environ.get("STUB_NO_RDS_CA"):
+    print('Error from server (NotFound): configmaps "rds-ca" not found', file=sys.stderr); sys.exit(1)
 sys.exit(0)
 X
 
@@ -743,6 +746,8 @@ expect "FAW fence: after the rollout, the worker transition is selected once, as
 rec="$(ls "$WTD"/attestation-*.json 2>/dev/null | head -n1)"
 expect "FAW fence: the attestation record is canonical JSON (no trailing newline) with the install, the one services digest and the migrations" \
   '[[ -n "$rec" ]] && python3 -c "import json,sys; b=open(sys.argv[1],\"rb\").read(); d=json.loads(b); assert b == json.dumps(d, separators=(\",\",\":\")).encode() and not b.endswith(b\"\\n\"); assert list(d) == [\"install\",\"servicesDigest\",\"migrations\",\"workerTransitionEnv\",\"at\"]; assert d[\"install\"] == \"stub/agent-relay/agent-relay\" and d[\"servicesDigest\"] == \"sha256:\" + \"0\" * 64 and d[\"workerTransitionEnv\"] is True and d[\"migrations\"] == [\"96bulls:0007_summary_erase_cutover.sql\",\"upstream:20261208030000_operator_erase_unverified_receipts.sql\"]" "$rec"'
+expect "FAW fence: the owner connection verifies TLS to RDS (PGSSLMODE=verify-full, the rds-ca ConfigMap, not optional)" \
+  'jq -e "(.spec.template.spec.containers[0].env | map(select(.name == \"PGSSLMODE\"))[0].value == \"verify-full\") and (.spec.template.spec.volumes | map(select(.name == \"ca\"))[0].configMap == {name: \"rds-ca\"})" "$W/job-kit-erase-wt-select.json" >/dev/null'
 expect "FAW fence: \$2 is the SHA-256 of the record bytes, \$3 of the eraser role ARN string" \
   '[[ "$(jq -r ".spec.template.spec.containers[0].env[] | select(.name == \"WT_RECORD_SHA\") | .value" "$W/job-kit-erase-wt-select.json")" == "$(hv "$rec")" && "$(jq -r ".spec.template.spec.containers[0].env[] | select(.name == \"WT_ROLE_SHA\") | .value" "$W/job-kit-erase-wt-select.json")" == "$(printf %s "$WTR" | python3 -c "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())")" ]]'
 o="$(faw08 --check)"; rc=$?
@@ -758,6 +763,9 @@ expect "FAW fence: the ingest edge and a worker on different digests are refused
 reset
 o="$(STUB_IMAGE="ghcr.io/example/other@sha256:$(printf '2%.0s' {1..64})" ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: one image, but not in fenceCapableWorkerDigests: refused" '[[ $rc != 0 ]] && grep -q "is not in global.operatorSessionErase.fenceCapableWorkerDigests" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
+reset
+o="$(STUB_NO_RDS_CA=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW fence: no rds-ca ConfigMap: the worker transition is refused (no unverified TLS to RDS)" '[[ $rc != 0 ]] && grep -q "ConfigMap rds-ca missing" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
 reset
 o="$(STUB_NO_WT_ENV=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the ingest edge without SESSION_ERASE_WORKER_TRANSITION=1 is refused" \

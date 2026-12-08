@@ -422,6 +422,9 @@ worker_transition_prereqs() {
   # own ledgers). The function exists only once the release's migrations ran: the Job checks pg_proc.
   owner="$(v "$SP.worker.migrations.hoopdb.existingSecret // \"agent-relay-secrets\"")"; key="$(v "$SP.worker.migrations.hoopdb.key // \"HOOPDB_MIGRATION_URL\"")"
   WT_SECRET="$owner"; WT_KEY="$key"
+  # TLS to RDS verified (PGSSLMODE=verify-full against the rds-ca ConfigMap), as 03b's owner Jobs do
+  k get cm rds-ca >/dev/null 2>&1 && echo "OK ConfigMap rds-ca present (the owner connection verifies the RDS certificate)" \
+    || echo "NO ConfigMap rds-ca missing :: 03-install.sh writes it; the owner connection verifies TLS to RDS (verify-full) and never falls back to plaintext"
   [[ "$(secret_state "$owner" "$key")" == present ]] && echo "OK HoopDb migration owner URL in Secret $owner ($key)" \
     || echo "NO no HoopDb migration owner URL in Secret $owner ($key) :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret), then rerun --stage fence"
   [[ -n "$ROLE_ARN" ]] || ROLE_ARN="$ERASE_AWS_ROLE_ARN"
@@ -467,12 +470,12 @@ SH
      spec: { backoffLimit: 0, ttlSecondsAfterFinished: 300, template: { spec: {
        restartPolicy: "Never", automountServiceAccountToken: false,
        securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
-       volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca", optional: true } } ],
+       volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca" } } ],
        containers: [ { name: "psql", image: $img, command: ["bash", "/s/wt.sh"],
          env: [ { name: "WT_STEP", value: $step }, { name: "WT_RECORD_SHA", value: $rec }, { name: "WT_ROLE_SHA", value: $role },
            { name: "WT_FUNCTION", value: $fn }, { name: "WT_FUNCTION_ARGS", value: $args },
            { name: "WT_MODE_TABLE", value: $tbl }, { name: "WT_MODE_SELECTED", value: $sel },
-           { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
+           { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
            { name: "OWNER_URL", valueFrom: { secretKeyRef: { name: $s, key: $key } } } ],
          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
          volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
