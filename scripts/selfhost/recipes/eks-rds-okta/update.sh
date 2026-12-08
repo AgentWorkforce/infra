@@ -436,6 +436,29 @@ accept_check() {
   fi
   rm -f "$SD/upgrade.check"; ok "09 CHECK accepted"
 }
+# The indexer/reader OpenSearch roles the target chart needs (a release can add an
+# action: 2026.12.x added indices:admin/analyze). 09 only CHECKS them and stops;
+# this brings them up to date first with 02 (adds actions and mappings, removes
+# nothing), as the OpenSearch FGAC admin, then 09 checks again.
+search_roles() {
+  [[ "${UPGRADE_SKIP_ROLES_CHECK:-}" == yes ]] && return 0
+  placeholder "${OPENSEARCH_DOMAIN:-}" && return 0
+  local fgac; fgac="$(aws opensearch describe-domain --region "$AWS_REGION" --domain-name "$OPENSEARCH_DOMAIN" \
+    --query 'DomainStatus.AdvancedSecurityOptions.Enabled' --output text 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  [[ "$fgac" == false ]] && return 0
+  if (( DRY )); then info "WOULD run: bash 02-opensearch-roles.sh --check, then 02 if the roles need an update for $TO"; return 0; fi
+  local rc; set +e; ERASER_ROLE_ARN= child 02-opensearch-roles.sh --check >"$_PRIV/roles-check.log" 2>&1; rc=$?; set -e
+  if (( rc == 0 )); then ok "OpenSearch roles already right for $TO (02 --check)"; return 0; fi
+  info "OpenSearch roles need an update for $TO:"; grep -E '^(FAIL|PASS)' "$_PRIV/roles-check.log" | sed 's/^/    /' || true
+  info "updating them with 02-opensearch-roles.sh (adds the missing actions and mappings; removes nothing)"
+  set +e; ERASER_ROLE_ARN= child 02-opensearch-roles.sh; rc=$?; set -e
+  (( rc == 0 )) && { ok "OpenSearch roles updated and verified"; return 0; }
+  info "If this login is not the OpenSearch FGAC admin: rerun with OS_AUTH=basic (internal master user), or the"
+  info "OpenSearch admin adds the missing action in Dashboards > Dev Tools, e.g. for indices:admin/analyze:"
+  info '  PATCH _plugins/_security/api/roles/relayhistory_indexer'
+  info '  [{"op":"add","path":"/index_permissions/0/allowed_actions/-","value":"indices:admin/analyze"}]'
+  stop "02-opensearch-roles.sh exited $rc: the OpenSearch roles are not up to date for $TO; nothing else changed" upgrade
+}
 step_upgrade() {
   say_step "upgrade to $TO (09-upgrade.sh, capture policy $CAP)"
   if upgrade_done; then
@@ -445,6 +468,7 @@ step_upgrade() {
     fi
     ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"; mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0
   fi
+  search_roles
   local args=("$TO")
   if [[ "$CAP" == enforce ]]; then args+=(--enforce-capture-policy); else args+=(--capture-policy "$CAP"); fi
   args+=(${EDGE[@]+"${EDGE[@]}"})
