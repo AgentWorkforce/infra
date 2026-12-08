@@ -191,7 +191,7 @@ load_live() {
           s3Auth: val("SESSION_ERASE_S3_AUTH"), osAuth: val("SESSION_ERASE_OPENSEARCH_AUTH"),
           roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION"),
           # receipt readers: every image the pods run (init containers included)
-          rr: (if ($n | test("(^|-)relay-control$")) then "control"
+          rr: (if ($n | test("(^|-)relay-control$") or $l["app.kubernetes.io/name"] == "relay-control") then "control"
                elif ($n | test("(^|-)relay-webapp$") or $l["app.kubernetes.io/name"] == "relay-webapp") then "webapp"
                else "" end),
           images: [$d.spec.template.spec.initContainers[]?.image, $d.spec.template.spec.containers[]?.image] }
@@ -1221,7 +1221,8 @@ receipt_readers_live() {
     | [ $kinds[] as $k | [ .[] | select(.rr == $k) ] as $ds
         | if ($ds | length) == 0 then "no relay-\(if $k == "control" then "control" else "webapp" end) Deployment in this release"
           else ($ds[] | . as $d
-            | if (.rolled | not) then "\(.name) has not finished its rollout"
+            | if ((.replicas // 0) < 1 or (.available // 0) < 1) then "\(.name) runs no available pod (replicas \(.replicas), available \(.available))"
+              elif (.rolled | not) then "\(.name) has not finished its rollout"
               elif ((.images | length) == 0) then "\(.name) lists no image"
               else (.images[] | select((digest) as $g | ok_digests($k) | index($g) | not)
                     | "\($d.name) runs \(.) (not a listed receipt-reader digest)")

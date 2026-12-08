@@ -235,6 +235,11 @@ def deploy(name, labels, env, role=""):
     image = os.environ.get("STUB_INGEST_IMAGE") if role == "ingest" and os.environ.get("STUB_INGEST_IMAGE") else os.environ.get("STUB_IMAGE", IMG)
     if role == "control" and os.environ.get("STUB_CONTROL_IMAGE"): image = os.environ["STUB_CONTROL_IMAGE"]
     if role == "webapp": image = os.environ["STUB_WEBAPP_IMAGE"]
+    if role and role == os.environ.get("STUB_ZERO"):
+        return {"metadata": {"name": name, "labels": labels, "generation": 3},
+                "spec": {"replicas": 0, "template": {"metadata": {"labels": {k: v for k, v in labels.items() if k != "app.kubernetes.io/component"}},
+                                                     "spec": {"containers": [{"name": "c", "image": image, "env": env}]}}},
+                "status": {"observedGeneration": 3}}
     unrolled = role and role in os.environ.get("STUB_UNROLLED", "").split(",")
     # an unfinished rollout: the new template exists, one old pod still serves
     status = {"observedGeneration": 3, "replicas": 2 if unrolled else 1, "updatedReplicas": 1, "readyReplicas": 2 if unrolled else 1,
@@ -256,6 +261,7 @@ if "get" in a and "deploy" in a and "json" in a:
         env = S.workload_env(role, dict(st, roleArn=os.environ["STUB_LIVE_ROLE"]) if os.environ.get("STUB_LIVE_ROLE") and role == "ingest" else st)
         if os.environ.get("STUB_DRIFT") and role == "reader": env = []
         lab = dict(inst, **({"app.kubernetes.io/component": comp, "app.kubernetes.io/name": "sessions-pipeline"} if comp else {"app.kubernetes.io/name": "relay-control"}))
+        if role == "control" and os.environ.get("STUB_CONTROL_NAME"): name = os.environ["STUB_CONTROL_NAME"]
         items.append(deploy(name, lab, env, role))
     if os.environ.get("STUB_WORKER_ACTIVE"):
         # referee as the worker chart names it; its fence env once eraseFence.enforced is deployed (st wfence)
@@ -868,6 +874,14 @@ reset
 o="$(STUB_UNROLLED=webapp STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
 expect "FAW fence: a relay-webapp rollout still in progress (an old pod serves) is not proof: asks" \
   '[[ $rc != 0 ]] && grep -q "agent-relay-relay-webapp has not finished its rollout" <<<"$o"'
+reset
+o="$(STUB_ZERO=webapp STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: a relay-webapp scaled to zero (no reader runs) is not proof: asks" \
+  '[[ $rc != 0 ]] && grep -q "agent-relay-relay-webapp runs no available pod (replicas 0, available 0)" <<<"$o"'
+reset
+o="$(STUB_CONTROL_NAME=acme-api STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: relay-control under a fullnameOverride is found by its app.kubernetes.io/name label" \
+  '[[ $rc == 0 ]] && grep -q "acme-api=registry.example/mirror/relay-control@sha256:64108eb7" <<<"$o"'
 reset
 o="$(STUB_CONTROL_IMAGE=$CTL_OK STUB_WEBAPP_IMAGE=$WEB_OK ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
 expect "FAW fence: readers proven AND ERASE_RECEIPT_READERS_CONFIRMED=yes: proceeds on the proof" '[[ $rc == 0 ]] && grep -q "the cluster runs the receipt-reader images" <<<"$o"'
