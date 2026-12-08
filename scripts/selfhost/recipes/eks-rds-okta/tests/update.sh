@@ -173,9 +173,9 @@ case "$1" in
     else echo "    PASS  all three stages are on"; fi
     echo "    RESULT: READY WITH 1 TODO"; exit 0 ;;
   --stage)
-    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}" >> "$W/calls.log"
-    # (a tombstone-aware 08: the fence accepts running legacy workers under legacyWriters.mode revisionTombstone)
-    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && ! grep -q 'mode: revisionTombstone' "$VALUES"; }; then
+    echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}${ERASE_LEGACY_WRITERS:+ legacy=$ERASE_LEGACY_WRITERS}" >> "$W/calls.log"
+    # (the tombstone-aware 08: with ERASE_LEGACY_WRITERS=revisionTombstone the fence accepts running legacy workers)
+    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && [[ "${ERASE_LEGACY_WRITERS:-}" != revisionTombstone ]]; }; then
       echo "    FAIL  something unmet"; echo "ERROR: stage $2 refused: 1 unmet requirement(s) above; nothing changed" >&2; exit 1; fi
     echo "$2" >> "$W/erase" ;;
 esac
@@ -563,8 +563,8 @@ expect "--stop-legacy-indexer with only hoopdb-indexer running: scaled, 03, then
 # legacyWriters.mode revisionTombstone: erase beside the legacy workers, summaries on ------------------
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(STUB_TOMBSTONE=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
-expect "tombstone-capable chart, one command: mode set in VALUES, replicas untouched, workers keep running, no pause, erase on" \
-  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert v[\"global\"][\"operatorSessionErase\"][\"legacyWriters\"][\"mode\"] == \"revisionTombstone\" and \"components\" not in v[\"sessions-pipeline\"][\"worker\"]" "$T/values.yaml" && [[ -e "$W/legacy" ]] && grep -q "summaries stay on" <<<"$o" && grep -q "^03" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
+expect "tombstone-capable chart, one command: 08 fences with the mode, replicas untouched, workers keep running, no pause, erase on" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert \"components\" not in v[\"sessions-pipeline\"][\"worker\"]" "$T/values.yaml" && [[ -e "$W/legacy" ]] && grep -q "summaries stay on" <<<"$o" && grep -q "^08 --stage fence role=.* legacy=revisionTombstone" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "older chart (no legacyWriters): today's pause, VALUES untouched, no 03" \

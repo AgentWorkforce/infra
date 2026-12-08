@@ -56,7 +56,7 @@ def values(s):
     return {
       "site": dict({"sessionsBucket": "site-bucket", "region": "eu-west-1"}, **({"opensearchUrl": "https://search.example.test"} if env("STUB_SITE_OS") else {})) if site else {"sessionsBucket": "", "region": ""},
       "components": {"sessionsPipeline": True, "control": True},
-      "global": {"operatorSessionErase": {"fenceEnforced": s["fence"]}},
+      "global": {"operatorSessionErase": dict({"fenceEnforced": s["fence"]}, **({"legacyWriters": {"mode": "revisionTombstone", "tombstoneCapableDigests": [] if env("STUB_TOMB_NODIGEST") else ["ghcr.io/example/img@sha256:" + "0" * 64]}} if env("STUB_TOMB") else {}))},
       "sessions-pipeline": {
         "ingestEdge": {"enabled": True, "admission": {"mode": "sync"}, "uploadDirect": {"mode": "off"},
                        "postgres": {"poolMax": 4}, "keyRoot": "96bulls", "fullnameOverride": "",
@@ -154,7 +154,7 @@ if "template" in a:
         print("Error: operatorSessionErase API or bytes requires global.operatorSessionErase.fenceEnforced=true", file=sys.stderr); sys.exit(1)
     if f["api"] != f["handoff"]:
         print("Error: sessions-pipeline.operatorSessionErase.api.enabled and relay-control.sessionErasureApi.enabled must be enabled together", file=sys.stderr); sys.exit(1)
-    if f["fence"] and os.environ.get("STUB_WORKER_ACTIVE"):
+    if f["fence"] and os.environ.get("STUB_WORKER_ACTIVE") and not os.environ.get("STUB_TOMB"):
         print("Error: operator session erase requires every legacy worker Deployment scaled to zero; worker.components.referee is active", file=sys.stderr); sys.exit(1)
     f.update({"apiSecret": "x", "s3Secret": "x", "url": "http://x"})
     for p in files():
@@ -388,11 +388,28 @@ o="$(STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
 expect "check: active legacy worker is a TODO with the exact key" '[[ $rc == 0 ]] && grep -q "TODO  legacy worker Deployments active: referee" <<<"$o" && grep -q "worker.components.<name>.replicas: 0" <<<"$o"'
 expect "check: the running legacy Deployment is named" 'grep -q "agent-relay-session-status-worker" <<<"$o"'
 expect "check: chart refusal for the next stage is reported, not fatal" 'grep -q "chart refuses the fence keys" <<<"$o"'
+reset
+o="$(STUB_TOMB=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
+expect "check: revisionTombstone keeps the legacy writers on (no TODO)" '[[ $rc == 0 ]] && grep -q "PASS  legacy writers stay on under legacyWriters.mode revisionTombstone: referee" <<<"$o" && ! grep -q "legacy worker Deployments active" <<<"$o" && ! grep -q "NO legacy Deployments still running" <<<"$o" && grep -q "next: bash 08-session-erase.sh --stage fence" <<<"$o"'
+reset
+o="$(STUB_TOMB=1 STUB_TOMB_NODIGEST=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
+expect "check: revisionTombstone without a capable image is a TODO" 'grep -q "no tombstone-capable image is listed" <<<"$o"'
 
 # --- fence ------------------------------------------------------------------------------
 reset
 o="$(STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: refused while a legacy worker runs; nothing changed" '[[ $rc != 0 ]] && grep -q "stage fence refused" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
+reset
+o="$(STUB_TOMB=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: revisionTombstone fences with the legacy writers still running" '[[ $rc == 0 ]] && changed'
+reset
+o="$(STUB_TOMB=1 ERASE_LEGACY_WRITERS=revisionTombstone STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: ERASE_LEGACY_WRITERS writes the mode, the unverified outcome and the reader attestation with the fence" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; g=yaml.safe_load(open(sys.argv[1]))[\"global\"][\"operatorSessionErase\"]; assert g[\"fenceEnforced\"] is True and g[\"legacyWriters\"][\"mode\"] == \"revisionTombstone\" and g[\"unverifiedOutcome\"][\"enabled\"] is True and g[\"compatibleReceiptReaders\"] is True" "$T/values.yaml"'
+reset
+o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "fence: without the mode only fenceEnforced is written" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; g=yaml.safe_load(open(sys.argv[1]))[\"global\"][\"operatorSessionErase\"]; assert g == {\"fenceEnforced\": True}, g" "$T/values.yaml"'
 reset
 o="$(run08 --stage fence </dev/null)"; rc=$?
 expect "fence: without a terminal or ERASE_CONFIRM=yes it stops before any change" '[[ $rc != 0 ]] && grep -q "ERASE_CONFIRM=yes" <<<"$o" && ! changed'

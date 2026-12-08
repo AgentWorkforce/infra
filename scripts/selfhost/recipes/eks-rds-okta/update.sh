@@ -951,25 +951,16 @@ tombstone_capable() {
   fi
   helm show values "$HELM_CHART" --version "$cv" 2>/dev/null | grep -q 'legacyWriters'
 }
-step_legacy_tombstone() { # set the mode in VALUES, 03 when Helm does not run it yet; workers keep running
-  local bak="$SD/values.yaml.before-legacy-workers" v
-  v="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json 2>/dev/null || echo '{}')"
-  if [[ "$(jq -r '.global.operatorSessionErase.legacyWriters.mode // ""' <<<"$v" 2>/dev/null)" == revisionTombstone ]]; then
-    ok "Helm already runs legacyWriters.mode: revisionTombstone"
-  else
-    [[ -f "$bak" ]] || cp "$VALUES" "$bak"
-    set_values "[[$TOMBSTONE_PATH,\"revisionTombstone\",false]]" || die "could not write global.operatorSessionErase.legacyWriters.mode into VALUES (copy: $bak); edit VALUES by hand"
-    ok "VALUES: global.operatorSessionErase.legacyWriters.mode: revisionTombstone (before: $bak)"
-    local rc; set +e; child 03-install.sh; rc=$?; set -e
-    (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
-  fi
-  ok "legacy workers ($1) keep running: summaries stay on (erase tombstones their revisions)"
+step_legacy_tombstone() { # 08's fence stage turns the mode on (the chart takes it only with the fence)
+  export ERASE_LEGACY_WRITERS=revisionTombstone
+  ok "legacy workers ($1) keep running: summaries stay on (the erase tombstones their summary revisions)"
+  info "08 --stage fence sets global.operatorSessionErase.legacyWriters.mode: revisionTombstone with the fence"
   mark legacy-workers "revisionTombstone"; result legacy-workers "revisionTombstone ($1 keep running; summaries stay on)"
 }
 step_legacy() {
   say_step "legacy worker components (the fence refuses them)"
   if (( DRY )); then
-    (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || info "WOULD set global.operatorSessionErase.legacyWriters.mode: revisionTombstone in VALUES and run 03-install.sh if legacy worker components run (the chart supports it; they keep running, summaries stay on)"
+    (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || info "WOULD keep legacy worker components running and have 08 --stage fence set global.operatorSessionErase.legacyWriters.mode: revisionTombstone (the chart supports it; summaries stay on)"
     info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")$( ((STOP_INDEXER && ! STOP_LEGACY)) && echo ", or (--stop-legacy-indexer) set hoopdb-indexer's replicas to 0 in VALUES and run 03-install.sh")"
     result legacy-workers "would check"; return 0
   fi
@@ -1028,6 +1019,8 @@ step_legacy() {
 
 # --- session erase stages (08) ----------------------------------------------------------
 step_erase() {
+  # A resumed run (--from erase) skips the legacy-workers step: decide the mode again here.
+  (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || export ERASE_LEGACY_WRITERS=revisionTombstone
   say_step "operator session erase (08-session-erase.sh, one stage per run)"
   if (( DRY )); then info "WOULD run 08 --check, then each stage it names in order (fence, bytes, api) until all three are on, stopping on any refusal"; result erase "would run"; return 0; fi
   local last="" ran="" rc
