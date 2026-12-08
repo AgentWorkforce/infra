@@ -41,7 +41,9 @@
 # UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
 # manages the roles and has checked them for this release; UPGRADE_NO_HOSTED_RULE=yes
 # accepts a relaygate policy with no rule for hosted MCP clients (they are then
-# refused: relay-control 0.5.36+ enrols them at relaygate as kind hosted).
+# refused: relay-control 0.5.36+ enrols them at relaygate as kind hosted);
+# UPGRADE_HOSTED_RULE_CHECKED=yes when relaygate's policy is not in the render
+# (pulled from Control or an existing ConfigMap) and you have checked it.
 #
 # Rollback: when the new revision failed in a pre-upgrade hook, nothing was
 # applied, so 09 says not to roll back (fix and rerun): a rollback then only
@@ -93,7 +95,9 @@ ver_lt() {
 # Last resort only, when helm rollback stops on "cannot patch immutable completed
 # Job ...-relay-control-migrate-...": deleting it lets Helm recreate the old
 # revision's Job, which runs the OLDER migrator against the newer schema.
-MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -o name | grep -E '/(.*-)?relay-control-migrate-' | xargs -r kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete"
+# Only this release's migration Jobs (chart labels), only completed ones (status.succeeded=1),
+# only relay-control's; a while-read loop (no GNU xargs -r) does nothing on empty input.
+MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l app.kubernetes.io/instance=$RELEASE,app.kubernetes.io/component=migration -o jsonpath='{range .items[?(@.status.succeeded==1)]}{.metadata.name}{\"\\n\"}{end}' | grep -E 'relay-control-migrate-' | while read -r j; do kubectl --context $KUBE_CONTEXT -n $NAMESPACE delete job \"\$j\"; done"
 # The release as Helm has it: the latest revision (any status) and the last
 # deployed one (the rollback target). helm history, not list -a (Helm 4 dropped -a).
 LREV=""; LSTATUS=""; LCHART=""; DREV=""; DCHART=""; LDESC=""
@@ -236,11 +240,21 @@ for d in docs:
         print("unreadable"); sys.exit()
     rules = pol.get("controlPrincipals") or []
     found = any("hosted" in ((r.get("match") or {}).get("kinds") or []) for r in rules)
-print("none" if found is None else ("yes" if found else "no"))
+if found is None:
+    gate = any(re.search(r"(?m)^kind:\s*Deployment\s*$", d) and re.search(r"(?m)^\s+name:\s*\S*relaygate\S*\s*$", d) for d in docs)
+    print("external" if gate else "none")
+else:
+    print("yes" if found else "no")
 PYH
 )" || HOSTED="unreadable"
 case "$HOSTED" in
-  none) ;;   # no inline relaygate policy in the render (no relaygate, or the policy comes from Control / an existing ConfigMap)
+  none) ;;   # no relaygate in the render
+  external)
+    if [[ "${UPGRADE_HOSTED_RULE_CHECKED:-}" == yes || "${UPGRADE_NO_HOSTED_RULE:-}" == yes ]]; then
+      warn "relaygate runs but its policy is not in the render (pulled from Control or an existing ConfigMap): not checked here (UPGRADE_HOSTED_RULE_CHECKED / UPGRADE_NO_HOSTED_RULE=yes)"
+    else
+      die "relaygate runs but its policy is not in the render (pulled from Control or an existing ConfigMap), so 09 can't check for a controlPrincipals rule whose kinds include hosted (relay-control 0.5.36+ refuses hosted MCP clients without one; see docs/self-hosted-relaygate.md, \"Hosted MCP participants\"). Check that policy, then rerun with UPGRADE_HOSTED_RULE_CHECKED=yes (or UPGRADE_NO_HOSTED_RULE=yes if you allow no hosted clients); nothing changed"
+    fi ;;
   yes) ok "relaygate policy has a controlPrincipals rule for kind hosted (hosted MCP clients can join)" ;;
   no)
     if [[ "${UPGRADE_NO_HOSTED_RULE:-}" == yes ]]; then
@@ -271,7 +285,7 @@ else
     ok "fine-grained access control is off on $OPENSEARCH_DOMAIN: no OpenSearch roles to check (IAM only)"
   else
     [[ "$FGAC" == unknown ]] && info "can't read the domain's fine-grained access control state with this login: checking the roles anyway"
-    set +e; bash "$KIT/02-opensearch-roles.sh" --check; rc2=$?; set -e
+    set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --check; rc2=$?; set -e
     (( rc2 == 0 )) || die "the OpenSearch roles are not right (02 --check above, exit $rc2): chart $TCHART's pre-upgrade search preflight would fail inside Helm. With the OpenSearch admin, run  bash 02-opensearch-roles.sh  (applies and verifies), then rerun 09; if 02 could not sign in, see its OS_AUTH notes. If your OpenSearch admin manages the roles and has checked them, rerun with UPGRADE_SKIP_ROLES_CHECK=yes; nothing changed"
     ok "OpenSearch roles and mappings are right (02 --check)"
   fi
@@ -460,7 +474,9 @@ if (( RESTORE_FAILED )); then
 elif (( RESTORED )); then
   log "Nothing to roll back"
   info "Helm did not change; env.sh and VALUES are as they were. 03's Secret backups: $STATE_DIR/backups/"
-elif [[ "$LSTATUS" == failed && "$LDESC" == *"pre-upgrade hooks failed"* ]]; then
+elif [[ -n "$LREV" && "$LSTATUS" == failed && "$LDESC" == *"pre-upgrade hooks failed"* && "$BEFORE_LATEST" == "$BEFORE_REV" ]]; then
+  # only when no earlier failed attempt sits between the deployed revision and this one: an
+  # earlier attempt may have updated workloads, and then the normal rollback steps apply
   log "Don't roll back: revision $LREV failed in a pre-upgrade hook, so Helm applied nothing"
   info "Helm: ${LDESC:0:300}"
   info "Revision $BEFORE_REV still runs. A helm rollback here changes nothing and stops on the completed"

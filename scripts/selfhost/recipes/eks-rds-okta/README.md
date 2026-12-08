@@ -90,29 +90,43 @@ RDS_ADMIN_SECRET_ARN=<arn> bash 09-upgrade.sh 2026.12.5 --enforce-capture-policy
 
 `09-upgrade.sh` refuses a version that is not a published release (its
 `release-manifest.json` and its chart in the OCI registry) and any downgrade,
-renders the new chart with `VALUES` before anything changes, checks the
-OpenSearch roles with `02-opensearch-roles.sh --check` (when fine-grained
-access control is on or can't be read; a role missing a permission the chart's
-pre-upgrade search preflight needs stops 09 here instead of failing inside
-Helm: run `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09;
-`UPGRADE_SKIP_ROLES_CHECK=yes` if the admin manages and has checked the
-roles), refuses a relaygate policy with no `controlPrincipals` rule for kind
-`hosted` (relay-control 0.5.36+ enrols hosted MCP clients such as ChatGPT,
-Grok Bot, Muse, Cursor cloud and plain MCP at relaygate as `hosted`, and
-relaygate refuses them without such a rule; `UPGRADE_NO_HOSTED_RULE=yes` if you
-allow none; the rule: docs/self-hosted-relaygate.md, "Hosted MCP participants"), shows the Helm
-revision, chart and image digests before and after, and asks you to confirm
-(`UPGRADE_CONFIRM=yes` for a non-interactive run). It then records the
-revision, digests and copies of `env.sh` and `VALUES` under
+and renders the new chart with `VALUES` before anything changes. Before it
+asks anything, it runs two more checks:
+
+- **OpenSearch roles.** When fine-grained access control is on (or its state
+  can't be read), 09 runs `02-opensearch-roles.sh --check`. A role missing a
+  permission stops 09 here instead of failing inside Helm. Fix it by running
+  `02-opensearch-roles.sh` with the OpenSearch admin, then rerun 09. If the
+  admin manages the roles and has checked them, set
+  `UPGRADE_SKIP_ROLES_CHECK=yes`.
+- **relaygate hosted rule.** relay-control 0.5.36+ enrols hosted MCP clients
+  (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
+  `hosted`, and relaygate refuses them unless a `controlPrincipals` rule's
+  `kinds` include `hosted`. 09 refuses a relaygate policy without one; the rule
+  to add is in [Hosted MCP participants](../../../../docs/self-hosted-relaygate.md#hosted-mcp-participants).
+  If you allow no hosted clients, set `UPGRADE_NO_HOSTED_RULE=yes`: the upgrade
+  proceeds and hosted clients are refused. When relaygate runs but its policy
+  is not in the render (pulled from Control or an existing ConfigMap), 09 can't
+  read it and refuses until you check it yourself and set
+  `UPGRADE_HOSTED_RULE_CHECKED=yes`.
+
+It then shows the Helm revision, chart and image digests before and after, and
+asks you to confirm (`UPGRADE_CONFIRM=yes` for a non-interactive run). It
+records the revision, digests and copies of `env.sh` and `VALUES` under
 `$STATE_DIR/upgrades/`, writes `RELEASE_VERSION` and `CHART_VERSION` into
 `env.sh` (so every later `03`, `06`, `07` and `08` run stays on the new
 release), runs `03-install.sh` and `07-verify.sh` (`--no-edge` passes
 through), and ends with `RESULT: PASS`, `CHECK` (chart deployed and 07 green,
-but 03 exited non-zero: read its table) or `FAIL`, plus the exact
-`helm rollback` command to the recorded revision. When the new revision
-failed in a pre-upgrade hook (Helm applied nothing), 09 says not to roll back:
-fix what the hook reported and rerun 09 (a rollback there only stops on
-"cannot patch immutable completed Job ...-relay-control-migrate-<hash>").
+but 03 exited non-zero: read its table) or `FAIL`. It prints the exact
+`helm rollback` command to the recorded revision, except in one case: when
+the new revision failed in a pre-upgrade hook and no earlier failed attempt
+sits between it and the deployed revision, Helm applied nothing, so 09 says
+not to roll back. Fix what the hook reported and rerun 09, or give up on the
+target by restoring the `env.sh` and `VALUES` copies it names (a rollback there
+only stops on "cannot patch immutable completed Job
+...-relay-control-migrate-<hash>"). After a rollback, the older release runs on
+a schema the new one may have migrated (migrations are forward-only); if it
+fails, restore the RDS snapshot you took before the run.
 Deleting that completed Job is the printed last resort for a rollback that
 stops on it: Helm then recreates the old revision's Job, which runs the older
 migrator against the newer schema. If 03 stops before Helm

@@ -76,7 +76,8 @@ case "$a" in
       fi
     fi
     # relaygate's inline policy ConfigMap (STUB_RELAYGATE: hosted | nohosted)
-    if [[ -n "${STUB_RELAYGATE:-}" ]]; then
+    [[ "${STUB_RELAYGATE:-}" == external ]] && printf -- '---\nkind: Deployment\nmetadata:\n  name: agent-relay-relaygate\n'
+    if [[ -n "${STUB_RELAYGATE:-}" && "${STUB_RELAYGATE:-}" != external ]]; then
       k='{ "match": { "orgIds": ["o1"] }, "gid": 11 }'
       [[ "$STUB_RELAYGATE" == hosted ]] && k='{ "match": { "kinds": ["hosted"], "orgIds": ["o1"], "clients": ["chatgpt"] }, "gid": 11 }, '"$k"
       printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: agent-relay-relaygate-policy\ndata:\n  policy.json: |\n    {\n      "controlPrincipals": [ %s ]\n    }\n---\nkind: Service\n' "$k"
@@ -253,6 +254,12 @@ reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=hosted run09 2026.12.5)"; rc=$?
 expect "relaygate policy with a hosted rule: OK, upgrade PASS" '[[ $rc == 0 ]] && grep -q "has a controlPrincipals rule for kind hosted" <<<"$o"'
 reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external run09 2026.12.5)"; rc=$?
+expect "relaygate runs but its policy is not in the render: refused until UPGRADE_HOSTED_RULE_CHECKED=yes, nothing changed" '[[ $rc != 0 ]] && grep -q "policy is not in the render" <<<"$o" && grep -q "UPGRADE_HOSTED_RULE_CHECKED=yes" <<<"$o" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_RELAYGATE=external UPGRADE_HOSTED_RULE_CHECKED=yes run09 2026.12.5)"; rc=$?
+expect "external relaygate policy + UPGRADE_HOSTED_RULE_CHECKED=yes: warns, PASS" '[[ $rc == 0 ]] && grep -q "not checked here" <<<"$o"'
+reset; snap
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
 expect "no relaygate policy in the render: no hosted-rule message" '[[ $rc == 0 ]] && ! grep -q "kind hosted" <<<"$o"'
 
@@ -309,7 +316,7 @@ expect "record under STATE_DIR/upgrades: revision, chart, images; env.sh and VAL
 expect "record is private (dirs 700, files 600)" '[[ "$(mode "$T/state/upgrades")" == 700 && "$(mode "$REC")" == 700 && "$(mode "$REC/before.txt")" == 600 && "$(mode "$REC/env.sh.before")" == 600 ]]'
 expect "env.sh copy is the original" 'diff -q "$REC/env.sh.before" <(printf "%s\n" "$ENV0") >/dev/null'
 expect "rollback names helm rollback to revision 7 and forward-only migrations" 'grep -q "rollback agent-relay 7 --wait" <<<"$o" && grep -q "forward-only" <<<"$o"'
-expect "rollback: plain helm rollback first; the migrate-Job delete only as the stated last resort after it" 'awk "/rollback agent-relay 7 --wait/{a=NR} /xargs -r kubectl/{b=NR} END{exit !(a && b && a<b)}" <<<"$o" && grep -q "Only if it stops on" <<<"$o" && grep -q "OLDER" <<<"$o"'
+expect "rollback: plain helm rollback first; the migrate-Job delete only as the stated last resort after it" 'awk "/rollback agent-relay 7 --wait/{a=NR} /delete job/{b=NR} END{exit !(a && b && a<b)}" <<<"$o" && grep -q "Only if it stops on" <<<"$o" && grep -q "OLDER" <<<"$o"'
 expect "no capture-policy reminder without the flag" '! grep -q "only new sessions" <<<"$o"'
 o="$(UPGRADE_CONFIRM=yes run09 --to 2026.12.5 --no-edge)"; rc=$?
 expect "rerun at the same release (--to form) is a repair: allowed, PASS; --no-edge reaches 07" '[[ $rc == 0 ]] && grep -q "already on 2026.12.5" <<<"$o" && grep -q "STUB07 --no-edge" "$W/07.log"'
@@ -387,8 +394,16 @@ FIRST="$(ls -d "$T"/state/upgrades/*/ | head -n1)"
 expect "retry: rollback restores the FIRST attempt's env.sh copy (RELEASE_VERSION 2026.11.24), not the retry's" 'grep -q "cp .${FIRST%/}/env.sh.before" <<<"$o" && grep -q "RELEASE_VERSION 2026.11.24, what revision 7 runs" <<<"$o" && grep -q "2026.12.5" "$(ls -d "$T"/state/upgrades/*/ | tail -n1)env.sh.before"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail run09 2026.12.5)"; rc=$?
-expect "failed in a pre-upgrade hook: FAIL, says don't roll back (Helm applied nothing), no helm rollback command" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Don.t roll back: revision 8 failed in a pre-upgrade hook" <<<"$o" && ! grep -q "rollback agent-relay 7 --wait" <<<"$o" && ! grep -q "xargs -r kubectl" <<<"$o"'
+expect "failed in a pre-upgrade hook: FAIL, says don't roll back (Helm applied nothing), no helm rollback command" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Don.t roll back: revision 8 failed in a pre-upgrade hook" <<<"$o" && ! grep -q "rollback agent-relay 7 --wait" <<<"$o" && ! grep -q "delete job" <<<"$o"'
 expect "pre-upgrade hook failure: tells how to give up on the target (restore env.sh/VALUES copies)" 'grep -q "To give up on 2026.12.5 instead: cp .*env.sh.before" <<<"$o"'
+reset "$ENV0" "$VALUES0" "6 superseded 0.7.80
+7 deployed 0.7.91
+8 failed 0.7.115 Upgrade failed: context deadline exceeded"; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail run09 2026.12.5)"; rc=$?
+expect "hook failure after an EARLIER failed attempt (revision 8): normal rollback steps, never 'don't roll back'" '[[ $rc == 1 ]] && ! grep -q "Don.t roll back" <<<"$o" && grep -q "rollback agent-relay 7 --wait" <<<"$o"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_03=hookfail STUB_HISTORY_FAIL_AFTER_03=1 run09 2026.12.5)"; rc=$?
+expect "history unreadable after a hook failure: never claims Helm applied nothing" '! grep -q "Don.t roll back" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_07_RC=1 run09 2026.12.5)"; rc=$?
 expect "07 fails after the upgrade: FAIL with rollback steps" '[[ $rc == 1 ]] && grep -q "RESULT: FAIL" <<<"$o" && grep -q "Rollback" <<<"$o"'
