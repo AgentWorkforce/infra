@@ -15,6 +15,23 @@ SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
 COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
+MAIN_SOURCE_REF = "refs/heads/main"
+# Same rule as verify-sessions-pipeline-sigstore.py: a sessions-pipeline image
+# published from a release-branch anchor records that ref, and the
+# anchor's suffix must be a prefix of the pinned source commit.
+ANCHOR_SOURCE_REF = re.compile(
+    r"^refs/heads/release/schema-cut1-([0-9a-f]{8,40})$"
+)
+SOURCE_REF_MAX = 160
+# Owner-selected release-branch sources: full source commit -> the exact
+# anchor ref its publish recorded. Only pairs the pipeline owner qualified and
+# Khaliq selected; adding one is a reviewed code change. 36d1e3d4: self-host
+# cut-1 pilot, composite qualification PASS 2026-12-08.
+# Keep identical in verify-sessions-pipeline-sigstore.py,
+# update-release-candidate.py and build-agent-relay-release-manifest.py.
+RELEASE_BRANCH_SOURCES: dict[str, str] = {
+    "36d1e3d43c3be41a3074b5738122fc7cebcd72b9": "refs/heads/release/schema-cut1-36d1e3d4",
+}
 ALLOWED_SCRUBBER = re.compile(r"^0\.5\.0-alpha\.(5|[89]|[1-9][0-9]+)$")
 MARKER_START = "<!-- release-candidate-pins:start -->"
 MARKER_END = "<!-- release-candidate-pins:end -->"
@@ -58,6 +75,22 @@ def validate_pin(component: str, digest: str, source_sha: str) -> None:
         fail("digest must be lowercase sha256:<64 hex>")
     if not COMMIT.fullmatch(source_sha):
         fail("source_sha must be a full lowercase Git commit")
+
+
+def validate_source_ref(component: str, source_ref: str, source_sha: str) -> None:
+    if source_ref == MAIN_SOURCE_REF:
+        return
+    if component != "sessions-pipeline":
+        fail(f"{component} images must come from {MAIN_SOURCE_REF}")
+    anchor = ANCHOR_SOURCE_REF.fullmatch(source_ref) if len(source_ref) <= SOURCE_REF_MAX else None
+    if not anchor:
+        fail(
+            "source_ref must be refs/heads/main or refs/heads/release/schema-cut1-<source_sha prefix, 8-40 hex>"
+        )
+    if not source_sha.startswith(anchor.group(1)):
+        fail("source_ref suffix is not a prefix of source_sha")
+    if RELEASE_BRANCH_SOURCES.get(source_sha) != source_ref:
+        fail("source_ref is not the owner-selected release-branch source for source_sha")
 
 
 def check_policy(
@@ -145,8 +178,16 @@ def load_pins(
             and allow_legacy_sessions
             and set(pin) == base_fields
         )
-        if set(pin) != expected and not legacy_sessions:
+        # sourceRef is recorded only for a release-branch sessions-pipeline image.
+        with_ref = component == "sessions-pipeline" and set(pin) == expected | {"sourceRef"}
+        if set(pin) != expected and not legacy_sessions and not with_ref:
             fail(f"{path}: malformed pin: {component}")
+        if with_ref and (
+            not isinstance(pin["sourceRef"], str) or pin["sourceRef"] == MAIN_SOURCE_REF
+        ):
+            fail(f"{path}: sessions-pipeline sourceRef must name a release-branch anchor")
+        if with_ref:
+            validate_source_ref(component, pin["sourceRef"], str(pin.get("sourceRevision", "")))
         metadata = COMPONENTS[component]
         if pin["repository"] != metadata["imageRepository"]:
             fail(f"{path}: repository drift for {component}")
@@ -237,9 +278,11 @@ def update(
     source_sha: str,
     publish_run_id: int | None = None,
     allow_frozen: bool = False,
+    source_ref: str = MAIN_SOURCE_REF,
 ) -> pathlib.Path:
     validate_version(version)
     validate_pin(component, digest, source_sha)
+    validate_source_ref(component, source_ref, source_sha)
     if component == "sessions-pipeline":
         if (
             not isinstance(publish_run_id, int)
@@ -273,6 +316,8 @@ def update(
     }
     if component == "sessions-pipeline":
         pin["publishRunId"] = publish_run_id
+        if source_ref != MAIN_SOURCE_REF:
+            pin["sourceRef"] = source_ref
     data["pins"][component] = pin
     data["pins"] = dict(sorted(data["pins"].items()))
     directory.mkdir(parents=True, exist_ok=True)
@@ -298,6 +343,7 @@ def pins_table(data: dict[str, object]) -> str:
                 if component == "sessions-pipeline"
                 else ""
             )
+            + (f" from `{pin['sourceRef']}`" if "sourceRef" in pin else "")
             + " |"
         )
     rows += ["", "Updated only after component provenance verification.", MARKER_END]
@@ -347,6 +393,7 @@ def parse_args() -> argparse.Namespace:
     update_parser.add_argument("--source-sha", required=True)
     update_parser.add_argument("--publish-run-id", type=int)
     update_parser.add_argument("--allow-frozen", action="store_true")
+    update_parser.add_argument("--source-ref", default=MAIN_SOURCE_REF)
 
     body_parser = subparsers.add_parser("render-body")
     body_parser.add_argument("--pins", type=pathlib.Path, required=True)
@@ -386,6 +433,7 @@ def main() -> int:
                 args.source_sha,
                 args.publish_run_id,
                 args.allow_frozen,
+                args.source_ref,
             )
             print(directory)
         else:

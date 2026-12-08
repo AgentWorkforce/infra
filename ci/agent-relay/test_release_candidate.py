@@ -25,6 +25,11 @@ VERIFY_SPEC = importlib.util.spec_from_file_location(
 assert VERIFY_SPEC and VERIFY_SPEC.loader
 VERIFY = importlib.util.module_from_spec(VERIFY_SPEC)
 VERIFY_SPEC.loader.exec_module(VERIFY)
+MANIFEST_SPEC = importlib.util.spec_from_file_location(
+    "build_agent_relay_release_manifest_rc", ROOT / "scripts/release/build-agent-relay-release-manifest.py"
+)
+MANIFEST = importlib.util.module_from_spec(MANIFEST_SPEC)
+MANIFEST_SPEC.loader.exec_module(MANIFEST)
 
 
 DIGEST_A = "sha256:" + "1" * 64
@@ -337,6 +342,67 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertIn(DIGEST_B, second)
             self.assertNotIn(DIGEST_A, second)
 
+    @mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {SHA_A: "refs/heads/release/schema-cut1-" + SHA_A[:8]})
+    def test_sessions_release_branch_ref_is_recorded_and_validated(self):
+        ref = "refs/heads/release/schema-cut1-" + SHA_A[:8]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            output = MODULE.update(
+                root, "2026.11.1", "sessions-pipeline", DIGEST_A, SHA_A, RUN_ID,
+                source_ref=ref,
+            )
+            data = json.loads((output / "pins.json").read_text())
+            self.assertEqual(data["pins"]["sessions-pipeline"]["sourceRef"], ref)
+            MODULE.validate_candidate(output / "pins.json", output / "values.yaml", "2026.11.1")
+            self.assertIn(f"from `{ref}`", MODULE.pins_table(data))
+            # A main publish records no sourceRef, exactly as before.
+            output = MODULE.update(
+                root, "2026.11.1", "sessions-pipeline", DIGEST_A, SHA_A, RUN_ID
+            )
+            data = json.loads((output / "pins.json").read_text())
+            self.assertNotIn("sourceRef", data["pins"]["sessions-pipeline"])
+            for bad in ("refs/heads/main", "refs/heads/feature/x", 7):
+                data["pins"]["sessions-pipeline"]["sourceRef"] = bad
+                (output / "pins.json").write_text(json.dumps(data))
+                with self.subTest(bad=bad):
+                    with self.assertRaisesRegex(ValueError, "(?i)source.?ref"):
+                        MODULE.load_pins(output / "pins.json", "2026.11.1")
+
+    def test_other_components_refuse_a_non_main_source_ref(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for component in ("relay-control", "relay-webapp"):
+                with self.subTest(component=component):
+                    with self.assertRaisesRegex(ValueError, "refs/heads/main"):
+                        MODULE.update(
+                            root, "2026.11.1", component, DIGEST_A, SHA_A,
+                            source_ref="refs/heads/release/schema-cut1-" + SHA_A[:8],
+                        )
+            output = MODULE.update(root, "2026.11.1", "relay-control", DIGEST_A, SHA_A)
+            data = json.loads((output / "pins.json").read_text())
+            data["pins"]["relay-control"]["sourceRef"] = "refs/heads/release/schema-cut1-" + SHA_A[:8]
+            (output / "pins.json").write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "malformed pin"):
+                MODULE.load_pins(output / "pins.json", "2026.11.1")
+
+    def test_workflows_pass_source_ref_only_to_the_sessions_verifier(self):
+        candidate = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("source_ref:", candidate)
+        self.assertIn(
+            "SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.client_payload.source_ref || 'refs/heads/main' }}",
+            candidate,
+        )
+        self.assertEqual(candidate.count('--source-ref "$SOURCE_REF"'), 2)
+        self.assertIn('--publish-run-id "$PUBLISH_RUN_ID" \\\n              --source-ref "$SOURCE_REF"', candidate)
+        self.assertIn('update_args+=(--publish-run-id "$PUBLISH_RUN_ID" --source-ref "$SOURCE_REF")', candidate)
+        self.assertIn('images must come from refs/heads/main.', candidate)
+        # The non-sessions path still pins main for gh attestation verify.
+        self.assertIn("--source-ref refs/heads/main \\", candidate)
+        tag = (ROOT / ".github/workflows/release-agent-relay.yml").read_text()
+        self.assertIn("source_ref=\"$(jq -r '.sourceRef // \"refs/heads/main\"' <<<\"$pin\")\"", tag)
+        self.assertIn('--publish-run-id "$publish_run_id" \\\n                --source-ref "$source_ref"', tag)
+        self.assertIn("--source-ref refs/heads/main \\", tag)
+
     def test_tag_publish_reverifies_candidate_provenance(self):
         workflow = (ROOT / ".github/workflows/release-agent-relay.yml").read_text()
         self.assertIn("Reverify candidate policy and build provenance", workflow)
@@ -390,7 +456,9 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
         ).decode()
         path.write_text(json.dumps(bundle))
 
-    def write_receipt(self, root: pathlib.Path) -> tuple[str, str]:
+    def write_receipt(
+        self, root: pathlib.Path, source_ref: str = VERIFY.SOURCE_REF
+    ) -> tuple[str, str]:
         source_sha = "c" * 40
         workflow_sha = "d" * 40
         index = b'{"schemaVersion":2}\n'
@@ -406,7 +474,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     "images": images,
                     "source_sha": source_sha,
                     "workflow_sha": workflow_sha,
-                    "source_ref": VERIFY.SOURCE_REF,
+                    "source_ref": source_ref,
                     "attestation_backend": "sigstore",
                     "ci_run_id": "22222222222",
                     "publish_run_id": str(RUN_ID),
@@ -428,7 +496,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                         "image": VERIFY.IMAGE_REPOSITORIES[0],
                         "images": list(VERIFY.IMAGE_REPOSITORIES),
                         "repository": VERIFY.REPOSITORY,
-                        "source_ref": VERIFY.SOURCE_REF,
+                        "source_ref": source_ref,
                         "source_sha": source_sha,
                     },
                     "resolvedDependencies": [
@@ -461,7 +529,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                 "image": images[0],
                 "images": images,
                 "repository": VERIFY.REPOSITORY,
-                "source_ref": VERIFY.SOURCE_REF,
+                "source_ref": source_ref,
                 "source_sha": source_sha,
                 "workflow_sha": workflow_sha,
             },
@@ -473,6 +541,143 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
             payload = base64.b64encode(json.dumps(value).encode()).decode()
             (root / name).write_text(json.dumps({"dsseEnvelope": {"payload": payload}}))
         return digest, source_sha
+
+    @mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {"c" * 40: "refs/heads/release/schema-cut1-" + "c" * 8})
+    def test_release_branch_source_ref_passes_when_all_three_claims_carry_it(self):
+        ref = "refs/heads/release/schema-cut1-" + "c" * 8
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            digest, source_sha = self.write_receipt(root, ref)
+            with mock.patch.object(VERIFY.subprocess, "run") as run:
+                VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
+            # The signer identity is unchanged: publish-image.yml on main.
+            for call in run.call_args_list:
+                command = call.args[0]
+                self.assertEqual(
+                    command[command.index("--certificate-identity-regexp") + 1],
+                    VERIFY.IDENTITY_REGEXP,
+                )
+            self.assertTrue(VERIFY.IDENTITY_REGEXP.endswith("publish-image\\.yml@refs/heads/main$"))
+            # The same receipt is refused when the caller expects main.
+            with mock.patch.object(VERIFY.subprocess, "run"):
+                with self.assertRaisesRegex(ValueError, "source_ref"):
+                    VERIFY.verify(root, digest, source_sha, str(RUN_ID))
+
+    @mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {"c" * 40: "refs/heads/release/schema-cut1-" + "c" * 8})
+    def test_release_branch_source_ref_must_match_in_every_claim(self):
+        ref = "refs/heads/release/schema-cut1-" + "c" * 8
+        mutations = {
+            "release-receipt.json": None,
+            "build-provenance.sigstore.json": lambda st: st["predicate"]["buildDefinition"][
+                "externalParameters"
+            ].__setitem__("source_ref", "refs/heads/main"),
+            "reviewed-source.sigstore.json": lambda st: st["predicate"].__setitem__(
+                "source_ref", "refs/heads/main"
+            ),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(claim=name), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                digest, source_sha = self.write_receipt(root, ref)
+                if mutate is None:
+                    receipt = json.loads((root / name).read_text())
+                    receipt["source_ref"] = "refs/heads/main"
+                    (root / name).write_text(json.dumps(receipt))
+                else:
+                    self.mutate_bundle(root, name, mutate)
+                with mock.patch.object(VERIFY.subprocess, "run"):
+                    with self.assertRaises(ValueError):
+                        VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
+
+    def test_release_branch_sources_hold_only_the_selected_36d1e3d4_pair(self):
+        selected_sha = "36d1e3d43c3be41a3074b5738122fc7cebcd72b9"
+        selected_ref = "refs/heads/release/schema-cut1-36d1e3d4"
+        expected = {selected_sha: selected_ref}
+        self.assertEqual(VERIFY.RELEASE_BRANCH_SOURCES, expected)
+        self.assertEqual(MODULE.RELEASE_BRANCH_SOURCES, expected)
+        VERIFY.validate_source_ref(selected_ref, selected_sha)
+        MODULE.validate_source_ref("sessions-pipeline", selected_ref, selected_sha)
+        c96 = "c96fd08f8d08eb3dd2e6680373657218c0c934e2"
+        refused = (
+            ("refs/heads/release/schema-cut1-c96fd08f", c96),  # the failed candidate
+            ("refs/heads/release/schema-cut1-" + c96, c96),
+            (selected_ref, "36d1e3d4" + "0" * 32),  # same prefix, different commit
+            ("refs/heads/release/schema-cut1-" + selected_sha, selected_sha),  # other ref, same commit
+            (selected_ref, c96),
+        )
+        for ref, sha in refused:
+            with self.subTest(ref=ref, sha=sha):
+                with self.assertRaises(ValueError):
+                    VERIFY.validate_source_ref(ref, sha)
+                with self.assertRaises(ValueError):
+                    MODULE.validate_source_ref("sessions-pipeline", ref, sha)
+        VERIFY.validate_source_ref("refs/heads/main", c96)
+
+    def test_the_three_release_branch_allowlists_are_identical(self):
+        root = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "release"
+        lines = []
+        for name in (
+            "verify-sessions-pipeline-sigstore.py",
+            "update-release-candidate.py",
+            "build-agent-relay-release-manifest.py",
+        ):
+            text = (root / name).read_text()
+            start = text.index("RELEASE_BRANCH_SOURCES: dict[str, str] = ")
+            end = text.index("}", start) + 1
+            lines.append(text[start:end])
+        self.assertEqual(len(set(lines)), 1, lines)
+
+    def test_only_main_or_the_exact_owner_selected_pair_is_accepted(self):
+        sha = "36d1e3d4" + "a" * 32
+        other = "b" * 40
+        selected = "refs/heads/release/schema-cut1-36d1e3d4"
+        with mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {sha: selected}), \
+             mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {sha: selected}):
+            for ref, source_sha in (("refs/heads/main", sha), (selected, sha)):
+                with self.subTest(ref=ref):
+                    VERIFY.validate_source_ref(ref, source_sha)
+                    MODULE.validate_source_ref("sessions-pipeline", ref, source_sha)
+            for ref, source_sha in (
+                (selected, other),  # the selected ref claimed for another commit
+                ("refs/heads/release/schema-cut1-" + sha, sha),  # a different ref for the selected commit
+                ("refs/heads/release/schema-cut1-c96fd08f", sha),
+                ("", sha),
+                ("refs/heads/feature/x", sha),
+                ("refs/heads/release/schema-cut1-36d1e3d", sha),
+                ("refs/heads/release/schema-cut1-36D1E3D4", sha),
+                ("refs/heads/review/schema-cut1-36d1e3d4", sha),
+                ("refs/tags/release/schema-cut1-36d1e3d4", sha),
+                (selected + "\n", sha),
+            ):
+                with self.subTest(ref=ref, source_sha=source_sha):
+                    with self.assertRaises(ValueError):
+                        VERIFY.validate_source_ref(ref, source_sha)
+                    with self.assertRaises(ValueError):
+                        MODULE.validate_source_ref("sessions-pipeline", ref, source_sha)
+        self.assertEqual(VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern)
+
+    def test_allowlisted_ref_must_name_a_prefix_of_its_commit(self):
+        # Even an allowlisted pair is refused when the branch suffix is not a
+        # prefix of the source commit (the binding the workflows also enforce).
+        sha = "36d1e3d4" + "a" * 32
+        wrong = "refs/heads/release/schema-cut1-deadbeef"
+        with mock.patch.dict(VERIFY.RELEASE_BRANCH_SOURCES, {sha: wrong}), \
+             mock.patch.dict(MODULE.RELEASE_BRANCH_SOURCES, {sha: wrong}), \
+             mock.patch.dict(MANIFEST.RELEASE_BRANCH_SOURCES, {sha: wrong}):
+            with self.assertRaisesRegex(ValueError, "prefix of source_sha"):
+                VERIFY.validate_source_ref(wrong, sha)
+            with self.assertRaisesRegex(ValueError, "prefix of source_sha"):
+                MODULE.validate_source_ref("sessions-pipeline", wrong, sha)
+
+    def test_anchor_pattern_is_identical_in_every_validator_and_the_workflow(self):
+        patterns = {VERIFY.ANCHOR_SOURCE_REF.pattern, MODULE.ANCHOR_SOURCE_REF.pattern,
+                    MANIFEST.ANCHOR_SOURCE_REF.pattern}
+        self.assertEqual(len(patterns), 1, patterns)
+        workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("anchor_re='" + patterns.pop() + "'", workflow)
+        # the workflow binds the suffix to SOURCE_SHA as a prefix
+        self.assertIn('anchor_sha="${BASH_REMATCH[1]}"', workflow)
+        self.assertIn('"$SOURCE_SHA" != "$anchor_sha"*', workflow)
 
     def test_exact_receipt_claims_and_both_cosign_bundles_are_required(self):
         with tempfile.TemporaryDirectory() as directory:

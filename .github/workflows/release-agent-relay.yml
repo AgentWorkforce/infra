@@ -152,6 +152,8 @@ jobs:
 
             if [[ "$component" == "sessions-pipeline" ]]; then
               publish_run_id="$(jq -er '.publishRunId' <<<"$pin")"
+              # A release-branch image records its anchor; absent means main.
+              source_ref="$(jq -r '.sourceRef // "refs/heads/main"' <<<"$pin")"
               receipt_dir="$RUNNER_TEMP/${component}-release-receipt"
               mkdir "$receipt_dir"
               gh run download "$publish_run_id" \
@@ -162,7 +164,8 @@ jobs:
                 --receipt-dir "$receipt_dir" \
                 --digest "$digest" \
                 --source-sha "$source_sha" \
-                --publish-run-id "$publish_run_id"
+                --publish-run-id "$publish_run_id" \
+                --source-ref "$source_ref"
             else
               attestation="$RUNNER_TEMP/${component}-verified-attestation.json"
               gh attestation verify "oci://${repository}@${digest}" \
