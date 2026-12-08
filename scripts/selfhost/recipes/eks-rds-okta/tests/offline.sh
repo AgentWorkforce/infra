@@ -18,11 +18,11 @@ t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 
 # 1 syntax ---------------------------------------------------------------------
-for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh; do
+for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/env.example.sh "$KIT"/autoenv.sh "$KIT"/update.sh "$KIT"/refresh-kit.sh; do
   bash -n "$f" && t_ok "bash -n $(basename "$f")" || t_bad "bash -n $(basename "$f")"
 done
 for b in /bin/bash "$(command -v bash)"; do [[ -x "$b" ]] || continue
-  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/tests/offline.sh "$KIT"/tests/session-erase.sh "$KIT"/tests/upgrade.sh; do
+  for f in "$KIT"/0*.sh "$KIT"/lib.sh "$KIT"/update.sh "$KIT"/refresh-kit.sh "$KIT"/tests/*.sh; do
     "$b" -n "$f" 2>/dev/null && t_ok "$("$b" -c 'echo $BASH_VERSION' | cut -d. -f1-2) -n $(basename "$f")" || t_bad "$b -n $(basename "$f")"; done; done
 python3 -m py_compile "$KIT/redact.py" && t_ok "redact.py compiles" || t_bad "redact.py compiles"
 
@@ -914,6 +914,17 @@ else grep -E '^FAIL' "$T/erase.log"; tail -1 "$T/erase.log"; t_bad "08-session-e
 if PATH="$ORIG_PATH" UPGRADE_TEST_BASH="$EB" "$EB" "$KIT/tests/upgrade.sh" > "$T/upgrade.log" 2>&1; then
   t_ok "09-upgrade suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/upgrade.log")"
 else grep -E '^FAIL' "$T/upgrade.log"; tail -1 "$T/upgrade.log"; t_bad "09-upgrade suite (tests/upgrade.sh)"; fi
+# update.sh (the one-file upgrade) and refresh-kit.sh: their own stubbed suites, the same way.
+if PATH="$ORIG_PATH" UPDATE_TEST_BASH="$EB" "$EB" "$KIT/tests/update.sh" > "$T/update.log" 2>&1; then
+  t_ok "update suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/update.log")"
+else grep -E '^FAIL' "$T/update.log"; tail -1 "$T/update.log"; t_bad "update suite (tests/update.sh)"; fi
+if PATH="$ORIG_PATH" REFRESH_TEST_BASH="$EB" "$EB" "$KIT/tests/refresh-kit.sh" > "$T/refresh.log" 2>&1; then
+  t_ok "refresh-kit suite under $("$EB" -c 'echo $BASH_VERSION' | cut -d. -f1-2): $(tail -1 "$T/refresh.log")"
+else grep -E '^FAIL' "$T/refresh.log"; tail -1 "$T/refresh.log"; t_bad "refresh-kit suite (tests/refresh-kit.sh)"; fi
+if command -v shellcheck >/dev/null; then
+  if shellcheck -x "$KIT/update.sh" "$KIT/refresh-kit.sh" "$KIT/tests/update.sh" "$KIT/tests/refresh-kit.sh" > "$T/sc.log" 2>&1; then t_ok "shellcheck update.sh, refresh-kit.sh and their tests"
+  else cat "$T/sc.log"; t_bad "shellcheck update.sh, refresh-kit.sh and their tests"; fi
+fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
