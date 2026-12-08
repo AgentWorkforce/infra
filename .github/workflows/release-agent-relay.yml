@@ -11,6 +11,21 @@ on:
     # records the independently versioned Helm chart carried by that release.
     tags:
       - agent-relay-*
+  # Owner-only re-publish of an existing agent-relay-X.Y.Z tag. Run it ON the
+  # tag (gh workflow run release-agent-relay.yml --ref agent-relay-X.Y.Z) so the
+  # attestations keep source ref refs/tags/agent-relay-X.Y.Z. skip_lint skips
+  # the reusable lint suite only; every pin, provenance and tag check in the
+  # publish job still runs.
+  workflow_dispatch:
+    inputs:
+      skip_lint:
+        description: Skip the lint suite (code owner only; record why)
+        type: boolean
+        default: false
+      reason:
+        description: Why lint is skipped (recorded in the run summary)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -29,6 +44,7 @@ jobs:
   # search-worker-role-kind job runs on every non-pull_request event and fails
   # closed without this token, so omitting it would block every publish.
   lint:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_lint }}
     uses: ./.github/workflows/lint.yml
     secrets:
       BULLS96_READ_TOKEN: ${{ secrets.BULLS96_READ_TOKEN }}
@@ -36,6 +52,12 @@ jobs:
   publish:
     name: Lint, attest, and publish
     needs: lint
+    # A skipped lint is accepted only for an owner's manual run on the tag.
+    if: >-
+      ${{ always() && (needs.lint.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && inputs.skip_lint &&
+      github.actor == 'khaliqgant' && github.triggering_actor == 'khaliqgant' &&
+      needs.lint.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -64,8 +86,16 @@ jobs:
       - name: Validate release tag and commit
         id: release
         shell: bash
+        env:
+          SKIP_LINT: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_lint }}
+          SKIP_REASON: ${{ inputs.reason }}
         run: |
           set -euo pipefail
+          if [[ "$SKIP_LINT" == "true" ]]; then
+            [[ -n "$SKIP_REASON" ]] || { echo "::error::skip_lint needs a reason."; exit 1; }
+            echo "::warning::Lint skipped by ${GITHUB_TRIGGERING_ACTOR}: ${SKIP_REASON}"
+            printf '## Lint skipped\n\nBy %s: %s\n' "$GITHUB_TRIGGERING_ACTOR" "$SKIP_REASON" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
             echo "::error::This workflow only accepts tag events."
