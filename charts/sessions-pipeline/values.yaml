@@ -32,6 +32,12 @@ global:
   # same value. Enabling the operator API or byte deletion requires this true.
   operatorSessionErase:
     fenceEnforced: false
+    # Worker image digests (sha256:<64 hex>) qualified as erase-fence capable.
+    # With fenceEnforced, bob-costas and referee may stay active only when
+    # worker.components.<name>.eraseFence.enforced=true and worker.image.digest
+    # is listed here (bob-costas also extractive, BOB_COSTAS_MODEL off, on an
+    # S3 Locker). Empty: every legacy worker must be scaled to zero.
+    fenceCapableWorkerDigests: []
   tenant:
     orgId: ""          # REQUIRED: your Agent Relay org id
   otel:

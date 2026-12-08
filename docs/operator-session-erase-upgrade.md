@@ -108,7 +108,14 @@ All three controls default to `false`. A default render is unchanged.
    zero, and disable `sessionReadApi.search.clickhouse`. The initial eraser
    supports only the managed ingest edge, one managed consumer, and PostgreSQL
    or OpenSearch projections; it cannot fence legacy writers or erase
-   ClickHouse projections.
+   ClickHouse projections. The one exception is a fence-aware
+   `bob-costas` (extractive, `BOB_COSTAS_MODEL` off, S3 Locker) and
+   `referee`: each may stay active with
+   `worker.components.<name>.eraseFence.enforced=true` when
+   `worker.image.digest` is listed in
+   `global.operatorSessionErase.fenceCapableWorkerDigests`. That list is empty
+   until a services digest is qualified; `hoopdb-indexer` and every other
+   legacy writer always stay at zero.
 3. Enable only `global.operatorSessionErase.fenceEnforced`. Keep both API and
    byte deletion off. Roll and verify the read API first, then the active
    consumer, then ingest. Every runtime Deployment must contain

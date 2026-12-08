@@ -309,6 +309,91 @@ class OperatorSessionErase(unittest.TestCase):
                 mutate(values)
                 self.render("sessions-pipeline", values, fail=message)
 
+    FENCE_DIGEST = "sha256:" + "e" * 64
+
+    def fenced_worker_values(self):
+        """Erase on (search indexer composition), with fence-aware bob-costas and referee on an allowlisted worker digest."""
+        values, _ = self.opensearch_values()
+        values["worker"]["image"] = {"repository": "example.invalid/fence-capable-services", "tag": "", "digest": self.FENCE_DIGEST}
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [self.FENCE_DIGEST]
+        for name in ("bob-costas", "referee"):
+            values["worker"]["components"][name].update(enabled=True, replicas=1, eraseFence={"enforced": True})
+        return values
+
+    def test_fenced_bob_costas_and_referee_render_alongside_erase(self):
+        docs = self.render("sessions-pipeline", self.fenced_worker_values())
+        workers = {d["metadata"]["labels"].get("app.kubernetes.io/component"): d for d in self.deployments(docs)}
+        for component in ("session-summary-worker", "session-status-worker"):
+            container = workers[component]["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual(self.env(container)["SESSION_ERASE_FENCE_ENFORCED"]["value"], "1")
+            self.assertTrue(container["image"].endswith("@" + self.FENCE_DIGEST))
+            self.assertEqual(container["readinessProbe"]["httpGet"], {"path": "/readyz", "port": "health"})
+            self.assertEqual(next(p for p in container["ports"] if p["name"] == "health")["containerPort"], 8081)
+        # The indexer stays scaled to zero and unfenced.
+        indexer = workers["session-metadata-indexer"]
+        self.assertEqual(indexer["spec"]["replicas"], 0)
+        self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(indexer["spec"]["template"]["spec"]["containers"][0]))
+
+    def test_fenced_worker_guards(self):
+        components = lambda v: v["worker"]["components"]
+        cases = [
+            # Default: an active bob-costas without the opt-in still blocks the erase.
+            (lambda v: components(v)["bob-costas"].pop("eraseFence"), "worker.components.bob-costas is active without worker.components.bob-costas.eraseFence.enforced=true"),
+            (lambda v: components(v)["referee"]["eraseFence"].update(enforced=False), "worker.components.referee is active without worker.components.referee.eraseFence.enforced=true"),
+            # Enforced but not digest-pinned.
+            (lambda v: v["worker"]["image"].update(digest="", tag="1.2.3"), "requires worker.image.digest (the image pinned by @sha256:)"),
+            # Pinned but not allowlisted (the default allowlist is empty).
+            (lambda v: v["global"]["operatorSessionErase"].pop("fenceCapableWorkerDigests"), f"worker.image.digest {self.FENCE_DIGEST} in global.operatorSessionErase.fenceCapableWorkerDigests"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=["sha256:" + "0" * 64]), "in global.operatorSessionErase.fenceCapableWorkerDigests"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=["sha256:ABC"]), "entries must be sha256:<64 lowercase hex>"),
+            (lambda v: v["global"]["operatorSessionErase"].update(fenceCapableWorkerDigests=self.FENCE_DIGEST), "fenceCapableWorkerDigests must be a list"),
+            # hoopdb-indexer stays at zero, without or with the opt-in.
+            (lambda v: components(v)["hoopdb-indexer"].update(enabled=True, replicas=1), "worker.components.hoopdb-indexer is active (only bob-costas and referee"),
+            (lambda v: components(v)["hoopdb-indexer"].update(enabled=True, replicas=1, eraseFence={"enforced": True}), "components.hoopdb-indexer.eraseFence.enforced is supported only on bob-costas and referee"),
+            # The opt-in on any other component fails, even scaled to zero.
+            (lambda v: components(v)["session-brief"].update(eraseFence={"enforced": True}), "components.session-brief.eraseFence.enforced is supported only on bob-costas and referee"),
+            (lambda v: components(v)["coordination-advisor"].update(enabled=True, replicas=1), "worker.components.coordination-advisor is active (only bob-costas and referee"),
+            (lambda v: components(v)["referee"]["eraseFence"].update(enforced="true"), "eraseFence.enforced must be a boolean"),
+            (lambda v: components(v)["referee"]["env"].append({"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}), "must not set SESSION_ERASE_FENCE_ENFORCED"),
+            (lambda v: v["worker"].update(workerHealth={"enabled": False}), "requires workerHealth.enabled=true"),
+            (lambda v: v["worker"].update(workerHealth={"readinessProbe": {"httpGet": {"path": "/healthz", "port": "health"}}}), "readinessProbe httpGet /readyz on the health port"),
+            # Bob Costas only extractive on an S3 Locker.
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "value": "gpt-5-mini"}]), "BOB_COSTAS_MODEL must be unset or the literal \"off\""),
+            (lambda v: v["worker"].setdefault("extraEnv", []).append({"name": "BOB_COSTAS_MODEL", "value": "gpt-5-mini"}), "BOB_COSTAS_MODEL must be unset or the literal \"off\""),
+            (lambda v: components(v)["bob-costas"].update(env=[{"name": "BOB_COSTAS_MODEL", "valueFrom": {"configMapKeyRef": {"name": "m", "key": "k"}}}]), "BOB_COSTAS_MODEL must be unset or the literal \"off\""),
+            (lambda v: (v["worker"].setdefault("locker", {}).update(provider="gcs", credentials={"mode": "podIdentity"}, endpoint=""),
+                        v["worker"].update(lockerInit={"enabled": False}, extraEnv=[{"name": n, "value": "x"} for n in (
+                            "CLOUD_SQL_CONNECTION_NAME", "REDIS_HOST", "REDIS_PORT", "REDIS_AUTH_ENABLED", "REDIS_TRANSIT_ENCRYPTION",
+                            "REDIS_TLS_CA_PEM", "PUBSUB_TOPIC", "PUBSUB_SUBSCRIPTION")])), "requires worker.locker.provider=s3, not gcs"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                components(values)["referee"].setdefault("env", [])
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # The services' default extractive setting and an unset model both pass.
+        values = self.fenced_worker_values()
+        components(values)["bob-costas"]["env"] = []
+        self.render("sessions-pipeline", values)
+
+    def test_umbrella_allowlist_reaches_the_guard(self):
+        pipeline = self.fenced_worker_values()
+        digests = pipeline["global"].pop("operatorSessionErase")["fenceCapableWorkerDigests"]
+        pipeline["operatorSessionErase"]["api"]["enabled"] = False  # the API handoff needs Control
+        components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components.update(sessionsPipeline=True)
+        values = {"components": components, "global": {"operatorSessionErase": {"fenceEnforced": True}}, "sessions-pipeline": pipeline}
+        self.render("agent-relay", values, fail="in global.operatorSessionErase.fenceCapableWorkerDigests")
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = digests
+        self.render("agent-relay", values)
+
+    def test_worker_chart_erase_fence_default_off(self):
+        values = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/ci/default-values.yaml").read_text())
+        docs = self.render("sessions-pipeline-worker", values)
+        for deploy in self.deployments(docs):
+            self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(deploy["spec"]["template"]["spec"]["containers"][0]))
+
     def control_values(self):
         return yaml.safe_load((ROOT / "charts/relay-control/ci/default-values.yaml").read_text())
 

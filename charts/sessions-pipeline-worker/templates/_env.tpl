@@ -41,11 +41,35 @@ unless a separate mark_pass step runs, which this chart does not have. */ -}}
 {{- range $entry := $bob.env }}
 {{- if or (eq ($entry.name | default "") "SUMMARY_MASTER_KEYS") (eq ($entry.name | default "") "SUMMARY_MASTER_KEYS_FILE") }}{{ fail "sessions-pipeline-worker: configure summaryEncryption instead of components.bob-costas.env SUMMARY_MASTER_KEYS/SUMMARY_MASTER_KEYS_FILE" }}{{ end -}}
 {{- end }}
+{{- include "sessions-pipeline-worker.validateEraseFence" . }}
 {{- include "sessions-pipeline-worker.validateNativeBrief" . }}
 {{- include "sessions-pipeline-worker.validateAdvisor" . }}
 {{- include "sessions-pipeline-worker.validateAnalysis" . }}
 {{- include "sessions-pipeline-worker.validateLocker" . }}
 {{- include "sessions-pipeline-worker.validatePostgresCa" . }}
+{{- end }}
+
+{{/*
+Operator session erase fence opt-in (components.<name>.eraseFence.enforced):
+only the fence-aware bob-costas and referee, and only with the /readyz
+readiness gate that holds claims until the fence capability is verified.
+*/}}
+{{- define "sessions-pipeline-worker.validateEraseFence" -}}
+{{- range .Values.extraEnv }}{{ if eq (.name | default "") "SESSION_ERASE_FENCE_ENFORCED" }}{{ fail "sessions-pipeline-worker: extraEnv must not set SESSION_ERASE_FENCE_ENFORCED: use components.<name>.eraseFence.enforced" }}{{ end }}{{ end -}}
+{{- range $n, $c := .Values.components -}}
+{{- range ($c.env | default list) }}{{ if eq (.name | default "") "SESSION_ERASE_FENCE_ENFORCED" }}{{ fail (printf "sessions-pipeline-worker: components.%s.env must not set SESSION_ERASE_FENCE_ENFORCED: use components.%s.eraseFence.enforced" $n $n) }}{{ end }}{{ end -}}
+{{- if hasKey $c "eraseFence" -}}
+{{- if not (kindIs "map" $c.eraseFence) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence must be an object" $n) }}{{ end -}}
+{{- $enforced := get $c.eraseFence "enforced" -}}
+{{- if not (kindIs "bool" $enforced) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced must be a boolean" $n) }}{{ end -}}
+{{- if $enforced -}}
+{{- if not (has $n (list "bob-costas" "referee")) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced is supported only on bob-costas and referee" $n) }}{{ end -}}
+{{- if not $.Values.workerHealth.enabled }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced requires workerHealth.enabled=true (the /readyz fence gate)" $n) }}{{ end -}}
+{{- $probe := dig "httpGet" dict ($.Values.workerHealth.readinessProbe | default dict) -}}
+{{- if or (ne ($probe.path | default "") "/readyz") (not (has (toString $probe.port) (list "health" (toString $.Values.workerHealth.port)))) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced requires workerHealth.readinessProbe httpGet /readyz on the health port (workerHealth.port)" $n) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*

@@ -11,11 +11,38 @@
 {{- $value -}}
 {{- end -}}
 
+{{- /* An active legacy worker alongside the erase. Only bob-costas and referee are fence-aware, and only
+when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1 plus the /readyz gate) on a worker image
+whose digest is qualified in global.operatorSessionErase.fenceCapableWorkerDigests. Bob Costas is qualified only
+extractive (BOB_COSTAS_MODEL off) on an S3 Locker. Every other legacy writer stays scaled to zero. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.fencedWorker" -}}
+{{- $root := .root -}}
+{{- $name := .component -}}
+{{- if not (has $name (list "bob-costas" "referee")) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active (only bob-costas and referee can run alongside the erase)" $name) }}{{ end -}}
+{{- $enforced := dig "eraseFence" "enforced" false .entry -}}
+{{- if not (and (kindIs "bool" $enforced) $enforced) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active without worker.components.%s.eraseFence.enforced=true" $name $name) }}{{ end -}}
+{{- $digest := $root.Values.worker.image.digest | default "" -}}
+{{- if not $digest }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
+{{- if not (has $digest ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest %s in global.operatorSessionErase.fenceCapableWorkerDigests" $name $digest) }}{{ end -}}
+{{- if eq $name "bob-costas" -}}
+{{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
+{{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
+{{- range $env := concat ($root.Values.worker.extraEnv | default list) (.entry.env | default list) -}}
+{{- if eq ($env.name | default "") "BOB_COSTAS_MODEL" -}}
+{{- if or (not (hasKey $env "value")) (hasKey $env "valueFrom") (ne (toString $env.value) "off") }}{{ fail "operator session erase with an active worker.components.bob-costas requires extractive summaries: BOB_COSTAS_MODEL must be unset or the literal \"off\" in worker.extraEnv and worker.components.bob-costas.env" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "sessions-pipeline.operatorSessionErase.validate" -}}
 {{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $global := .Values.global.operatorSessionErase | default dict -}}
 {{- if not (kindIs "map" $global) }}{{ fail "global.operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "bool" $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.fenceEnforced must be a boolean" }}{{ end -}}
+{{- $fenceDigests := $global.fenceCapableWorkerDigests | default list -}}
+{{- if not (kindIs "slice" $fenceDigests) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests must be a list" }}{{ end -}}
+{{- range $fenceDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests entries must be sha256:<64 lowercase hex>" }}{{ end }}{{ end -}}
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if not (kindIs "map" $erase) }}{{ fail "operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.api) }}{{ fail "operatorSessionErase.api must be an object" }}{{ end -}}
@@ -41,7 +68,9 @@
 {{- if .Values.sessionReadApi.search.clickhouse.enabled }}{{ fail "operator session erase requires sessionReadApi.search.clickhouse.enabled=false; the eraser supports only PostgreSQL or OpenSearch projections" }}{{ end -}}
 {{- if and .Values.alleyoop.deployment.enabled (gt (int .Values.alleyoop.ingest.replicas) 0) }}{{ fail "operator session erase requires every legacy ingest Deployment scaled to zero; only the fenced ingestEdge may write canonical storage" }}{{ end -}}
 {{- range $component, $entry := .Values.worker.components -}}
-{{- if and $entry.enabled (gt (int $entry.replicas) 0) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active" $component) }}{{ end -}}
+{{- if and $entry.enabled (gt (int $entry.replicas) 0) -}}
+{{- include "sessions-pipeline.operatorSessionErase.fencedWorker" (dict "root" $ "component" $component "entry" $entry) -}}
+{{- end -}}
 {{- end -}}
 {{- if dig "sessionAnalysis" "enabled" false .Values.worker }}{{ fail "operator session erase requires worker.sessionAnalysis.enabled=false; session-analysis writes create-only results to canonical storage and has no writer-drain or erase obligation yet" }}{{ end -}}
 {{- $native := .Values.nativeConsumer.enabled -}}
