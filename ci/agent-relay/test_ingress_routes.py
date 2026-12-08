@@ -95,13 +95,24 @@ class Routes(unittest.TestCase):
             "/cloud/.well-known/openid-configuration",
             "/cloud/.well-known/oauth-protected-resource/cloud/api/v1/mcp/shared-sessions",
         }
-        for rule in (root, api):
-            paths = {p["path"]: p for p in rule["http"]["paths"]}
-            self.assertEqual({name for name in paths if "/.well-known" in name}, discovery)
-            for name in discovery:
-                self.assertEqual(paths[name]["pathType"], "Exact")
-                self.assertEqual(paths[name]["backend"]["service"],
-                                 {"name": "relay-control", "port": {"number": 80}})
+        delegation_keys = {
+            "/.well-known/relay-delegation-keys.json",
+            "/cloud/.well-known/relay-delegation-keys.json",
+        }
+        combined_paths = discovery | delegation_keys
+        combined = next(d for d in documents(run(
+            *args, "--set-json",
+            "gkeIngress.controlDiscoveryPaths=" + json.dumps(sorted(combined_paths)),
+        )) if d["kind"] == "Ingress")
+        for ingress, expected in ((restricted, discovery), (combined, combined_paths)):
+            for rule in ingress["spec"]["rules"][:2]:
+                with self.subTest(host=rule["host"], delegation=expected == combined_paths):
+                    paths = {p["path"]: p for p in rule["http"]["paths"]}
+                    self.assertEqual({name for name in paths if "/.well-known" in name}, expected)
+                    for name in expected:
+                        self.assertEqual(paths[name]["pathType"], "Exact")
+                        self.assertEqual(paths[name]["backend"]["service"],
+                                         {"name": "relay-control", "port": {"number": 80}})
         api_paths = {p["path"]: p["pathType"] for p in api["http"]["paths"]}
         self.assertEqual(api_paths["/"], "Exact")
         self.assertEqual(api_paths["/readyz"], "Exact")

@@ -1,6 +1,8 @@
 # This overlay enables exact discovery routes for Control OAuth on GKE.
 # It covers /mcp and /cloud/api/v1/mcp/shared-sessions without OIDC signing.
 # Apply after the site values when both resources are enabled.
+# For owner delegation, extend the full list with both verification-key paths
+# documented in docs/gcp-install/3-EDGE-HARDENING.md.
 gkeIngress:
   controlDiscoveryPaths:
     - /.well-known/oauth-authorization-server/cloud
