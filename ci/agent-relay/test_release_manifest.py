@@ -391,6 +391,45 @@ class ReleaseManifestTest(unittest.TestCase):
                     candidate_pins=pins,
                 )
 
+    def test_sessions_candidate_pin_accepts_only_a_selfhost_source_ref(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pins = pathlib.Path(directory) / "pins.json"
+            pin = {
+                "repository": "ghcr.io/agentworkforce/sessions-pipeline",
+                "digest": DIGEST_B,
+                "sourceRepository": "AgentWorkforce/relayhistory-pipeline",
+                "sourceRevision": COMMIT,
+                "publishRunId": 11111111111,
+            }
+            args = (
+                [f"ghcr.io/agentworkforce/sessions-pipeline@{DIGEST_B}"],
+                [
+                    "sessions-pipeline\tghcr.io/agentworkforce/sessions-pipeline\t"
+                    f"{DIGEST_A}\tapproved"
+                ],
+            )
+            for ref, ok in (
+                ("refs/heads/review/selfhost-erase-worker-fence-cut1", True),
+                ("refs/heads/main", False),
+                ("refs/heads/feature/x", False),
+            ):
+                with self.subTest(ref=ref):
+                    pins.write_text(
+                        json.dumps(
+                            {
+                                "schema": 1,
+                                "version": "2026.11.0",
+                                "pins": {"sessions-pipeline": {**pin, "sourceRef": ref}},
+                            }
+                        )
+                        + "\n"
+                    )
+                    if ok:
+                        self.build_fixture(*args, candidate_pins=pins)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "sourceRef"):
+                            self.build_fixture(*args, candidate_pins=pins)
+
     def test_gcp_overlay_keeps_the_gcp_relaycast_image(self):
         names = [
             "relaycast",

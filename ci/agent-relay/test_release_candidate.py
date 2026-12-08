@@ -337,6 +337,66 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertIn(DIGEST_B, second)
             self.assertNotIn(DIGEST_A, second)
 
+    def test_sessions_release_branch_ref_is_recorded_and_validated(self):
+        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            output = MODULE.update(
+                root, "2026.11.1", "sessions-pipeline", DIGEST_A, SHA_A, RUN_ID,
+                source_ref=ref,
+            )
+            data = json.loads((output / "pins.json").read_text())
+            self.assertEqual(data["pins"]["sessions-pipeline"]["sourceRef"], ref)
+            MODULE.validate_candidate(output / "pins.json", output / "values.yaml", "2026.11.1")
+            self.assertIn(f"from `{ref}`", MODULE.pins_table(data))
+            # A main publish records no sourceRef, exactly as before.
+            output = MODULE.update(
+                root, "2026.11.1", "sessions-pipeline", DIGEST_A, SHA_A, RUN_ID
+            )
+            data = json.loads((output / "pins.json").read_text())
+            self.assertNotIn("sourceRef", data["pins"]["sessions-pipeline"])
+            for bad in ("refs/heads/main", "refs/heads/feature/x", 7):
+                data["pins"]["sessions-pipeline"]["sourceRef"] = bad
+                (output / "pins.json").write_text(json.dumps(data))
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        MODULE.load_pins(output / "pins.json", "2026.11.1")
+
+    def test_other_components_refuse_a_non_main_source_ref(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for component in ("relay-control", "relay-webapp"):
+                with self.subTest(component=component):
+                    with self.assertRaisesRegex(ValueError, "refs/heads/main"):
+                        MODULE.update(
+                            root, "2026.11.1", component, DIGEST_A, SHA_A,
+                            source_ref="refs/heads/review/selfhost-erase-worker-fence-cut1",
+                        )
+            output = MODULE.update(root, "2026.11.1", "relay-control", DIGEST_A, SHA_A)
+            data = json.loads((output / "pins.json").read_text())
+            data["pins"]["relay-control"]["sourceRef"] = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+            (output / "pins.json").write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "malformed pin"):
+                MODULE.load_pins(output / "pins.json", "2026.11.1")
+
+    def test_workflows_pass_source_ref_only_to_the_sessions_verifier(self):
+        candidate = (ROOT / ".github/workflows/release-candidate.yml").read_text()
+        self.assertIn("source_ref:", candidate)
+        self.assertIn(
+            "SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.client_payload.source_ref || 'refs/heads/main' }}",
+            candidate,
+        )
+        self.assertEqual(candidate.count('--source-ref "$SOURCE_REF"'), 2)
+        self.assertIn('--publish-run-id "$PUBLISH_RUN_ID" \\\n              --source-ref "$SOURCE_REF"', candidate)
+        self.assertIn('update_args+=(--publish-run-id "$PUBLISH_RUN_ID" --source-ref "$SOURCE_REF")', candidate)
+        self.assertIn('images must come from refs/heads/main.', candidate)
+        # The non-sessions path still pins main for gh attestation verify.
+        self.assertIn("--source-ref refs/heads/main \\", candidate)
+        tag = (ROOT / ".github/workflows/release-agent-relay.yml").read_text()
+        self.assertIn("source_ref=\"$(jq -r '.sourceRef // \"refs/heads/main\"' <<<\"$pin\")\"", tag)
+        self.assertIn('--publish-run-id "$publish_run_id" \\\n                --source-ref "$source_ref"', tag)
+        self.assertIn("--source-ref refs/heads/main \\", tag)
+
     def test_tag_publish_reverifies_candidate_provenance(self):
         workflow = (ROOT / ".github/workflows/release-agent-relay.yml").read_text()
         self.assertIn("Reverify candidate policy and build provenance", workflow)
@@ -390,7 +450,9 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
         ).decode()
         path.write_text(json.dumps(bundle))
 
-    def write_receipt(self, root: pathlib.Path) -> tuple[str, str]:
+    def write_receipt(
+        self, root: pathlib.Path, source_ref: str = VERIFY.SOURCE_REF
+    ) -> tuple[str, str]:
         source_sha = "c" * 40
         workflow_sha = "d" * 40
         index = b'{"schemaVersion":2}\n'
@@ -406,7 +468,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     "images": images,
                     "source_sha": source_sha,
                     "workflow_sha": workflow_sha,
-                    "source_ref": VERIFY.SOURCE_REF,
+                    "source_ref": source_ref,
                     "attestation_backend": "sigstore",
                     "ci_run_id": "22222222222",
                     "publish_run_id": str(RUN_ID),
@@ -428,7 +490,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                         "image": VERIFY.IMAGE_REPOSITORIES[0],
                         "images": list(VERIFY.IMAGE_REPOSITORIES),
                         "repository": VERIFY.REPOSITORY,
-                        "source_ref": VERIFY.SOURCE_REF,
+                        "source_ref": source_ref,
                         "source_sha": source_sha,
                     },
                     "resolvedDependencies": [
@@ -461,7 +523,7 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                 "image": images[0],
                 "images": images,
                 "repository": VERIFY.REPOSITORY,
-                "source_ref": VERIFY.SOURCE_REF,
+                "source_ref": source_ref,
                 "source_sha": source_sha,
                 "workflow_sha": workflow_sha,
             },
@@ -473,6 +535,81 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
             payload = base64.b64encode(json.dumps(value).encode()).decode()
             (root / name).write_text(json.dumps({"dsseEnvelope": {"payload": payload}}))
         return digest, source_sha
+
+    def test_release_branch_source_ref_passes_when_all_three_claims_carry_it(self):
+        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            digest, source_sha = self.write_receipt(root, ref)
+            with mock.patch.object(VERIFY.subprocess, "run") as run:
+                VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
+            # The signer identity is unchanged: publish-image.yml on main.
+            for call in run.call_args_list:
+                command = call.args[0]
+                self.assertEqual(
+                    command[command.index("--certificate-identity-regexp") + 1],
+                    VERIFY.IDENTITY_REGEXP,
+                )
+            self.assertTrue(VERIFY.IDENTITY_REGEXP.endswith("publish-image\\.yml@refs/heads/main$"))
+            # The same receipt is refused when the caller expects main.
+            with mock.patch.object(VERIFY.subprocess, "run"):
+                with self.assertRaisesRegex(ValueError, "source_ref"):
+                    VERIFY.verify(root, digest, source_sha, str(RUN_ID))
+
+    def test_release_branch_source_ref_must_match_in_every_claim(self):
+        ref = "refs/heads/review/selfhost-erase-worker-fence-cut1"
+        mutations = {
+            "release-receipt.json": None,
+            "build-provenance.sigstore.json": lambda st: st["predicate"]["buildDefinition"][
+                "externalParameters"
+            ].__setitem__("source_ref", "refs/heads/main"),
+            "reviewed-source.sigstore.json": lambda st: st["predicate"].__setitem__(
+                "source_ref", "refs/heads/main"
+            ),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(claim=name), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                digest, source_sha = self.write_receipt(root, ref)
+                if mutate is None:
+                    receipt = json.loads((root / name).read_text())
+                    receipt["source_ref"] = "refs/heads/main"
+                    (root / name).write_text(json.dumps(receipt))
+                else:
+                    self.mutate_bundle(root, name, mutate)
+                with mock.patch.object(VERIFY.subprocess, "run"):
+                    with self.assertRaises(ValueError):
+                        VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
+
+    def test_only_main_or_a_selfhost_anchor_is_an_accepted_source_ref(self):
+        for ref in (
+            "refs/heads/main",
+            "refs/heads/release/selfhost-2026.12.9",
+            "refs/heads/review/selfhost-erase-worker-fence-cut1",
+            "refs/heads/release/selfhost-a",
+        ):
+            with self.subTest(ref=ref):
+                VERIFY.validate_source_ref(ref)
+                MODULE.validate_source_ref("sessions-pipeline", ref)
+        for ref in (
+            "",
+            "refs/heads/feature/x",
+            "refs/heads/release/agent-relay-1.2.3",
+            "refs/tags/selfhost-x",
+            "refs/heads/release/selfhost-",
+            "refs/heads/release/selfhost-a..b",
+            "refs/heads/release/selfhost-a.",
+            "refs/heads/release/selfhost-a-",
+            "refs/heads/release/selfhost-Upper",
+            "refs/heads/release/selfhost-a/b",
+            "refs/heads/release/selfhost-" + "a" * 200,
+        ):
+            with self.subTest(ref=ref):
+                with self.assertRaises(ValueError):
+                    VERIFY.validate_source_ref(ref)
+                with self.assertRaises(ValueError):
+                    MODULE.validate_source_ref("sessions-pipeline", ref)
+        self.assertEqual(VERIFY.SELFHOST_SOURCE_REF.pattern, MODULE.SELFHOST_SOURCE_REF.pattern)
 
     def test_exact_receipt_claims_and_both_cosign_bundles_are_required(self):
         with tempfile.TemporaryDirectory() as directory:

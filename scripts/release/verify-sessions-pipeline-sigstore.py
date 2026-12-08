@@ -19,6 +19,12 @@ COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
 REPOSITORY = "https://github.com/AgentWorkforce/relayhistory-pipeline"
 SOURCE_REF = "refs/heads/main"
+# A release-branch image (publish-image.yml on main, signer unchanged) records
+# its protected anchor branch as source_ref. Only main or one of these anchors.
+SELFHOST_SOURCE_REF = re.compile(
+    r"^refs/heads/(release|review)/selfhost-[a-z0-9](?:(?:[a-z0-9-]|\.(?!\.))*[a-z0-9])?$"
+)
+SOURCE_REF_MAX = 160
 WORKFLOW = ".github/workflows/publish-image.yml"
 IDENTITY_REGEXP = (
     r"^https://github.com/AgentWorkforce/relayhistory-pipeline/"
@@ -68,6 +74,15 @@ def statement(bundle: object, path: pathlib.Path) -> dict[str, object]:
     return value
 
 
+def validate_source_ref(source_ref: str) -> None:
+    if source_ref == SOURCE_REF:
+        return
+    if len(source_ref) > SOURCE_REF_MAX or not SELFHOST_SOURCE_REF.fullmatch(source_ref):
+        fail(
+            "source_ref must be refs/heads/main or refs/heads/(release|review)/selfhost-<name>"
+        )
+
+
 def check_subject(value: dict[str, object], digest_hex: str, path: pathlib.Path) -> None:
     expected = [{"name": "services-index.json", "digest": {"sha256": digest_hex}}]
     if value.get("_type") != "https://in-toto.io/Statement/v0.1":
@@ -101,7 +116,14 @@ def run_cosign(receipt_dir: pathlib.Path) -> None:
         )
 
 
-def verify(receipt_dir: pathlib.Path, digest: str, source_sha: str, publish_run_id: str) -> None:
+def verify(
+    receipt_dir: pathlib.Path,
+    digest: str,
+    source_sha: str,
+    publish_run_id: str,
+    source_ref: str = SOURCE_REF,
+) -> None:
+    validate_source_ref(source_ref)
     match = DIGEST.fullmatch(digest)
     if not match:
         fail("digest must be lowercase sha256:<64 hex>")
@@ -129,7 +151,7 @@ def verify(receipt_dir: pathlib.Path, digest: str, source_sha: str, publish_run_
         "image": pinned_images[0],
         "images": pinned_images,
         "source_sha": source_sha,
-        "source_ref": SOURCE_REF,
+        "source_ref": source_ref,
         "attestation_backend": "sigstore",
         "publish_run_id": publish_run_id,
     }
@@ -164,7 +186,7 @@ def verify(receipt_dir: pathlib.Path, digest: str, source_sha: str, publish_run_
         "image": IMAGE_REPOSITORIES[0],
         "images": list(IMAGE_REPOSITORIES),
         "repository": REPOSITORY,
-        "source_ref": SOURCE_REF,
+        "source_ref": source_ref,
         "source_sha": source_sha,
     }
     if definition.get("buildType") != "https://agentrelay.com/builders/services-image/v1":
@@ -199,7 +221,7 @@ def verify(receipt_dir: pathlib.Path, digest: str, source_sha: str, publish_run_
         "image": pinned_images[0],
         "images": pinned_images,
         "repository": REPOSITORY,
-        "source_ref": SOURCE_REF,
+        "source_ref": source_ref,
         "source_sha": source_sha,
         "workflow_sha": workflow_sha,
     }
@@ -213,13 +235,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--digest", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--publish-run-id", required=True)
+    parser.add_argument("--source-ref", default=SOURCE_REF)
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     try:
-        verify(args.receipt_dir, args.digest, args.source_sha, args.publish_run_id)
+        verify(
+            args.receipt_dir,
+            args.digest,
+            args.source_sha,
+            args.publish_run_id,
+            args.source_ref,
+        )
     except (OSError, ValueError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         print(f"verify-sessions-pipeline-sigstore: {error}", file=sys.stderr)
         return 1

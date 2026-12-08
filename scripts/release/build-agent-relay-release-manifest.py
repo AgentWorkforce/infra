@@ -16,6 +16,11 @@ SEMVER = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
 COMMIT = re.compile(r"^[a-f0-9]{40}$")
 RUN_ID = re.compile(r"^[1-9][0-9]{0,19}$")
+# A sessions-pipeline pin from a protected release-branch anchor records its
+# sourceRef (scripts/release/update-release-candidate.py, same rule).
+SELFHOST_SOURCE_REF = re.compile(
+    r"^refs/heads/(release|review)/selfhost-[a-z0-9](?:(?:[a-z0-9-]|\.(?!\.))*[a-z0-9])?$"
+)
 CHART_PATH = re.compile(r"^[A-Za-z0-9._/-]+$")
 VALUES_OVERLAY = "release-images.values.yaml"
 VALUES_OVERLAY_PROFILES = {"gcp", "eks"}
@@ -126,8 +131,15 @@ def apply_candidate_pins(
         expected = {"repository", "digest", "sourceRepository", "sourceRevision"}
         if component == "sessions-pipeline":
             expected.add("publishRunId")
-        if set(pin) != expected:
+        with_ref = component == "sessions-pipeline" and set(pin) == expected | {"sourceRef"}
+        if set(pin) != expected and not with_ref:
             fail(f"{path}: malformed release candidate pin: {component}")
+        if with_ref and (
+            not isinstance(pin["sourceRef"], str)
+            or len(pin["sourceRef"]) > 160
+            or not SELFHOST_SOURCE_REF.fullmatch(pin["sourceRef"])
+        ):
+            fail(f"{path}: invalid sessions-pipeline sourceRef")
         image_repository, source_repository = RELEASE_CANDIDATE_COMPONENTS[component]
         if pin["repository"] != image_repository:
             fail(f"{path}: release candidate repository drift: {component}")

@@ -27,6 +27,10 @@ on:
         description: relayhistory-pipeline publish run; required only for sessions-pipeline
         required: false
         type: string
+      source_ref:
+        description: sessions-pipeline only; blank means refs/heads/main, else a protected refs/heads/(release|review)/selfhost-<name> anchor the publish recorded
+        required: false
+        type: string
       override_frozen:
         description: Approver-only override for a FROZEN qualified candidate
         required: false
@@ -55,6 +59,7 @@ jobs:
       DIGEST: ${{ github.event.inputs.digest || github.event.client_payload.digest }}
       SOURCE_SHA: ${{ github.event.inputs.source_sha || github.event.client_payload.source_sha }}
       PUBLISH_RUN_ID: ${{ github.event.inputs.publish_run_id || github.event.client_payload.publish_run_id || github.event.client_payload.publishRunId || '' }}
+      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.client_payload.source_ref || 'refs/heads/main' }}
       OVERRIDE_FROZEN: ${{ inputs.override_frozen && 'true' || 'false' }}
       OVERRIDE_REASON: ${{ github.event.inputs.override_reason || '' }}
     steps:
@@ -132,6 +137,20 @@ jobs:
           elif [[ -n "$PUBLISH_RUN_ID" ]]; then
             echo "::error::publish_run_id applies only to sessions-pipeline."
             exit 1
+          fi
+          # Only main, or (sessions-pipeline only) a protected selfhost anchor branch.
+          # The signer identity stays publish-image.yml@refs/heads/main either way.
+          if [[ "$SOURCE_REF" != "refs/heads/main" ]]; then
+            if [[ "$COMPONENT" != "sessions-pipeline" ]]; then
+              echo "::error::$COMPONENT images must come from refs/heads/main."
+              exit 1
+            fi
+            if [[ ${#SOURCE_REF} -gt 160 \
+              || ! "$SOURCE_REF" =~ ^refs/heads/(release|review)/selfhost-[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ \
+              || "$SOURCE_REF" == *..* ]]; then
+              echo "::error::source_ref must be refs/heads/main or refs/heads/(release|review)/selfhost-<name>."
+              exit 1
+            fi
           fi
 
           branch="release/agent-relay-$version"
@@ -242,8 +261,11 @@ jobs:
               --receipt-dir "$receipt_dir" \
               --digest "$DIGEST" \
               --source-sha "$SOURCE_SHA" \
-              --publish-run-id "$PUBLISH_RUN_ID"
+              --publish-run-id "$PUBLISH_RUN_ID" \
+              --source-ref "$SOURCE_REF"
           else
+            [[ "$SOURCE_REF" == "refs/heads/main" ]] \
+              || { echo "::error::$COMPONENT images must come from refs/heads/main."; exit 1; }
             gh attestation verify "oci://${IMAGE_REPOSITORY}@${DIGEST}" \
               --repo "$SOURCE_REPOSITORY" \
               --signer-workflow "$SOURCE_REPOSITORY/$SIGNER_WORKFLOW" \
@@ -295,7 +317,7 @@ jobs:
               --source-sha "$SOURCE_SHA"
             )
             if [[ "$COMPONENT" == "sessions-pipeline" ]]; then
-              update_args+=(--publish-run-id "$PUBLISH_RUN_ID")
+              update_args+=(--publish-run-id "$PUBLISH_RUN_ID" --source-ref "$SOURCE_REF")
             fi
             if [[ "$ALLOW_FROZEN" == "true" ]]; then
               update_args+=(--allow-frozen)
