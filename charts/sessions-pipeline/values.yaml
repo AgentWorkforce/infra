@@ -39,6 +39,8 @@ global:
     # worker.components.<name>.eraseFence.enforced=true and the worker image
     # the chart renders (worker.image repository, global.imageRegistry prefix
     # and digest) is listed here; a repository override must be listed too.
+    # That image must also be ingestEdge.image, and workerTransition and
+    # unverifiedOutcome must be enabled (below).
     # bob-costas must also be extractive (BOB_COSTAS_MODEL unset, empty, off
     # or extractive) on an S3 Locker. Empty: every legacy worker must be
     # scaled to zero.
@@ -57,6 +59,15 @@ global:
     # An older relay-control answers such a receipt with 502 and an older
     # relay-web rejects it, so unverifiedOutcome.enabled requires this true.
     compatibleReceiptReaders: false
+    # Worker transition (default off). true renders
+    # SESSION_ERASE_WORKER_TRANSITION="1" on the ingest edge only and requires
+    # fenceEnforced. Required whenever a fence-aware bob-costas or referee
+    # (eraseFence.enforced) runs beside the erase, together with
+    # unverifiedOutcome.enabled; the ingest edge and those workers must then
+    # run the same services image (<repository>@sha256:<digest>), and
+    # fenceCapableWorkerDigests should list only that image.
+    workerTransition:
+      enabled: false
   tenant:
     orgId: ""          # REQUIRED: your Agent Relay org id
   otel:

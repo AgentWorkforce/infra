@@ -118,7 +118,12 @@ All three controls default to `false`. A default render is unchanged. The
    repository override included), is listed in
    `global.operatorSessionErase.fenceCapableWorkerDigests`. That list is empty
    until a services image is qualified; `hoopdb-indexer` and every other
-   legacy writer always stay at zero. Note: Helm cannot see S3 bucket
+   legacy writer always stay at zero. With a fenced worker active, the ingest
+   edge (`ingestEdge.image`) must run that very same
+   `<repository>@sha256:<digest>`, list only it in the allowlist, and enable
+   both `global.operatorSessionErase.workerTransition.enabled` (renders
+   `SESSION_ERASE_WORKER_TRANSITION=1` on the ingest edge only) and
+   `global.operatorSessionErase.unverifiedOutcome.enabled` (step 7). Note: Helm cannot see S3 bucket
    versioning, so the chart does not assert it; the operator preflight checks
    Locker bucket versioning at runtime.
 3. Enable only `global.operatorSessionErase.fenceEnforced`. Keep both API and

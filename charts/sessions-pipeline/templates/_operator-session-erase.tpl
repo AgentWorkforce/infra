@@ -27,7 +27,8 @@ the worker's effective global.imageRegistry, and a digest wins over the tag. Emp
 
 {{- /* An active legacy worker alongside the erase. Only bob-costas and referee are fence-aware, and only
 when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1 plus the /readyz gate) on the worker image
-whose <repository>@sha256:<digest> is qualified in global.operatorSessionErase.fenceCapableWorkerDigests. Bob Costas
+whose <repository>@sha256:<digest> is qualified in global.operatorSessionErase.fenceCapableWorkerDigests and is the
+very image the ingest edge runs, with workerTransition and unverifiedOutcome enabled. Bob Costas
 is qualified only extractive (BOB_COSTAS_MODEL unset, empty, off or extractive) on an S3 Locker. Every other legacy
 writer stays scaled to zero. */ -}}
 {{- define "sessions-pipeline.operatorSessionErase.fencedWorker" -}}
@@ -39,6 +40,10 @@ writer stays scaled to zero. */ -}}
 {{- $image := include "sessions-pipeline.operatorSessionErase.workerImage" $root -}}
 {{- if not $image }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
 {{- if not (has $image ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires the rendered worker image %s (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests" $name $image) }}{{ end -}}
+{{- $ingestImage := printf "%s@%s" (toString (dig "image" "repository" "" $root.Values.ingestEdge)) (toString (dig "image" "digest" "" $root.Values.ingestEdge)) -}}
+{{- if ne $image $ingestImage }}{{ fail (printf "operator session erase with an active worker.components.%s requires the ingest edge and every fenced worker to run the same services image: the worker renders %s but ingestEdge.image is %s" $name $image $ingestImage) }}{{ end -}}
+{{- if not (dig "workerTransition" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.workerTransition.enabled=true (SESSION_ERASE_WORKER_TRANSITION on the ingest edge)" $name) }}{{ end -}}
+{{- if not (dig "unverifiedOutcome" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.unverifiedOutcome.enabled=true" $name) }}{{ end -}}
 {{- if eq $name "bob-costas" -}}
 {{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
 {{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
@@ -70,6 +75,11 @@ writer stays scaled to zero. */ -}}
 {{- if not $readers }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.compatibleReceiptReaders=true: the ingest edge then returns erase receipts in the erased_unverified state, which an older relay-control answers with 502 and an older relay-web rejects. Deploy relay-control and relay-web versions that accept erased_unverified first, then set compatibleReceiptReaders to attest it" }}{{ end -}}
 {{- if not $global.fenceEnforced }}{{ fail "global.operatorSessionErase.unverifiedOutcome.enabled=true requires global.operatorSessionErase.fenceEnforced=true (the ingest edge that produces erase receipts renders the erase environment only with the fence)" }}{{ end -}}
 {{- end -}}
+{{- $transition := $global.workerTransition | default dict -}}
+{{- if not (kindIs "map" $transition) }}{{ fail "global.operatorSessionErase.workerTransition must be an object" }}{{ end -}}
+{{- $transitionOn := $transition.enabled | default false -}}
+{{- if not (kindIs "bool" $transitionOn) }}{{ fail "global.operatorSessionErase.workerTransition.enabled must be a boolean" }}{{ end -}}
+{{- if and $transitionOn (not $global.fenceEnforced) }}{{ fail "global.operatorSessionErase.workerTransition.enabled=true requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if not (kindIs "map" $erase) }}{{ fail "operatorSessionErase must be an object" }}{{ end -}}
 {{- if not (kindIs "map" $erase.api) }}{{ fail "operatorSessionErase.api must be an object" }}{{ end -}}
@@ -228,6 +238,9 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 {{- include "sessions-pipeline.operatorSessionErase.fenceEnv" . }}
 {{- if dig "unverifiedOutcome" "enabled" false .Values.global.operatorSessionErase }}
 - { name: SESSION_ERASE_UNVERIFIED_OUTCOME, value: "1" }
+{{- end }}
+{{- if dig "workerTransition" "enabled" false .Values.global.operatorSessionErase }}
+- { name: SESSION_ERASE_WORKER_TRANSITION, value: "1" }
 {{- end }}
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if $erase.api.enabled }}

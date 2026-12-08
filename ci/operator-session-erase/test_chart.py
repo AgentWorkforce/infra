@@ -317,7 +317,11 @@ class OperatorSessionErase(unittest.TestCase):
         """Erase on (search indexer composition), with fence-aware bob-costas and referee on an allowlisted worker image."""
         values, _ = self.opensearch_values()
         values["worker"]["image"] = {"repository": self.FENCE_REPOSITORY, "tag": "", "digest": self.FENCE_DIGEST}
-        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [self.FENCE_IMAGE]
+        # Design A: the ingest edge and the fenced workers run the same services image.
+        values["ingestEdge"]["image"].update(repository=self.FENCE_REPOSITORY, digest=self.FENCE_DIGEST)
+        values["global"]["operatorSessionErase"].update(
+            fenceCapableWorkerDigests=[self.FENCE_IMAGE], workerTransition={"enabled": True},
+            unverifiedOutcome={"enabled": True}, compatibleReceiptReaders=True)
         for name in ("bob-costas", "referee"):
             values["worker"]["components"][name].update(enabled=True, replicas=1, eraseFence={"enforced": True})
         return values
@@ -340,6 +344,7 @@ class OperatorSessionErase(unittest.TestCase):
         # A relative repository is matched with the registry prefix the worker renders.
         values = self.fenced_worker_values()
         values["worker"]["image"]["repository"] = "agentworkforce/96bulls-services"
+        values["ingestEdge"]["image"]["repository"] = "ghcr.io/agentworkforce/96bulls-services"
         values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [f"ghcr.io/agentworkforce/96bulls-services@{self.FENCE_DIGEST}"]
         docs = self.render("sessions-pipeline", values)
         summary = next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "session-summary-worker")
@@ -422,14 +427,80 @@ class OperatorSessionErase(unittest.TestCase):
 
     def test_umbrella_allowlist_reaches_the_guard(self):
         pipeline = self.fenced_worker_values()
-        allowlist = pipeline["global"].pop("operatorSessionErase")["fenceCapableWorkerDigests"]
+        erase = pipeline["global"].pop("operatorSessionErase")
+        allowlist = erase.pop("fenceCapableWorkerDigests")
         pipeline["operatorSessionErase"]["api"]["enabled"] = False  # the API handoff needs Control
         components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
         components.update(sessionsPipeline=True)
-        values = {"components": components, "global": {"operatorSessionErase": {"fenceEnforced": True}}, "sessions-pipeline": pipeline}
+        values = {"components": components, "global": {"operatorSessionErase": erase}, "sessions-pipeline": pipeline}
         self.render("agent-relay", values, fail="(repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests")
         values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = allowlist
-        self.render("agent-relay", values)
+        docs = self.render("agent-relay", values)
+        self.assertEqual(self.ingest_env(docs)["SESSION_ERASE_WORKER_TRANSITION"]["value"], "1")
+
+    def test_worker_transition_design_a(self):
+        # The all-same image renders the transition (and unverified outcome) on the ingest edge only.
+        docs = self.render("sessions-pipeline", self.fenced_worker_values())
+        for deploy in self.deployments(docs):
+            component = deploy["metadata"]["labels"].get("app.kubernetes.io/component")
+            container = deploy["spec"]["template"]["spec"]["containers"][0]
+            env = self.env(container)
+            if component == "ingest-edge":
+                self.assertEqual(env["SESSION_ERASE_WORKER_TRANSITION"], {"name": "SESSION_ERASE_WORKER_TRANSITION", "value": "1"})
+                self.assertEqual(env["SESSION_ERASE_UNVERIFIED_OUTCOME"]["value"], "1")
+                self.assertEqual(container["image"], self.FENCE_IMAGE)
+            else:
+                self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", env)
+        for job in (d for d in docs if d.get("kind") == "Job"):
+            for container in job["spec"]["template"]["spec"].get("containers", []):
+                self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", self.env(container))
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        other = "sha256:" + "d" * 64
+        cases = [
+            # Fenced workers without the transition are refused (off or absent).
+            (lambda v: erase(v).update(workerTransition={"enabled": False}), "worker.components.bob-costas requires global.operatorSessionErase.workerTransition.enabled=true"),
+            (lambda v: erase(v).pop("workerTransition"), "requires global.operatorSessionErase.workerTransition.enabled=true"),
+            # ... and without the unverified outcome.
+            (lambda v: erase(v).update(unverifiedOutcome={"enabled": False}), "worker.components.bob-costas requires global.operatorSessionErase.unverifiedOutcome.enabled=true"),
+            # Ingest and worker digests differ: refused even when both are allowlisted.
+            (lambda v: (v["ingestEdge"]["image"].update(digest=other), erase(v)["fenceCapableWorkerDigests"].append(f"{self.FENCE_REPOSITORY}@{other}")),
+             f"same services image: the worker renders {self.FENCE_IMAGE} but ingestEdge.image is {self.FENCE_REPOSITORY}@{other}"),
+            # Same digest, another ingest repository: refused.
+            (lambda v: v["ingestEdge"]["image"].update(repository="example.invalid/ingest-only"), f"but ingestEdge.image is example.invalid/ingest-only@{self.FENCE_DIGEST}"),
+            (lambda v: erase(v).update(workerTransition={"enabled": "true"}), "workerTransition.enabled must be a boolean"),
+            (lambda v: erase(v).update(workerTransition=True), "workerTransition must be an object"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_worker_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # A single fenced worker (referee only) is held to the same rule.
+        values = self.fenced_worker_values()
+        values["worker"]["components"]["bob-costas"]["replicas"] = 0
+        erase(values)["workerTransition"] = {"enabled": False}
+        self.render("sessions-pipeline", values, fail="worker.components.referee requires global.operatorSessionErase.workerTransition.enabled=true")
+        # The transition alone, with no fenced worker, renders on the ingest edge; without the fence it is refused.
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        values["global"]["operatorSessionErase"]["workerTransition"] = {"enabled": True}
+        self.assertEqual(self.ingest_env(self.render("sessions-pipeline", values))["SESSION_ERASE_WORKER_TRANSITION"]["value"], "1")
+        plain = self.pipeline_values()
+        plain.setdefault("global", {})["operatorSessionErase"] = {"fenceEnforced": False, "workerTransition": {"enabled": True}}
+        self.render("sessions-pipeline", plain, fail="workerTransition.enabled=true requires global.operatorSessionErase.fenceEnforced=true")
+
+    def test_worker_transition_default_values_unchanged(self):
+        # Default off: no transition env anywhere, with or without the erase.
+        for erase_on in (False, True):
+            values = self.pipeline_values()
+            if erase_on:
+                self.enable_pipeline(values)
+            for deploy in self.deployments(self.render("sessions-pipeline", values)):
+                for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                    self.assertNotIn("SESSION_ERASE_WORKER_TRANSITION", self.env(container))
+        defaults = yaml.safe_load((ROOT / "charts/sessions-pipeline/values.yaml").read_text())["global"]["operatorSessionErase"]
+        self.assertEqual(defaults["workerTransition"], {"enabled": False})
+        self.assertEqual(defaults["fenceCapableWorkerDigests"], [])
 
     def test_worker_chart_erase_fence_default_off(self):
         values = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/ci/default-values.yaml").read_text())
