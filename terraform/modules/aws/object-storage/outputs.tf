@@ -42,3 +42,16 @@ output "upload_wall_statements" {
   description = "history_upload's bucket-policy denies (the upload inbox wall), empty without history_upload. A caller with unmanaged \"policy\" must confirm the live policy contains them."
   value       = local.upload_bucket_denies
 }
+
+output "versioning_status" {
+  description = "The bucket's managed versioning status (Enabled or Suspended). Operator session erase needs Enabled on the sessions bucket."
+  value       = var.versioning_enabled ? "Enabled" : "Suspended"
+}
+
+output "expiring_lifecycle_rule_ids" {
+  description = "IDs of the lifecycle rules this module manages that expire current objects or noncurrent versions (empty when the lifecycle configuration is unmanaged). Known at plan time. Operator session erase refuses such a rule over the session key root, so the sessions bucket keeps this empty."
+  value = contains(var.unmanaged, "lifecycle_configuration") ? [] : concat(
+    var.versioning_enabled && var.noncurrent_version_expiration_days > 0 ? ["expire-noncurrent-versions"] : [],
+    [for r in var.lifecycle_rules : r.id if r.expiration_days != null],
+  )
+}

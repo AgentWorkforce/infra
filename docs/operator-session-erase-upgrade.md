@@ -29,8 +29,12 @@ each worker's `eraseFence.enforced`.
 
 ## Prepare
 
-1. Back up PostgreSQL and confirm the Locker bucket is versioned. Record the
-   current image digests and Helm revision.
+1. Back up PostgreSQL and confirm the Locker bucket is versioned, with MFA
+   delete off and no lifecycle rule that expires objects, noncurrent versions
+   or delete markers under the key root
+   ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings);
+   `aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`).
+   Record the current image digests and Helm revision.
 2. Create a dedicated API secret of at least 32 random characters. Store it in
    a Kubernetes Secret under the key selected by
    `operatorSessionErase.api.secretKey`; never put the value in values or a

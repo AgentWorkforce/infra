@@ -65,6 +65,9 @@ module "sessions_bucket" {
 
   bucket_name = var.sessions_bucket_name
   kms_key_arn = var.kms_key_arn
+  # Session erase needs versioning on and no version-expiring lifecycle rule (see the variable).
+  versioning_enabled                 = true
+  noncurrent_version_expiration_days = var.sessions_bucket_noncurrent_version_expiration_days
   access_role = {
     name                      = "${var.name}-sessions"
     pod_identity_associations = local.sessions_service_accounts

@@ -17,7 +17,11 @@ Use it to check the shape of your own files. **Every value here is an example.**
 
 `values.yaml` sets each site fact once, in its `site:` block: domain, region,
 bucket, OpenSearch URL, org ID, org name, admin email, and `rds: true` for the
-chart-managed RDS CA. The chart fills every component value that repeats one
+chart-managed RDS CA. The bucket must have versioning **Enabled**, MFA delete
+off and no lifecycle rule that expires objects or noncurrent versions, or
+operator session erase refuses it later; for a bucket you created yourself run
+`aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`
+([Sessions bucket settings](../../docs/self-hosted-eks.md#sessions-bucket-settings)). The chart fills every component value that repeats one
 (agent-relay chart 0.7.86 or later; the chart README, "Site values", lists
 them). A release older than that has a copy of this file with every value
 spelled out on each line; use the copy from the release you install. Check your

@@ -91,7 +91,9 @@ See [self-host direct uploads](../../../../docs/selfhost-direct-uploads.md) for 
 | bucket\_name | Bucket name. Feeds sessions-pipeline worker.locker.bucket and alleyoop.locker.bucket (provider s3, endpoint ""), or durable-actors storage.bucket and the relaycast/relayfile artifactBucket in values-eks-actors.yaml. |
 | bucket\_policy\_statements | Every statement this module puts in the bucket policy (TLS denies, history\_upload's inbox wall, additional\_policy\_statements), also when unmanaged includes "policy" and the policy is not applied. Merge them by hand into an unmanaged policy. |
 | bucket\_region | Bucket region. Feeds worker.locker.region / alleyoop.locker.region (or durable-actors storage.s3.region). |
+| expiring\_lifecycle\_rule\_ids | IDs of the lifecycle rules this module manages that expire current objects or noncurrent versions (empty when the lifecycle configuration is unmanaged). Known at plan time. Operator session erase refuses such a rule over the session key root, so the sessions bucket keeps this empty. |
 | history\_upload\_role\_arn | Write-only upload role for Control's SELFHOST\_HISTORY\_UPLOAD\_ROLE\_ARN (null when disabled). |
 | pod\_identity\_association\_ids | Pod Identity associations created, keyed by cluster/namespace/service-account. |
 | upload\_wall\_statements | history\_upload's bucket-policy denies (the upload inbox wall), empty without history\_upload. A caller with unmanaged "policy" must confirm the live policy contains them. |
+| versioning\_status | The bucket's managed versioning status (Enabled or Suspended). Operator session erase needs Enabled on the sessions bucket. |
 <!-- END_TF_DOCS -->

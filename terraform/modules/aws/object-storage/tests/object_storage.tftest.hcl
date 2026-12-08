@@ -244,3 +244,27 @@ run "unmanaged_rejects_other_resources" {
   variables { unmanaged = ["versioning"] }
   expect_failures = [var.unmanaged]
 }
+
+# The session-erase outputs are derived from inputs (known at plan) and must match
+# the rules the lifecycle configuration actually carries.
+run "expiring_lifecycle_rule_ids_match_the_rules" {
+  command = apply
+  variables {
+    lifecycle_rules = [{ id = "logs", prefix = "logs/", expiration_days = 7 }, { id = "cold", transitions = [{ days = 30, storage_class = "GLACIER" }] }]
+  }
+  assert {
+    condition = output.versioning_status == aws_s3_bucket_versioning.this.versioning_configuration[0].status && toset(output.expiring_lifecycle_rule_ids) == toset([
+      for r in aws_s3_bucket_lifecycle_configuration.this[0].rule : r.id if length(r.expiration) > 0 || length(r.noncurrent_version_expiration) > 0
+    ]) && toset(output.expiring_lifecycle_rule_ids) == toset(["expire-noncurrent-versions", "logs"])
+    error_message = "The session-erase outputs must name exactly the expiring rules the module applies."
+  }
+}
+
+run "no_expiring_rule_without_noncurrent_expiry" {
+  command = plan
+  variables { noncurrent_version_expiration_days = 0 }
+  assert {
+    condition     = length(output.expiring_lifecycle_rule_ids) == 0 && output.versioning_status == "Enabled"
+    error_message = "noncurrent_version_expiration_days = 0 leaves a versioned bucket with no expiring rule."
+  }
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 01  READ-ONLY. Every prerequisite, as one PASS/FAIL list, before anything changes.
-# Covers: tools, cluster, PostgreSQL version, OpenSearch + FGAC, IAM roles,
+# Covers: tools, cluster, PostgreSQL version, OpenSearch + FGAC, IAM roles, sessions bucket (WARN only),
 # Pod Identity, values file, ALB/ACM/DNS, Okta reachability (laptop and cluster),
 # GHCR + GitHub reachability. Any FAIL names the script/step that fixes it.
 #   bash 01-preflight.sh          before the repair: Pod Identity / search problems
@@ -127,6 +127,31 @@ if [[ -f "$VALUES" ]]; then
   else bad "$(wc -l <<<"$PL" | tr -d ' ') placeholder line(s) left:"; sed 's/^/      /' <<<"$PL"; fi
   grep -q "$DOMAIN" "$VALUES" && ok "uses $DOMAIN" || bad "values don't mention $DOMAIN"
 else bad "values file $VALUES not found"; fi
+
+# Read-only (s3api get-*). Not an install blocker, so never a FAIL: operator session
+# erase (08 --stage fence) refuses the bucket later, so flag it before the upgrade.
+log "Sessions bucket (what operator session erase needs; read-only)"
+SB=""; SKR=96bulls
+# shellcheck disable=SC2046  # a bucket name and key root never hold spaces
+set -- $(values_sessions_bucket "$VALUES" 2>/dev/null || true)
+SB="${1:-}"; SKR="${2:-96bulls}"
+if [[ -z "$SB" ]] && J="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json 2>/dev/null)"; then
+  SB="$(jq -r '[.site.sessionsBucket, .["sessions-pipeline"].ingestEdge.locker.bucket] | map(select(. != null and . != "")) | first // ""' <<<"$J" 2>/dev/null || true)"
+  SKR="$(jq -r '.["sessions-pipeline"].ingestEdge.keyRoot // "96bulls"' <<<"$J" 2>/dev/null || echo 96bulls)"
+fi
+if [[ -z "$SB" ]] || placeholder "$SB"; then
+  warn "no sessions bucket in $VALUES (site.sessionsBucket) or the release: can't check versioning (docs/self-hosted-eks.md#sessions-bucket-settings)"
+else
+  while IFS= read -r line; do
+    case "$line" in
+      OK\ *) ok "${line#OK }" ;;
+      NO\ *) line="${line#NO }"; warn "${line%% :: *} (08-session-erase.sh --stage fence will refuse this bucket)"
+             if [[ "$line" == *" :: "* ]]; then info "      fix: ${line#* :: }"; fi ;;
+      UNKNOWN\ *) line="${line#UNKNOWN }"; warn "${line%% :: *}"
+             if [[ "$line" == *" :: "* ]]; then info "      to do: ${line#* :: }"; fi ;;
+    esac
+  done < <(sessions_bucket_erase_checks "$SB" "$SKR")
+fi
 
 log "Edge: ALB, certificate, DNS"
 kc get ingressclass alb >/dev/null 2>&1 && ok "IngressClass alb present" || bad "no IngressClass 'alb' (AWS Load Balancer Controller or Auto Mode needed for 05-ingress)"

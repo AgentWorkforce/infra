@@ -161,6 +161,25 @@ command to create each missing link. Exit 0 = all linked, 1 = something
 missing, 2 = could not list associations. It does not check the roles' S3 and
 OpenSearch permissions; `03-install.sh` proves those from inside the cluster.
 
+## Check the sessions bucket first (read-only)
+
+Operator session erase needs the sessions (Locker) bucket to have versioning
+**Enabled**, MFA delete off, and no lifecycle rule that expires objects,
+noncurrent versions or delete markers under the key root (`96bulls/` unless
+`ingestEdge.keyRoot` says otherwise). `08-session-erase.sh --stage fence`
+refuses any other bucket, so set it before the upgrade, not during it. For a
+bucket you created yourself, the AWS admin runs:
+
+```sh
+aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled
+```
+
+`bash 01-preflight.sh` reads these settings (`s3api get-bucket-versioning`,
+`get-bucket-lifecycle-configuration`; bucket from `site.sessionsBucket` in
+`VALUES`, else the release) and prints a WARN with the fix for each one that
+is off; a WARN does not fail the preflight. Why each matters:
+[Sessions bucket settings](../../../../docs/self-hosted-eks.md#sessions-bucket-settings).
+
 ## People and access
 
 | Who | Why |
@@ -313,8 +332,8 @@ done yet.
 
 | Stage | Changes | Needs first |
 |---|---|---|
-| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer |
-| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket; `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer; with the fence-aware workers, a Locker bucket with versioning Enabled, default encryption none or SSE-S3 and no expiring lifecycle rule under the key root |
+| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket (MFA delete off); `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
 | `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
 
 Each stage runs a read-only preflight and refuses on anything unmet, renders

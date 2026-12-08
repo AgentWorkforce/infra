@@ -22,6 +22,13 @@ lives in Secrets Manager.
 - An IAM role to administer OpenSearch, and the OpenSearch service-linked role
   (`aws iam create-service-linked-role --aws-service-name opensearchservice.amazonaws.com`).
 
+The sessions bucket this creates is versioned, never has MFA delete, and has no
+lifecycle rule that expires objects or noncurrent versions by default: operator
+session erase (`08-session-erase.sh`) needs exactly that
+([Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings)).
+`sessions_bucket_noncurrent_version_expiration_days` adds a noncurrent-version
+expiry rule only for an install that never runs session erase. Existing state: before `sessions_bucket_noncurrent_version_expiration_days` (default `0`) the bucket always had a 30-day `expire-noncurrent-versions` lifecycle rule; the next plan updates the lifecycle configuration in place to drop it (set the variable to `30` to keep it).
+
 ## Apply
 
 ```sh
@@ -98,6 +105,7 @@ the first install: see "After apply" in
 | search\_instance\_type | OpenSearch data node type. | `string` | `"r7g.large.search"` | no |
 | search\_security\_group\_id | Security group for OpenSearch. Allow TCP 443 from your EKS nodes or pods. | `string` | `null` | no |
 | search\_subnet\_ids | Private subnets for OpenSearch, one per Availability Zone (three recommended). | `list(string)` | `[]` | no |
+| sessions\_bucket\_noncurrent\_version\_expiration\_days | Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase (08-session-erase.sh) needs versioning Enabled and refuses a lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root: the eraser deletes and verifies exact versions itself, and a rule removing versions behind it breaks that verification. Set a value only if this install never runs session erase. | `number` | `0` | no |
 | tags | Tags added to every resource. | `map(string)` | ```{ "app": "agent-relay" }``` | no |
 
 ### Outputs

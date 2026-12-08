@@ -94,6 +94,17 @@ variable "sessions_bucket_name" {
   type        = string
 }
 
+variable "sessions_bucket_noncurrent_version_expiration_days" {
+  description = "Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase (08-session-erase.sh) needs versioning Enabled and refuses a lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root: the eraser deletes and verifies exact versions itself, and a rule removing versions behind it breaks that verification. Set a value only if this install never runs session erase."
+  type        = number
+  default     = 0
+  nullable    = false
+  validation {
+    condition     = var.sessions_bucket_noncurrent_version_expiration_days >= 0
+    error_message = "sessions_bucket_noncurrent_version_expiration_days must be 0 or more."
+  }
+}
+
 variable "enable_search" {
   description = "Create the optional OpenSearch domain."
   type        = bool

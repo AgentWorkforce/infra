@@ -115,6 +115,17 @@ variable "sessions_bucket_name" {
   }
 }
 
+variable "sessions_bucket_noncurrent_version_expiration_days" {
+  description = "Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase (08-session-erase.sh) needs versioning Enabled and refuses a lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root: the eraser deletes and verifies exact versions itself, and a rule removing versions behind it breaks that verification. Set a value only if this install never runs session erase."
+  type        = number
+  default     = 0
+  nullable    = false
+  validation {
+    condition     = var.sessions_bucket_noncurrent_version_expiration_days >= 0
+    error_message = "sessions_bucket_noncurrent_version_expiration_days must be 0 or more."
+  }
+}
+
 variable "sessions_bucket_import" {
   description = "Adopt the EXISTING bucket named by sessions_bucket_name into this state with import blocks instead of creating it. Requires sessions_bucket_name. Imports the bucket and its public access block, ownership controls, encryption, versioning, lifecycle and policy (each by bucket name), except those in sessions_bucket_import_skip; the module's settings then apply as in-place updates. Default false: no import. Never point it at a bucket another tool manages (see the README)."
   type        = bool

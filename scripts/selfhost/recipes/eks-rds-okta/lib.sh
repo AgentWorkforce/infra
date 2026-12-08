@@ -486,3 +486,78 @@ cert_uncovered() {
     grep -qixF "$h" <<<"$1" || grep -qixF "*.${h#*.}" <<<"$1" || echo "$h"
   done
 }
+
+# values_sessions_bucket FILE: print "<bucket> <keyRoot>" from a values file's
+# block mappings: site.sessionsBucket, else sessions-pipeline.ingestEdge.locker.bucket;
+# keyRoot from sessions-pipeline.ingestEdge.keyRoot (default 96bulls). No bucket: nothing.
+values_sessions_bucket() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+want = {("site", "sessionsBucket"): "site", ("sessions-pipeline", "ingestEdge", "locker", "bucket"): "locker",
+        ("sessions-pipeline", "ingestEdge", "keyRoot"): "keyroot"}
+found, stack = {}, []
+try: lines = open(sys.argv[1]).read().split("\n")
+except OSError: sys.exit(0)
+for line in lines:
+    st = line.lstrip(" ")
+    if not st or st.startswith("#") or st.startswith("-"): continue
+    m = re.match(r"""("[^"]*"|'[^']*'|[^\s:#][^:#]*?)\s*:(?:\s+(.*))?$""", st)
+    if not m: continue
+    ind = len(line) - len(st)
+    while stack and stack[-1][0] >= ind: stack.pop()
+    key = m.group(1).strip("\"'")
+    path = tuple(k for _, k in stack) + (key,)
+    val = re.sub(r"\s+#.*$", "", (m.group(2) or "")).strip().strip("\"'")
+    if path in want and val: found.setdefault(want[path], val)
+    stack.append((ind, key))
+b = found.get("site") or found.get("locker")
+if b: print(b, found.get("keyroot") or "96bulls")
+PY
+}
+
+# sessions_bucket_erase_checks BUCKET [KEYROOT]: READ-ONLY. The sessions (Locker)
+# bucket settings operator session erase needs, with 08-session-erase.sh's checks
+# and fixes: versioning Enabled, MFA delete off, and no lifecycle rule in force
+# that expires objects, noncurrent versions or delete markers under KEYROOT/.
+# Prints "OK|NO|UNKNOWN <text>" lines; an answer this login can't get is UNKNOWN.
+sessions_bucket_erase_checks() {
+  local b="$1" kr="${2:-96bulls}" out err code st mfa hits
+  err="$(private_tmp)"
+  if out="$(aws s3api get-bucket-versioning --bucket "$b" --output json 2>"$err")"; then
+    # A bucket that was never versioned answers with no body at all.
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    st="$(jq -r '.Status // "Disabled"' <<<"$out" 2>/dev/null || echo unreadable)"
+    mfa="$(jq -r '.MFADelete // "Disabled"' <<<"$out" 2>/dev/null || echo unreadable)"
+    case "$st" in
+      Enabled) echo "OK sessions bucket $b versioning Enabled" ;;
+      unreadable) echo "UNKNOWN the versioning of bucket $b could not be parsed :: confirm with the AWS admin that it is Enabled" ;;
+      *) echo "NO sessions bucket $b versioning is $st :: the eraser supports versioned buckets only; the AWS admin enables it: aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled" ;;
+    esac
+    if [[ "$mfa" == Enabled ]]; then echo "NO sessions bucket $b has MFA delete on :: the eraser can't delete versions; the bucket owner turns it off (root user, with its MFA device): aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled,MFADelete=Disabled --mfa '<serial> <code>'"
+    elif [[ "$st" != unreadable ]]; then echo "OK sessions bucket $b MFA delete off"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    echo "UNKNOWN can't read versioning of bucket $b with this login (${code:-error}; s3:GetBucketVersioning) :: confirm with the AWS admin that it is Enabled, with MFA delete off"
+  fi
+  if out="$(aws s3api get-bucket-lifecycle-configuration --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    # rules in force whose prefix overlaps the key root (no prefix = the whole bucket)
+    hits="$(jq -r --arg k "$kr/" '
+      [.Rules[]? | select(.Status == "Enabled")
+       | (.Filter.Prefix // .Filter.And.Prefix // .Prefix // "") as $p
+       | select(($k | startswith($p)) or ($p | startswith($k)))
+       | { id: (.ID // "<no ID>"),
+           why: [ (if ((.Expiration // {}) | del(.ExpiredObjectDeleteMarker) | length) > 0 then "Expiration" else empty end),
+                  (if .Expiration.ExpiredObjectDeleteMarker == true then "ExpiredObjectDeleteMarker" else empty end),
+                  (if .NoncurrentVersionExpiration != null then "NoncurrentVersionExpiration" else empty end) ] }
+       | select(.why | length > 0) | "\(.id) (\(.why | join(", ")))"]
+      | join("; ")' <<<"$out" 2>/dev/null || echo "unreadable answer")"
+    if [[ "$hits" == "unreadable answer" ]]; then echo "UNKNOWN the lifecycle rules of bucket $b could not be parsed :: confirm with the AWS admin that no rule under $kr/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"
+    elif [[ -z "$hits" ]]; then echo "OK no lifecycle rule expires objects or versions under $kr/ in bucket $b"
+    else echo "NO lifecycle rules on bucket $b expire objects or versions under $kr/: $hits :: the AWS admin removes Expiration, NoncurrentVersionExpiration and ExpiredObjectDeleteMarker from those rules, or scopes them outside $kr/ (aws s3api put-bucket-lifecycle-configuration)"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    if [[ "$code" == NoSuchLifecycleConfiguration* ]]; then echo "OK no lifecycle rule on bucket $b"
+    else echo "UNKNOWN can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule under $kr/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
+  fi
+}
