@@ -86,10 +86,14 @@ helm_args(){ # release -> chart and values flags
 }
 
 live_revision(){ helm status "$1" -n "$2" -o json 2>/dev/null | jq -r '.version // empty'; }
-# deployed_revision <release> <ns>: the newest revision Helm records as "deployed" (empty for a new release, or when
-# none is, e.g. every revision since the last deployed one failed). After a failed upgrade this differs from
-# live_revision, which is the newest revision of any status.
-deployed_revision(){ helm history "$1" -n "$2" -o json 2>/dev/null | jq -r '[.[] | select(.status == "deployed") | .revision] | max // empty'; }
+# deployed_revision <release> <ns>: the newest revision Helm records as "deployed" (empty when none is, e.g. every
+# revision since the last deployed one failed). After a failed upgrade this differs from live_revision, which is the
+# newest revision of any status. Fails when the history cannot be read, so an error is never taken for "none".
+deployed_revision(){
+  local h
+  h=$(helm history "$1" -n "$2" -o json) || return 1
+  jq -r '[.[] | select(.status == "deployed") | .revision] | max // empty' <<<"$h"
+}
 
 # mark_upgrade_failed <release> <ns> <new revision> <last deployed revision> <reason>: with waitExclude, helm
 # upgrade runs without --wait, so Helm records <new> as "deployed" (superseding the last deployed revision) before
@@ -502,7 +506,13 @@ case "$MODE" in
       timeout=$(rel "$r" '.timeout // "20m"')
       # waitExclude: wait per workload (below) instead of helm --wait, so excluded workloads cannot hold the upgrade.
       if [ "$(rel "$r" '(.waitExclude // []) | length')" = 0 ]; then wait=(--wait); else wait=(); fi
-      [ ${#wait[@]} != 0 ] || deployed=$(deployed_revision "$r" "$ns") || deployed=""
+      deployed=""
+      # waitExclude records a failed gated rollout itself (below), so it needs the last deployed revision now. A first
+      # install has none; for an existing release an unreadable history stops here, before anything is upgraded.
+      if [ ${#wait[@]} = 0 ] && [ -n "$was" ]; then
+        deployed=$(deployed_revision "$r" "$ns") ||
+          die "cannot read the Helm history of $r before the upgrade (waitExclude needs it to record a failed rollout); nothing was upgraded"
+      fi
       if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then

@@ -118,7 +118,8 @@ case "$1" in
     [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"; exit 1; }
     jq --slurpfile r "$FAKE/render.json" '.revision += 1 | .values = $r[0].values | .manifest = $r[0].manifest' "$st" > "$st.new" && mv "$st.new" "$st" ;;
   rollback) jq --arg v "$3" '.revision += 1' "$st" > "$st.new" && mv "$st.new" "$st" ;;
-  history) if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
+  history) [ -n "${FAKE_HISTORY_FAIL:-}" ] && { echo "Error: history unavailable" >&2; exit 1; }
+    if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
 esac
 """
 
@@ -482,6 +483,17 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse((self.fake / "replaced.json").exists())
         self.assertIn("could not record agent-relay revision 8 as failed", p.stderr)
         self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def test_wait_exclude_stops_before_the_upgrade_when_history_is_unreadable(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cannot read the Helm history of agent-relay before the upgrade", p.stderr)
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def test_default_wait_does_not_read_history(self):
+        p, _ = self.changed_apply(FAKE_HISTORY_FAIL="1")
+        self.assertEqual(p.returncode, 0, p.stderr)  # the default path never needed the history
 
     def test_first_install_reaches_helm_upgrade(self):
         (self.fake / "state.json").unlink()  # the release does not exist yet
