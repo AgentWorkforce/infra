@@ -581,6 +581,26 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreaterEqual(int((self.fake / "jobs-calls").read_text()), 2)
 
+    def test_apply_does_not_wait_for_a_cronjob_job(self):
+        # A Job its CronJob started on schedule after the upgrade began (e.g. back-to-back rearm sweeper passes)
+        # is not part of the upgrade: still running, it must not hold the apply to the timeout.
+        self.render({"a": 2}, DEPLOY)
+        sweeper = self.job("running")
+        sweeper["metadata"]["name"] = "rearm-sweeper-29945235"
+        sweeper["metadata"]["ownerReferences"] = [{"kind": "CronJob", "name": "rearm-sweeper"}]
+        sweeper["metadata"]["labels"] = {"app.kubernetes.io/instance": "agent-relay"}
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [sweeper, self.job("done")]}))
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", JOB_TIMEOUT_SECONDS="1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("jobs still running at the timeout", p.stderr)
+        self.assertIn("job migrate-done: complete", p.stderr)
+        # A running Helm-rendered Job (no CronJob owner) still holds it to the timeout.
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("running")]}))
+        self.state({"a": 1}, DEPLOY)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", JOB_TIMEOUT_SECONDS="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("jobs still running at the timeout: migrate-running", p.stderr)
+
     def test_apply_records_job_logs_and_pods_without_credentials(self):
         self.render({"a": 2}, DEPLOY)
         (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("done")]}))
