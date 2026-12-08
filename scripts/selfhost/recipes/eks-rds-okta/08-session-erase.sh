@@ -79,14 +79,18 @@ WT_INGEST_ENV="SESSION_ERASE_WORKER_TRANSITION"   # the chart renders it =1 on t
 # 1: the inputs above are final (pipeline cut-1 review passed on c96fd08f). 0 makes the
 # one-way select refuse.
 WT_FINAL=1
-# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read
-# erased_unverified receipts: relay-control containing #433 and relay-web containing #197.
-# The cluster shows image digests, not those commits, so the floor is the first agent-relay
-# release that ships both; empty until that release is known. Below it (or empty) the fence
+# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read the cut-1
+# erasure receipts: relay-control containing #434 and relay-web containing #199. The proof is
+# what the cluster runs: every relay-control and relay-webapp Deployment of this release has
+# finished its rollout and runs only these image digests (the attested reviewed builds; a
+# registry mirror keeps the digest). A local version string is not proof. Otherwise the fence
 # asks (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
-RECEIPT_READERS_RELAY_CONTROL_COMMIT="cbe54593"   # relay-control #433
-RECEIPT_READERS_RELAY_WEB_COMMIT="518b9be1"       # relay-web #197
-RECEIPT_READERS_MIN_RELEASE=""                    # e.g. 2026.12.9
+RECEIPT_READERS_RELAY_CONTROL_COMMIT="956c37ac"   # relay-control #434
+RECEIPT_READERS_RELAY_WEB_COMMIT="a13b4c6b"       # relay-web #199
+# relay-control 0.5.47 (956c37ac, run 48013495030)
+RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"
+# relay-webapp a13b4c6b (run 48013534215)
+RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"
 
 MODE=""; STAGE=""
 while (( $# )); do
@@ -131,7 +135,7 @@ RC='.["relay-control"]'
 
 # --- What the cluster runs now (read-only) ---------------------------------
 VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"
-REV=""; RSTATUS=""; RCHART=""; RAPP=""
+REV=""; RSTATUS=""; RCHART=""
 load_release() {
   local l err; err="$(private_tmp)"
   # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
@@ -142,7 +146,7 @@ load_release() {
   fi
   [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
   REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
-  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"; RAPP="$(jq -r '.[0].app_version // ""' <<<"$l")"
+  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json > "$VALS_ALL" 2>"$err" \
     || die "helm get values --all failed ($(head -c 200 "$err"))"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json > "$VALS_USER" 2>"$err" \
@@ -185,7 +189,12 @@ load_live() {
           apiSecret: ref("SESSION_ERASE_API_SECRET"), s3Secret: ref("SESSION_ERASE_S3_ACCESS_KEY_ID"),
           pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME"),
           s3Auth: val("SESSION_ERASE_S3_AUTH"), osAuth: val("SESSION_ERASE_OPENSEARCH_AUTH"),
-          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION") }
+          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION"),
+          # receipt readers: every image the pods run (init containers included)
+          rr: (if ($n | test("(^|-)relay-control$") or $l["app.kubernetes.io/name"] == "relay-control") then "control"
+               elif ($n | test("(^|-)relay-webapp$") or $l["app.kubernetes.io/name"] == "relay-webapp") then "webapp"
+               else "" end),
+          images: [$d.spec.template.spec.initContainers[]?.image, $d.spec.template.spec.containers[]?.image] }
       | if .transition == "" then del(.transition) else . end]' \
     "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
@@ -1201,17 +1210,41 @@ sync_values() { # stage
   finish
 }
 
-# compatibleReceiptReaders is never written true silently: the deployed release is at or above
-# RECEIPT_READERS_MIN_RELEASE, or the operator confirms (ERASE_RECEIPT_READERS_CONFIRMED=yes or a
-# typed yes; ERASE_CONFIRM=yes does not answer this one). Already true in the release: nothing to ask.
+# The deployed receipt readers, from the Deployment summary: prints "OK <what runs>" when every
+# relay-control and relay-webapp Deployment of this release finished its rollout and each of
+# their images is pinned to a listed digest, else "NO <why>".
+receipt_readers_live() {
+  jq -r --arg c "$RECEIPT_READERS_CONTROL_DIGESTS" --arg w "$RECEIPT_READERS_WEBAPP_DIGESTS" '
+    def ok_digests($kind): (if $kind == "control" then $c else $w end) | split(" ") | map(select(. != ""));
+    def digest: (capture("@(?<d>sha256:[0-9a-f]{64})$").d) // "";
+    [ "control", "webapp" ] as $kinds
+    | [ $kinds[] as $k | [ .[] | select(.rr == $k) ] as $ds
+        | if ($ds | length) == 0 then "no relay-\(if $k == "control" then "control" else "webapp" end) Deployment in this release"
+          else ($ds[] | . as $d
+            | if ((.replicas // 0) < 1 or (.available // 0) < 1) then "\(.name) runs no available pod (replicas \(.replicas), available \(.available))"
+              elif (.rolled | not) then "\(.name) has not finished its rollout"
+              elif ((.images | length) == 0) then "\(.name) lists no image"
+              else (.images[] | select((digest) as $g | ok_digests($k) | index($g) | not)
+                    | "\($d.name) runs \(.) (not a listed receipt-reader digest)")
+              end)
+          end ] as $bad
+    | if ($bad | length) == 0
+      then "OK " + ([ .[] | select(.rr != "") | "\(.name)=\(.images | unique | join(","))" ] | join(" "))
+      else "NO " + ($bad | join("; ")) end' "$DSUM"
+}
+
+# compatibleReceiptReaders is never written true silently: the deployed relay-control and
+# relay-webapp run the listed receipt-reader digests (receipt_readers_live), or the operator
+# confirms (ERASE_RECEIPT_READERS_CONFIRMED=yes or a typed yes; ERASE_CONFIRM=yes does not answer
+# this one). Already true in the release: nothing to ask.
 receipt_readers_gate() {
-  local q="relay-control (with #433, $RECEIPT_READERS_RELAY_CONTROL_COMMIT) and relay-web (with #197, $RECEIPT_READERS_RELAY_WEB_COMMIT) read erased_unverified receipts"
+  local q="relay-control (with #434, $RECEIPT_READERS_RELAY_CONTROL_COMMIT) and relay-web (with #199, $RECEIPT_READERS_RELAY_WEB_COMMIT) read the cut-1 erasure receipts"
   if vt '.global.operatorSessionErase.compatibleReceiptReaders'; then ok "compatibleReceiptReaders is already true in the release"; return 0; fi
-  if [[ -n "$RECEIPT_READERS_MIN_RELEASE" && -n "$RAPP" && "$RAPP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-     && [[ "$(printf '%s\n%s\n' "$RECEIPT_READERS_MIN_RELEASE" "$RAPP" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$RECEIPT_READERS_MIN_RELEASE" ]]; then
-    ok "the release runs $RAPP (>= $RECEIPT_READERS_MIN_RELEASE): $q; compatibleReceiptReaders: true"; return 0
+  local got; got="$(receipt_readers_live)" || got="NO can't read the deployed receipt readers"
+  if [[ "$got" == OK\ * ]]; then
+    ok "the cluster runs the receipt-reader images (${got#OK }): $q; compatibleReceiptReaders: true"; return 0
   fi
-  local why="the release runs ${RAPP:-an unknown version}; the first release known to ship them is ${RECEIPT_READERS_MIN_RELEASE:-not set yet}"
+  local why="${got#NO }"
   if [[ "${ERASE_RECEIPT_READERS_CONFIRMED:-}" == yes ]]; then info "confirmed by ERASE_RECEIPT_READERS_CONFIRMED=yes ($why): $q"; return 0; fi
   [[ -t 0 ]] || die "compatibleReceiptReaders needs a confirmation ($why): check that $q, then rerun with ERASE_RECEIPT_READERS_CONFIRMED=yes; nothing changed"
   local a; read -r -p "    $why. Do $q? Type yes: " a

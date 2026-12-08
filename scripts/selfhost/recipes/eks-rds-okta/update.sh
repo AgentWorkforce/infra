@@ -946,19 +946,13 @@ step_legacy() {
 }
 
 # --- session erase stages (08) ----------------------------------------------------------
-# compatibleReceiptReaders (08's fence-aware fence): the first agent-relay release whose
-# relay-control (#433, cbe54593) and relay-web (#197, 518b9be1) read erased_unverified receipts.
-# Empty until that release is known. update.sh answers 08's question only for a target at or
-# above it; otherwise 08 asks (a terminal, or ERASE_RECEIPT_READERS_CONFIRMED=yes from the operator).
-RECEIPT_READERS_MIN_RELEASE=""
-ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$2" ]]; }   # a >= b
+# compatibleReceiptReaders (08's fence-aware fence): update.sh never answers 08's question.
+# 08 proves it from the cluster (every relay-control and relay-webapp Deployment rolled out on the
+# attested receipt-reader digests); otherwise it asks the operator (a terminal, or
+# ERASE_RECEIPT_READERS_CONFIRMED=yes). A target version is not proof of the deployed readers.
 step_erase() {
   # A resumed run (--from erase) skips the legacy-workers step: decide the mode again here.
   (( STOP_LEGACY )) || ! fence_aware_capable || export ERASE_FENCE_AWARE_WORKERS=1
-  if [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 && -n "$RECEIPT_READERS_MIN_RELEASE" ]] && ver_ge "$TO" "$RECEIPT_READERS_MIN_RELEASE"; then
-    export ERASE_RECEIPT_READERS_CONFIRMED=yes
-    info "$TO >= $RECEIPT_READERS_MIN_RELEASE: its relay-control and relay-web read erased_unverified receipts (08's compatibleReceiptReaders answered)"
-  fi
   say_step "operator session erase (08-session-erase.sh, one stage per run)"
   if (( DRY )); then info "WOULD run 08 --check, then each stage it names in order (fence, bytes, api) until all three are on, stopping on any refusal"; result erase "would run"; return 0; fi
   local last="" ran="" rc

@@ -538,18 +538,12 @@ reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(UPDATE_KIT_COMMIT=$C3 UPDATE_KIT_SUMS="$T/sums3" STUB_FAW=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "fence-capable chart, but the pinned kit's worker-transition inputs are provisional (WT_FINAL=0): the existing pause, said once, hoopdb-indexer untouched" \
   '[[ $rc == 3 ]] && [[ "$(grep -c "fence-aware workers not used: the pinned recipe kit.s 08-session-erase.sh (commit fedcba987654) has provisional worker-transition inputs" <<<"$o")" == 1 ]] && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && ! grep -q "^03" "$W/calls.log" && ! grep -q "faw=1" "$W/calls.log"'
-# compatibleReceiptReaders: update.sh answers 08 only for a target known to ship compatible readers
+# compatibleReceiptReaders: update.sh never answers 08's question (08 proves it from the deployed digests or asks)
 FAWRUN() { echo "hoopdb-indexer referee bob-costas" > "$W/legacy"; STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null; }
-cp "$SK/update.sh" "$T/update.sh.orig"
 reset; o="$(FAWRUN)"; rc=$?
-expect "fence-aware, no receipt-reader floor known: update.sh does not answer 08's compatibleReceiptReaders question" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1$" "$W/calls.log"'
-sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.12.1"/' "$T/update.sh.orig" > "$SK/update.sh"
-reset; o="$(FAWRUN)"; rc=$?
-expect "fence-aware, target at or above the receipt-reader floor: update.sh passes the confirmation to 08" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1 readers=yes$" "$W/calls.log" && grep -q "2026.12.6 >= 2026.12.1" <<<"$o"'
-sed 's/^RECEIPT_READERS_MIN_RELEASE=""/RECEIPT_READERS_MIN_RELEASE="2026.12.10"/' "$T/update.sh.orig" > "$SK/update.sh"
-reset; o="$(FAWRUN)"; rc=$?
-cp "$T/update.sh.orig" "$SK/update.sh"
-expect "fence-aware, target below the receipt-reader floor (2026.12.6 < 2026.12.10): not passed, 08 asks" '[[ $rc == 0 ]] && ! grep -q "readers=" "$W/calls.log"'
+expect "fence-aware: update.sh does not answer 08's compatibleReceiptReaders question (no readers=, whatever the target version)" '[[ $rc == 0 ]] && grep -q "^08 --stage fence role=.* faw=1$" "$W/calls.log" && ! grep -q "readers=" "$W/calls.log"'
+if grep -q 'export ERASE_RECEIPT_READERS_CONFIRMED' "$SK/update.sh"; then t_bad "update.sh has no version-based receipt-reader answer"
+else t_ok "update.sh has no version-based receipt-reader answer"; fi
 reset; STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null >/dev/null
 expect "older chart, --create-eraser-role: no fence-aware permission on the role" '[[ -f "$W/iam/pol-$EN-agent-relay-session-eraser" ]] && ! grep -q "PutObject\|GetLifecycleConfiguration" "$W/iam/pol-$EN-agent-relay-session-eraser"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
