@@ -91,7 +91,7 @@ Legend: **done** = in the draft commit. **TBD** = a placeholder in the draft (ma
 - [ ] Profile comment blocks that describe the services build (abd4e8a8, publish run 45199432277, migrations) and the relay-control and relay-webapp builds are marked `PRESTAGE-TBD(*-provenance)`. Rewrite them.
 
 ### Recipe (this branch)
-- [x] `scripts/selfhost/recipes/eks-rds-okta/update.sh` `KIT_COMMIT` and `kit_pins`. The pins are computed from the merged #717 scripts at `a31acf21`; 08 and 09 changed (09 through #699). **TBD:** `KIT_COMMIT` is the local merge commit. Set it to the main commit (or release tag commit) that carries the same eight files, then recompute. The command is in the comment above `KIT_COMMIT`. `tests/update.sh` compares every pin with that commit. With unchanged files, only `KIT_COMMIT` changes. `refresh-kit.sh --ref agent-relay-<v>` then gives operators that kit.
+- [x] `scripts/selfhost/recipes/eks-rds-okta/update.sh` `KIT_COMMIT` = infra main 1ba7ca19 (#720 + #723); `kit_pins` recomputed from it (only 08 changed). tests/update.sh 92/0, tests/offline.sh 258/0.
 - [ ] `scripts/selfhost/recipes/eks-rds-okta/README.md` and `update.sh` header examples still say 2026.12.6. Update them to the new version (optional).
 
 ### Done by the release workflows (not in this branch)
