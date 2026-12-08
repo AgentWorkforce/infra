@@ -25,7 +25,7 @@ The image must contain the compiled `relay-control` package. The server runs
 built before the rename, set `server.args` and `migrations.args` to its
 `node_modules/@cloud/selfhost-api/dist/` paths.
 
-The default image is `ghcr.io/agentworkforce/relay-control` 0.5.45 (source 02c0c82, migrations through 0110). Upgrading to it applies forward-only migrations, so back up the Control database first. On a gate-only relaygate, any upgrade to it from a release before 0.5.36 needs a hosted rule first: see [Hosted MCP participants](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#hosted-mcp-participants). The session
+The default image is `ghcr.io/agentworkforce/relay-control` 0.5.47 (source 956c37a, migrations through 0111). Upgrading to it applies forward-only migrations, so back up the Control database first. On a gate-only relaygate, any upgrade to it from a release before 0.5.36 needs a hosted rule first: see [Hosted MCP participants](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#hosted-mcp-participants). The session
 read handoff and MCP reads (`services.sessionReadApi*`,
 `secretKeys.sessionReadApiSecret`) need 0.5.1 or later, which this pin
 satisfies; they still stay off by default. `secretKeys.introspectSecret` and

@@ -67,8 +67,8 @@ Legend: **done** = in the draft commit. **TBD** = a placeholder in the draft (ma
 - [ ] #716 merged (chart: fence-aware bob-costas and referee, `workerTransition`, `unverifiedOutcome`, `compatibleReceiptReaders`, `fenceCapableWorkerDigests`; sessions-pipeline 0.8.88, worker 0.7.26, agent-relay 0.7.127).
 - [ ] #717 merged (recipe: `08-session-erase.sh` FAW path, `update.sh` fence-aware legacy-workers step).
 - [ ] The fence-capable services image published (relayhistory-pipeline `publish-image.yml`, Sigstore receipt), under the `sessions-pipeline` name. The same index is also published as `96bulls-services`.
-- [ ] relay-control #433 released as an image that accepts `erased_unverified` (attested by `release-relay-control-image.yml`).
-- [ ] relay-web #197 released as a relay-webapp image that accepts `erased_unverified` (attested by `container.yml`).
+- [x] relay-control #433/#434 released as 0.5.47 (956c37a, run 48013495030, digest 64108eb7…) — an image that accepts `erased_unverified` (attested by `release-relay-control-image.yml`).
+- [x] relay-web #197/#198/#199 released as relay-webapp a13b4c6b (run 48013534215, digest 6cc056f4…) — a relay-webapp image that accepts `erased_unverified` (attested by `container.yml`).
 
 ### Chart defaults and profiles (this branch)
 - [x] `charts/agent-relay/values.yaml` `global.operatorSessionErase.fenceCapableWorkerDigests` holds exactly one entry, `ghcr.io/agentworkforce/sessions-pipeline@<services digest>` (**TBD** digest). `update.sh` reads this with `helm show values` to choose the fence-aware path (`fence_aware_capable`).

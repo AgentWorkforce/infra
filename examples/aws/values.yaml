@@ -51,7 +51,7 @@ site:
 # name, change only that line. See the Images table at agentrelay.com/docs/self-hosting/install-eks.
 x-pins:
   services-image: &services_image { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: "sha256:e51749eb2b7c91b790a1e05c126cc4a7b47243ab5d8d116c62732746e223c4a5" }
-  webapp-image: &webapp_image { repository: ghcr.io/agentworkforce/relay-webapp, digest: "sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef" }
+  webapp-image: &webapp_image { repository: ghcr.io/agentworkforce/relay-webapp, digest: "sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77" }
 
 components:
   relaycast: true
@@ -259,7 +259,7 @@ sessions-pipeline:
 relay-control:
   image:
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
+    digest: sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2
   # The chart allows one replica: login and device rate limits are per process.
   replicaCount: 1
   existingSecret: agent-relay-secrets

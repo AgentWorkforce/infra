@@ -465,51 +465,43 @@ images:
       - Deployment/relay-control:relay-control
     current:
       repository: ghcr.io/agentworkforce/relay-control
-      digest: sha256:c0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0dec0de  # PRESTAGE-TBD(relay-control-digest)
+      digest: sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-control
-      revision: 02c0c82a7cd683a7db3f67dab325e2147baa12d1
+      revision: 956c37aca2431b61d556564d1bfca78d70e22364
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        Relay Control 0.5.45 (02c0c82). Adds migrations 0078-0110 over 0.5.35
-        (32 files; 0090 and 0091 do not exist, 0102 has two), forward-only, in
-        one transaction: no backfills or data rewrites, every new column is
-        nullable or has a constant default, the constraints validated on
-        existing tables only widen what 0.5.35 rows already satisfy, and no
-        preflight can refuse a 0.5.35 database. No new required env or Secrets;
-        new optional names only. After migrating, the migrate job revokes
-        writes on op_runtime_enrollments and op_runtime_profile_grants from the
-        runtime role and refuses to finish if that role can still write them
-        through a parent role (the documented membership-free logins pass).
-        Gate-only installs (SELFHOST_RELAYGATE_PUBLIC_URL) must add a relaygate
-        controlPrincipals rule with kinds [hosted] before upgrading (migration
-        0079 hosted participants; relaygate v0.1.1 supports it). Mounts the
-        hosted MCP relay-events resource (#420, migration 0108_chatgpt_events).
-        MCP provider management is opt-in (#421): clients reconnect with
-        ?tool_profile=provider-management on the MCP URL to list the Amp,
-        Factory, Replicas and Capy tools.
-        Provider sign-in started on a host other than the OIDC/Microsoft
-        redirect URL's host restarts on that host (#429), so MCP OAuth
-        connectors no longer fail with Sign-in expired on split-host installs.
-        The image Cmd is unchanged (node node_modules/relay-control/dist/server.js),
-        so the chart's server.js and migrate-cli.js args still apply.
+        Relay Control 0.5.47 (956c37a). Over 0.5.45 it adds one migration,
+        0111_owner_input_pin_time: a nullable mcp_oauth_grants column, a new
+        mcp_oauth_owner_input_senders table seeded from existing pinned grants
+        (insert only, ON CONFLICT DO NOTHING), and a pin-time trigger. Forward
+        only; no preflight can refuse a 0.5.45 database. No new required env
+        or Secrets. Reads the cut-1 session erasure receipts (#433, #434):
+        erased_unverified is a terminal state that is never reported as
+        verified, in_progress stays 202 and failed returns
+        session_erasure_failed. Also #427 (owner bot input attestation for
+        Desktop sessions), #428 and #432 (MCP consent from the install's
+        configured site origins). Gate-only installs still need the relaygate
+        controlPrincipals [hosted] rule from 0.5.45. The image Cmd is
+        unchanged (node node_modules/relay-control/dist/server.js), so the
+        chart's server.js and migrate-cli.js args still apply.
     license:
       status: approved
       spdx: FSL-1.1-ALv2
-      evidence: https://github.com/AgentWorkforce/relay-control/blob/02c0c82a7cd683a7db3f67dab325e2147baa12d1/LICENSE
+      evidence: https://github.com/AgentWorkforce/relay-control/blob/956c37aca2431b61d556564d1bfca78d70e22364/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relay-control/blob/02c0c82a7cd683a7db3f67dab325e2147baa12d1/.github/workflows/release-relay-control-image.yml
-      run: https://github.com/AgentWorkforce/relay-control/actions/runs/47867646799
+      workflow: https://github.com/AgentWorkforce/relay-control/blob/956c37aca2431b61d556564d1bfca78d70e22364/.github/workflows/release-relay-control-image.yml
+      run: https://github.com/AgentWorkforce/relay-control/actions/runs/48013495030
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: ["0.5.45", sha-02c0c82a7cd683a7db3f67dab325e2147baa12d1]
+      publishedTags: ["0.5.47", sha-956c37aca2431b61d556564d1bfca78d70e22364]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -517,16 +509,16 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: provenance-review-required  # PRESTAGE-TBD: approved once the new image's provenance, license and platforms are recorded
+      status: approved
       basis: >-
-        Public digest from the successful reviewed 0.5.45 release workflow at
-        the recorded revision (validate and build/publish jobs green), with
-        SBOM, max-mode provenance, a GitHub build-provenance attestation
-        verified with gh attestation verify, and amd64+arm64 verified
-        anonymously. License FSL-1.1-ALv2 (from 0.5.28) approved by Khaliq on
-        2026-11-19 for self-hosted distribution.
-      blockingReasons:
-        - "PRESTAGE-TBD relay-control: current.digest is a placeholder; record the erased_unverified-capable build (source revision, release run, platforms) before approval"
+        Public digest from the successful reviewed 0.5.47 release workflow
+        run 48013495030 at the recorded main revision (validate and
+        build/publish jobs green), with SBOM, max-mode provenance and a GitHub
+        build-provenance attestation verified with gh attestation verify
+        (source 956c37a, signer release-relay-control-image.yml@refs/heads/main),
+        and amd64+arm64 verified anonymously on 2026-12-08. License
+        FSL-1.1-ALv2 (from 0.5.28) approved by Khaliq on 2026-11-19 for
+        self-hosted distribution.
 
   - id: relay-webapp
     active: true
@@ -536,36 +528,36 @@ images:
       - Deployment/relay-webapp:relay-webapp
     current:
       repository: ghcr.io/agentworkforce/relay-webapp
-      digest: sha256:beefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeefbeef  # PRESTAGE-TBD(relay-webapp-digest)
+      digest: sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-webapp
-      revision: be770cacfa22edef76caa28931a356afaf021350
+      revision: a13b4c6bf80591e8679266f812e7672fa2479a5b
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        relay-webapp main be770cac includes #125's owner-only Usage page,
-        #126's Policies page, #128's split-host download CSRF fix, #129's
-        Downloads page, #130's source-free session links and #132's script-free
-        /brand/ CSP and missing-file 404. Static SPA built with DASHBOARD_BASE_PATH=/
-        and DASHBOARD_RUNTIME_CONFIG_URL=/runtime-config.js, served by
-        unprivileged nginx on :8080. It talks only to the same-origin /cloud/api
-        prefix (runtime.apiBasePath must stay /cloud/api).
+        relay-webapp main a13b4c6b carries everything in be770cac plus the
+        session erasure receipt states (#197, #198, #199): erased_unverified
+        is shown as a terminal warning, never as verified, and an unknown
+        verificationClass is refused. Static SPA built with
+        DASHBOARD_BASE_PATH=/ and DASHBOARD_RUNTIME_CONFIG_URL=/runtime-config.js,
+        served by unprivileged nginx on :8080. It talks only to the same-origin
+        /cloud/api prefix (runtime.apiBasePath must stay /cloud/api).
     license:
       status: approved
       spdx: Apache-2.0
-      evidence: https://github.com/AgentWorkforce/relay-webapp/blob/be770cacfa22edef76caa28931a356afaf021350/LICENSE
+      evidence: https://github.com/AgentWorkforce/relay-webapp/blob/a13b4c6bf80591e8679266f812e7672fa2479a5b/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relay-webapp/blob/be770cacfa22edef76caa28931a356afaf021350/.github/workflows/container.yml
-      run: https://github.com/AgentWorkforce/relay-webapp/actions/runs/42999369264
+      workflow: https://github.com/AgentWorkforce/relay-webapp/blob/a13b4c6bf80591e8679266f812e7672fa2479a5b/.github/workflows/container.yml
+      run: https://github.com/AgentWorkforce/relay-webapp/actions/runs/48013534215
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: [sha-be770cacfa22edef76caa28931a356afaf021350]
+      publishedTags: [sha-a13b4c6bf80591e8679266f812e7672fa2479a5b]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -574,23 +566,14 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: provenance-review-required  # PRESTAGE-TBD: approved once the new image's provenance, license and platforms are recorded
+      status: approved
       basis: >-
-        Public digest from successful Container Image run 42999369264 at the
+        Public digest from successful Container Image run 48013534215 at the
         recorded main revision. Its GitHub build-provenance attestation resolves
-        to be770cac, and the public OCI index exposes linux/amd64 and linux/arm64
-        manifests plus BuildKit SBOM/provenance attestations.
-      blockingReasons:
-        - "PRESTAGE-TBD relay-webapp: current.digest is a placeholder; record the erased_unverified-capable build (source revision, release run, platforms) before approval"
+        to a13b4c6b (container.yml@refs/heads/main), and the public OCI index
+        exposes linux/amd64 and linux/arm64 manifests plus BuildKit
+        SBOM/provenance attestations, verified anonymously on 2026-12-08.
 
-  # relaygate (charts/relaygate, agent-relay components.relaygate): the
-  # built-in History gate. Inactive here: the GCP customer profile keeps it
-  # off; the opt-in profiles values-gcp-relaygate.yaml, values-eks-relaygate.yaml
-  # and the AKS guide's relaygate-values.yaml turn it on. The chart pins this
-  # digest. Verified 2026-11-25: anonymous crane digest of the v0.1.1 index,
-  # linux/amd64 (sha256:6b0c326b...) and linux/arm64 (sha256:2845b8c4...)
-  # manifests, each with an SPDX SBOM and SLSA v1 provenance attestation;
-  # gh attestation verify passes (release.yml on main, run below).
   - id: relaygate
     active: false
     firstParty: true
