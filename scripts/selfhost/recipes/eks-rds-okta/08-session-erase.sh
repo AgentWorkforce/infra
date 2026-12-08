@@ -670,6 +670,11 @@ role_instructions() {
 }
 # The ingest runtime logs one probe of the eraser role at startup:
 # {"event":"session_erase_aws_role","outcome":"assumed"|"failed","code":...} (codes only).
+# The released images' logger (src/shared/log.ts) drops fields off its allowlist, and
+# "event" and "code" are off it, so the line they print is
+# {...,"message":"session erase","outcome":"assumed"|"failed"}. "outcome":"assumed" is
+# logged only by that probe; a "session erase" line with "outcome":"failed" counts as a
+# failed probe (fail closed). Both forms are read.
 # The running pods of ingest Deployment $1 (its template labels, without pod-template-hash);
 # a Failed/Succeeded leftover (an evicted pod) serves nothing and is not read.
 ingest_pods() {
@@ -687,7 +692,7 @@ role_probe_line() {
     # fail closed: no pod list (or no running pod) is no evidence, never one replica's log
     pods="$(ingest_pods "$d")" && [[ -n "$pods" ]] || { echo ""; return; }
     for pod in $pods; do
-      line="$(k logs "pod/$pod" 2>/dev/null | grep -F '"event":"session_erase_aws_role"' | tail -n1 || true)"
+      line="$(k logs "pod/$pod" 2>/dev/null | grep -E '"event":"session_erase_aws_role"|"message":"session erase".*"outcome":"(assumed|failed)"' | tail -n1 || true)"
       case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
     done
   done
