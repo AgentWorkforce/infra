@@ -584,18 +584,29 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         VERIFY.verify(root, digest, source_sha, str(RUN_ID), ref)
 
-    def test_release_branch_sources_ship_empty_so_failed_c96fd08f_is_ineligible(self):
-        self.assertEqual(VERIFY.RELEASE_BRANCH_SOURCES, {})
-        self.assertEqual(MODULE.RELEASE_BRANCH_SOURCES, {})
+    def test_release_branch_sources_hold_only_the_selected_36d1e3d4_pair(self):
+        selected_sha = "36d1e3d43c3be41a3074b5738122fc7cebcd72b9"
+        selected_ref = "refs/heads/release/schema-cut1-36d1e3d4"
+        expected = {selected_sha: selected_ref}
+        self.assertEqual(VERIFY.RELEASE_BRANCH_SOURCES, expected)
+        self.assertEqual(MODULE.RELEASE_BRANCH_SOURCES, expected)
+        VERIFY.validate_source_ref(selected_ref, selected_sha)
+        MODULE.validate_source_ref("sessions-pipeline", selected_ref, selected_sha)
         c96 = "c96fd08f8d08eb3dd2e6680373657218c0c934e2"
-        for ref in ("refs/heads/release/schema-cut1-c96fd08f", "refs/heads/release/schema-cut1-" + c96):
-            with self.subTest(ref=ref):
-                with self.assertRaisesRegex(ValueError, "owner-selected"):
-                    VERIFY.validate_source_ref(ref, c96)
-                with self.assertRaisesRegex(ValueError, "owner-selected"):
-                    MODULE.validate_source_ref("sessions-pipeline", ref, c96)
+        refused = (
+            ("refs/heads/release/schema-cut1-c96fd08f", c96),  # the failed candidate
+            ("refs/heads/release/schema-cut1-" + c96, c96),
+            (selected_ref, "36d1e3d4" + "0" * 32),  # same prefix, different commit
+            ("refs/heads/release/schema-cut1-" + selected_sha, selected_sha),  # other ref, same commit
+            (selected_ref, c96),
+        )
+        for ref, sha in refused:
+            with self.subTest(ref=ref, sha=sha):
+                with self.assertRaises(ValueError):
+                    VERIFY.validate_source_ref(ref, sha)
+                with self.assertRaises(ValueError):
+                    MODULE.validate_source_ref("sessions-pipeline", ref, sha)
         VERIFY.validate_source_ref("refs/heads/main", c96)
-        MODULE.validate_source_ref("sessions-pipeline", "refs/heads/main", c96)
 
     def test_the_three_release_branch_allowlists_are_identical(self):
         root = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "release"
@@ -607,7 +618,8 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
         ):
             text = (root / name).read_text()
             start = text.index("RELEASE_BRANCH_SOURCES: dict[str, str] = ")
-            lines.append(text[start:text.index("\n", start)])
+            end = text.index("}", start) + 1
+            lines.append(text[start:end])
         self.assertEqual(len(set(lines)), 1, lines)
 
     def test_only_main_or_the_exact_owner_selected_pair_is_accepted(self):

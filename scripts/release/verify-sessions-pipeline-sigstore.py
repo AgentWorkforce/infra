@@ -31,7 +31,9 @@ SOURCE_REF_MAX = 160
 # Khaliq select and qualify a candidate; adding a pair is a reviewed code change.
 # Keep identical in verify-sessions-pipeline-sigstore.py,
 # update-release-candidate.py and build-agent-relay-release-manifest.py.
-RELEASE_BRANCH_SOURCES: dict[str, str] = {}
+RELEASE_BRANCH_SOURCES: dict[str, str] = {
+    "36d1e3d43c3be41a3074b5738122fc7cebcd72b9": "refs/heads/release/schema-cut1-36d1e3d4",
+}
 WORKFLOW = ".github/workflows/publish-image.yml"
 IDENTITY_REGEXP = (
     r"^https://github.com/AgentWorkforce/relayhistory-pipeline/"
