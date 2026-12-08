@@ -58,6 +58,8 @@ a="$*"
 case "$a" in
   *" history "*) tail -n1 "$W/rel" | awk '{ printf "[{\"revision\":%s,\"status\":\"%s\",\"chart\":\"agent-relay-%s\"}]\n", $1, $2, $3 }' ;;
   *" get values "*) cat "$W/uservals.json" ;;
+  # STUB_TOMBSTONE=1: the target chart has global.operatorSessionErase.legacyWriters
+  "show values "*) [[ -z "${STUB_TOMBSTONE:-}" ]] || printf 'global:\n  operatorSessionErase:\n    legacyWriters:\n      mode: stop\n' ;;
   *) exit 0 ;;
 esac
 X
@@ -71,21 +73,31 @@ a="$*"; echo "aws $a" >> "$W/aws.log"
 role="${a#*--role-name }"; role="${role%% *}"
 pol="${a#*--policy-name }"; pol="${pol%% *}"
 arg() { local p=""; for w in "$@"; do [[ "$p" == "$K" ]] && { printf '%s' "$w"; return; }; p="$w"; done; }
-# STUB_IAM=store: a real-ish IAM kept in $W/iam (roles and inline policies), for --create-eraser-role
+# STUB_IAM=store: a real-ish IAM kept in $W/iam (roles, their tags and inline policies), for --create-eraser-role.
+# tag-<role> holds agent-relay-install, ptag-<role> agent-relay-erase-protocol. STUB_DELETE_FAIL=<role>: delete-role fails.
+tags() { # the tag files from the Key=...,Value=... words
+  [[ "$a" == *Key=agent-relay-install,Value=* ]] && { t="${a#*Key=agent-relay-install,Value=}"; printf '%s' "${t%% *}" > "$W/iam/tag-$role"; }
+  [[ "$a" == *Key=agent-relay-erase-protocol,Value=* ]] && { t="${a#*Key=agent-relay-erase-protocol,Value=}"; printf '%s' "${t%% *}" > "$W/iam/ptag-$role"; }
+  return 0
+}
 if [[ "${STUB_IAM:-}" == store && "$a" == iam\ * ]]; then
   mkdir -p "$W/iam"
   case "$a" in
     "iam get-role "*)
       if [[ -f "$W/iam/role-$role" ]]; then
-        jq -c --arg n "$role" --arg p "$(cat "$W/iam/path-$role" 2>/dev/null || echo /)" --arg t "$(cat "$W/iam/tag-$role" 2>/dev/null)" \
-          '{Role: {RoleName: $n, Arn: ("arn:aws:iam::111122223333:role" + $p + $n), AssumeRolePolicyDocument: ., Tags: (if $t == "" then [] else [{Key: "agent-relay-install", Value: $t}] end)}}' "$W/iam/role-$role"
+        jq -c --arg n "$role" --arg p "$(cat "$W/iam/path-$role" 2>/dev/null || echo /)" --arg t "$(cat "$W/iam/tag-$role" 2>/dev/null)" --arg v "$(cat "$W/iam/ptag-$role" 2>/dev/null)" \
+          '{Role: {RoleName: $n, Arn: ("arn:aws:iam::111122223333:role" + $p + $n), AssumeRolePolicyDocument: ., Tags: ((if $t == "" then [] else [{Key: "agent-relay-install", Value: $t}] end) + (if $v == "" then [] else [{Key: "agent-relay-erase-protocol", Value: $v}] end))}}' "$W/iam/role-$role"
       elif [[ "$role" == agent-relay-ingest ]]; then echo '{"Role":{"RoleName":"agent-relay-ingest","Arn":"arn:aws:iam::111122223333:role/agent-relay-ingest","AssumeRolePolicyDocument":{}}}'
       else echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254; fi ;;
     "iam create-role "*) K=--assume-role-policy-document; arg "$@" > "$W/iam/role-$role"
       K=--path; arg "$@" > "$W/iam/path-$role"
-      t="${a#*Key=agent-relay-install,Value=}"; t="${t%% *}"; printf '%s' "$t" > "$W/iam/tag-$role"
-      printf '{"Role":{"Arn":"arn:aws:iam::111122223333:role%s%s"}}\n' "$(cat "$W/iam/path-$role")" "$role" ;;
-    "iam tag-role "*) t="${a#*Key=agent-relay-install,Value=}"; t="${t%% *}"; printf '%s' "$t" > "$W/iam/tag-$role" ;;
+      tags; printf '{"Role":{"Arn":"arn:aws:iam::111122223333:role%s%s"}}\n' "$(cat "$W/iam/path-$role")" "$role" ;;
+    "iam tag-role "*) tags ;;
+    "iam delete-role-policy "*) [[ -f "$W/iam/pol-$role-$pol" ]] || { echo "An error occurred (NoSuchEntity)" >&2; exit 254; }; rm -f "$W/iam/pol-$role-$pol" ;;
+    "iam delete-role "*) [[ "${STUB_DELETE_FAIL:-}" != "$role" ]] || { echo "An error occurred (ServiceFailure)" >&2; exit 254; }
+      [[ -f "$W/iam/role-$role" ]] || { echo "An error occurred (NoSuchEntity)" >&2; exit 254; }
+      ! ls "$W/iam"/pol-"$role"-* >/dev/null 2>&1 || { echo "An error occurred (DeleteConflict): delete its policies first" >&2; exit 254; }
+      rm -f "$W/iam/role-$role" "$W/iam/path-$role" "$W/iam/tag-$role" "$W/iam/ptag-$role" ;;
     "iam update-assume-role-policy "*) K=--policy-document; arg "$@" > "$W/iam/role-$role" ;;
     "iam put-role-policy "*) K=--policy-document; arg "$@" > "$W/iam/pol-$role-$pol" ;;
     "iam get-role-policy "*) [[ -f "$W/iam/pol-$role-$pol" ]] || { echo "An error occurred (NoSuchEntity)" >&2; exit 254; }
@@ -162,7 +174,8 @@ case "$1" in
     echo "    RESULT: READY WITH 1 TODO"; exit 0 ;;
   --stage)
     echo "08 --stage $2 role=${ERASE_AWS_ROLE_ARN:-}" >> "$W/calls.log"
-    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]]; }; then
+    # (a tombstone-aware 08: the fence accepts running legacy workers under legacyWriters.mode revisionTombstone)
+    if [[ "${STUB_REFUSE:-}" == "$2" ]] || { [[ "$2" == fence && -e "$W/legacy" ]] && ! grep -q 'mode: revisionTombstone' "$VALUES"; }; then
       echo "    FAIL  something unmet"; echo "ERROR: stage $2 refused: 1 unmet requirement(s) above; nothing changed" >&2; exit 1; fi
     echo "$2" >> "$W/erase" ;;
 esac
@@ -179,7 +192,10 @@ X
 cat > "$RK/03-install.sh" <<'X'
 . "$(dirname "$0")/env.sh"
 echo "03" >> "$W/calls.log"
-grep -q 'hoopdb-indexer:' "$VALUES" && rm -f "$W/legacy"; exit 0
+# each component scaled in VALUES stops; the others keep running
+[[ -e "$W/legacy" ]] || exit 0
+left=""; for c in $(cat "$W/legacy"); do grep -q "$c:" "$VALUES" || left="$left${left:+ }$c"; done
+if [[ -n "$left" ]]; then echo "$left" > "$W/legacy"; else rm -f "$W/legacy"; fi; exit 0
 X
 cat > "$RK/07-verify.sh" <<'X'
 echo "07 $*" >> "$W/calls.log"; exit "${STUB_07_RC:-0}"
@@ -459,6 +475,104 @@ expect "the rerun command keeps --env (quoted) and --no-edge" '[[ $rc == 3 ]] &&
 reset
 o="$(ERASE_OPENSEARCH_ROLE_MAPPED=yes ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "ERASE_OPENSEARCH_ROLE_MAPPED=yes: 02 not run, the stages carry on" '[[ $rc == 0 ]] && ! grep -q "^02" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log"'
+
+# --erase-protocol-v2: a new v2 eraser role, then the v1 role retired ------------------------------------
+EN2="agent-relay-eraser-v2-$H"; ERD2="arn:aws:iam::111122223333:role/$EN2"
+RF="$T/state/update/retired-eraser-roles"; PF="$T/state/update/agent-relay-agent-relay-$H/eraser-roles-to-retire"
+# a test fixture standing in for the v2 document Agent Relay support supplies (not the real list)
+V2P="$T/v2-policy.json"
+echo '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucketVersions","s3:GetBucketVersioning"],"Resource":"arn:aws:s3:::bkt"},{"Effect":"Allow","Action":"s3:DeleteObjectVersion","Resource":"arn:aws:s3:::bkt/sessions/*"},{"Effect":"Allow","Action":"es:ESHttpPost","Resource":"arn:aws:es:us-west-2:111122223333:domain/search-test/relayhistory-*/_delete_by_query"}]}' > "$V2P"
+iam_writes() { grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy|tag-role|delete-role)" "$W/aws.log"; }
+line() { grep -nF -- "$1" "$W/aws.log" | head -n1 | cut -d: -f1; }
+v1() { # an install whose eraser is the v1 role --create-eraser-role made (env.sh names it)
+  reset; STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null >/dev/null
+  : > "$W/aws.log"; : > "$W/calls.log"; cp "$SK/env.sh" "$T/env-before"
+}
+v2() { STUB_IAM=store ERASER_POLICY_V2_FILE="${V2F-$V2P}" run 2026.12.6 --create-eraser-role --erase-protocol-v2 "$@" </dev/null; }
+
+v1; o="$(v2)"; rc=$?
+expect "v2: creates the v2 role (both tags) with ERASER_POLICY_V2_FILE's permissions; the ingest statement names it" \
+  '[[ $rc == 0 ]] && grep -q "CREATED role $ERD2 with trust policy eraserRoleTrust (tag agent-relay-install=stub/agent-relay/agent-relay, agent-relay-erase-protocol=2)" <<<"$o" && [[ "$(cat "$W/iam/ptag-$EN2")" == 2 ]] && jq -e --slurpfile w "$V2P" ". == \$w[0]" "$W/iam/pol-$EN2-agent-relay-session-eraser" >/dev/null && jq -e --arg e "$ERD2" ".Statement[0].Resource == \$e" "$W/iam/pol-agent-relay-ingest-agent-relay-assume-session-eraser" >/dev/null'
+lc="$(line "iam create-role --role-name $EN2")"; lt="$(line "iam update-assume-role-policy --role-name $EN --policy-document {\"Version\":\"2012-10-17\",\"Statement\":[]}")"
+lp="$(line "iam delete-role-policy --role-name $EN --policy-name agent-relay-session-eraser")"; lr="$(line "iam delete-role --role-name $EN")"
+expect "v2: then the v1 role is retired: trust emptied, inline policies deleted, role deleted, in that order" \
+  '[[ -n "$lc" && -n "$lt" && -n "$lp" && -n "$lr" ]] && (( lc < lt && lt < lp && lp < lr )) && [[ ! -e "$W/iam/role-$EN" ]] && grep -q "RETIRED v1 eraser role $ERD" <<<"$o"'
+expect "v2: the retired ARN is recorded; env.sh names only the v2 role; the stages run with it" \
+  '[[ "$(cut -d" " -f1 "$RF")" == "$ERD" && ! -e "$PF" ]] && grep -qx "export ERASE_AWS_ROLE_ARN='"'"'$ERD2'"'"'" "$SK/env.sh" && grep -q "ERASER_ROLE_ARN='"'"'$ERD2'"'"'" "$SK/env.sh" && ! grep -q "$ERD'"'"'" "$SK/env.sh" && grep -q "^02 role=$ERD2" "$W/calls.log"'
+: > "$W/aws.log"
+o="$(v2)"; rc=$?
+expect "v2 again: idempotent (no IAM write, nothing more retired)" \
+  '[[ $rc == 0 ]] && ! iam_writes && grep -q "trust policy unchanged" <<<"$o" && [[ "$(wc -l < "$RF" | tr -d " ")" == 1 ]]'
+o="$(STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "after the cutover, --create-eraser-role without --erase-protocol-v2 leaves the v2 role alone" \
+  '[[ $rc == 1 ]] && grep -q "rerun with --erase-protocol-v2" <<<"$o" && ! iam_writes'
+cp "$SK/env.sh" "$T/env-before"
+o="$(STUB_IAM=store ERASER_ROLE_ARN=$ERD run 2026.12.6 </dev/null)"; rc=$?
+expect "a retired ARN given as ERASER_ROLE_ARN is refused; env.sh untouched" \
+  '[[ $rc == 1 ]] && grep -q "eraser role $ERD was retired" <<<"$o" && cmp -s "$SK/env.sh" "$T/env-before" && ! iam_writes'
+o="$(ERASER_ROLE_ARN=$ERD v2)"; rc=$?
+expect "a retired ARN is refused as the v2 role too" '[[ $rc == 1 ]] && grep -q "was retired" <<<"$o" && cmp -s "$SK/env.sh" "$T/env-before" && ! iam_writes'
+
+v1; o="$(STUB_DELETE_FAIL=$EN v2)"; rc=$?
+expect "v2 interrupted at delete-role: stops; env.sh names v2; the v1 role is listed retired and still to retire" \
+  '[[ $rc == 1 ]] && grep -q "delete-role $EN failed" <<<"$o" && grep -q "ERASE_AWS_ROLE_ARN='"'"'$ERD2'"'"'" "$SK/env.sh" && [[ "$(cat "$PF")" == "$ERD" ]] && grep -q "^$ERD " "$RF" && [[ -e "$W/iam/role-$EN" ]]'
+o="$(v2 --from eraser-role)"; rc=$?
+expect "v2 resumed (--from eraser-role): finishes retiring the v1 role env.sh no longer names" \
+  '[[ $rc == 0 ]] && grep -q "trust policy already empty" <<<"$o" && grep -q "RETIRED v1 eraser role $ERD" <<<"$o" && [[ ! -e "$W/iam/role-$EN" && ! -e "$PF" && "$(wc -l < "$RF" | tr -d " ")" == 1 ]]'
+
+v1; o="$(v2 --dry-run)"; rc=$?
+expect "v2 --dry-run: WOULD lines for the v2 role and the retirement; nothing written in IAM, env.sh or STATE_DIR" \
+  '[[ $rc == 0 ]] && grep -q "WOULD create or update role $ERD2 (tags agent-relay-install=stub/agent-relay/agent-relay, agent-relay-erase-protocol=2)" <<<"$o" && grep -q "WOULD retire v1 eraser role $ERD" <<<"$o" && ! iam_writes && cmp -s "$SK/env.sh" "$T/env-before" && [[ ! -e "$RF" && ! -e "$PF" && -e "$W/iam/role-$EN" && ! -e "$W/iam/role-$EN2" ]]'
+
+v1; o="$(V2F="" v2)"; rc=$?
+expect "v2 without ERASER_POLICY_V2_FILE: refused, nothing written" \
+  '[[ $rc == 1 ]] && grep -q "needs the v2 eraser permission policy" <<<"$o" && ! iam_writes && cmp -s "$SK/env.sh" "$T/env-before"'
+o="$(V2F="$T/nope.json" v2)"; rc=$?
+expect "v2 with a missing ERASER_POLICY_V2_FILE: refused, names it" '[[ $rc == 1 ]] && grep -q "$T/nope.json does not exist" <<<"$o" && ! iam_writes'
+echo '{"Statement":[]}' > "$T/empty.json"
+o="$(V2F="$T/empty.json" v2)"; rc=$?
+expect "v2 with an empty permission document: refused" '[[ $rc == 1 ]] && grep -q "is not an eraser permission policy" <<<"$o" && ! iam_writes'
+o="$(STUB_IAM=store run 2026.12.6 --erase-protocol-v2 </dev/null)"; rc=$?
+expect "--erase-protocol-v2 without --create-eraser-role: refused" '[[ $rc == 1 ]] && grep -q "add --create-eraser-role" <<<"$o"'
+
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-old-eraser"; printf 'stub/agent-relay/agent-relay' > "$W/iam/tag-old-eraser"; printf 1 > "$W/iam/ptag-old-eraser"
+o="$(ERASER_ROLE_ARN=arn:aws:iam::111122223333:role/old-eraser RDS_SNAPSHOT_ID=s1 v2)"; rc=$?
+expect "v2: a role tagged agent-relay-erase-protocol=1 is refused as the v2 role; nothing written" \
+  '[[ $rc == 1 ]] && grep -q "tagged agent-relay-erase-protocol=1" <<<"$o" && ! iam_writes && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
+
+reset; mkdir -p "$W/iam"; echo '{}' > "$W/iam/role-their-eraser"; printf 'other/agent-relay/agent-relay' > "$W/iam/tag-their-eraser"
+sed -i.bak "s#^export ERASE_AWS_ROLE_ARN=''#export ERASE_AWS_ROLE_ARN='arn:aws:iam::111122223333:role/their-eraser'#" "$SK/env.sh"; rm -f "$SK/env.sh.bak"; cp "$SK/env.sh" "$T/env-before"
+o="$(v2 --from eraser-role)"; rc=$?
+expect "v2: another install's role named in env.sh is never retired; the v2 role not created; nothing written" \
+  '[[ $rc == 1 ]] && grep -q "belongs to another install (other/agent-relay/agent-relay" <<<"$o" && [[ -e "$W/iam/role-their-eraser" && ! -e "$RF" ]] && ! iam_writes && cmp -s "$SK/env.sh" "$T/env-before"'
+rm -f "$W/iam/tag-their-eraser"
+o="$(v2 --from eraser-role)"; rc=$?
+expect "v2: an untagged v1 role is not retired; says to tag it or retire it by hand" \
+  '[[ $rc == 1 ]] && grep -q "not tagged for any install" <<<"$o" && grep -q "aws iam tag-role --role-name their-eraser --tags Key=agent-relay-install,Value=stub/agent-relay/agent-relay" <<<"$o" && [[ -e "$W/iam/role-their-eraser" ]] && ! iam_writes'
+
+# --stop-legacy-indexer: hoopdb-indexer alone ------------------------------------------------------------
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-indexer </dev/null)"; rc=$?
+expect "--stop-legacy-indexer: only hoopdb-indexer gets replicas 0, 03 runs; the fence waits for the others (pause, names them)" \
+  '[[ $rc == 3 ]] && python3 -c "import sys,yaml; w=yaml.safe_load(open(sys.argv[1]))[\"sessions-pipeline\"][\"worker\"]; assert w[\"replicas\"] == 1 and w[\"components\"] == {\"hoopdb-indexer\": {\"replicas\": 0}}" "$T/values.yaml" && grep -q "^03" "$W/calls.log" && ! grep -q "^08 --stage" "$W/calls.log" && grep -q "still run: referee bob-costas" <<<"$o" && grep -q -- "--stop-legacy-workers" <<<"$o"'
+reset; echo "hoopdb-indexer" > "$W/legacy"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-indexer </dev/null)"; rc=$?
+expect "--stop-legacy-indexer with only hoopdb-indexer running: scaled, 03, then the fence" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; w=yaml.safe_load(open(sys.argv[1]))[\"sessions-pipeline\"][\"worker\"]; assert w[\"components\"] == {\"hoopdb-indexer\": {\"replicas\": 0}}" "$T/values.yaml" && [[ "$(grep -E "^(03|08 --stage fence)" "$W/calls.log" | tr "\n" "|")" == "03|08 --stage fence role=$ER|" ]]'
+
+# legacyWriters.mode revisionTombstone: erase beside the legacy workers, summaries on ------------------
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(STUB_TOMBSTONE=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "tombstone-capable chart, one command: mode set in VALUES, replicas untouched, workers keep running, no pause, erase on" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert v[\"global\"][\"operatorSessionErase\"][\"legacyWriters\"][\"mode\"] == \"revisionTombstone\" and \"components\" not in v[\"sessions-pipeline\"][\"worker\"]" "$T/values.yaml" && [[ -e "$W/legacy" ]] && grep -q "summaries stay on" <<<"$o" && grep -q "^03" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "older chart (no legacyWriters): today's pause, VALUES untouched, no 03" \
+  '[[ $rc == 3 ]] && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && ! grep -q "^03" "$W/calls.log" && grep -q -- "--stop-legacy-workers" <<<"$o"'
+reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
+o="$(STUB_TOMBSTONE=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --stop-legacy-workers </dev/null)"; rc=$?
+expect "tombstone-capable chart with --stop-legacy-workers: the explicit flag wins (scaled to zero, no mode)" \
+  '[[ $rc == 0 ]] && ! grep -q revisionTombstone "$T/values.yaml" && grep -q "hoopdb-indexer:" "$T/values.yaml"'
 
 # The pins in update.sh are the files at its pinned commit (needs that commit in
 # the checkout: CI fetches all history; a shallow clone skips this).

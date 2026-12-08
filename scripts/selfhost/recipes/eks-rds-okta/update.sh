@@ -29,14 +29,19 @@
 #                 (ERASER_ROLE_ARN=<arn> or the prompt). With --create-eraser-role (needs IAM rights):
 #                 creates or updates the role itself, idempotently, and says what it changed.
 #                 Either way it then checks the role with read-only IAM calls where this login may,
-#                 and records the ARN in env.sh (ERASER_ROLE_ARN, ERASE_AWS_ROLE_ARN)
+#                 and records the ARN in env.sh (ERASER_ROLE_ARN, ERASE_AWS_ROLE_ARN). With --erase-protocol-v2
+#                 (and --create-eraser-role): creates the v2 role, then retires the v1 role (see below)
 #   opensearch    02-opensearch-roles.sh with that ARN (skipped when 02 already recorded the mapping,
 #                 or the domain has no fine-grained access control)
 #   legacy-workers  the fence refuses while legacy worker components run (hoopdb-indexer, referee,
-#                 bob-costas run by default). Stops and explains, unless --stop-legacy-workers: then
+#                 bob-costas run by default). When the target chart has
+#                 global.operatorSessionErase.legacyWriters (helm show values), sets its mode to
+#                 revisionTombstone in VALUES and runs 03-install.sh: the workers keep running and
+#                 summaries stay on; no pause. Older charts: stops and explains, unless --stop-legacy-workers: then
 #                 it sets sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES and runs
 #                 03-install.sh. That is reduced functionality (stale session status, no new summaries,
-#                 no legacy backfill): agree it with the install owner and Agent Relay support first
+#                 no legacy backfill): agree it with the install owner and Agent Relay support first.
+#                 --stop-legacy-indexer does the same for hoopdb-indexer alone (the others keep running)
 #   erase         08-session-erase.sh --check, then each stage it names (fence, bytes, api), one per
 #                 run, until --check says all three are on. Stops on the first refusal
 #   verify        07-verify.sh, then a summary with what is left for people to do
@@ -55,11 +60,22 @@
 #                                     policy agent-relay-session-eraser (eraserRolePermissions), and inline
 #                                     policy agent-relay-assume-session-eraser (ingestRoleStatement) on the
 #                                     ingest Pod Identity role. Nothing else in IAM
+#   --erase-protocol-v2               with --create-eraser-role: the erase protocol v2 cutover. Creates or adopts
+#                                     a NEW eraser role (ERASER_ROLE_V2_NAME, default agent-relay-eraser-v2-<install
+#                                     hash>; tags agent-relay-install and agent-relay-erase-protocol=2) with trust and
+#                                     ingest statement from 08 --print-iam-policy and the permission policy in
+#                                     ERASER_POLICY_V2_FILE (from Agent Relay support; refused without it). Once it
+#                                     passes the read-only check, RETIRES the v1 role env.sh records (this install's,
+#                                     not protocol=2): trust policy emptied, inline policies deleted, role deleted,
+#                                     ARN appended to $STATE_DIR/update/retired-eraser-roles. env.sh then names only
+#                                     the v2 role. A retired ARN, or a role tagged agent-relay-erase-protocol=1, is
+#                                     never accepted again. Resumable (--from eraser-role); --dry-run says WOULD
+#   --stop-legacy-indexer             scale only sessions-pipeline.worker.components.hoopdb-indexer to 0 (VALUES + 03)
 #   --snapshot                        create the RDS snapshot instead of asking for one
 #                                     (RDS_INSTANCE_ID=<id> if RDS_HOST is not an instance endpoint)
 #
 # Never: --reset-databases (no step passes it), IAM changes without --create-eraser-role,
-# the ingest writer's role as the eraser, a password in argv.
+# the ingest writer's role as the eraser, a password in argv, a retired eraser role.
 # Exit: 0 done, 1 a step failed (fix it, rerun), 3 paused for a person (the
 # message says what to provide; rerun the same command). Every confirmation the
 # numbered scripts ask still comes up (UPGRADE_CONFIRM=yes / ERASE_CONFIRM=yes
@@ -102,6 +118,7 @@ fi
 
 STEPS="preflight snapshot upgrade eraser-role opensearch legacy-workers erase verify"
 TO="${TARGET_VERSION:-}"; CAP=enforce; EDGE=(); DRY=0; FROM=""; SNAP=0; STOP_LEGACY=0; ENV_ARG=""; TO_ARG=""; CREATE_ROLE=0
+V2=0; STOP_INDEXER=0
 while (( $# )); do
   case "$1" in
     --to) [[ $# -ge 2 ]] || _die0 "--to needs a version"; TO_ARG="$2"; shift ;;
@@ -116,6 +133,8 @@ while (( $# )); do
     --snapshot) SNAP=1 ;;
     --stop-legacy-workers) STOP_LEGACY=1 ;;
     --create-eraser-role) CREATE_ROLE=1 ;;
+    --erase-protocol-v2) V2=1 ;;
+    --stop-legacy-indexer) STOP_INDEXER=1 ;;
     --enforce-capture-policy) CAP=enforce ;;
     --capture-policy) [[ $# -ge 2 ]] || _die0 "--capture-policy needs report or enforce"; CAP="$2"; shift ;;
     --capture-policy=*) CAP="${1#--capture-policy=}" ;;
@@ -131,6 +150,7 @@ done
 [[ -n "$TO" ]] || { usage; _die0 "say which release: bash update.sh <version> (or TARGET_VERSION=<version>), e.g. 2026.12.6"; }
 [[ "$TO" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || _die0 "$TO is not a release version (like 2026.12.6)"
 [[ "$CAP" == report || "$CAP" == enforce ]] || _die0 "--capture-policy is report or enforce, not $CAP"
+(( ! V2 || CREATE_ROLE )) || _die0 "--erase-protocol-v2 creates the v2 eraser role and retires the v1 one: add --create-eraser-role (needs IAM rights)"
 if [[ -n "$FROM" ]]; then
   _ok=0; for _s in $STEPS; do [[ "$FROM" == "$_s" ]] && _ok=1; done
   (( _ok )) || _die0 "--from: no step '$FROM' (one of: $STEPS)"
@@ -182,6 +202,10 @@ INSTALL_ID="${EKS_CLUSTER:-$KUBE_CONTEXT}/$NAMESPACE/$RELEASE"
 INSTALL_HASH="$(printf '%s|%s|%s' "$KUBE_CONTEXT" "$NAMESPACE" "$RELEASE" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:8])')"
 SD="$STATE_DIR/update/$NAMESPACE-$RELEASE-$INSTALL_HASH/$TO"
 POLICY_FILE="$HOME_KIT/eraser-iam-policy.json"
+# --erase-protocol-v2: retired eraser roles (every install sharing STATE_DIR; append-only) and the
+# v1 roles this install still has to retire (a retirement interrupted after env.sh moved to v2).
+RETIRED_FILE="$STATE_DIR/update/retired-eraser-roles"
+RETIRE_PENDING="$STATE_DIR/update/$NAMESPACE-$RELEASE-$INSTALL_HASH/eraser-roles-to-retire"
 RESULTS=()
 # The role an earlier run recorded (env.sh carries it too, once that step ran).
 if [[ -z "$ERASER_ROLE_ARN" && -f "$SD/eraser-role.done" ]]; then ERASER_ROLE_ARN="$(cut -d' ' -f2 "$SD/eraser-role.done")"; fi
@@ -455,6 +479,7 @@ check_role() {
   local arn="$1" name="${1##*/}" dir; dir="$(mktemp -d "$_PRIV/role.XXXXXX")"
   ERASE_AWS_ROLE_ARN="$arn" child 08-session-erase.sh --print-iam-policy > "$dir/want.json" 2>/dev/null || { echo "WARN 08 --print-iam-policy failed: can't compare the role with the expected policy"; return 0; }
   jq -e . "$dir/want.json" >/dev/null 2>&1 || { echo "WARN 08 --print-iam-policy printed no JSON: can't compare the role"; return 0; }
+  v2_want "$dir/want.json"
   cp "$dir/want.json" "$POLICY_FILE"
   local err; err="$(private_tmp)"
   if ! aws iam get-role --role-name "$name" --output json > "$dir/role.json" 2>"$err"; then
@@ -571,6 +596,7 @@ create_eraser_role() { # arn explicit(0|1)
   path="${arn#*:role}"; path="${path%/*}/"
   { child 08-session-erase.sh --print-iam-policy > "$d/want.json" 2>"$err" && jq -e .eraserRoleTrust "$d/want.json" >/dev/null 2>&1; } \
     || stop "08 --print-iam-policy failed ($(head -c 200 "$err")): can't build the role" eraser-role
+  v2_want "$d/want.json"
   cp "$d/want.json" "$POLICY_FILE"
   want="$d/want.json"
   ingest="$(jq -r '.eraserRoleTrust.Statement[0].Principal.AWS' "$want")"
@@ -582,7 +608,7 @@ create_eraser_role() { # arn explicit(0|1)
     || stop "role ${ingest##*/} in this account is $(jq -r '.Role.Arn' "$d/ingest.json"), not the ingest role $ingest; nothing changed in IAM" eraser-role
   [[ "$(jq -r '.ingestRoleStatement.Resource' "$want")" == "$arn" ]] \
     || stop "08 printed an ingestRoleStatement for another role than $arn (env.sh sets ERASE_AWS_ROLE_ARN?)" eraser-role
-  trust="$(jq -c '.eraserRoleTrust' "$want")"; perms="$(jq -c '.eraserRolePermissions' "$want")"
+  trust="$(jq -c '.eraserRoleTrust' "$want")"; perms="$(jq -c '.eraserRolePermissions' "$want")"   # v2: ERASER_POLICY_V2_FILE's (v2_want)
   istmt="$(jq -c '{Version: "2012-10-17", Statement: [.ingestRoleStatement]}' "$want")"
   [[ "$(jq '.eraserRolePermissions.Statement | length' "$want")" -gt 0 ]] || stop "08 printed no eraser permissions (no S3 bucket or search backend?)" eraser-role
   info "creating/updating $arn (trust: $ingest may AssumeRole + TagSession)"
@@ -590,14 +616,20 @@ create_eraser_role() { # arn explicit(0|1)
     # The very role env.sh names (path included), and one this install owns.
     [[ "$(jq -r '.Role.Arn' "$d/role.json")" == "$arn" ]] \
       || stop "a role named $name already exists as $(jq -r '.Role.Arn' "$d/role.json"), not $arn: use that ARN (ERASER_ROLE_ARN) or another ERASER_ROLE_NAME; nothing changed in IAM" eraser-role
-    local owner; owner="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$d/role.json")"
+    local owner proto; owner="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$d/role.json")"
+    proto="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-erase-protocol") | .Value] | first // ""' "$d/role.json")"
+    if (( V2 )) && [[ "$proto" != 2 && ( "$proto" == 1 || "$owner" == "$INSTALL_ID" ) ]]; then
+      stop "role $name is a v1 eraser (agent-relay-erase-protocol=${proto:-<none>}, agent-relay-install=${owner:-<none>}): it is retired, never the v2 role. Use another ERASER_ROLE_V2_NAME; nothing changed in IAM" eraser-role
+    elif (( ! V2 )) && [[ "$proto" == 2 ]]; then
+      stop "role $name is an erase protocol v2 role (agent-relay-erase-protocol=2): rerun with --erase-protocol-v2 (this run would give it the v1 permissions); nothing changed in IAM" eraser-role
+    fi
     if [[ -n "$owner" && "$owner" != "$INSTALL_ID" ]]; then
       stop "role $name belongs to another install ($owner, tag agent-relay-install): changing it would break that install's erase. Use another ERASER_ROLE_NAME; nothing changed in IAM" eraser-role
     elif [[ -z "$owner" ]]; then
       (( explicit )) || stop "role $name exists but was not made by update.sh for this install (no agent-relay-install tag): name it explicitly (ERASER_ROLE_ARN or ERASER_ROLE_NAME) to adopt it; nothing changed in IAM" eraser-role
-      aws iam tag-role --role-name "$name" --tags "Key=agent-relay-install,Value=$INSTALL_ID" 2>"$err" \
+      aws iam tag-role --role-name "$name" --tags "Key=agent-relay-install,Value=$INSTALL_ID" ${V2_TAG[@]+"${V2_TAG[@]}"} 2>"$err" \
         || stop "aws iam tag-role failed: $(head -c 300 "$err")" eraser-role
-      ok "role $name adopted for this install: TAGGED agent-relay-install=$INSTALL_ID"
+      ok "role $name adopted for this install: TAGGED agent-relay-install=$INSTALL_ID$( ((V2)) && echo ", agent-relay-erase-protocol=2")"
     fi
     if same_doc "$(jq -c '.Role.AssumeRolePolicyDocument' "$d/role.json")" "$trust"; then ok "role $name exists; trust policy unchanged"
     else aws iam update-assume-role-policy --role-name "$name" --policy-document "$trust" >/dev/null 2>"$err" \
@@ -606,11 +638,11 @@ create_eraser_role() { # arn explicit(0|1)
   elif grep -q NoSuchEntity "$err"; then
     aws iam create-role --role-name "$name" --path "$path" --assume-role-policy-document "$trust" \
         --description "Agent Relay operator session eraser (assumed by the ingest Pod Identity role)" \
-        --tags Key=app.kubernetes.io/part-of,Value=agent-relay Key=created-by,Value=update.sh "Key=agent-relay-install,Value=$INSTALL_ID" \
+        --tags Key=app.kubernetes.io/part-of,Value=agent-relay Key=created-by,Value=update.sh "Key=agent-relay-install,Value=$INSTALL_ID" ${V2_TAG[@]+"${V2_TAG[@]}"} \
         --output json > "$d/new.json" 2>"$err" \
       || stop "aws iam create-role failed: $(head -c 300 "$err")" eraser-role
     [[ "$(jq -r '.Role.Arn' "$d/new.json")" == "$arn" ]] || stop "IAM created $(jq -r '.Role.Arn' "$d/new.json"), not $arn (path?): set ERASER_ROLE_ARN to it and rerun" eraser-role
-    ok "CREATED role $arn with trust policy eraserRoleTrust (tag agent-relay-install=$INSTALL_ID)"
+    ok "CREATED role $arn with trust policy eraserRoleTrust (tag agent-relay-install=$INSTALL_ID$( ((V2)) && echo ", agent-relay-erase-protocol=2"))"
   else stop "can't read role $name ($(head -c 300 "$err")): --create-eraser-role needs iam:GetRole, CreateRole, UpdateAssumeRolePolicy, GetRolePolicy, PutRolePolicy" eraser-role; fi
   put_inline() { # role policy-name doc what
     if cur="$(aws iam get-role-policy --role-name "$1" --policy-name "$2" --output json 2>"$err")" && same_doc "$(jq -c '.PolicyDocument' <<<"$cur")" "$3"; then
@@ -626,10 +658,160 @@ create_eraser_role() { # arn explicit(0|1)
   cur=""; put_inline "${ingest##*/}" "$INGEST_POLICY_NAME" "$istmt" "ingest may assume the eraser (ingestRoleStatement)"
   info "IAM changes can take a few seconds to apply; the bytes stage checks that the ingest assumed the role"
 }
+# --- erase protocol v2 (--erase-protocol-v2) ------------------------------------------
+# A NEW eraser role (tag agent-relay-erase-protocol=2), then the v1 role is retired: an old
+# binary or a reset chart that still names v1 fails AssumeRole, so its erase fails closed.
+V2_TAG=(); (( V2 )) && V2_TAG=("Key=agent-relay-erase-protocol,Value=2")
+V2_PERMS=""; V2_EXPLICIT=1; ENV_ROLES=(); V1_CANDS=(); RETIRE=()
+DENY_ALL='{"Version":"2012-10-17","Statement":[]}'
+role_key() { printf '%s:%s' "$(cut -d: -f5 <<<"$1")" "${1##*/}"; }   # account:name (names are unique per account)
+in_roles() { # arn arn... : the first is among the others (by account and name)
+  local k a; k="$(role_key "$1")"; shift
+  for a in "$@"; do [[ "$(role_key "$a")" == "$k" ]] && return 0; done; return 1
+}
+retired() { # arn: listed in retired-eraser-roles
+  [[ -f "$RETIRED_FILE" ]] || return 1
+  local a rest; while read -r a rest; do [[ -n "$a" ]] && in_roles "$1" "$a" && return 0; done < "$RETIRED_FILE"; return 1
+}
+# role_info NAME: RI=present|absent|unreadable, RI_ARN, RI_OWNER (agent-relay-install), RI_PROTO
+# (agent-relay-erase-protocol), RI_TRUST, RI_ERR. Read-only.
+role_info() {
+  local f e; f="$(private_tmp)"; e="$(private_tmp)"; RI=""; RI_ARN=""; RI_OWNER=""; RI_PROTO=""; RI_TRUST=""; RI_ERR=""
+  if aws iam get-role --role-name "$1" --output json > "$f" 2>"$e"; then
+    RI=present; RI_ARN="$(jq -r '.Role.Arn' "$f")"; RI_TRUST="$(jq -c '.Role.AssumeRolePolicyDocument' "$f")"
+    RI_OWNER="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-install") | .Value] | first // ""' "$f")"
+    RI_PROTO="$(jq -r '[.Role.Tags[]? | select(.Key == "agent-relay-erase-protocol") | .Value] | first // ""' "$f")"
+  elif grep -q NoSuchEntity "$e"; then RI=absent
+  else RI=unreadable; RI_ERR="$(head -c 300 "$e")"; fi
+}
+v2_want() { # 08's policy file -> the same with ERASER_POLICY_V2_FILE's permissions (v2 only)
+  (( V2 )) || return 0
+  jq --argjson p "$V2_PERMS" '.eraserRolePermissions = $p' "$1" > "$1.v2" && mv "$1.v2" "$1"
+}
+# The v2 permission policy. 08 does not print it yet; this script never makes it up.
+v2_policy() {
+  local f="${ERASER_POLICY_V2_FILE:-}"
+  [[ -n "$f" && -f "$f" ]] || stop "--erase-protocol-v2 needs the v2 eraser permission policy, which the pinned 08 --print-iam-policy does not print yet: set ERASER_POLICY_V2_FILE=<file> (the policy document Agent Relay support gives you; env.sh or the environment)${f:+. $f does not exist}; nothing changed" eraser-role
+  V2_PERMS="$(jq -ce '(.eraserRolePermissions // .) | select((.Statement | type) == "array" and (.Statement | length) > 0 and all(.Statement[]; .Effect == "Allow" and has("Action") and has("Resource")))' "$f" 2>/dev/null)" \
+    || stop "ERASER_POLICY_V2_FILE $f is not an eraser permission policy (JSON, a non-empty Statement list of Allow statements with Action and Resource); nothing changed" eraser-role
+}
+# Which role is v2 (ERASER_ROLE_ARN) and which roles are v1 (V1_CANDS). env.sh's own values, not this
+# shell's: an environment that sourced env.sh carries the v1 ARN, which is never the v2 target.
+v2_prepare() {
+  local acct p a v
+  acct="$(jq -r '.Account' <<<"$ID")"; p=aws
+  case "$AWS_REGION" in us-gov-*) p=aws-us-gov ;; cn-*) p=aws-cn ;; esac
+  ENV_ROLES=()
+  for v in ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN; do
+    # shellcheck disable=SC2016  # expanded by the child bash that sources env.sh
+    a="$(env -u "$v" bash -c '. "$1" >/dev/null 2>&1; printf "%s" "${!2:-}"' _ "$ENVF" "$v")"
+    if [[ -z "$a" ]] || placeholder "$a"; then continue; fi
+    [[ "$a" =~ $ROLE_ARN_RE ]] || stop "env.sh $v '$a' is not an IAM role ARN: fix it in env.sh" eraser-role
+    in_roles "$a" ${ENV_ROLES[@]+"${ENV_ROLES[@]}"} || ENV_ROLES+=("$a")
+  done
+  V2_EXPLICIT=1
+  if [[ -n "$ARG_ERASER_ROLE_ARN" ]] && ! in_roles "$ARG_ERASER_ROLE_ARN" ${ENV_ROLES[@]+"${ENV_ROLES[@]}"}; then ERASER_ROLE_ARN="$ARG_ERASER_ROLE_ARN"
+  elif [[ -n "${ERASER_ROLE_V2_NAME:-}" ]]; then ERASER_ROLE_ARN="arn:$p:iam::$acct:role/$ERASER_ROLE_V2_NAME"
+  else
+    ERASER_ROLE_ARN=""
+    for a in ${ENV_ROLES[@]+"${ENV_ROLES[@]}"}; do   # a rerun: env.sh already names this install's v2 role
+      [[ "$(cut -d: -f5 <<<"$a")" == "$acct" ]] || continue
+      role_info "${a##*/}"
+      if [[ "$RI" == present && "$RI_ARN" == "$a" && "$RI_OWNER" == "$INSTALL_ID" && "$RI_PROTO" == 2 ]]; then ERASER_ROLE_ARN="$a"; break; fi
+    done
+    [[ -n "$ERASER_ROLE_ARN" ]] || { ERASER_ROLE_ARN="arn:$p:iam::$acct:role/agent-relay-eraser-v2-$INSTALL_HASH"; V2_EXPLICIT=0; }
+  fi
+  V1_CANDS=()
+  local pend=(); [[ -f "$RETIRE_PENDING" ]] && while read -r a; do [[ -n "$a" ]] && pend+=("$a"); done < "$RETIRE_PENDING"
+  for a in ${ENV_ROLES[@]+"${ENV_ROLES[@]}"} ${pend[@]+"${pend[@]}"}; do
+    in_roles "$a" "$ERASER_ROLE_ARN" ${V1_CANDS[@]+"${V1_CANDS[@]}"} || V1_CANDS+=("$a")
+  done
+}
+# The v2 role: absent, or this install's protocol-2 role, or (named explicitly) an untagged one.
+# Read-only; refuses before anything is written.
+v2_check_target() {
+  local n="${ERASER_ROLE_ARN##*/}"
+  role_info "$n"
+  case "$RI" in
+    absent) return 0 ;;
+    unreadable) stop "can't read role $n ($RI_ERR): --erase-protocol-v2 needs iam:GetRole; nothing written" eraser-role ;;
+  esac
+  [[ "$RI_ARN" == "$ERASER_ROLE_ARN" ]] || stop "a role named $n already exists as $RI_ARN, not $ERASER_ROLE_ARN: use another ERASER_ROLE_V2_NAME; nothing written" eraser-role
+  [[ "$RI_PROTO" != 1 ]] || stop "role $n is tagged agent-relay-erase-protocol=1 (a v1 eraser): never accepted as the v2 role. Use another ERASER_ROLE_V2_NAME; nothing written" eraser-role
+  if [[ -n "$RI_OWNER" && "$RI_OWNER" != "$INSTALL_ID" ]]; then
+    stop "role $n belongs to another install ($RI_OWNER, tag agent-relay-install): use another ERASER_ROLE_V2_NAME; nothing written" eraser-role
+  elif [[ "$RI_PROTO" != 2 ]] && { [[ "$RI_OWNER" == "$INSTALL_ID" ]] || in_roles "$ERASER_ROLE_ARN" ${ENV_ROLES[@]+"${ENV_ROLES[@]}"}; }; then
+    stop "role $n is this install's v1 eraser (not tagged agent-relay-erase-protocol=2): it is retired, not reused. Use another ERASER_ROLE_V2_NAME (default agent-relay-eraser-v2-$INSTALL_HASH); nothing written" eraser-role
+  elif [[ -z "$RI_OWNER" ]] && (( ! V2_EXPLICIT )); then
+    stop "role $n exists but was not made by update.sh for this install (no agent-relay-install tag): name it explicitly (ERASER_ROLE_ARN or ERASER_ROLE_V2_NAME) to adopt it; nothing written" eraser-role
+  fi
+}
+# The v1 roles to retire (RETIRE): this install's, not protocol 2, nothing attached. Read-only;
+# refuses before anything is written, with what to do instead.
+v2_check_retire() {
+  local a n r k att by="(aws iam update-assume-role-policy with $DENY_ALL, delete its inline policies, aws iam delete-role)"
+  RETIRE=()
+  for a in ${V1_CANDS[@]+"${V1_CANDS[@]}"}; do
+    n="${a##*/}"; k="$(role_key "$a")"
+    for r in "${ERASE_INGEST_ROLE_ARN:-}" "${INDEXER_ROLE_ARN:-}" "${READER_ROLE_ARN:-}"; do
+      if [[ -z "$r" ]] || placeholder "$r"; then continue; fi
+      [[ "$(role_key "$r")" != "$k" ]] || stop "env.sh names $a as the eraser, but it is a runtime role of this install ($r): never retired. Fix ERASER_ROLE_ARN / ERASE_AWS_ROLE_ARN in env.sh; nothing written" eraser-role
+    done
+    [[ "$(cut -d: -f5 <<<"$a")" == "$(jq -r '.Account' <<<"$ID")" ]] \
+      || stop "the v1 eraser role $a is in another account than this login: retire it there by hand $by, then rerun; nothing written" eraser-role
+    role_info "$n"
+    case "$RI" in
+      absent) RETIRE+=("$a"); continue ;;
+      unreadable) stop "can't read the v1 eraser role $n ($RI_ERR): retiring it needs iam:GetRole; nothing written" eraser-role ;;
+    esac
+    [[ "$RI_ARN" == "$a" ]] || stop "env.sh names the eraser $a, but the role named $n is $RI_ARN: fix env.sh; nothing written" eraser-role
+    if [[ "$RI_PROTO" == 2 ]]; then info "$a is an erase protocol v2 role: not retired"; continue; fi
+    if [[ -n "$RI_OWNER" && "$RI_OWNER" != "$INSTALL_ID" ]]; then
+      stop "the eraser role env.sh names ($a) belongs to another install ($RI_OWNER, tag agent-relay-install): never retired from here. If this install never used it, correct ERASER_ROLE_ARN / ERASE_AWS_ROLE_ARN in env.sh; else its owner retires it. Nothing written" eraser-role
+    elif [[ -z "$RI_OWNER" ]]; then
+      stop "the v1 eraser role $n is not tagged for any install (agent-relay-install): update.sh retires only roles it can tell are this install's. If it is this install's eraser, tag it (aws iam tag-role --role-name $n --tags Key=agent-relay-install,Value=$INSTALL_ID) and rerun, or retire it by hand $by and rerun. Nothing written" eraser-role
+    fi
+    att="$(aws iam list-attached-role-policies --role-name "$n" --output json 2>/dev/null | jq -er '[.AttachedPolicies[]?.PolicyArn] | join(" ")' 2>/dev/null)" \
+      || stop "can't list the managed policies on $n: retiring it needs iam:ListAttachedRolePolicies; nothing written" eraser-role
+    [[ -z "$att" ]] || stop "the v1 eraser role $n has managed policies attached ($att): update.sh deletes only inline policies. Detach them (aws iam detach-role-policy --role-name $n --policy-arn <arn>), then rerun; nothing written" eraser-role
+    RETIRE+=("$a")
+  done
+}
+# Retire one v1 role: recorded first (refused from then on), trust emptied (nothing can assume it),
+# inline policies deleted, role deleted. Each step is skipped when already done.
+retire_role() {
+  local a="$1" n="${1##*/}" e p; e="$(private_tmp)"
+  if ! retired "$a"; then printf '%s %s %s\n' "$a" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$INSTALL_ID" >> "$RETIRED_FILE"; fi
+  role_info "$n"
+  case "$RI" in
+    absent) ok "v1 eraser role $a is gone; listed in $RETIRED_FILE" ;;
+    present)
+      [[ "$RI_ARN" == "$a" && "$RI_OWNER" == "$INSTALL_ID" && "$RI_PROTO" != 2 ]] \
+        || stop "role $n changed since it was checked ($RI_ARN, agent-relay-install=${RI_OWNER:-<none>}, agent-relay-erase-protocol=${RI_PROTO:-<none>}): not retired" eraser-role
+      if same_doc "$RI_TRUST" "$DENY_ALL"; then ok "v1 eraser role $n: trust policy already empty"
+      else aws iam update-assume-role-policy --role-name "$n" --policy-document "$DENY_ALL" >/dev/null 2>"$e" \
+             || stop "aws iam update-assume-role-policy (empty trust) on $n failed: $(head -c 300 "$e")" eraser-role
+           ok "v1 eraser role $n: EMPTIED its trust policy (nothing can assume it)"; fi
+      aws iam list-role-policies --role-name "$n" --output json > "$e.l" 2>"$e" || stop "aws iam list-role-policies on $n failed: $(head -c 300 "$e")" eraser-role
+      for p in $(jq -r '.PolicyNames[]?' "$e.l"); do
+        aws iam delete-role-policy --role-name "$n" --policy-name "$p" 2>"$e" || stop "aws iam delete-role-policy $p on $n failed: $(head -c 300 "$e")" eraser-role
+        ok "v1 eraser role $n: DELETED inline policy $p"
+      done
+      aws iam delete-role --role-name "$n" 2>"$e" || stop "aws iam delete-role $n failed: $(head -c 300 "$e")" eraser-role
+      ok "RETIRED v1 eraser role $a: DELETED (listed in $RETIRED_FILE)" ;;
+    *) stop "can't read the v1 eraser role $n ($RI_ERR)" eraser-role ;;
+  esac
+  if [[ -f "$RETIRE_PENDING" ]]; then
+    grep -vxF "$a" "$RETIRE_PENDING" > "$RETIRE_PENDING.new" || true
+    if [[ -s "$RETIRE_PENDING.new" ]]; then mv "$RETIRE_PENDING.new" "$RETIRE_PENDING"; else rm -f "$RETIRE_PENDING" "$RETIRE_PENDING.new"; fi
+  fi
+}
 step_eraser_role() {
-  say_step "eraser IAM role$( ((CREATE_ROLE)) && echo " (--create-eraser-role)" || echo " (created by the AWS admin)")"
+  say_step "eraser IAM role$( ((CREATE_ROLE)) && echo " (--create-eraser-role$( ((V2)) && echo " --erase-protocol-v2"))" || echo " (created by the AWS admin)")"
   local explicit=1
-  if (( CREATE_ROLE )) && [[ -z "$ERASER_ROLE_ARN" ]]; then
+  if (( V2 )); then
+    v2_policy; v2_prepare; explicit="$V2_EXPLICIT"
+  elif (( CREATE_ROLE )) && [[ -z "$ERASER_ROLE_ARN" ]]; then
     # the account of this login (preflight read it); the partition from the region. The
     # default name is this install's own (one role per install, even in a shared account).
     local acct p; acct="$(jq -r '.Account' <<<"$ID")"; p=aws
@@ -656,21 +838,28 @@ step_eraser_role() {
     [[ -n "$ERASER_ROLE_ARN" ]] || pause "create the eraser role from $POLICY_FILE (AWS admin), or rerun with --create-eraser-role" "ERASER_ROLE_ARN=<arn>"
   fi
   [[ "$ERASER_ROLE_ARN" =~ $ROLE_ARN_RE ]] || die "ERASER_ROLE_ARN '$ERASER_ROLE_ARN' is not an IAM role ARN (arn:aws:iam::<account>:role/<name>)"
+  ! retired "$ERASER_ROLE_ARN" || die "eraser role $ERASER_ROLE_ARN was retired (listed in $RETIRED_FILE): never used again. Use this install's v2 eraser role (env.sh after --erase-protocol-v2); nothing written"
   # Never the writer (or another runtime) identity: the eraser is its own role.
   local r k; k="$(cut -d: -f5 <<<"$ERASER_ROLE_ARN"):${ERASER_ROLE_ARN##*/}"
   for r in "${ERASE_INGEST_ROLE_ARN:-}" "${INDEXER_ROLE_ARN:-}" "${READER_ROLE_ARN:-}"; do
     if [[ -z "$r" ]] || placeholder "$r"; then continue; fi
     [[ "$(cut -d: -f5 <<<"$r"):${r##*/}" != "$k" ]] || die "ERASER_ROLE_ARN $ERASER_ROLE_ARN is a runtime role of this install ($r): the eraser needs its own dedicated role"
   done
+  if (( V2 )); then v2_check_target; v2_check_retire; fi
   if (( DRY )); then
-    (( CREATE_ROLE )) && info "WOULD create or update role $ERASER_ROLE_ARN: trust (eraserRoleTrust), inline policy $ROLE_POLICY_NAME (eraserRolePermissions), and inline policy $INGEST_POLICY_NAME (ingestRoleStatement) on the ingest role"
+    if (( V2 )); then
+      info "WOULD create or update role $ERASER_ROLE_ARN (tags agent-relay-install=$INSTALL_ID, agent-relay-erase-protocol=2): trust (eraserRoleTrust), inline policy $ROLE_POLICY_NAME (ERASER_POLICY_V2_FILE), and inline policy $INGEST_POLICY_NAME (ingestRoleStatement, naming the v2 role) on the ingest role"
+    elif (( CREATE_ROLE )); then info "WOULD create or update role $ERASER_ROLE_ARN: trust (eraserRoleTrust), inline policy $ROLE_POLICY_NAME (eraserRolePermissions), and inline policy $INGEST_POLICY_NAME (ingestRoleStatement) on the ingest role"; fi
     info "WOULD check role $ERASER_ROLE_ARN (read-only IAM) and record it in env.sh as ERASER_ROLE_ARN and ERASE_AWS_ROLE_ARN"
-    result eraser-role "would $( ((CREATE_ROLE)) && echo "create/update" || echo check) $ERASER_ROLE_ARN"; return 0
+    local a; for a in ${RETIRE[@]+"${RETIRE[@]}"}; do
+      info "WOULD retire v1 eraser role $a once the v2 role checks out: list it in $RETIRED_FILE, empty its trust policy, delete its inline policies, delete the role"
+    done
+    result eraser-role "would $( ((CREATE_ROLE)) && echo "create/update" || echo check) $ERASER_ROLE_ARN${RETIRE[*]:+, retire ${RETIRE[*]}}"; return 0
   fi
   # A generated default name is saved in env.sh only once IAM shows the role is absent or already
   # this install's: a saved ARN counts as explicit on the next run, so it must never name a role
   # that this run refused to adopt.
-  if (( CREATE_ROLE && ! explicit )); then
+  if (( CREATE_ROLE && ! explicit && ! V2 )); then   # (v2: v2_check_target)
     local gd gerr gowner; gd="$(mktemp -d "$_PRIV/gen.XXXXXX")"; gerr="$gd/err"
     if aws iam get-role --role-name "${ERASER_ROLE_ARN##*/}" --output json > "$gd/role.json" 2>"$gerr"; then
       [[ "$(jq -r '.Role.Arn' "$gd/role.json")" == "$ERASER_ROLE_ARN" ]] \
@@ -692,6 +881,10 @@ step_eraser_role() {
   if [[ "$ingest_now" =~ $ROLE_ARN_RE ]] && [[ "$(cut -d: -f5 <<<"$ingest_now"):${ingest_now##*/}" == "$k" ]]; then
     die "the eraser role would be the ingest writer's own role ($ingest_now): it needs a dedicated role (another ERASER_ROLE_NAME / ERASER_ROLE_ARN); nothing written"
   fi
+  # v2: the v1 roles to retire are recorded before env.sh stops naming them (a rerun finishes the job).
+  if (( V2 )); then
+    local a; for a in ${RETIRE[@]+"${RETIRE[@]}"}; do grep -qxF "$a" "$RETIRE_PENDING" 2>/dev/null || echo "$a" >> "$RETIRE_PENDING"; done
+  fi
   # env.sh first: 08 and 02 re-read env.sh, and a hard ERASE_AWS_ROLE_ARN='' there would hide the role.
   local v; for v in ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN; do
     # shellcheck disable=SC2016  # expanded by the child bash that sources env.sh
@@ -706,7 +899,8 @@ step_eraser_role() {
   done <<<"$out"
   info "expected policy: $POLICY_FILE"
   (( nos == 0 )) || stop "the eraser role does not match $POLICY_FILE (above): fix it (the AWS admin, or rerun with --create-eraser-role)" eraser-role
-  mark eraser-role "$ERASER_ROLE_ARN"; result eraser-role "$( ((CREATE_ROLE)) && echo "created/updated " )$ERASER_ROLE_ARN"
+  if (( V2 )); then local a; for a in ${RETIRE[@]+"${RETIRE[@]}"}; do retire_role "$a"; done; fi
+  mark eraser-role "$ERASER_ROLE_ARN"; result eraser-role "$( ((CREATE_ROLE)) && echo "created/updated " )$ERASER_ROLE_ARN${RETIRE[*]:+; retired ${RETIRE[*]}}"
 }
 
 # --- OpenSearch FGAC mapping (02) ----------------------------------------------------
@@ -744,16 +938,56 @@ step_opensearch() {
 }
 
 # --- legacy workers (the fence refuses them) ---------------------------------------
+# A chart with global.operatorSessionErase.legacyWriters.mode lets erase run beside the legacy
+# workers (revisionTombstone): summaries stay on. Known by the chart's own values; a version
+# floor can be required as well.
+TOMBSTONE_CHART_FLOOR=""   # TODO(chart): first chart version with legacyWriters.mode (empty: helm show values alone decides)
+TOMBSTONE_PATH='["global","operatorSessionErase","legacyWriters","mode"]'
+tombstone_capable() {
+  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}"
+  [[ -n "$cv" ]] || return 1
+  if [[ -n "$TOMBSTONE_CHART_FLOOR" ]]; then
+    [[ "$(printf '%s\n%s\n' "$TOMBSTONE_CHART_FLOOR" "$cv" | sort -V | head -n1)" == "$TOMBSTONE_CHART_FLOOR" ]] || return 1
+  fi
+  helm show values "$HELM_CHART" --version "$cv" 2>/dev/null | grep -q 'legacyWriters'
+}
+step_legacy_tombstone() { # set the mode in VALUES, 03 when Helm does not run it yet; workers keep running
+  local bak="$SD/values.yaml.before-legacy-workers" v
+  v="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json 2>/dev/null || echo '{}')"
+  if [[ "$(jq -r '.global.operatorSessionErase.legacyWriters.mode // ""' <<<"$v" 2>/dev/null)" == revisionTombstone ]]; then
+    ok "Helm already runs legacyWriters.mode: revisionTombstone"
+  else
+    [[ -f "$bak" ]] || cp "$VALUES" "$bak"
+    set_values "[[$TOMBSTONE_PATH,\"revisionTombstone\",false]]" || die "could not write global.operatorSessionErase.legacyWriters.mode into VALUES (copy: $bak); edit VALUES by hand"
+    ok "VALUES: global.operatorSessionErase.legacyWriters.mode: revisionTombstone (before: $bak)"
+    local rc; set +e; child 03-install.sh; rc=$?; set -e
+    (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
+  fi
+  ok "legacy workers ($1) keep running: summaries stay on (erase tombstones their revisions)"
+  mark legacy-workers "revisionTombstone"; result legacy-workers "revisionTombstone ($1 keep running; summaries stay on)"
+}
 step_legacy() {
   say_step "legacy worker components (the fence refuses them)"
   if (( DRY )); then
-    info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")"
+    (( STOP_LEGACY || STOP_INDEXER )) || ! tombstone_capable || info "WOULD set global.operatorSessionErase.legacyWriters.mode: revisionTombstone in VALUES and run 03-install.sh if legacy worker components run (the chart supports it; they keep running, summaries stay on)"
+    info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")$( ((STOP_INDEXER && ! STOP_LEGACY)) && echo ", or (--stop-legacy-indexer) set hoopdb-indexer's replicas to 0 in VALUES and run 03-install.sh")"
     result legacy-workers "would check"; return 0
   fi
   erase_check >/dev/null
   local comps; comps="$(legacy_active)"
   if [[ "$NEXT_STAGE" != fence || -z "$comps" ]]; then ok "no legacy worker component in the way of the fence"; result legacy-workers "none running"; return 0; fi
-  if (( ! STOP_LEGACY )); then
+  # Neither stop flag given and the target chart can tombstone: no pause, nothing scaled.
+  if (( ! STOP_LEGACY && ! STOP_INDEXER )) && tombstone_capable; then step_legacy_tombstone "$comps"; return 0; fi
+  local all="$comps" left=""
+  if (( STOP_INDEXER && ! STOP_LEGACY )); then   # hoopdb-indexer alone; the others keep running
+    left="$(tr ' ' '\n' <<<"$comps" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"
+    comps="$(tr ' ' '\n' <<<"$all" | grep -x 'hoopdb-indexer' || true)"
+    if [[ -z "$comps" ]]; then
+      warn "legacy worker components run: $left. --stop-legacy-indexer scales only hoopdb-indexer, which is not running; 08 --stage fence refuses while these do."
+      result legacy-workers "STOPPED: $left run"
+      pause "legacy worker components ($left) must be scaled to zero before the fence; agree it, then add --stop-legacy-workers" "" "--stop-legacy-workers"
+    fi
+  elif (( ! STOP_LEGACY )); then
     warn "legacy worker components run: $comps. 08 --stage fence refuses while they do."
     info "Scaling them to zero is REDUCED FUNCTIONALITY, not a harmless step (they are on by default on EKS)."
     info "A healthy searchIndexer keeps ordinary uploads listed and searchable, but hoopdb-indexer's backfill,"
@@ -779,6 +1013,15 @@ step_legacy() {
   (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
   erase_check >/dev/null
   comps="$(legacy_active)"
+  if (( STOP_INDEXER && ! STOP_LEGACY )); then
+    ! grep -qw hoopdb-indexer <<<"$comps" || stop "after 03, 08 --check still lists hoopdb-indexer running" legacy-workers
+    if [[ -n "$comps" ]]; then
+      warn "hoopdb-indexer is scaled to zero; legacy worker components still run: $comps. 08 --stage fence refuses while they do."
+      result legacy-workers "hoopdb-indexer scaled to zero; STOPPED: $comps run"
+      pause "legacy worker components ($comps) must be scaled to zero before the fence; agree it, then add --stop-legacy-workers" "" "--stop-legacy-workers"
+    fi
+    mark legacy-workers "hoopdb-indexer scaled to zero"; result legacy-workers "hoopdb-indexer scaled to zero (VALUES + 03)"; return 0
+  fi
   [[ -z "$comps" ]] || stop "after 03, 08 --check still lists legacy worker components running: $comps" legacy-workers
   mark legacy-workers "scaled to zero"; result legacy-workers "scaled to zero (VALUES + 03)"
 }
