@@ -316,6 +316,20 @@ case "$*" in
        trusts) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["sts:AssumeRole","sts:TagSession"]}]}\n' "${STUB_INGEST_ROLE:-arn:aws:iam::123456789012:role/agent-relay-ingest}" ;;
        *) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}\n' ;; esac ;;
   *"get-bucket-versioning"*) case "${STUB_VERSIONING:-Enabled}" in deny) echo "AccessDenied" >&2; exit 254 ;; empty) ;; *) printf '{"Status":"%s"}\n' "${STUB_VERSIONING:-Enabled}" ;; esac ;;
+  # STUB_ENC: none (default) | AES256 | aws:kms | deny
+  *"get-bucket-encryption"*) case "${STUB_ENC:-none}" in
+       none) echo "An error occurred (ServerSideEncryptionConfigurationNotFoundError) when calling the GetBucketEncryption operation" >&2; exit 254 ;;
+       deny) echo "An error occurred (AccessDenied) when calling the GetBucketEncryption operation: Access Denied" >&2; exit 254 ;;
+       *) printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"%s"},"BucketKeyEnabled":false}]}}\n' "$STUB_ENC" ;; esac ;;
+  # STUB_LIFECYCLE: none (default) | deny | expire | noncurrent | marker | elsewhere | disabled
+  *"get-bucket-lifecycle-configuration"*) case "${STUB_LIFECYCLE:-none}" in
+       none) echo "An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation" >&2; exit 254 ;;
+       deny) echo "An error occurred (AccessDenied) when calling the GetBucketLifecycleConfiguration operation: Access Denied" >&2; exit 254 ;;
+       expire) echo '{"Rules":[{"ID":"expire-sessions","Status":"Enabled","Filter":{"Prefix":"96bulls/"},"Expiration":{"Days":30}}]}' ;;
+       noncurrent) echo '{"Rules":[{"ID":"old-versions","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":7}}]}' ;;
+       marker) echo '{"Rules":[{"ID":"markers","Status":"Enabled","Filter":{"And":{"Prefix":"96bulls/a/","Tags":[{"Key":"k","Value":"v"}]}},"Expiration":{"ExpiredObjectDeleteMarker":true}}]}' ;;
+       elsewhere) echo '{"Rules":[{"ID":"logs","Status":"Enabled","Filter":{"Prefix":"logs/"},"Expiration":{"Days":30}},{"ID":"mpu","Status":"Enabled","Filter":{"Prefix":""},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}' ;;
+       disabled) echo '{"Rules":[{"ID":"off","Status":"Disabled","Filter":{"Prefix":"96bulls/"},"Expiration":{"Days":30}}]}' ;; esac ;;
   *) exit 0 ;;
 esac
 X
@@ -404,8 +418,8 @@ o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=y
 expect "fence: fence-aware workers keep running through the fence" '[[ $rc == 0 ]] && changed'
 reset
 o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
-expect "fence: fence-aware mode writes the worker fences, the unverified outcome and the reader attestation with the fence" \
-  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); g=v[\"global\"][\"operatorSessionErase\"]; c=v[\"sessions-pipeline\"][\"worker\"][\"components\"]; assert g[\"fenceEnforced\"] is True and g[\"unverifiedOutcome\"][\"enabled\"] is True and g[\"compatibleReceiptReaders\"] is True and c[\"bob-costas\"][\"eraseFence\"][\"enforced\"] is True and c[\"referee\"][\"eraseFence\"][\"enforced\"] is True" "$T/values.yaml"'
+expect "fence: fence-aware mode writes the worker fences, the unverified outcome, the reader attestation and the worker transition with the fence" \
+  '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); g=v[\"global\"][\"operatorSessionErase\"]; c=v[\"sessions-pipeline\"][\"worker\"][\"components\"]; assert g[\"fenceEnforced\"] is True and g[\"unverifiedOutcome\"][\"enabled\"] is True and g[\"compatibleReceiptReaders\"] is True and g[\"workerTransition\"][\"enabled\"] is True and c[\"bob-costas\"][\"eraseFence\"][\"enforced\"] is True and c[\"referee\"][\"eraseFence\"][\"enforced\"] is True" "$T/values.yaml"'
 reset
 o="$(ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
 expect "fence: without the mode only fenceEnforced is written" \
@@ -622,6 +636,50 @@ expect "print-iam-policy: FGAC role is the delete-only eraser role, mapped to th
 expect "print-iam-policy: reads IAM/EKS only, never writes" '! grep -qE " (create|put|attach|update|tag)-" "$W/aws.log"'
 o="$(STUB_BACKEND=postgres run08 --print-iam-policy)"; rc=$?
 expect "print-iam-policy: no role yet -> placeholder ARN; postgres -> no es statement or FGAC" '[[ $rc == 0 ]] && jq -e "(.ingestRoleStatement.Resource | test(\"<eraser role>\")) and (.eraserRolePermissions.Statement | length) == 2 and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
+
+# --- fence-aware workers (FAW): eraser permissions and the bucket preflight -------------------------
+FAWGETS='["s3:GetBucketVersioning","s3:GetLifecycleConfiguration","s3:GetEncryptionConfiguration"]'
+reset
+o="$(ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08 --print-iam-policy)"; rc=$?
+expect "FAW print-iam-policy: adds PutObject on the summary sentinels and the bucket settings reads, nothing else" \
+  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" ".eraserRolePermissions.Statement as \$s | (\$s | map(.Action)) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",\"s3:PutObject\",\$g,\"es:ESHttpPost\"] and \$s[2].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and \$s[3].Resource == \"arn:aws:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
+o="$(ERASE_FENCE_AWARE_WORKERS=1 STUB_REGION=us-gov-west-1 run08 --print-s3-policy)"; rc=$?
+expect "FAW print-s3-policy: the same two statements, in the bucket's partition" \
+  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" "(.Statement | length) == 4 and .Statement[2].Action == \"s3:PutObject\" and .Statement[2].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and .Statement[3].Action == \$g and .Statement[3].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
+o="$(run08 --print-s3-policy)"; rc=$?
+expect "print-s3-policy outside FAW: unchanged (two statements, no PutObject)" '[[ $rc == 0 ]] && jq -e "(.Statement | length) == 2 and all(.Statement[]; .Action != \"s3:PutObject\")" <<<"$o" >/dev/null'
+
+reset
+o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
+expect "FAW check: bucket preflight OK (versioning Enabled, no default encryption, no lifecycle rule), read-only" \
+  '[[ $rc == 0 ]] && grep -q "PASS  Locker bucket sessions-bucket versioning Enabled" <<<"$o" && grep -q "PASS  Locker bucket sessions-bucket default encryption none" <<<"$o" && grep -q "PASS  no lifecycle rule on bucket sessions-bucket" <<<"$o" && ! changed && ! grep -qE "s3api (put|delete)-" "$W/aws.log"'
+reset
+o="$(run08 --check)"; rc=$?
+expect "check outside FAW: no bucket encryption or lifecycle read" '[[ $rc == 0 ]] && ! grep -qE "get-bucket-(encryption|lifecycle)" "$W/aws.log" && ! grep -q "default encryption" <<<"$o"'
+reset
+o="$(STUB_ENC=AES256 STUB_LIFECYCLE=elsewhere STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "FAW fence: SSE-S3 and lifecycle rules outside the key root (or without expiry) pass" \
+  '[[ $rc == 0 ]] && grep -q "default encryption AES256 (SSE-S3)" <<<"$o" && grep -q "no lifecycle rule expires objects or versions under 96bulls/" <<<"$o"'
+reset
+o="$(STUB_LIFECYCLE=disabled STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "FAW fence: a Disabled lifecycle rule does not count" '[[ $rc == 0 ]]'
+for c in "STUB_ENC=aws:kms|default encryption is aws:kms|SSEAlgorithm" \
+         "STUB_ENC=aws:kms:dsse|default encryption is aws:kms:dsse|SSEAlgorithm" \
+         "STUB_VERSIONING=Suspended|versioning is Suspended|Status=Enabled" \
+         "STUB_LIFECYCLE=expire|expire-sessions (Expiration)|put-bucket-lifecycle-configuration" \
+         "STUB_LIFECYCLE=noncurrent|old-versions (NoncurrentVersionExpiration)|put-bucket-lifecycle-configuration" \
+         "STUB_LIFECYCLE=marker|markers (ExpiredObjectDeleteMarker)|put-bucket-lifecycle-configuration"; do
+  IFS='|' read -r kv want fix <<<"$c"
+  reset
+  # shellcheck disable=SC2163  # kv is NAME=value
+  o="$(export "$kv"; STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+  expect "FAW fence: $kv is refused (NO with the fix), nothing changed" \
+    '[[ $rc != 0 ]] && grep -q "FAIL  .*$want" <<<"$o" && grep -q "fix: .*$fix" <<<"$o" && grep -q "stage fence refused" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
+done
+reset
+o="$(STUB_VERSIONING=deny STUB_ENC=deny STUB_LIFECYCLE=deny STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage fence)"; rc=$?
+expect "FAW fence: settings this login can't read are UNKNOWN (warned with what to confirm), not FAIL" \
+  '[[ $rc == 0 ]] && [[ "$(grep -c "WARN  UNKNOWN can.t read" <<<"$o")" == 3 ]] && grep -q "AccessDenied; s3:GetEncryptionConfiguration" <<<"$o" && grep -q "to do: confirm with the AWS admin" <<<"$o" && ! grep -q "FAIL  .*bucket" <<<"$o"'
 
 reset; echo '{"fence": true}' > "$W/state.json"; run08 --stage fence </dev/null >/dev/null
 o="$(STUB_FGAC=false ERASE_AWS_ROLE_ARN=$ER run08 --check)"; rc=$?

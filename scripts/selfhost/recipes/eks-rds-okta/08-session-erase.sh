@@ -311,17 +311,74 @@ bucket_versioning() {
   # A bucket that was never versioned answers with no body at all.
   if [[ -z "${s//[[:space:]]/}" ]]; then VERSIONING=Disabled; else VERSIONING="$(jq -r '.Status // "Disabled"' <<<"$s")"; fi
 }
+# FAW only: the Locker bucket settings the fence-aware erase relies on. Read-only (s3api with this
+# login); an answer this login can't get is UNKNOWN (reported, not counted), never a pass or a FAIL.
+# [skip-versioning]: bytes_prereqs checks versioning itself.
+faw_bucket_prereqs() {
+  local b="$BUCKET" out err code
+  [[ -n "$b" ]] || { echo "NO no Locker bucket in the release :: set sessions-pipeline.ingestEdge.locker.bucket (or site.sessionsBucket)"; return 0; }
+  if [[ "${1:-}" != skip-versioning ]]; then
+    case "$VERSIONING" in
+      Enabled) echo "OK Locker bucket $b versioning Enabled" ;;
+      unknown) echo "UNKNOWN can't read versioning of bucket $b with this login (s3:GetBucketVersioning) :: confirm with the AWS admin that it is Enabled" ;;
+      *) echo "NO Locker bucket $b versioning is $VERSIONING :: the AWS admin enables it: aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled" ;;
+    esac
+  fi
+  err="$(private_tmp)"
+  if out="$(aws s3api get-bucket-encryption --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    local algs; algs="$(jq -r '[.ServerSideEncryptionConfiguration.Rules[]?.ApplyServerSideEncryptionByDefault.SSEAlgorithm // empty] | unique | join(" ")' <<<"$out" 2>/dev/null || echo "unreadable")"
+    if [[ "$algs" == unreadable ]]; then echo "UNKNOWN the default encryption of bucket $b could not be parsed :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"
+    elif [[ "$algs" == *aws:kms* ]]; then echo "NO Locker bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption --bucket $b --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}'"
+    elif [[ -z "$algs" || "$algs" == AES256 ]]; then echo "OK Locker bucket $b default encryption ${algs:-none}${algs:+ (SSE-S3)}"
+    else echo "NO Locker bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 (AES256) only"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1)"
+    if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "OK Locker bucket $b default encryption none"
+    else echo "UNKNOWN can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration) :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"; fi
+  fi
+  if out="$(aws s3api get-bucket-lifecycle-configuration --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    # rules in force whose prefix overlaps the key root (no prefix = the whole bucket)
+    local hits; hits="$(jq -r --arg k "$KEYROOT/" '
+      [.Rules[]? | select(.Status == "Enabled")
+       | (.Filter.Prefix // .Filter.And.Prefix // .Prefix // "") as $p
+       | select(($k | startswith($p)) or ($p | startswith($k)))
+       | { id: (.ID // "<no ID>"),
+           why: [ (if ((.Expiration // {}) | del(.ExpiredObjectDeleteMarker) | length) > 0 then "Expiration" else empty end),
+                  (if .Expiration.ExpiredObjectDeleteMarker == true then "ExpiredObjectDeleteMarker" else empty end),
+                  (if .NoncurrentVersionExpiration != null then "NoncurrentVersionExpiration" else empty end) ] }
+       | select(.why | length > 0) | "\(.id) (\(.why | join(", ")))"]
+      | join("; ")' <<<"$out" 2>/dev/null || echo "unreadable answer")"
+    if [[ "$hits" == "unreadable answer" ]]; then echo "UNKNOWN the lifecycle rules of bucket $b could not be parsed :: confirm with the AWS admin that no rule under $KEYROOT/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"
+    elif [[ -z "$hits" ]]; then echo "OK no lifecycle rule expires objects or versions under $KEYROOT/ in bucket $b"
+    else echo "NO lifecycle rules on bucket $b expire objects or versions under $KEYROOT/: $hits :: the AWS admin removes Expiration, NoncurrentVersionExpiration and ExpiredObjectDeleteMarker from those rules, or scopes them outside $KEYROOT/ (aws s3api put-bucket-lifecycle-configuration)"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1)"
+    if [[ "$code" == NoSuchLifecycleConfiguration* ]]; then echo "OK no lifecycle rule on bucket $b"
+    else echo "UNKNOWN can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule under $KEYROOT/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
+  fi
+}
+# Fence-aware workers (FAW): the eraser also writes the summary sentinel objects and reads the
+# bucket settings the FAW preflight checks. Outside FAW the permission list is unchanged.
+# shellcheck disable=SC2016  # jq variables, bound by the jq calls that use it
+FAW_S3_JQ='def faw_s3: if $faw then [
+    { Sid: "WriteSummaryEraseSentinels", Effect: "Allow", Action: "s3:PutObject", Resource: $sum },
+    { Sid: "ReadBucketEraseSettings", Effect: "Allow",
+      Action: [ "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetEncryptionConfiguration" ], Resource: $b } ]
+  else [] end;'
 partition() { case "${LREGION:-$AWS_REGION}" in us-gov-*) echo aws-us-gov ;; cn-*) echo aws-cn ;; *) echo aws ;; esac; }
 print_s3_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
   local p; p="$(partition)"
-  jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" '
+  jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" "$FAW_S3_JQ"'
     { Version: "2012-10-17",
-      Statement: [
+      Statement: ([
         { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
           Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
         { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion",
-          Resource: $o } ] }'
+          Resource: $o } ] + faw_s3) }'
 }
 # --- Role mode (EKS Pod Identity): facts and policies, read-only -------------------------
 # The ingest ServiceAccount's Pod Identity role: ERASE_INGEST_ROLE_ARN, else the EKS association.
@@ -382,13 +439,14 @@ print_iam_policy() {
   osreg="${OS_REGION:-${AWS_REGION:-<region>}}"; dom="${OPENSEARCH_DOMAIN:-<domain>}"
   placeholder "$dom" && dom="<domain>"
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" \
      --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*/_delete_by_query" --argjson os "$( ((os)) && echo true || echo false)" --argjson s3 "$( ((s3)) && echo true || echo false)" \
-     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" '
+     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" "$FAW_S3_JQ"'
     { eraserRolePermissions: { Version: "2012-10-17",
         Statement: ((if $s3 then [
           { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
             Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
-          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] else [] end)
+          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] + faw_s3 else [] end)
           + (if $os then [ { Sid: "DeleteSessionSearchDocuments", Effect: "Allow", Action: "es:ESHttpPost", Resource: $es } ] else [] end)) },
       eraserRoleTrust: { Version: "2012-10-17",
         Statement: [ { Sid: "IngestPodIdentityAssumesEraser", Effect: "Allow", Principal: { AWS: $ingest },
@@ -496,6 +554,10 @@ fence_prereqs() {
     [[ "$(v '(.global.operatorSessionErase.fenceCapableWorkerDigests // []) | length')" -gt 0 ]] \
       && echo "OK fence-capable worker images listed" \
       || echo "NO no fence-capable worker image is listed :: upgrade to a release whose chart lists one (global.operatorSessionErase.fenceCapableWorkerDigests)"
+    faw_bucket_prereqs
+    # TODO(faw-sql): the one-time owner operation operator_erase_select_worker_transition.sql has to
+    # run before the first erase in this mode. Its inputs are not final; add its check (or the step
+    # that runs it) here once they are.
   fi
   if [[ -n "$comps" ]]; then
     echo "NO legacy worker Deployments active: $comps :: set sessions-pipeline.worker.components.<name>.replicas: 0 for each ($(sed 's/ /, /g' <<<"$comps")). They stop running; agree that with the install owner and Agent Relay support first"
@@ -584,6 +646,7 @@ bytes_prereqs() {
   pool="$(v "$SP.ingestEdge.postgres.poolMax // 4")"
   (( pool >= 2 )) && echo "OK ingest Postgres poolMax $pool (>= 2)" \
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
+  if (( FAW )); then faw_bucket_prereqs skip-versioning; fi
   if [[ "$VERSIONING" == Enabled ]]; then echo "OK Locker bucket $BUCKET is versioned"
   # ERASE_BUCKET_VERSIONED=yes stands in only for an answer this login could not get,
   # never against a Disabled/Suspended answer AWS did give.
@@ -703,6 +766,8 @@ report() { # bad|pend : print the requirement lines; NO lines count as FAIL/TODO
   while IFS= read -r line; do
     case "$line" in
       OK\ *) ok "${line#OK }" ;;
+      UNKNOWN\ *) line="${line#UNKNOWN }"; warn "UNKNOWN ${line%% :: *}"   # this login can't read it: not counted
+             if [[ "$line" == *" :: "* ]]; then info "      to do: ${line#* :: }"; fi ;;
       NO\ *) line="${line#NO }"; "$how" "${line%% :: *}"
              if [[ "$line" == *" :: "* ]]; then info "      fix: ${line#* :: }"; fi ;;
     esac
@@ -796,12 +861,14 @@ stage_settings() {
       # Fence-aware workers: their fence goes on with the install fence, and every receipt is
       # erased_unverified. The release that lists fence-capable worker images ships
       # relay-control/relay-web that read erased_unverified, which compatibleReceiptReaders attests.
+      # The chart also requires workerTransition.enabled while fenced workers are active.
       if (( FAW )); then
         jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false],
                  [["sessions-pipeline","worker","components","bob-costas","eraseFence","enforced"], true, false],
                  [["sessions-pipeline","worker","components","referee","eraseFence","enforced"], true, false],
                  [["global","operatorSessionErase","unverifiedOutcome","enabled"], true, false],
-                 [["global","operatorSessionErase","compatibleReceiptReaders"], true, false]]'
+                 [["global","operatorSessionErase","compatibleReceiptReaders"], true, false],
+                 [["global","operatorSessionErase","workerTransition","enabled"], true, false]]'
       else jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false]]'; fi ;;
     bytes)
       # each store on its own mode (derive): S3 by role or Secret, search by SigV4, Secret or PostgreSQL

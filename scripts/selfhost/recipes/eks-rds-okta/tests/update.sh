@@ -162,7 +162,9 @@ case "$1" in
   --print-iam-policy)
     echo "08 --print-iam-policy role=${ERASE_AWS_ROLE_ARN:-}" >> "$W/calls.log"
     e="${ERASE_AWS_ROLE_ARN:-arn:aws:iam::111122223333:role/<eraser role>}"
-    printf '{"eraserRolePermissions":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"arn:aws:s3:::bkt"},{"Effect":"Allow","Action":"s3:DeleteObjectVersion","Resource":"arn:aws:s3:::bkt/sessions/*"},{"Effect":"Allow","Action":"es:ESHttpPost","Resource":"arn:aws:es:us-west-2:111122223333:domain/search-test/relayhistory-*/_delete_by_query"}]},"eraserRoleTrust":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["sts:AssumeRole","sts:TagSession"]}]},"ingestRoleStatement":{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"%s"}}\n' "$IR" "$e" ;;
+    # fence-aware workers (ERASE_FENCE_AWARE_WORKERS=1): summary sentinel writes and the bucket settings reads
+    faw=""; [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 ]] && faw=',{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::bkt/sessions/*/summary/*.json.enc"},{"Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetLifecycleConfiguration","s3:GetEncryptionConfiguration"],"Resource":"arn:aws:s3:::bkt"}'
+    printf '{"eraserRolePermissions":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"arn:aws:s3:::bkt"},{"Effect":"Allow","Action":"s3:DeleteObjectVersion","Resource":"arn:aws:s3:::bkt/sessions/*"},{"Effect":"Allow","Action":"es:ESHttpPost","Resource":"arn:aws:es:us-west-2:111122223333:domain/search-test/relayhistory-*/_delete_by_query"}%s]},"eraserRoleTrust":{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["sts:AssumeRole","sts:TagSession"]}]},"ingestRoleStatement":{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"%s"}}\n' "$faw" "$IR" "$e" ;;
   --check)
     echo "08 --check" >> "$W/calls.log"
     [[ -n "${STUB_CHECK_FAIL:-}" ]] && { echo "    FAIL  the ingest API and the Control handoff disagree"; exit 1; }
@@ -566,6 +568,10 @@ reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "fence-capable chart, one command: only hoopdb-indexer scaled, bob-costas and referee keep running, 08 fences fence-aware, no pause, erase on" \
   '[[ $rc == 0 ]] && python3 -c "import sys,yaml; v=yaml.safe_load(open(sys.argv[1])); assert v[\"sessions-pipeline\"][\"worker\"][\"components\"] == {\"hoopdb-indexer\": {\"replicas\": 0}}" "$T/values.yaml" && [[ "$(cat "$W/legacy")" == "referee bob-costas" ]] && grep -q "summaries and status stay on" <<<"$o" && grep -q "^08 --stage fence role=.* faw=1" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log" && ! grep -q PAUSED <<<"$o"'
+expect "fence-capable chart, --create-eraser-role: the role gets the fence-aware permissions 08 prints (summary sentinel PutObject, bucket settings reads)" \
+  'jq -e "[.Statement[] | select(.Action == \"s3:PutObject\" and .Resource == \"arn:aws:s3:::bkt/sessions/*/summary/*.json.enc\")] | length == 1" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null && jq -e "[.Statement[] | select(.Action == [\"s3:GetBucketVersioning\",\"s3:GetLifecycleConfiguration\",\"s3:GetEncryptionConfiguration\"] and .Resource == \"arn:aws:s3:::bkt\")] | length == 1" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null && jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRolePermissions" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null'
+reset; STUB_IAM=store RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null >/dev/null
+expect "older chart, --create-eraser-role: no fence-aware permission on the role" '! grep -q "PutObject\|GetLifecycleConfiguration" "$W/iam/pol-$EN-agent-relay-session-eraser"'
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "older chart (no fence-capable image): today's pause, VALUES untouched, no 03" \

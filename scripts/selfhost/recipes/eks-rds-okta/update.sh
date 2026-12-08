@@ -810,6 +810,11 @@ retire_role() {
 step_eraser_role() {
   say_step "eraser IAM role$( ((CREATE_ROLE)) && echo " (--create-eraser-role$( ((V2)) && echo " --erase-protocol-v2"))" || echo " (created by the AWS admin)")"
   local explicit=1
+  # Fence-aware workers: 08 --print-iam-policy then lists their permissions too (summary sentinels,
+  # bucket settings), so the role created or checked here has them before the fence turns them on.
+  if (( ! STOP_LEGACY )) && fence_aware_capable; then
+    export ERASE_FENCE_AWARE_WORKERS=1; info "fence-capable worker images: the eraser role gets the fence-aware permissions"
+  fi
   if (( V2 )); then
     v2_policy; v2_prepare; explicit="$V2_EXPLICIT"
   elif (( CREATE_ROLE )) && [[ -z "$ERASER_ROLE_ARN" ]]; then
