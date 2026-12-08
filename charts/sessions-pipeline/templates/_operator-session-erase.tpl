@@ -57,10 +57,9 @@ writer stays scaled to zero. */ -}}
 {{- if ne $image $ingestImage }}{{ fail (printf "operator session erase with an active worker.components.%s requires the ingest edge and every fenced worker to run the same services image: the worker renders %s but ingestEdge.image is %s" $name $image $ingestImage) }}{{ end -}}
 {{- if not (dig "workerTransition" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.workerTransition.enabled=true (SESSION_ERASE_WORKER_TRANSITION on the ingest edge)" $name) }}{{ end -}}
 {{- if not (dig "unverifiedOutcome" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.unverifiedOutcome.enabled=true" $name) }}{{ end -}}
-{{- if eq $name "bob-costas" -}}
-{{- $provider := $root.Values.worker.locker.provider | default "s3" -}}
-{{- if ne $provider "s3" }}{{ fail (printf "operator session erase with an active worker.components.bob-costas requires worker.locker.provider=s3, not %s" $provider) }}{{ end -}}
-{{- end -}}
+{{- /* Every admitted fenced worker (bob-costas and referee) runs on the S3 Locker only. */ -}}
+{{- $provider := dig "locker" "provider" "s3" $root.Values.worker | default "s3" -}}
+{{- if ne (toString $provider) "s3" }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.locker.provider=s3, not %s" $name $provider) }}{{ end -}}
 {{- /* The env lists can change what the admitted Deployment runs: SERVICE and OTEL_SERVICE_NAME would replace or
 relabel the service, LOCKER_PROVIDER and PIPELINE_RAW_PROVIDER the storage. Reserve SERVICE and OTEL_SERVICE_NAME,
 and admit the two providers only as the literal s3 (never valueFrom). */ -}}

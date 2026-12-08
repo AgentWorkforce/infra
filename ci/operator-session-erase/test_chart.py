@@ -552,6 +552,16 @@ class OperatorSessionErase(unittest.TestCase):
             components(values)[name].setdefault("env", []).extend([{"name": "LOCKER_PROVIDER", "value": "s3"}, {"name": "PIPELINE_RAW_PROVIDER", "value": "s3"}])
         self.render("sessions-pipeline", values)
 
+    def test_fenced_referee_requires_s3_locker(self):
+        # P1: the S3-only Locker rule covers every admitted fenced worker, referee as well as bob-costas.
+        values = self.fenced_worker_values()
+        values["worker"]["components"]["bob-costas"]["replicas"] = 0
+        values["worker"].setdefault("locker", {}).update(provider="gcs", credentials={"mode": "podIdentity"}, endpoint="")
+        values["worker"].update(lockerInit={"enabled": False}, extraEnv=[{"name": n, "value": "x"} for n in (
+            "CLOUD_SQL_CONNECTION_NAME", "REDIS_HOST", "REDIS_PORT", "REDIS_AUTH_ENABLED", "REDIS_TRANSIT_ENCRYPTION",
+            "REDIS_TLS_CA_PEM", "PUBSUB_TOPIC", "PUBSUB_SUBSCRIPTION")])
+        self.render("sessions-pipeline", values, fail="worker.components.referee requires worker.locker.provider=s3, not gcs")
+
     def test_same_image_through_one_resolver_with_image_registry(self):
         # global.imageRegistry prefixes the relative worker repository; the ingest edge names the registry itself.
         # Both resolve to the same reference, so the identical image is admitted.
