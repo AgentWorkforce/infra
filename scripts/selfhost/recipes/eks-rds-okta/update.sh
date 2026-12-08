@@ -33,10 +33,15 @@
 #   opensearch    02-opensearch-roles.sh with that ARN (skipped when 02 already recorded the mapping,
 #                 or the domain has no fine-grained access control)
 #   legacy-workers  the fence refuses while legacy worker components run (hoopdb-indexer, referee,
-#                 bob-costas run by default). Stops and explains, unless --stop-legacy-workers: then
+#                 bob-costas run by default). When the target chart lists fence-capable worker images
+#                 (global.operatorSessionErase.fenceCapableWorkerDigests, helm show values), bob-costas
+#                 and referee keep running (summaries and status stay on; 08 --stage fence turns their
+#                 erase fence on) and only hoopdb-indexer goes to replicas 0 (the searchIndexer enqueues
+#                 its jobs); no pause. Older charts: stops and explains, unless --stop-legacy-workers: then
 #                 it sets sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES and runs
 #                 03-install.sh. That is reduced functionality (stale session status, no new summaries,
-#                 no legacy backfill): agree it with the install owner and Agent Relay support first
+#                 no legacy backfill): agree it with the install owner and Agent Relay support first.
+#                 --stop-legacy-indexer does the same for hoopdb-indexer alone (the others keep running)
 #   erase         08-session-erase.sh --check, then each stage it names (fence, bytes, api), one per
 #                 run, until --check says all three are on. Stops on the first refusal
 #   verify        07-verify.sh, then a summary with what is left for people to do
@@ -55,6 +60,7 @@
 #                                     policy agent-relay-session-eraser (eraserRolePermissions), and inline
 #                                     policy agent-relay-assume-session-eraser (ingestRoleStatement) on the
 #                                     ingest Pod Identity role. Nothing else in IAM
+#   --stop-legacy-indexer             scale only sessions-pipeline.worker.components.hoopdb-indexer to 0 (VALUES + 03)
 #   --snapshot                        create the RDS snapshot instead of asking for one
 #                                     (RDS_INSTANCE_ID=<id> if RDS_HOST is not an instance endpoint)
 #
@@ -102,6 +108,7 @@ fi
 
 STEPS="preflight snapshot upgrade eraser-role opensearch legacy-workers erase verify"
 TO="${TARGET_VERSION:-}"; CAP=enforce; EDGE=(); DRY=0; FROM=""; SNAP=0; STOP_LEGACY=0; ENV_ARG=""; TO_ARG=""; CREATE_ROLE=0
+STOP_INDEXER=0
 while (( $# )); do
   case "$1" in
     --to) [[ $# -ge 2 ]] || _die0 "--to needs a version"; TO_ARG="$2"; shift ;;
@@ -116,6 +123,7 @@ while (( $# )); do
     --snapshot) SNAP=1 ;;
     --stop-legacy-workers) STOP_LEGACY=1 ;;
     --create-eraser-role) CREATE_ROLE=1 ;;
+    --stop-legacy-indexer) STOP_INDEXER=1 ;;
     --enforce-capture-policy) CAP=enforce ;;
     --capture-policy) [[ $# -ge 2 ]] || _die0 "--capture-policy needs report or enforce"; CAP="$2"; shift ;;
     --capture-policy=*) CAP="${1#--capture-policy=}" ;;
@@ -629,6 +637,11 @@ create_eraser_role() { # arn explicit(0|1)
 step_eraser_role() {
   say_step "eraser IAM role$( ((CREATE_ROLE)) && echo " (--create-eraser-role)" || echo " (created by the AWS admin)")"
   local explicit=1
+  # Fence-aware workers: 08 --print-iam-policy then lists their permissions too (summary sentinels,
+  # bucket settings), so the role created or checked here has them before the fence turns them on.
+  if (( ! STOP_LEGACY )) && fence_aware_capable; then
+    export ERASE_FENCE_AWARE_WORKERS=1; info "fence-capable worker images: the eraser role gets the fence-aware permissions"
+  fi
   if (( CREATE_ROLE )) && [[ -z "$ERASER_ROLE_ARN" ]]; then
     # the account of this login (preflight read it); the partition from the region. The
     # default name is this install's own (one role per install, even in a shared account).
@@ -744,16 +757,156 @@ step_opensearch() {
 }
 
 # --- legacy workers (the fence refuses them) ---------------------------------------
+# A chart that lists fence-capable worker images (global.operatorSessionErase.fenceCapableWorkerDigests)
+# runs bob-costas and referee beside the erase: summaries and status stay on. hoopdb-indexer still
+# stops (the managed searchIndexer enqueues the status and summary jobs it used to fan out).
+# Read once per chart version (one helm show values, one render); the steps reuse the answer.
+# Captured first, then grepped: a pipe into grep -q could SIGPIPE helm and fail under pipefail.
+# Capable only when the images the target chart RENDERS with VALUES for the ingest edge and the
+# fence-aware workers (a mirror registry or global.imageRegistry included) are all in the list
+# (VALUES' own fenceCapableWorkerDigests if it sets one, else the chart's). A listed digest the
+# install does not run (a mirrored repository) is the old path, said once (FAC_WHY), not an 08 refusal.
+FAC_CV=""; FAC=1; FAC_WHY=""; FAC_SAID=""
+# fac_list FILE...: global.operatorSessionErase.fenceCapableWorkerDigests as Helm merges the files
+# (in order, the last file that sets the key wins). Only an active key counts, never a comment.
+fac_list() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+REF = re.compile(r"[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}")
+want = None
+for path in sys.argv[1:]:
+    try: lines = open(path).read().split("\n")
+    except OSError: continue
+    stack = []   # (indent, key) of the open block maps
+    for i, line in enumerate(lines):
+        body = line.split(" #")[0].rstrip() if not line.lstrip().startswith("#") else ""
+        if not body.strip(): continue
+        ind = len(body) - len(body.lstrip())
+        m = re.match(r"^\s*([A-Za-z0-9_.-]+|\"[^\"]+\")\s*:(.*)$", body)
+        if not m or body.lstrip().startswith("- "): continue
+        while stack and stack[-1][0] >= ind: stack.pop()
+        key, rest = m.group(1).strip('"'), m.group(2).strip()
+        path_keys = [k for _, k in stack] + [key]
+        if path_keys == ["global", "operatorSessionErase", "fenceCapableWorkerDigests"]:
+            refs = REF.findall(rest) if rest else []
+            if not rest:
+                for nxt in lines[i + 1:]:
+                    if not nxt.strip() or nxt.lstrip().startswith("#"): continue
+                    if len(nxt) - len(nxt.lstrip()) <= ind and not nxt.lstrip().startswith("- "): break
+                    item = nxt.split(" #")[0].strip()
+                    if not item.startswith("- "): break
+                    refs += REF.findall(item)
+            want = refs
+        if not rest: stack.append((ind, key))
+for r in sorted(set(want or [])): print(r)
+PY
+}
+# The ingest-edge and referee/bob-costas images the target chart renders with this install's values.
+faw_rendered_images() { # chart-version
+  local d args=() f kv=()
+  d="$(mktemp -d "$_PRIV/faw-chart.XXXXXX")"
+  helm pull "$HELM_CHART" --version "$1" --untar --untardir "$d" >/dev/null 2>"$d/err" || { echo "helm pull failed: $(head -c 160 "$d/err")" >&2; return 1; }
+  for f in ${HELM_EXTRA_VALUES:-}; do
+    if [[ -f "$f" ]]; then args+=(-f "$f"); elif [[ -f "$d/agent-relay/${f#charts/agent-relay/}" ]]; then args+=(-f "$d/agent-relay/${f#charts/agent-relay/}"); fi
+  done
+  args+=(-f "$VALUES")
+  [[ -s "$STATE_DIR/hoopdb-layout-values.yaml" ]] && args+=(-f "$STATE_DIR/hoopdb-layout-values.yaml")
+  placeholder "${ADMIN_EMAIL:-}" || args+=(--set-string "relay-control.bootstrap.adminEmail=$ADMIN_EMAIL")
+  kv=("$(kubectl --context "$KUBE_CONTEXT" version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion // empty' 2>/dev/null | sed -E 's/^(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/' || true)")
+  [[ -n "${kv[0]}" ]] && args+=(--kube-version "${kv[0]}")
+  helm template "$RELEASE" "$d/agent-relay" -n "$NAMESPACE" "${args[@]}" > "$d/out.yaml" 2>"$d/err" \
+    || { echo "helm template failed: $(grep -m1 -i error "$d/err" | head -c 200)" >&2; return 1; }
+  # the list from the same files, in the same order (chart defaults first)
+  local files=("$d/agent-relay/values.yaml") n
+  for (( n = 0; n < ${#args[@]}; n++ )); do [[ "${args[n]}" == -f ]] && files+=("${args[n+1]}"); done
+  fac_list "${files[@]}" | sed 's/^/LIST /'
+  python3 -I - "$d/out.yaml" <<'PY'
+import re, sys
+want = re.compile(r"^(ingest-edge|referee|bob-costas|session-status-worker|session-summary-worker)$")
+for doc in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
+    if not re.search(r"(?m)^kind:\s*Deployment\s*$", doc): continue
+    comp = re.search(r"(?m)^\s+app\.kubernetes\.io/component:\s*\"?([^\"\s]+)", doc)
+    name = re.search(r"(?m)^  name:\s*\"?([^\"\s]+)", doc)
+    if not ((comp and want.match(comp.group(1))) or (name and name.group(1).endswith("ingest-edge"))): continue
+    img = re.search(r"(?m)^\s+(?:- )?image:\s*\"?([^\"\s]+)", doc)
+    if img: print("IMG " + img.group(1))
+PY
+}
+fence_aware_capable() {
+  local cv="${CHART_VERSION:-${HELM_CHART_VERSION:-}}" vals list imgs i miss="" err out
+  [[ -n "$cv" ]] || return 1
+  if [[ "$FAC_CV" != "$cv" ]]; then
+    FAC_CV="$cv"; FAC=1; FAC_WHY=""; FAC_SAID=""
+    vals="$(private_tmp)"; helm show values "$HELM_CHART" --version "$cv" > "$vals" 2>/dev/null || : > "$vals"
+    list="$(fac_list "$vals")"
+    [[ -n "$list" ]] || return "$FAC"   # an older chart: no fence-aware workers (no message)
+    # The pinned kit's 08 must run fence-aware workers and the worker transition itself.
+    # Its worker-transition inputs must be final (WT_FINAL=1): with WT_FINAL=0 its fence stage
+    # can't select the transition, so the erase could not go past the fence.
+    if ! grep -q 'ERASE_FENCE_AWARE_WORKERS' "$KIT/08-session-erase.sh" 2>/dev/null \
+       || ! grep -qE '^WT_FUNCTION=' "$KIT/08-session-erase.sh" 2>/dev/null; then
+      FAC_WHY="the pinned recipe kit's 08-session-erase.sh (commit ${KIT_COMMIT:0:12}) has no fence-aware workers or worker transition; an update.sh that pins a kit with them takes this path"
+    elif ! grep -qE '^WT_FINAL=1([[:space:]]|$)' "$KIT/08-session-erase.sh" 2>/dev/null; then
+      FAC_WHY="the pinned recipe kit's 08-session-erase.sh (commit ${KIT_COMMIT:0:12}) has provisional worker-transition inputs (WT_FINAL is not 1); an update.sh that pins a kit with final inputs takes this path"
+    fi
+    err="$(private_tmp)"
+    if [[ -n "$FAC_WHY" ]]; then :
+    elif ! out="$(faw_rendered_images "$cv" 2>"$err")"; then
+      FAC_WHY="can't render chart $cv with VALUES to compare its worker images with fenceCapableWorkerDigests ($(head -c 200 "$err"))"
+    elif imgs="$(sed -n 's/^IMG //p' <<<"$out" | sort -u)"; [[ -z "$imgs" ]]; then
+      FAC_WHY="chart $cv rendered with VALUES has no ingest-edge or referee/bob-costas Deployment image to compare with fenceCapableWorkerDigests"
+    else
+      list="$(sed -n 's/^LIST //p' <<<"$out")"   # as Helm merges it: chart, extra values, VALUES, overlay
+      for i in $imgs; do grep -qxF "$i" <<<"$list" || miss="$miss $i"; done
+      if [[ -z "$miss" ]]; then FAC=0
+      else FAC_WHY="the ingest edge and fence-aware workers would run${miss}, which is not in global.operatorSessionErase.fenceCapableWorkerDigests ($(tr '\n' ' ' <<<"$list" | sed 's/ *$//')). A mirrored registry: if it is the same qualified digest, add that reference to the list (VALUES or an extra values file) and rerun"; fi
+    fi
+  fi
+  if (( FAC )) && [[ -n "$FAC_WHY" && -z "$FAC_SAID" ]]; then FAC_SAID=1; warn "fence-aware workers not used: $FAC_WHY. Taking the path without them (legacy workers stop before the fence)."; fi
+  return "$FAC"
+}
+step_legacy_fence_aware() { # comps: the running legacy components
+  export ERASE_FENCE_AWARE_WORKERS=1
+  local kept stop
+  kept="$(tr ' ' '\n' <<<"$1" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"
+  stop="$(tr ' ' '\n' <<<"$1" | grep -x 'hoopdb-indexer' || true)"
+  if [[ -n "$stop" ]]; then
+    local bak="$SD/values.yaml.before-legacy-workers"
+    [[ -f "$bak" ]] || cp "$VALUES" "$bak"
+    set_values '[[["sessions-pipeline","worker","components","hoopdb-indexer","replicas"],"0",true]]' \
+      || die "could not write hoopdb-indexer's replicas into VALUES (copy: $bak); edit VALUES by hand"
+    ok "VALUES: sessions-pipeline.worker.components.hoopdb-indexer.replicas: 0 (the searchIndexer enqueues its jobs; before: $bak)"
+    local rc; set +e; child 03-install.sh; rc=$?; set -e
+    (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
+    erase_check >/dev/null
+    ! grep -qw hoopdb-indexer <<<"$(legacy_active)" || stop "after 03, 08 --check still lists hoopdb-indexer running" legacy-workers
+  fi
+  ok "fence-aware workers keep running${kept:+ ($kept)}: summaries and status stay on"
+  info "08 --stage fence turns their erase fence on with the install fence"
+  mark legacy-workers "fence-aware"; result legacy-workers "fence-aware (${kept:-none} keep running${stop:+; hoopdb-indexer scaled to zero}; summaries stay on)"
+}
 step_legacy() {
   say_step "legacy worker components (the fence refuses them)"
   if (( DRY )); then
-    info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")"
+    (( STOP_LEGACY )) || ! fence_aware_capable || info "WOULD keep bob-costas and referee running (fence-capable images; summaries stay on), scale only hoopdb-indexer to 0 if it runs, and have 08 --stage fence turn their fence on"
+    info "WOULD read 08 --check: if the fence is next and legacy worker components run, stop$( ((STOP_LEGACY)) && echo ", or (--stop-legacy-workers) set their replicas to 0 in VALUES and run 03-install.sh")$( ((STOP_INDEXER && ! STOP_LEGACY)) && echo ", or (--stop-legacy-indexer) set hoopdb-indexer's replicas to 0 in VALUES and run 03-install.sh")"
     result legacy-workers "would check"; return 0
   fi
   erase_check >/dev/null
   local comps; comps="$(legacy_active)"
   if [[ "$NEXT_STAGE" != fence || -z "$comps" ]]; then ok "no legacy worker component in the way of the fence"; result legacy-workers "none running"; return 0; fi
-  if (( ! STOP_LEGACY )); then
+  # The target chart runs fence-aware workers: no pause, only hoopdb-indexer stops.
+  if (( ! STOP_LEGACY )) && fence_aware_capable; then step_legacy_fence_aware "$comps"; return 0; fi
+  local all="$comps" left=""
+  if (( STOP_INDEXER && ! STOP_LEGACY )); then   # hoopdb-indexer alone; the others keep running
+    left="$(tr ' ' '\n' <<<"$comps" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"
+    comps="$(tr ' ' '\n' <<<"$all" | grep -x 'hoopdb-indexer' || true)"
+    if [[ -z "$comps" ]]; then
+      warn "legacy worker components run: $left. --stop-legacy-indexer scales only hoopdb-indexer, which is not running; 08 --stage fence refuses while these do."
+      result legacy-workers "STOPPED: $left run"
+      pause "legacy worker components ($left) must be scaled to zero before the fence; agree it, then add --stop-legacy-workers" "" "--stop-legacy-workers"
+    fi
+  elif (( ! STOP_LEGACY )); then
     warn "legacy worker components run: $comps. 08 --stage fence refuses while they do."
     info "Scaling them to zero is REDUCED FUNCTIONALITY, not a harmless step (they are on by default on EKS)."
     info "A healthy searchIndexer keeps ordinary uploads listed and searchable, but hoopdb-indexer's backfill,"
@@ -779,12 +932,33 @@ step_legacy() {
   (( rc == 0 )) || warn "03-install.sh exited $rc: read its table above (UNKNOWN rows for the IAM simulator and S3 are expected)"
   erase_check >/dev/null
   comps="$(legacy_active)"
+  if (( STOP_INDEXER && ! STOP_LEGACY )); then
+    ! grep -qw hoopdb-indexer <<<"$comps" || stop "after 03, 08 --check still lists hoopdb-indexer running" legacy-workers
+    if [[ -n "$comps" ]]; then
+      warn "hoopdb-indexer is scaled to zero; legacy worker components still run: $comps. 08 --stage fence refuses while they do."
+      result legacy-workers "hoopdb-indexer scaled to zero; STOPPED: $comps run"
+      pause "legacy worker components ($comps) must be scaled to zero before the fence; agree it, then add --stop-legacy-workers" "" "--stop-legacy-workers"
+    fi
+    mark legacy-workers "hoopdb-indexer scaled to zero"; result legacy-workers "hoopdb-indexer scaled to zero (VALUES + 03)"; return 0
+  fi
   [[ -z "$comps" ]] || stop "after 03, 08 --check still lists legacy worker components running: $comps" legacy-workers
   mark legacy-workers "scaled to zero"; result legacy-workers "scaled to zero (VALUES + 03)"
 }
 
 # --- session erase stages (08) ----------------------------------------------------------
+# compatibleReceiptReaders (08's fence-aware fence): the first agent-relay release whose
+# relay-control (#433, cbe54593) and relay-web (#197, 518b9be1) read erased_unverified receipts.
+# Empty until that release is known. update.sh answers 08's question only for a target at or
+# above it; otherwise 08 asks (a terminal, or ERASE_RECEIPT_READERS_CONFIRMED=yes from the operator).
+RECEIPT_READERS_MIN_RELEASE=""
+ver_ge() { [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$2" ]]; }   # a >= b
 step_erase() {
+  # A resumed run (--from erase) skips the legacy-workers step: decide the mode again here.
+  (( STOP_LEGACY )) || ! fence_aware_capable || export ERASE_FENCE_AWARE_WORKERS=1
+  if [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 && -n "$RECEIPT_READERS_MIN_RELEASE" ]] && ver_ge "$TO" "$RECEIPT_READERS_MIN_RELEASE"; then
+    export ERASE_RECEIPT_READERS_CONFIRMED=yes
+    info "$TO >= $RECEIPT_READERS_MIN_RELEASE: its relay-control and relay-web read erased_unverified receipts (08's compatibleReceiptReaders answered)"
+  fi
   say_step "operator session erase (08-session-erase.sh, one stage per run)"
   if (( DRY )); then info "WOULD run 08 --check, then each stage it names in order (fence, bytes, api) until all three are on, stopping on any refusal"; result erase "would run"; return 0; fi
   local last="" ran="" rc

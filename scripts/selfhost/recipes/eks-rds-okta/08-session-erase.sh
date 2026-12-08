@@ -66,6 +66,28 @@
 source "$(dirname "$0")/lib.sh"
 usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
+# Fence-aware workers (FAW): the one-time owner operation that selects the worker transition
+# (the pipeline's supabase/operations/operator_erase_select_worker_transition.sql; the release's
+# migrations install the function, 08 only calls it). PROVISIONAL: the pipeline writer's inputs,
+# final only once the pipeline review passes. Change them here and nowhere else.
+WT_FUNCTION="operator_erase_select_worker_transition_v1"
+WT_FUNCTION_ARGS="boolean, text, text"            # pg_get_function_identity_arguments
+WT_MIGRATIONS='["96bulls:0007_summary_erase_cutover.sql","upstream:20261208030000_operator_erase_unverified_receipts.sql"]'
+WT_MODE_TABLE="sessions.operator_erase_install_mode"   # read-only: its mode column says if it is selected
+WT_MODE_SELECTED="worker_transition"
+WT_INGEST_ENV="SESSION_ERASE_WORKER_TRANSITION"   # the chart renders it =1 on the ingest edge
+# 0 while the inputs above are provisional: the one-way select refuses. The release flips it
+# to 1 once the pipeline function is final (pipeline review passed).
+WT_FINAL=0
+# compatibleReceiptReaders (FAW fence) attests that relay-control and relay-web read
+# erased_unverified receipts: relay-control containing #433 and relay-web containing #197.
+# The cluster shows image digests, not those commits, so the floor is the first agent-relay
+# release that ships both; empty until that release is known. Below it (or empty) the fence
+# asks (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
+RECEIPT_READERS_RELAY_CONTROL_COMMIT="cbe54593"   # relay-control #433
+RECEIPT_READERS_RELAY_WEB_COMMIT="518b9be1"       # relay-web #197
+RECEIPT_READERS_MIN_RELEASE=""                    # e.g. 2026.12.9
+
 MODE=""; STAGE=""
 while (( $# )); do
   case "$1" in
@@ -109,7 +131,7 @@ RC='.["relay-control"]'
 
 # --- What the cluster runs now (read-only) ---------------------------------
 VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"
-REV=""; RSTATUS=""; RCHART=""
+REV=""; RSTATUS=""; RCHART=""; RAPP=""
 load_release() {
   local l err; err="$(private_tmp)"
   # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
@@ -120,7 +142,7 @@ load_release() {
   fi
   [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
   REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
-  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
+  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"; RAPP="$(jq -r '.[0].app_version // ""' <<<"$l")"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json > "$VALS_ALL" 2>"$err" \
     || die "helm get values --all failed ($(head -c 200 "$err"))"
   helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json > "$VALS_USER" 2>"$err" \
@@ -163,7 +185,8 @@ load_live() {
           apiSecret: ref("SESSION_ERASE_API_SECRET"), s3Secret: ref("SESSION_ERASE_S3_ACCESS_KEY_ID"),
           pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME"),
           s3Auth: val("SESSION_ERASE_S3_AUTH"), osAuth: val("SESSION_ERASE_OPENSEARCH_AUTH"),
-          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN") }]' \
+          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION") }
+      | if .transition == "" then del(.transition) else . end]' \
     "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
   if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
@@ -181,12 +204,24 @@ role_none() { [[ "$(live "[.[] | select(.role == \"$1\") | .$2 | select(. != \"\
 # every Deployment of a role finished its rollout (old pods gone)
 role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | all(.rolled)")" == true ]]; }
 role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
+# Fence-aware workers (FAW): the ACTIVE bob-costas and referee Deployments (chart names
+# session-summary-worker and session-status-worker). Their chart renders SESSION_ERASE_FENCE_ENFORCED=1
+# (components.<name>.eraseFence.enforced), so the fence counts on them as on the readers.
+FW_SEL='select(.role == "legacy" and .replicas > 0 and (.component | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$")))'
+fw_names() { live "[.[] | $FW_SEL | .name] | join(\" \")"; }
+fw_fenced() { [[ "$(live "[.[] | $FW_SEL] | all(.fence == \"1\" and .rolled)")" == true ]]; }
+fw_unfenced() { live "[.[] | $FW_SEL | select(.fence != \"1\") | .name] | join(\" \")"; }
+fw_unrolled() { live "[.[] | $FW_SEL | select(.rolled | not) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
 
 # Effective settings from the computed values.
 # The OpenSearch placeholders values-eks-rds-native.yaml ships (tests/session-erase.sh checks them).
 OS_PROFILE_URL="https://search.placeholder.company"; OS_PROFILE_REGION="us-west-2"
 derive() {
   FENCE=0; vt '.global.operatorSessionErase.fenceEnforced' && FENCE=1
+  # Fence-aware workers: bob-costas and referee images qualified in fenceCapableWorkerDigests run
+  # beside the erase (worker.components.<name>.eraseFence.enforced; the chart checks the digest).
+  # ERASE_FENCE_AWARE_WORKERS=1 (update.sh sets it) asks the fence stage to turn that on.
+  FAW=0; [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 || "$(v "[($SP.worker.components // {}) | to_entries[] | select(.value.eraseFence.enforced == true)] | length")" -gt 0 ]] && FAW=1
   BYTES=0; vt "$SP.operatorSessionErase.bytes.enabled" && BYTES=1
   API=0; vt "$SP.operatorSessionErase.api.enabled" && API=1
   HANDOFF=0; vt "$RC.sessionErasureApi.enabled" && HANDOFF=1
@@ -307,17 +342,238 @@ bucket_versioning() {
   # A bucket that was never versioned answers with no body at all.
   if [[ -z "${s//[[:space:]]/}" ]]; then VERSIONING=Disabled; else VERSIONING="$(jq -r '.Status // "Disabled"' <<<"$s")"; fi
 }
+# FAW only: the Locker bucket settings the fence-aware erase relies on. Read-only (s3api with this
+# login); an answer this login can't get is UNKNOWN (reported, not counted), never a pass or a FAIL.
+# [skip-versioning]: bytes_prereqs checks versioning itself.
+faw_bucket_prereqs() {
+  local b="$BUCKET" out err code
+  [[ -n "$b" ]] || { echo "NO no Locker bucket in the release :: set sessions-pipeline.ingestEdge.locker.bucket (or site.sessionsBucket)"; return 0; }
+  if [[ "${1:-}" != skip-versioning ]]; then
+    case "$VERSIONING" in
+      Enabled) echo "OK Locker bucket $b versioning Enabled" ;;
+      unknown) echo "UNKNOWN can't read versioning of bucket $b with this login (s3:GetBucketVersioning) :: confirm with the AWS admin that it is Enabled" ;;
+      *) echo "NO Locker bucket $b versioning is $VERSIONING :: the AWS admin enables it: aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled" ;;
+    esac
+  fi
+  err="$(private_tmp)"
+  if out="$(aws s3api get-bucket-encryption --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    local algs; algs="$(jq -r '[.ServerSideEncryptionConfiguration.Rules[]?.ApplyServerSideEncryptionByDefault.SSEAlgorithm // empty] | unique | join(" ")' <<<"$out" 2>/dev/null || echo "unreadable")"
+    if [[ "$algs" == unreadable ]]; then echo "UNKNOWN the default encryption of bucket $b could not be parsed :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"
+    elif [[ "$algs" == *aws:kms* ]]; then echo "NO Locker bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption --bucket $b --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}'"
+    elif [[ -z "$algs" || "$algs" == AES256 ]]; then echo "OK Locker bucket $b default encryption ${algs:-none}${algs:+ (SSE-S3)}"
+    else echo "NO Locker bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 (AES256) only"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"   # none: UNKNOWN, the checks go on
+    if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "OK Locker bucket $b default encryption none"
+    else echo "UNKNOWN can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration) :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"; fi
+  fi
+  if out="$(aws s3api get-bucket-lifecycle-configuration --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    # rules in force whose prefix overlaps the key root (no prefix = the whole bucket)
+    local hits; hits="$(jq -r --arg k "$KEYROOT/" '
+      [.Rules[]? | select(.Status == "Enabled")
+       | (.Filter.Prefix // .Filter.And.Prefix // .Prefix // "") as $p
+       | select(($k | startswith($p)) or ($p | startswith($k)))
+       | { id: (.ID // "<no ID>"),
+           why: [ (if ((.Expiration // {}) | del(.ExpiredObjectDeleteMarker) | length) > 0 then "Expiration" else empty end),
+                  (if .Expiration.ExpiredObjectDeleteMarker == true then "ExpiredObjectDeleteMarker" else empty end),
+                  (if .NoncurrentVersionExpiration != null then "NoncurrentVersionExpiration" else empty end) ] }
+       | select(.why | length > 0) | "\(.id) (\(.why | join(", ")))"]
+      | join("; ")' <<<"$out" 2>/dev/null || echo "unreadable answer")"
+    if [[ "$hits" == "unreadable answer" ]]; then echo "UNKNOWN the lifecycle rules of bucket $b could not be parsed :: confirm with the AWS admin that no rule under $KEYROOT/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"
+    elif [[ -z "$hits" ]]; then echo "OK no lifecycle rule expires objects or versions under $KEYROOT/ in bucket $b"
+    else echo "NO lifecycle rules on bucket $b expire objects or versions under $KEYROOT/: $hits :: the AWS admin removes Expiration, NoncurrentVersionExpiration and ExpiredObjectDeleteMarker from those rules, or scopes them outside $KEYROOT/ (aws s3api put-bucket-lifecycle-configuration)"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"   # none: UNKNOWN, the checks go on
+    if [[ "$code" == NoSuchLifecycleConfiguration* ]]; then echo "OK no lifecycle rule on bucket $b"
+    else echo "UNKNOWN can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule under $KEYROOT/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
+  fi
+}
+# --- FAW worker transition (WT_* at the top) --------------------------------------------
+# The install id update.sh tags the eraser role with, and its hash (state scoped per install).
+WT_INSTALL="${EKS_CLUSTER:-${KUBE_CONTEXT:-}}/${NAMESPACE:-}/${RELEASE:-}"
+sha256_hex() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
+WT_HASH="$(printf '%s|%s|%s' "${KUBE_CONTEXT:-}" "${NAMESPACE:-}" "${RELEASE:-}" | sha256_hex | cut -c1-8)"
+WT_DIR="${STATE_DIR:-}/session-erase/worker-transition-$WT_HASH"
+WT_DONE="$WT_DIR/selected"; WT_PENDING="$WT_DIR/pending"
+WT_DIGEST=""; WT_ROLE=""
+# The facts the operation attests ($1 = true), checked against the live cluster. OK/NO lines;
+# sets WT_DIGEST (the one services image) and WT_ROLE (the eraser role ARN as configured).
+worker_transition_prereqs() {
+  local raw imgs bad_img want n owner key
+  raw="$(private_tmp)"
+  k get deploy -l "$REL_LABEL" -o json > "$raw" 2>/dev/null || { echo "NO can't list the Deployments of $RELEASE :: rerun when the cluster answers"; return 0; }
+  # the ingest edge and every ACTIVE fence-aware worker (bob-costas, referee): name, image, rollout, env
+  jq -c '[.items[] | (.metadata.labels // {}) as $l | ($l["app.kubernetes.io/component"] // "") as $c | .metadata.name as $n
+      | (if ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
+         elif ($l["app.kubernetes.io/name"] == "sessions-pipeline-worker" and ($c | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$"))
+               and ((.spec.replicas // 1) > 0)) then "worker" else empty end) as $role
+      | { name: $n, role: $role, image: (.spec.template.spec.containers[0].image // ""),
+          rolled: (((.status.observedGeneration // 0) >= (.metadata.generation // 0)) and ((.status.updatedReplicas // 0) == (.spec.replicas // 1))
+                   and ((.status.replicas // 0) == (.status.updatedReplicas // 0)) and ((.status.availableReplicas // 0) == (.status.updatedReplicas // 0))),
+          env: ([.spec.template.spec.containers[]?.env[]? | select(.name == $wt) | .value] | first // "") }]' \
+    --arg wt "$WT_INGEST_ENV" "$raw" > "$raw.s" 2>/dev/null || { echo "NO can't read the Deployment list :: rerun"; return 0; }
+  [[ "$(jq '[.[] | select(.role == "ingest")] | length' "$raw.s")" -gt 0 ]] || echo "NO no ingest edge Deployment found :: the attestation covers the ingest edge; check the release"
+  n="$(jq -r '[.[] | select(.rolled | not) | .name] | join(" ")' "$raw.s")"
+  [[ -z "$n" ]] && echo "OK every ingest edge and fence-aware worker rollout has finished" \
+    || echo "NO rollout not finished: $n :: wait for it (kubectl -n $NAMESPACE rollout status deploy/<name>), then rerun --stage fence"
+  imgs="$(jq -r '[.[] | .image] | unique | join(" ")' "$raw.s")"
+  want="$(v '(.global.operatorSessionErase.fenceCapableWorkerDigests // []) | join(" ")')"
+  bad_img="$(jq -r '[.[] | select(.image | test("^[^@ ]+@sha256:[0-9a-f]{64}$") | not) | "\(.name) (\(.image))"] | join(", ")' "$raw.s")"
+  if [[ -n "$bad_img" ]]; then echo "NO not pinned by digest (<repository>@sha256:<64 hex>): $bad_img :: deploy the release's services image by digest"
+  elif [[ "$imgs" == *" "* ]]; then echo "NO the ingest edge and the fence-aware workers run different images: $(jq -r '[.[] | "\(.name)=\(.image)"] | join(", ")' "$raw.s") :: they must all run one services image (ingestEdge.image and worker.image, the same digest)"
+  elif [[ -z "$imgs" ]]; then echo "NO no image read from the Deployments :: check the release"
+  elif ! tr ' ' '\n' <<<"$want" | grep -qxF "$imgs"; then echo "NO the services image $imgs is not in global.operatorSessionErase.fenceCapableWorkerDigests (${want:-empty}) :: upgrade to the release that qualifies it"
+  else WT_DIGEST="$imgs"; echo "OK the ingest edge and every active fence-aware worker run $imgs (listed in fenceCapableWorkerDigests)"; fi
+  n="$(jq -r --arg one 1 '[.[] | select(.role == "ingest" and .env != $one) | .name] | join(" ")' "$raw.s")"
+  [[ -z "$n" ]] && echo "OK the ingest edge carries $WT_INGEST_ENV=1" \
+    || echo "NO $n lacks $WT_INGEST_ENV=1 :: the fence-aware fence keys (global.operatorSessionErase.workerTransition.enabled) are not deployed; rerun --stage fence once they are"
+  # Migrations: no cheap read of the applied migration list here (96bulls and upstream keep their
+  # own ledgers). The function exists only once the release's migrations ran: the Job checks pg_proc.
+  owner="$(v "$SP.worker.migrations.hoopdb.existingSecret // \"agent-relay-secrets\"")"; key="$(v "$SP.worker.migrations.hoopdb.key // \"HOOPDB_MIGRATION_URL\"")"
+  WT_SECRET="$owner"; WT_KEY="$key"
+  # TLS to RDS verified (PGSSLMODE=verify-full against the rds-ca ConfigMap), as 03b's owner Jobs do
+  k get cm rds-ca >/dev/null 2>&1 && echo "OK ConfigMap rds-ca present (the owner connection verifies the RDS certificate)" \
+    || echo "NO ConfigMap rds-ca missing :: 03-install.sh writes it; the owner connection verifies TLS to RDS (verify-full) and never falls back to plaintext"
+  [[ "$(secret_state "$owner" "$key")" == present ]] && echo "OK HoopDb migration owner URL in Secret $owner ($key)" \
+    || echo "NO no HoopDb migration owner URL in Secret $owner ($key) :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret), then rerun --stage fence"
+  [[ -n "$ROLE_ARN" ]] || ROLE_ARN="$ERASE_AWS_ROLE_ARN"
+  if [[ -n "$ROLE_ARN" ]]; then WT_ROLE="$ROLE_ARN"; echo "OK eraser role $ROLE_ARN (its SHA-256 is attested)"
+  else echo "NO no eraser role ARN :: set ERASE_AWS_ROLE_ARN (the eraser role) in env.sh"; fi
+}
+WT_SECRET=""; WT_KEY=""
+# One psql Job IN the cluster as the HoopDb migration owner (its URL stays in the Secret).
+# step read: "FUNC <schema>|missing", "MODE selected|none|unknown". step select: "SELECTED <out>".
+# Prints the Job's lines and DONE only when it completed.
+# Job and ConfigMap names carry the install hash and a per-run id: two releases (or two runs) in one
+# namespace never delete, or read the logs of, each other's Job.
+worker_transition_job() { # read|select [record-sha role-sha]
+  local name img
+  name="kit-erase-wt-$1-$WT_HASH-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
+  local script; script="$(private_tmp)"
+  cat > "$script" <<'SH'
+set -u
+q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 "$@"; }
+fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND pg_get_function_identity_arguments(p.oid) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(printf '%s' "$fn" | tr '\n' ' ' | head -c 160)"; echo DONE; exit 0; }
+if [ "$(printf '%s\n' "$fn" | grep -c .)" != 1 ]; then echo "FUNC missing"; echo DONE; exit 0; fi
+echo "FUNC $fn"
+if [ "$WT_STEP" = read ]; then
+  m="$(q -c "SELECT CASE WHEN to_regclass('$WT_MODE_TABLE') IS NULL THEN 'unknown' WHEN EXISTS (SELECT 1 FROM $WT_MODE_TABLE WHERE mode = '$WT_MODE_SELECTED') THEN 'selected' ELSE 'none' END" 2>/dev/null)" || m=unknown
+  echo "MODE ${m:-unknown}"
+else
+  # its own READ COMMITTED transaction; the function refuses once any receipt exists (one-way)
+  r="$(q -v rec="$WT_RECORD_SHA" -v role="$WT_ROLE_SHA" <<SQL 2>&1
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SELECT "$fn"."$WT_FUNCTION"(true, :'rec', :'role');
+COMMIT;
+SQL
+)" || { echo "ERROR $(printf '%s' "$r" | tr '\n' ' ' | head -c 300)"; echo DONE; exit 0; }
+  echo "SELECTED $(printf '%s' "$r" | grep -vxE 'BEGIN|COMMIT' | tr '\n' ' ' | head -c 160)"
+fi
+echo DONE
+SH
+  k create cm "$name" --from-file=wt.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
+  jq -n --arg n "$name" --arg img "$img" --arg step "$1" --arg rec "${2:-}" --arg role "${3:-}" --arg s "$WT_SECRET" --arg key "$WT_KEY" \
+     --arg fn "$WT_FUNCTION" --arg args "$WT_FUNCTION_ARGS" --arg tbl "$WT_MODE_TABLE" --arg sel "$WT_MODE_SELECTED" '
+   { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n },
+     spec: { backoffLimit: 0, ttlSecondsAfterFinished: 300, template: { spec: {
+       restartPolicy: "Never", automountServiceAccountToken: false,
+       securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
+       volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca" } } ],
+       containers: [ { name: "psql", image: $img, command: ["bash", "/s/wt.sh"],
+         env: [ { name: "WT_STEP", value: $step }, { name: "WT_RECORD_SHA", value: $rec }, { name: "WT_ROLE_SHA", value: $role },
+           { name: "WT_FUNCTION", value: $fn }, { name: "WT_FUNCTION_ARGS", value: $args },
+           { name: "WT_MODE_TABLE", value: $tbl }, { name: "WT_MODE_SELECTED", value: $sel },
+           { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
+           { name: "OWNER_URL", valueFrom: { secretKeyRef: { name: $s, key: $key } } } ],
+         securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+         volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
+    | k apply -f - >/dev/null || { echo "ERROR can't create the Job $name"; return 0; }
+  local s="" _
+  for _ in $(seq "${DBCHECK_WAIT_LOOPS:-60}"); do
+    s="$(k get job "$name" -o jsonpath='{.status.succeeded}{"/"}{.status.failed}' 2>/dev/null || true)"
+    [[ "$s" == 1/* || "$s" == */1 ]] && break; sleep "${DBCHECK_POLL:-3}"
+  done
+  local out; out="$(k logs "job/$name" 2>/dev/null || true)"
+  if [[ "$s" == 1/* ]] && grep -qx DONE <<<"$out"; then grep -E '^(FUNC|MODE|SELECTED|ERROR) ' <<<"$out" || true; echo DONE
+  else grep -E '^(FUNC|MODE|SELECTED|ERROR) ' <<<"$out" || true; echo "ERROR the Job $name did not complete (status '$s'; kubectl -n $NAMESPACE logs job/$name)"; fi
+  k delete job "$name" --ignore-not-found --wait=false >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
+}
+# Select the worker transition: once per install, before the first erase (the fence stage, after
+# its rollout: only then does the ingest edge carry SESSION_ERASE_WORKER_TRANSITION=1, so that is
+# the earliest point where every attested fact holds; no erase is possible before bytes and api).
+worker_transition_select() {
+  log "Worker transition (fence-aware workers; one-time owner operation)"
+  if [[ -f "$WT_DONE" ]]; then ok "worker transition already selected for this install ($WT_DONE: $(head -n1 "$WT_DONE"))"; return 0; fi
+  mkdir -p "$WT_DIR"; chmod 700 "$STATE_DIR/session-erase" "$WT_DIR"
+  local req out fnline mode rec rsha osha at
+  req="$(private_tmp)"; worker_transition_prereqs > "$req"; report bad < "$req"
+  (( FAILS == 0 )) || die "the worker transition is not selected: $FAILS unmet requirement(s) above (the fence stays on). Fix them, then rerun --stage fence"
+  out="$(worker_transition_job read)"
+  grep -q '^ERROR ' <<<"$out" && die "can't read the HoopDb state as the migration owner: $(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-); nothing selected. Rerun --stage fence"
+  fnline="$(sed -n 's/^FUNC //p' <<<"$out")"; mode="$(sed -n 's/^MODE //p' <<<"$out")"
+  [[ "$fnline" != missing && -n "$fnline" ]] || die "the release's migrations have not run: $WT_FUNCTION($WT_FUNCTION_ARGS) is not in pg_proc. Finish the upgrade (its migrate Job), then rerun --stage fence; nothing selected"
+  ok "$fnline.$WT_FUNCTION($WT_FUNCTION_ARGS) is installed (the release's migrations ran)"
+  if [[ "$mode" == selected ]]; then
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "found selected in $WT_MODE_TABLE" > "$WT_DONE"; rm -f "$WT_PENDING"
+    ok "the database already shows the worker transition selected ($WT_MODE_TABLE); not run again"; return 0
+  fi
+  [[ ! -f "$WT_PENDING" ]] || die "an earlier run started the worker transition and its outcome is unknown ($WT_PENDING), and the database does not show it ($WT_MODE_TABLE: ${mode:-unknown}). It is one-way: never re-run blindly. Ask Agent Relay support to check, then remove $WT_PENDING to retry"
+  (( WT_FINAL )) || die "worker-transition inputs are provisional; awaiting pipeline review (WT_FINAL=0 in this script: the release that finalizes $WT_FUNCTION sets it to 1). Nothing selected; the fence stays on"
+  # the attestation record: canonical JSON, no trailing newline; $2 is the SHA-256 of these bytes
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$WT_DIR/attestation-$RUN_TS.json"
+  jq -cnj --arg i "$WT_INSTALL" --arg d "sha256:${WT_DIGEST##*@sha256:}" --argjson m "$WT_MIGRATIONS" --arg at "$at" \
+    '{install: $i, servicesDigest: $d, migrations: $m, workerTransitionEnv: true, at: $at}' > "$rec" || die "could not write $rec"
+  chmod 600 "$rec"; cp "$rec" "$EVID/worker-transition-attestation.json"
+  rsha="$(sha256_hex < "$rec")"; osha="$(printf '%s' "$WT_ROLE" | sha256_hex)"
+  info "attestation record: $rec (SHA-256 $rsha); eraser role SHA-256 $osha"
+  confirm "Select the worker transition for this install? One-way: $WT_FUNCTION(true, <record>, <role>) as the HoopDb migration owner, before the first erase"
+  printf '%s %s %s\n' "$at" "$rsha" "$osha" > "$WT_PENDING"
+  out="$(worker_transition_job select "$rsha" "$osha")"
+  if grep -q '^SELECTED ' <<<"$out" && grep -qx DONE <<<"$out"; then
+    printf '%s %s %s %s\n' "$at" "$rsha" "$osha" "$WT_DIGEST" > "$WT_DONE"; rm -f "$WT_PENDING"
+    ok "worker transition SELECTED ($(sed -n 's/^SELECTED //p' <<<"$out" | head -n1)); recorded in $WT_DONE"
+  elif grep -q '^ERROR ' <<<"$out" && grep -qx DONE <<<"$out"; then
+    # The call reported an error. Read the mode again before forgetting the attempt (a commit
+    # can land even when the client sees an error): selected is done, none clears, unknown keeps.
+    local why; why="$(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)"
+    mode="$(worker_transition_job read | sed -n 's/^MODE //p' | head -n1)"
+    case "$mode" in
+      selected)
+        printf '%s %s %s %s\n' "$at" "$rsha" "$osha" "$WT_DIGEST" > "$WT_DONE"; rm -f "$WT_PENDING"
+        ok "worker transition SELECTED (the call reported '$why', but $WT_MODE_TABLE shows it selected); recorded in $WT_DONE" ;;
+      none)
+        rm -f "$WT_PENDING"   # rolled back: nothing selected
+        die "$WT_FUNCTION refused: $why. $WT_MODE_TABLE shows nothing selected; the fence stays on" ;;
+      *)
+        die "$WT_FUNCTION reported '$why' and $WT_MODE_TABLE can't be read now (${mode:-no answer}): the outcome is unknown, so $WT_PENDING stays. Rerun --stage fence: it reads $WT_MODE_TABLE first and never re-runs blindly" ;;
+    esac
+  else
+    die "the worker transition Job did not finish ($(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)): its outcome is unknown, so $WT_PENDING stays. Rerun --stage fence: it reads $WT_MODE_TABLE first and never re-runs blindly"
+  fi
+}
+# Fence-aware workers (FAW): the eraser also writes the summary sentinel objects and reads the
+# bucket settings the FAW preflight checks. Outside FAW the permission list is unchanged.
+# shellcheck disable=SC2016  # jq variables, bound by the jq calls that use it
+FAW_S3_JQ='def faw_s3: if $faw then [
+    { Sid: "WriteSummaryEraseSentinels", Effect: "Allow", Action: "s3:PutObject", Resource: $sum },
+    { Sid: "ReadBucketEraseSettings", Effect: "Allow",
+      Action: [ "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetEncryptionConfiguration" ], Resource: $b } ]
+  else [] end;'
 partition() { case "${LREGION:-$AWS_REGION}" in us-gov-*) echo aws-us-gov ;; cn-*) echo aws-cn ;; *) echo aws ;; esac; }
 print_s3_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
   local p; p="$(partition)"
-  jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" '
+  jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" "$FAW_S3_JQ"'
     { Version: "2012-10-17",
-      Statement: [
+      Statement: ([
         { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
           Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
         { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion",
-          Resource: $o } ] }'
+          Resource: $o } ] + faw_s3) }'
 }
 # --- Role mode (EKS Pod Identity): facts and policies, read-only -------------------------
 # The ingest ServiceAccount's Pod Identity role: ERASE_INGEST_ROLE_ARN, else the EKS association.
@@ -378,13 +634,14 @@ print_iam_policy() {
   osreg="${OS_REGION:-${AWS_REGION:-<region>}}"; dom="${OPENSEARCH_DOMAIN:-<domain>}"
   placeholder "$dom" && dom="<domain>"
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" \
      --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*/_delete_by_query" --argjson os "$( ((os)) && echo true || echo false)" --argjson s3 "$( ((s3)) && echo true || echo false)" \
-     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" '
+     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" "$FAW_S3_JQ"'
     { eraserRolePermissions: { Version: "2012-10-17",
         Statement: ((if $s3 then [
           { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
             Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
-          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] else [] end)
+          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] + faw_s3 else [] end)
           + (if $os then [ { Sid: "DeleteSessionSearchDocuments", Effect: "Allow", Action: "es:ESHttpPost", Resource: $es } ] else [] end)) },
       eraserRoleTrust: { Version: "2012-10-17",
         Statement: [ { Sid: "IngestPodIdentityAssumesEraser", Effect: "Allow", Principal: { AWS: $ingest },
@@ -484,8 +741,20 @@ fence_prereqs() {
     echo "NO the legacy alleyoop ingest Deployment is on :: set sessions-pipeline.alleyoop.deployment.enabled: false (the native ingest edge is the only writer the fence covers)"
   else echo "OK legacy alleyoop ingest off"; fi
   comps="$(v "[($SP.worker.components // {}) | to_entries[] | select(.value.enabled == true and ((.value.replicas // 1) > 0)) | .key] | join(\" \")")"
+  if (( FAW )); then
+    local kept="" c rest=""
+    for c in $comps; do case "$c" in referee|bob-costas) kept="$kept $c" ;; *) rest="$rest $c" ;; esac; done
+    [[ -n "$kept" ]] && echo "OK fence-aware workers stay on:$kept (summaries and status keep running)"
+    comps="${rest# }"
+    [[ "$(v '(.global.operatorSessionErase.fenceCapableWorkerDigests // []) | length')" -gt 0 ]] \
+      && echo "OK fence-capable worker images listed" \
+      || echo "NO no fence-capable worker image is listed :: upgrade to a release whose chart lists one (global.operatorSessionErase.fenceCapableWorkerDigests)"
+    faw_bucket_prereqs
+    # The one-time worker transition runs after this stage's rollout (worker_transition_select).
+  fi
   if [[ -n "$comps" ]]; then
     echo "NO legacy worker Deployments active: $comps :: set sessions-pipeline.worker.components.<name>.replicas: 0 for each ($(sed 's/ /, /g' <<<"$comps")). They stop running; agree that with the install owner and Agent Relay support first"
+  elif (( FAW )); then echo "OK no other legacy worker component running"
   else echo "OK no legacy worker component running"; fi
   vt "$SP.worker.sessionAnalysis.enabled" && echo "NO sessions-pipeline.worker.sessionAnalysis.enabled is true :: set it false (no erase obligation yet)" \
     || echo "OK session analysis off"
@@ -495,8 +764,14 @@ fence_prereqs() {
   else echo "NO $((NATIVE + INDEXER)) search consumers enabled :: exactly one of sessions-pipeline.nativeConsumer / searchIndexer must be enabled"; fi
   [[ "$PROVIDER" == s3 ]] && echo "OK Locker provider s3" \
     || echo "NO ingestEdge.locker.provider is $PROVIDER :: this recipe's erase path is S3 only"
-  legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0) | .name] | join(" ")')"
-  [[ -z "$legacy" ]] && echo "OK no legacy writer Deployment running in the cluster" \
+  if (( FAW )); then
+    legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0)
+      | select(.component | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$") | not)
+      | .name] | join(" ")')"
+  else
+    legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0) | .name] | join(" ")')"
+  fi
+  [[ -z "$legacy" ]] && echo "OK no $( ((FAW)) && echo "other " )legacy writer Deployment running in the cluster" \
     || echo "NO legacy Deployments still running: $legacy :: they must be scaled to zero through the values above (helm), not by hand"
 }
 # The fence counts only once every reader, consumer and ingest pod runs it: a
@@ -504,6 +779,7 @@ fence_prereqs() {
 fence_live_ok() {
   local r
   for r in reader consumer ingest; do role_all "$r" fence && role_rolled "$r" || return 1; done
+  if (( FAW )); then fw_fenced || return 1; fi   # and every active fence-aware worker, old pods gone
 }
 # The erase API is off in what is SERVING: no ingest template with it, no Control
 # template with the URL, and both rollouts finished (old API pods gone).
@@ -564,6 +840,11 @@ bytes_prereqs() {
   pool="$(v "$SP.ingestEdge.postgres.poolMax // 4")"
   (( pool >= 2 )) && echo "OK ingest Postgres poolMax $pool (>= 2)" \
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
+  if (( FAW )); then
+    faw_bucket_prereqs skip-versioning
+    [[ -f "$WT_DONE" ]] && echo "OK worker transition selected ($WT_DONE)" \
+      || echo "NO the worker transition is not selected :: rerun --stage fence (it selects it once the fence-aware fence is live)"
+  fi
   if [[ "$VERSIONING" == Enabled ]]; then echo "OK Locker bucket $BUCKET is versioned"
   # ERASE_BUCKET_VERSIONED=yes stands in only for an answer this login could not get,
   # never against a Disabled/Suspended answer AWS did give.
@@ -683,6 +964,8 @@ report() { # bad|pend : print the requirement lines; NO lines count as FAIL/TODO
   while IFS= read -r line; do
     case "$line" in
       OK\ *) ok "${line#OK }" ;;
+      UNKNOWN\ *) line="${line#UNKNOWN }"; warn "UNKNOWN ${line%% :: *}"   # this login can't read it: not counted
+             if [[ "$line" == *" :: "* ]]; then info "      to do: ${line#* :: }"; fi ;;
       NO\ *) line="${line#NO }"; "$how" "${line%% :: *}"
              if [[ "$line" == *" :: "* ]]; then info "      fix: ${line#* :: }"; fi ;;
     esac
@@ -772,7 +1055,19 @@ PY
 # Settings each stage writes (set_values format: [path[], value, raw]).
 stage_settings() {
   case "$1" in
-    fence) jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false]]' ;;
+    fence)
+      # Fence-aware workers: their fence goes on with the install fence, and every receipt is
+      # erased_unverified. The release that lists fence-capable worker images ships
+      # relay-control/relay-web that read erased_unverified, which compatibleReceiptReaders attests.
+      # The chart also requires workerTransition.enabled while fenced workers are active.
+      if (( FAW )); then
+        jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false],
+                 [["sessions-pipeline","worker","components","bob-costas","eraseFence","enforced"], true, false],
+                 [["sessions-pipeline","worker","components","referee","eraseFence","enforced"], true, false],
+                 [["global","operatorSessionErase","unverifiedOutcome","enabled"], true, false],
+                 [["global","operatorSessionErase","compatibleReceiptReaders"], true, false],
+                 [["global","operatorSessionErase","workerTransition","enabled"], true, false]]'
+      else jq -nc '[[["global","operatorSessionErase","fenceEnforced"], true, false]]'; fi ;;
     bytes)
       # each store on its own mode (derive): S3 by role or Secret, search by SigV4, Secret or PostgreSQL
       jq -nc --arg r "$ROLE_ARN" --arg s3 "$ERASE_S3_SECRET" --arg pg "$ERASE_PG_SECRET" --arg os "$ERASE_OPENSEARCH_SECRET" \
@@ -906,6 +1201,22 @@ sync_values() { # stage
   finish
 }
 
+# compatibleReceiptReaders is never written true silently: the deployed release is at or above
+# RECEIPT_READERS_MIN_RELEASE, or the operator confirms (ERASE_RECEIPT_READERS_CONFIRMED=yes or a
+# typed yes; ERASE_CONFIRM=yes does not answer this one). Already true in the release: nothing to ask.
+receipt_readers_gate() {
+  local q="relay-control (with #433, $RECEIPT_READERS_RELAY_CONTROL_COMMIT) and relay-web (with #197, $RECEIPT_READERS_RELAY_WEB_COMMIT) read erased_unverified receipts"
+  if vt '.global.operatorSessionErase.compatibleReceiptReaders'; then ok "compatibleReceiptReaders is already true in the release"; return 0; fi
+  if [[ -n "$RECEIPT_READERS_MIN_RELEASE" && -n "$RAPP" && "$RAPP" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+     && [[ "$(printf '%s\n%s\n' "$RECEIPT_READERS_MIN_RELEASE" "$RAPP" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" == "$RECEIPT_READERS_MIN_RELEASE" ]]; then
+    ok "the release runs $RAPP (>= $RECEIPT_READERS_MIN_RELEASE): $q; compatibleReceiptReaders: true"; return 0
+  fi
+  local why="the release runs ${RAPP:-an unknown version}; the first release known to ship them is ${RECEIPT_READERS_MIN_RELEASE:-not set yet}"
+  if [[ "${ERASE_RECEIPT_READERS_CONFIRMED:-}" == yes ]]; then info "confirmed by ERASE_RECEIPT_READERS_CONFIRMED=yes ($why): $q"; return 0; fi
+  [[ -t 0 ]] || die "compatibleReceiptReaders needs a confirmation ($why): check that $q, then rerun with ERASE_RECEIPT_READERS_CONFIRMED=yes; nothing changed"
+  local a; read -r -p "    $why. Do $q? Type yes: " a
+  [[ "$a" == yes ]] || die "compatibleReceiptReaders not confirmed; nothing changed"
+}
 confirm() { # question
   [[ "${ERASE_CONFIRM:-}" == yes ]] && { info "confirmed by ERASE_CONFIRM=yes: $1"; return 0; }
   [[ -t 0 ]] || die "not a terminal: confirm with ERASE_CONFIRM=yes ($1)"
@@ -1011,6 +1322,13 @@ if [[ "$MODE" == check ]]; then
                   || info "$r ($n): no fence yet"
     fi
   done
+  if (( FAW )) && [[ -n "$(fw_names)" ]]; then   # the fence counts on the active fence-aware workers too
+    n="$(fw_unrolled)"; [[ -z "$n" ]] || warn "fence-aware worker rollout not finished: $n (old, unfenced pods may still write; the fence counts only finished rollouts)"
+    n="$(fw_unfenced)"
+    if [[ -z "$n" ]]; then ok "fence-aware workers ($(fw_names)) carry SESSION_ERASE_FENCE_ENFORCED=1"
+    elif (( FENCE )); then pend "fence-aware workers without SESSION_ERASE_FENCE_ENFORCED=1: $n (--stage fence turns it on: eraseFence.enforced)"
+    else info "fence-aware workers ($n): no fence yet"; fi
+  fi
   if (( BYTES )); then role_all ingest bytes && ok "ingest carries SESSION_ERASE_BYTES_ENABLED=1" || bad "ingest lacks SESSION_ERASE_BYTES_ENABLED although the values enable it"
   else role_none ingest bytes && info "ingest: no byte deletion" || bad "ingest has SESSION_ERASE_BYTES_ENABLED but the values say off: drift"; fi
   if (( API )); then role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED although the values enable it"
@@ -1064,6 +1382,10 @@ if [[ "$MODE" == check ]]; then
     if [[ "$FGAC" == false ]] && (( ! OS_SIGV4 )); then warn "IAM/SigV4-only OpenSearch: no basic-auth eraser user is possible; on EKS Pod Identity use role mode (ERASE_AWS_ROLE_ARN, --print-iam-policy), otherwise erase stays off on this install"; fi
   fi
   info "Locker bucket versioning: $VERSIONING"
+  if (( FAW )); then   # from the state record only: --check reads no database
+    if [[ -f "$WT_DONE" ]]; then ok "worker transition selected (one-time owner operation; $WT_DONE)"
+    else pend "worker transition not selected yet (one-time owner operation; --stage fence runs it once the fence-aware fence is live)"; fi
+  fi
 
   log "VALUES (what a later 03/06 deploys)"
   if placeholder "${VALUES:-}" || [[ ! -f "${VALUES:-}" ]]; then
@@ -1117,7 +1439,13 @@ REQ="$(private_tmp)"
 # upgrade is idempotent) and waits for it.
 case "$STAGE" in
   fence)
-    if (( FENCE )) && fence_live_ok; then ok "the fence is already on everywhere (every rollout finished); no cluster change"; sync_values fence; fi
+    # FAW: "already on" also needs the fence-aware keys live (the ingest carries the worker
+    # transition env); otherwise the upgrade below applies them first, then selects.
+    if (( FENCE )) && fence_live_ok && { (( ! FAW )) || role_all ingest transition; }; then
+      ok "the fence is already on everywhere (every rollout finished); no cluster change"
+      if (( FAW )); then worker_transition_select; fi   # once, if an earlier fence run could not
+      sync_values fence
+    fi
     (( ! API && ! BYTES && ! HANDOFF )) || die "API or bytes is on without a verified fence: send the output of --check to Agent Relay support"
     fence_prereqs > "$REQ" ;;
   bytes)
@@ -1153,6 +1481,7 @@ overlay_from "$SETTINGS" > "$OVERLAY"
 info "keys this stage sets (no secret values): $(jq -c . "$OVERLAY")"
 render_checks "$STAGE" "$VSETTINGS" "$OVERLAY"
 
+if [[ "$STAGE" == fence ]] && (( FAW )); then receipt_readers_gate; fi
 case "$STAGE" in
   fence) confirm "PostgreSQL (RDS) has a fresh snapshot (its identifier written down; this script does not record it), the Locker bucket is versioned, and async admission work and direct-upload grants are drained?" ;;
   bytes) confirm "PostgreSQL has a fresh snapshot (identifier written down)? From now on an erase removes Locker object versions and search rows for good." ;;
@@ -1215,10 +1544,21 @@ for r in $ORDER; do
     else bad "$r $d did not finish rolling out in $TIMEOUT (kubectl -n $NAMESPACE describe deploy/$d)"; fi
   done
 done
+if (( FAW )); then   # the fenced bob-costas/referee too: no old, unfenced worker pod may still write
+  for d in $(fw_names); do
+    if k rollout status "deploy/$d" --timeout="$TIMEOUT" >/dev/null 2>&1; then ok "fence-aware worker $d rolled out"
+    else bad "fence-aware worker $d did not finish rolling out in $TIMEOUT (kubectl -n $NAMESPACE describe deploy/$d)"; fi
+  done
+fi
 load_live
 for r in reader consumer ingest; do
   role_all "$r" fence && ok "$r carries SESSION_ERASE_FENCE_ENFORCED=1" || bad "$r lacks SESSION_ERASE_FENCE_ENFORCED=1"
 done
+if (( FAW )) && [[ -n "$(fw_names)" ]]; then
+  n="$(fw_unfenced)"; u="$(fw_unrolled)"
+  if [[ -z "$n" ]]; then ok "fence-aware workers ($(fw_names)) carry SESSION_ERASE_FENCE_ENFORCED=1"; else bad "fence-aware workers lack SESSION_ERASE_FENCE_ENFORCED=1: $n"; fi
+  [[ -z "$u" ]] || bad "fence-aware worker rollout not finished (old pods still run): $u"
+fi
 [[ "$(jq 'length' "$JSUM")" == 0 ]] && ok "no Job carries the fence" || bad "Jobs carry the fence: $(jq -r 'join(" ")' "$JSUM")"
 case "$STAGE" in
   bytes)
@@ -1258,6 +1598,8 @@ case "$STAGE" in
   bytes-off)
     role_none ingest bytes && ok "ingest: byte deletion off" || bad "ingest still carries SESSION_ERASE_BYTES_ENABLED" ;;
 esac
+# Fence-aware workers: the one-time worker transition, now that the fence and the ingest env are live.
+if [[ "$STAGE" == fence ]] && (( FAW && FAILS == 0 )); then worker_transition_select; fi
 case "$STAGE" in
   fence) info "Next (when ready): bash 08-session-erase.sh --stage bytes" ;;
   bytes) info "Next (when ready): bash 08-session-erase.sh --stage api" ;;
