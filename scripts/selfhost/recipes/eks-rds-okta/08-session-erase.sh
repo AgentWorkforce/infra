@@ -174,7 +174,8 @@ load_live() {
           apiSecret: ref("SESSION_ERASE_API_SECRET"), s3Secret: ref("SESSION_ERASE_S3_ACCESS_KEY_ID"),
           pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME"),
           s3Auth: val("SESSION_ERASE_S3_AUTH"), osAuth: val("SESSION_ERASE_OPENSEARCH_AUTH"),
-          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN") }]' \
+          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION") }
+      | if .transition == "" then del(.transition) else . end]' \
     "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
   if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
@@ -192,6 +193,14 @@ role_none() { [[ "$(live "[.[] | select(.role == \"$1\") | .$2 | select(. != \"\
 # every Deployment of a role finished its rollout (old pods gone)
 role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | all(.rolled)")" == true ]]; }
 role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
+# Fence-aware workers (FAW): the ACTIVE bob-costas and referee Deployments (chart names
+# session-summary-worker and session-status-worker). Their chart renders SESSION_ERASE_FENCE_ENFORCED=1
+# (components.<name>.eraseFence.enforced), so the fence counts on them as on the readers.
+FW_SEL='select(.role == "legacy" and .replicas > 0 and (.component | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$")))'
+fw_names() { live "[.[] | $FW_SEL | .name] | join(\" \")"; }
+fw_fenced() { [[ "$(live "[.[] | $FW_SEL] | all(.fence == \"1\" and .rolled)")" == true ]]; }
+fw_unfenced() { live "[.[] | $FW_SEL | select(.fence != \"1\") | .name] | join(\" \")"; }
+fw_unrolled() { live "[.[] | $FW_SEL | select(.rolled | not) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
 
 # Effective settings from the computed values.
 # The OpenSearch placeholders values-eks-rds-native.yaml ships (tests/session-erase.sh checks them).
@@ -344,7 +353,7 @@ faw_bucket_prereqs() {
     elif [[ -z "$algs" || "$algs" == AES256 ]]; then echo "OK Locker bucket $b default encryption ${algs:-none}${algs:+ (SSE-S3)}"
     else echo "NO Locker bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 (AES256) only"; fi
   else
-    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1)"
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"   # none: UNKNOWN, the checks go on
     if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "OK Locker bucket $b default encryption none"
     else echo "UNKNOWN can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration) :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"; fi
   fi
@@ -365,7 +374,7 @@ faw_bucket_prereqs() {
     elif [[ -z "$hits" ]]; then echo "OK no lifecycle rule expires objects or versions under $KEYROOT/ in bucket $b"
     else echo "NO lifecycle rules on bucket $b expire objects or versions under $KEYROOT/: $hits :: the AWS admin removes Expiration, NoncurrentVersionExpiration and ExpiredObjectDeleteMarker from those rules, or scopes them outside $KEYROOT/ (aws s3api put-bucket-lifecycle-configuration)"; fi
   else
-    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1)"
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"   # none: UNKNOWN, the checks go on
     if [[ "$code" == NoSuchLifecycleConfiguration* ]]; then echo "OK no lifecycle rule on bucket $b"
     else echo "UNKNOWN can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule under $KEYROOT/ has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
   fi
@@ -374,7 +383,8 @@ faw_bucket_prereqs() {
 # The install id update.sh tags the eraser role with, and its hash (state scoped per install).
 WT_INSTALL="${EKS_CLUSTER:-${KUBE_CONTEXT:-}}/${NAMESPACE:-}/${RELEASE:-}"
 sha256_hex() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
-WT_DIR="${STATE_DIR:-}/session-erase/worker-transition-$(printf '%s|%s|%s' "${KUBE_CONTEXT:-}" "${NAMESPACE:-}" "${RELEASE:-}" | sha256_hex | cut -c1-8)"
+WT_HASH="$(printf '%s|%s|%s' "${KUBE_CONTEXT:-}" "${NAMESPACE:-}" "${RELEASE:-}" | sha256_hex | cut -c1-8)"
+WT_DIR="${STATE_DIR:-}/session-erase/worker-transition-$WT_HASH"
 WT_DONE="$WT_DIR/selected"; WT_PENDING="$WT_DIR/pending"
 WT_DIGEST=""; WT_ROLE=""
 # The facts the operation attests ($1 = true), checked against the live cluster. OK/NO lines;
@@ -422,8 +432,12 @@ WT_SECRET=""; WT_KEY=""
 # One psql Job IN the cluster as the HoopDb migration owner (its URL stays in the Secret).
 # step read: "FUNC <schema>|missing", "MODE selected|none|unknown". step select: "SELECTED <out>".
 # Prints the Job's lines and DONE only when it completed.
+# Job and ConfigMap names carry the install hash and a per-run id: two releases (or two runs) in one
+# namespace never delete, or read the logs of, each other's Job.
 worker_transition_job() { # read|select [record-sha role-sha]
-  local name="kit-erase-wt-$1" img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
+  local name img
+  name="kit-erase-wt-$1-$WT_HASH-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
   local script; script="$(private_tmp)"
   cat > "$script" <<'SH'
 set -u
@@ -446,7 +460,6 @@ SQL
 fi
 echo DONE
 SH
-  k delete job "$name" --ignore-not-found >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
   k create cm "$name" --from-file=wt.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
   jq -n --arg n "$name" --arg img "$img" --arg step "$1" --arg rec "${2:-}" --arg role "${3:-}" --arg s "$WT_SECRET" --arg key "$WT_KEY" \
      --arg fn "$WT_FUNCTION" --arg args "$WT_FUNCTION_ARGS" --arg tbl "$WT_MODE_TABLE" --arg sel "$WT_MODE_SELECTED" '
@@ -739,6 +752,7 @@ fence_prereqs() {
 fence_live_ok() {
   local r
   for r in reader consumer ingest; do role_all "$r" fence && role_rolled "$r" || return 1; done
+  if (( FAW )); then fw_fenced || return 1; fi   # and every active fence-aware worker, old pods gone
 }
 # The erase API is off in what is SERVING: no ingest template with it, no Control
 # template with the URL, and both rollouts finished (old API pods gone).
@@ -1265,6 +1279,13 @@ if [[ "$MODE" == check ]]; then
                   || info "$r ($n): no fence yet"
     fi
   done
+  if (( FAW )) && [[ -n "$(fw_names)" ]]; then   # the fence counts on the active fence-aware workers too
+    n="$(fw_unrolled)"; [[ -z "$n" ]] || warn "fence-aware worker rollout not finished: $n (old, unfenced pods may still write; the fence counts only finished rollouts)"
+    n="$(fw_unfenced)"
+    if [[ -z "$n" ]]; then ok "fence-aware workers ($(fw_names)) carry SESSION_ERASE_FENCE_ENFORCED=1"
+    elif (( FENCE )); then pend "fence-aware workers without SESSION_ERASE_FENCE_ENFORCED=1: $n (--stage fence turns it on: eraseFence.enforced)"
+    else info "fence-aware workers ($n): no fence yet"; fi
+  fi
   if (( BYTES )); then role_all ingest bytes && ok "ingest carries SESSION_ERASE_BYTES_ENABLED=1" || bad "ingest lacks SESSION_ERASE_BYTES_ENABLED although the values enable it"
   else role_none ingest bytes && info "ingest: no byte deletion" || bad "ingest has SESSION_ERASE_BYTES_ENABLED but the values say off: drift"; fi
   if (( API )); then role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED although the values enable it"
@@ -1375,7 +1396,9 @@ REQ="$(private_tmp)"
 # upgrade is idempotent) and waits for it.
 case "$STAGE" in
   fence)
-    if (( FENCE )) && fence_live_ok; then
+    # FAW: "already on" also needs the fence-aware keys live (the ingest carries the worker
+    # transition env); otherwise the upgrade below applies them first, then selects.
+    if (( FENCE )) && fence_live_ok && { (( ! FAW )) || role_all ingest transition; }; then
       ok "the fence is already on everywhere (every rollout finished); no cluster change"
       if (( FAW )); then worker_transition_select; fi   # once, if an earlier fence run could not
       sync_values fence
@@ -1477,10 +1500,21 @@ for r in $ORDER; do
     else bad "$r $d did not finish rolling out in $TIMEOUT (kubectl -n $NAMESPACE describe deploy/$d)"; fi
   done
 done
+if (( FAW )); then   # the fenced bob-costas/referee too: no old, unfenced worker pod may still write
+  for d in $(fw_names); do
+    if k rollout status "deploy/$d" --timeout="$TIMEOUT" >/dev/null 2>&1; then ok "fence-aware worker $d rolled out"
+    else bad "fence-aware worker $d did not finish rolling out in $TIMEOUT (kubectl -n $NAMESPACE describe deploy/$d)"; fi
+  done
+fi
 load_live
 for r in reader consumer ingest; do
   role_all "$r" fence && ok "$r carries SESSION_ERASE_FENCE_ENFORCED=1" || bad "$r lacks SESSION_ERASE_FENCE_ENFORCED=1"
 done
+if (( FAW )) && [[ -n "$(fw_names)" ]]; then
+  n="$(fw_unfenced)"; u="$(fw_unrolled)"
+  if [[ -z "$n" ]]; then ok "fence-aware workers ($(fw_names)) carry SESSION_ERASE_FENCE_ENFORCED=1"; else bad "fence-aware workers lack SESSION_ERASE_FENCE_ENFORCED=1: $n"; fi
+  [[ -z "$u" ]] || bad "fence-aware worker rollout not finished (old pods still run): $u"
+fi
 [[ "$(jq 'length' "$JSUM")" == 0 ]] && ok "no Job carries the fence" || bad "Jobs carry the fence: $(jq -r 'join(" ")' "$JSUM")"
 case "$STAGE" in
   bytes)
