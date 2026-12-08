@@ -36,7 +36,7 @@ variable "sessions_bucket_name" {
 }
 
 variable "sessions_bucket_noncurrent_version_expiration_days" {
-  description = "Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase (08-session-erase.sh) needs versioning Enabled and refuses a lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root: the eraser deletes and verifies exact versions itself, and a rule removing versions behind it breaks that verification. Set a value only if this install never runs session erase."
+  description = "Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase deletes and then verifies exact object versions, so it needs no lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root (08-session-erase.sh refuses one when the fence-aware workers are on; 01-preflight.sh warns). Set a value only if this install never runs session erase."
   type        = number
   default     = 0
   nullable    = false

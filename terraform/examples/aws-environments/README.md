@@ -450,22 +450,33 @@ search is on), the Lambda pipeline and the `history_upload` bucket.
 
 ### Sessions bucket versioning and lifecycle
 
-The sessions bucket is versioned, never has MFA delete set, and by default has
-no lifecycle rule that expires objects or noncurrent versions: operator session
-erase (`scripts/selfhost/recipes/eks-rds-okta/08-session-erase.sh`) deletes and
-then verifies exact object versions, supports versioned buckets only, and
-refuses a rule that removes versions behind it
+Operator session erase
+(`scripts/selfhost/recipes/eks-rds-okta/08-session-erase.sh`) deletes and then
+verifies exact object versions. It needs versioning Enabled, MFA delete off, no
+lifecycle rule that expires objects, noncurrent versions or delete markers
+under the session key root and, with the fence-aware workers, default
+encryption none or SSE-S3
 ([Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings)).
+This state sets versioning Enabled and, by default, no expiring rule.
 `sessions_bucket_noncurrent_version_expiration_days` (default `0`) adds a
 noncurrent-version expiry rule; set it only for an install that will never run
-session erase.
+session erase. Two gaps:
 
-**Existing states:** before this default the module always added an
-`expire-noncurrent-versions` rule (30 days). The next plan updates
+- **Encryption:** the bucket uses SSE-KMS (`aws:kms`), which the fence-aware
+  erase refuses ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+- **MFA delete:** this state never turns MFA delete on, but it does not turn it
+  off either: `aws_s3_bucket_versioning` manages only the status. Before
+  adopting an existing bucket with `sessions_bucket_import`, confirm that
+  `aws s3api get-bucket-versioning --bucket <bucket>` shows no
+  `"MFADelete": "Enabled"`. Only the root user, with its MFA device, can turn it
+  off.
+
+**Upgrading an existing state:** states applied before this variable existed
+have a 30-day `expire-noncurrent-versions` rule. The next plan updates
 `module.sessions_bucket.aws_s3_bucket_lifecycle_configuration.this[0]` in place
-to drop it (the abort-incomplete-multipart rule stays). Noncurrent versions
-then accumulate until an erase removes them. To keep the old behaviour, set
-the variable to `30`.
+to remove it (the abort-incomplete-multipart rule stays). Noncurrent versions
+then accumulate until an erase removes them. Set the variable to `30` to keep
+the rule.
 
 ### Adopting an existing sessions bucket
 
@@ -488,7 +499,7 @@ requires >= 1.11). Every import ID is the bucket name:
 | `aws_s3_bucket_public_access_block.this` | `<bucket>` | would otherwise plan as an extra create | Imported, then updated in place to block all four public-access settings |
 | `aws_s3_bucket_ownership_controls.this` | `<bucket>` | as above | Imported, then updated in place to `BucketOwnerEnforced`, which disables ACLs. Check that nothing relies on object ACLs |
 | `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `aws:kms` with `kms_key_arn` (bucket key off while `history_upload` is set). Only new objects are affected |
-| `aws_s3_bucket_versioning.this` | `<bucket>` | as above | Imported, then updated in place to `Enabled`. Once enabled, a bucket can only be suspended, never unversioned |
+| `aws_s3_bucket_versioning.this` | `<bucket>` | as above | Imported, then updated in place to `Enabled`. Once enabled, a bucket can only be suspended, never unversioned. MFA delete is left as it is: session erase needs it off (see above) |
 | `aws_s3_bucket_lifecycle_configuration.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: abort incomplete uploads after 7 days, plus a noncurrent-version expiry only when `sessions_bucket_noncurrent_version_expiration_days` is above 0 (default 0: none, see below). Existing rules not in this module are removed |
 | `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
 
@@ -530,8 +541,9 @@ state reads it. What you give up:
   equivalent in the existing configuration, or incomplete uploads accumulate.
   For operator session erase the existing configuration must have no rule that
   expires objects, noncurrent versions or delete markers under the session key
-  root ([Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings));
-  this state cannot check an unmanaged one, `08-session-erase.sh` does.
+  root ([Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings)).
+  This state cannot check an unmanaged configuration; `01-preflight.sh` does
+  (and `08-session-erase.sh` with the fence-aware workers).
 - **Policy:** no TLS-only denies (`DenyInsecureTransport`, `DenyTLSBelow12`)
   from this state, and no `history_upload` **inbox wall**. The wall is two
   bucket-policy denies: `UploadInboxConsumerOnly` (only the history consumer
@@ -801,7 +813,7 @@ exact destroy inventory and recovery proof; do not remove state to bypass them.
 | sessions\_bucket\_import | Adopt the EXISTING bucket named by sessions\_bucket\_name into this state with import blocks instead of creating it. Requires sessions\_bucket\_name. Imports the bucket and its public access block, ownership controls, encryption, versioning, lifecycle and policy (each by bucket name), except those in sessions\_bucket\_import\_skip; the module's settings then apply as in-place updates. Default false: no import. Never point it at a bucket another tool manages (see the README). | `bool` | `false` | no |
 | sessions\_bucket\_import\_skip | Bucket configuration resources to create instead of import when sessions\_bucket\_import is true, because the existing bucket has none (S3 returns no bucket policy or lifecycle configuration until one is set, and importing a missing one fails). Allowed: public\_access\_block, ownership\_controls, server\_side\_encryption\_configuration, versioning, lifecycle\_configuration, policy. The bucket itself is always imported. | `set(string)` | `[]` | no |
 | sessions\_bucket\_name | Override the sessions bucket name. null (default) keeps the computed <name\_prefix>-<environment>-<account\_id>-<region>-sessions. Only for an environment whose sessions bucket already exists under another name: this state then manages that bucket, so import it first (see the README) instead of letting Terraform try to create a duplicate. | `string` | `null` | no |
-| sessions\_bucket\_noncurrent\_version\_expiration\_days | Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase (08-session-erase.sh) needs versioning Enabled and refuses a lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root: the eraser deletes and verifies exact versions itself, and a rule removing versions behind it breaks that verification. Set a value only if this install never runs session erase. | `number` | `0` | no |
+| sessions\_bucket\_noncurrent\_version\_expiration\_days | Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase deletes and then verifies exact object versions, so it needs no lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root (08-session-erase.sh refuses one when the fence-aware workers are on; 01-preflight.sh warns). Set a value only if this install never runs session erase. | `number` | `0` | no |
 | sessions\_bucket\_unmanaged | With sessions\_bucket\_import, bucket configuration to leave exactly as it is on the existing bucket: "policy" and/or "lifecycle\_configuration". Listed resources are neither imported, created nor replaced. An unmanaged policy gets no TLS denies from this state, and history\_upload then plans only if the live policy already contains the upload inbox wall (see the README). Default [] manages both. | `set(string)` | `[]` | no |
 | tags | Additional resource tags. Environment identity and Pippen conventions cannot be overridden. | `map(string)` | `{}` | no |
 

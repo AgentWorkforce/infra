@@ -128,27 +128,48 @@ if [[ -f "$VALUES" ]]; then
   grep -q "$DOMAIN" "$VALUES" && ok "uses $DOMAIN" || bad "values don't mention $DOMAIN"
 else bad "values file $VALUES not found"; fi
 
-# Read-only (s3api get-*). Not an install blocker, so never a FAIL: operator session
-# erase (08 --stage fence) refuses the bucket later, so flag it before the upgrade.
+# Read-only (s3api get-* only). Never a FAIL: the install runs without these settings.
+# This is the complete check; 08-session-erase.sh enforces only part of it (see the notes
+# below), so an unmet setting can otherwise surface first in the middle of an erase upgrade.
 log "Sessions bucket (what operator session erase needs; read-only)"
-SB=""; SKR=96bulls
-# shellcheck disable=SC2046  # a bucket name and key root never hold spaces
-set -- $(values_sessions_bucket "$VALUES" 2>/dev/null || true)
-SB="${1:-}"; SKR="${2:-96bulls}"
-if [[ -z "$SB" ]] && J="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json 2>/dev/null)"; then
-  SB="$(jq -r '[.site.sessionsBucket, .["sessions-pipeline"].ingestEdge.locker.bucket] | map(select(. != null and . != "")) | first // ""' <<<"$J" 2>/dev/null || true)"
-  SKR="$(jq -r '.["sessions-pipeline"].ingestEdge.keyRoot // "96bulls"' <<<"$J" 2>/dev/null || echo 96bulls)"
+# The bucket and key root from the same values files the install passes to helm, in order;
+# what they can't settle comes from the deployed release's computed values.
+sessions_values_files
+SB=""; SB_HOW=""; SKR=""; SKR_HOW=""
+while read -r what val how; do
+  [[ "$val" == - ]] && val=""
+  case "$what" in bucket) SB="$val"; SB_HOW="$how" ;; keyroot) SKR="$val"; SKR_HOW="$how" ;; esac
+done < <(values_sessions_bucket "${SESSIONS_VALUES_FILES[@]}" 2>/dev/null || true)
+if { [[ -z "$SB" ]] || [[ -z "$SKR" ]]; } && J="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json 2>/dev/null)"; then
+  if [[ -z "$SB" ]]; then
+    SB="$(jq -r '[.site.sessionsBucket, .["sessions-pipeline"].ingestEdge.locker.bucket] | map(select(. != null and . != "")) | first // ""' <<<"$J" 2>/dev/null || true)"
+    [[ -n "$SB" ]] && SB_HOW="from the deployed release $RELEASE (the values files: ${SB_HOW:-nothing})"
+  fi
+  if [[ -z "$SKR" ]]; then
+    SKR="$(jq -r '.["sessions-pipeline"].ingestEdge.keyRoot // ""' <<<"$J" 2>/dev/null || true)"
+    [[ -n "$SKR" ]] && SKR_HOW="from the deployed release $RELEASE (the values files: $SKR_HOW)"
+  fi
 fi
 if [[ -z "$SB" ]] || placeholder "$SB"; then
-  warn "no sessions bucket in $VALUES (site.sessionsBucket) or the release: can't check versioning (docs/self-hosted-eks.md#sessions-bucket-settings)"
+  warn "sessions bucket unknown (${SB_HOW:-no answer}): can't check the settings operator session erase needs (docs/self-hosted-eks.md#sessions-bucket-settings)"
 else
+  info "bucket $SB ($SB_HOW)"
+  if [[ -n "$SKR" ]]; then info "key root $SKR/ ($SKR_HOW)"
+  else warn "session key root unknown ($SKR_HOW): lifecycle rules are checked over the whole bucket"; fi
   while IFS= read -r line; do
-    case "$line" in
-      OK\ *) ok "${line#OK }" ;;
-      NO\ *) line="${line#NO }"; warn "${line%% :: *} (08-session-erase.sh --stage fence will refuse this bucket)"
-             if [[ "$line" == *" :: "* ]]; then info "      fix: ${line#* :: }"; fi ;;
-      UNKNOWN\ *) line="${line#UNKNOWN }"; warn "${line%% :: *}"
-             if [[ "$line" == *" :: "* ]]; then info "      to do: ${line#* :: }"; fi ;;
+    st="${line%% *}"; line="${line#* }"; chk="${line%% *}"; line="${line#* }"
+    case "$chk" in
+      versioning) note="08-session-erase.sh refuses it at --stage bytes, and at --stage fence with the fence-aware workers" ;;
+      encryption|lifecycle) note="with the fence-aware workers 08-session-erase.sh refuses it at --stage fence and --stage bytes" ;;
+      mfa-delete) note="08-session-erase.sh does not check this; the eraser's version deletes fail" ;;
+      *) note="" ;;
+    esac
+    case "$st" in
+      OK) ok "$line" ;;
+      NO) warn "${line%% :: *}${note:+ ($note)}"
+          if [[ "$line" == *" :: "* ]]; then info "      fix: ${line#* :: }"; fi ;;
+      UNKNOWN) warn "${line%% :: *}"
+          if [[ "$line" == *" :: "* ]]; then info "      to do: ${line#* :: }"; fi ;;
     esac
   done < <(sessions_bucket_erase_checks "$SB" "$SKR")
 fi

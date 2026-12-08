@@ -61,11 +61,15 @@ The customer provides:
 
 - AWS account, region, existing EKS cluster/network, namespace, storage and
   approved administrator/workload identities.
-- A sessions bucket created by the AWS environment below, or an existing one
-  with versioning **Enabled**, MFA delete off and no lifecycle rule that
-  expires objects or noncurrent versions
+- For operator session erase, a sessions bucket with versioning **Enabled**,
+  MFA delete off, no lifecycle rule that expires objects, noncurrent versions
+  or delete markers under the session key root and, with the fence-aware
+  workers, default encryption none or SSE-S3
   ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings)).
-  Operator session erase refuses any other bucket. For an existing bucket:
+  The AWS environment below creates the bucket with SSE-KMS (`aws:kms`), which
+  the fence-aware erase refuses
+  ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). For an
+  existing bucket:
   `aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`.
 - Private app, API, Relaycast and History origins, DNS, trusted TLS certificates
   and laptop VPN/ZTNA access. A supported shared app/API host is optional;

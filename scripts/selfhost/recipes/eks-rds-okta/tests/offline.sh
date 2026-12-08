@@ -905,52 +905,117 @@ o="$(python3 "$T/redact-fail.py" "$KIT/redact.py")"
 expect "redact.py default: a failed write exits nonzero (06/07 still see it)" '[[ "$(grep -cE "^[0-9]+ (True|False) (True|False)$" <<<"$o")" == 2 ]] && ! grep -q "^0 " <<<"$o"'
 
 # Sessions bucket settings operator session erase needs (lib.sh, used by 01) ----------
-# A stub aws answers get-bucket-versioning / get-bucket-lifecycle-configuration from
-# SB_VER / SB_LC (body) or SB_VER_ERR / SB_LC_ERR (stderr, exit 254), and logs every call.
+# A stub aws answers get-bucket-versioning / -encryption / -lifecycle-configuration from
+# SB_VER / SB_ENC / SB_LC (body) or SB_*_ERR (stderr, exit 254), and logs every call.
+# A stub helm answers "get values" from SB_HELM (exit 1 when unset).
 mkdir -p "$T/sbbin"
 cat > "$T/sbbin/aws" <<'X'
 #!/usr/bin/env bash
 echo "$*" >> "$SB_LOG"
 case "$*" in
   *get-bucket-versioning*) [[ -n "${SB_VER_ERR:-}" ]] && { echo "$SB_VER_ERR" >&2; exit 254; }; printf '%s' "${SB_VER:-}" ;;
+  *get-bucket-encryption*) [[ -n "${SB_ENC_ERR:-}" ]] && { echo "$SB_ENC_ERR" >&2; exit 254; }; printf '%s' "${SB_ENC:-}" ;;
   *get-bucket-lifecycle-configuration*) [[ -n "${SB_LC_ERR:-}" ]] && { echo "$SB_LC_ERR" >&2; exit 254; }; printf '%s' "${SB_LC:-}" ;;
   *) echo "stub aws: unexpected $*" >&2; exit 9 ;;
 esac
 X
-chmod +x "$T/sbbin/aws"
+cat > "$T/sbbin/helm" <<'X'
+#!/usr/bin/env bash
+echo "helm $*" >> "$SB_LOG"
+case "$*" in
+  *"get values"*) [[ -n "${SB_HELM:-}" ]] || exit 1; printf '%s' "$SB_HELM" ;;
+  *) exit 1 ;;
+esac
+X
+chmod +x "$T/sbbin/aws" "$T/sbbin/helm"
 export SB_LOG="$T/sb.log"; : > "$SB_LOG"
 sbc() { ( cd "$SK" && PATH="$T/sbbin:$PATH" KIT_NO_ENV=1 bash -c 'source ./lib.sh; sessions_bucket_erase_checks "$@"' _ "$@" 2>&1 ); }
 NOLC='An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation'
-o="$(SB_VER='' SB_LC_ERR="$NOLC" sbc bkt)"
+NOENC='An error occurred (ServerSideEncryptionConfigurationNotFoundError) when calling the GetBucketEncryption operation'
+KMS='{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"}}]}}'
+S3E='{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}}'
+o="$(SB_VER='' SB_ENC_ERR="$NOENC" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
 expect "bucket check: a never-versioned bucket (empty answer) is NO with the put-bucket-versioning fix" \
-  'grep -q "^NO sessions bucket bkt versioning is Disabled :: the eraser supports versioned buckets only; the AWS admin enables it: aws s3api put-bucket-versioning --bucket bkt --versioning-configuration Status=Enabled$" <<<"$o" && grep -q "^OK no lifecycle rule on bucket bkt$" <<<"$o"'
-o="$(SB_VER='{"Status":"Suspended"}' SB_LC_ERR="$NOLC" sbc bkt)"
-expect "bucket check: Suspended versioning is NO" 'grep -q "^NO sessions bucket bkt versioning is Suspended" <<<"$o"'
-o="$(SB_VER='{"Status":"Enabled"}' SB_LC_ERR="$NOLC" sbc bkt)"
-expect "bucket check: Enabled, MFA delete off, no lifecycle -> all OK" '[[ "$(grep -c "^OK " <<<"$o")" == 3 && "$(grep -c -v "^OK " <<<"$o")" == 0 ]]'
-o="$(SB_VER='{"Status":"Enabled","MFADelete":"Enabled"}' SB_LC_ERR="$NOLC" sbc bkt)"
-expect "bucket check: MFA delete on is NO" 'grep -q "^NO sessions bucket bkt has MFA delete on :: " <<<"$o" && grep -q "^OK sessions bucket bkt versioning Enabled" <<<"$o"'
-o="$(SB_VER='{"Status":"Enabled"}' SB_LC='{"Rules":[{"ID":"abort","Status":"Enabled","Filter":{},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}},{"ID":"expire-noncurrent-versions","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' sbc bkt)"
+  'grep -q "^NO versioning sessions bucket bkt versioning is Disabled :: the eraser supports versioned buckets only; the AWS admin enables it: aws s3api put-bucket-versioning --bucket bkt --versioning-configuration Status=Enabled$" <<<"$o" && grep -q "^OK lifecycle no lifecycle rule on bucket bkt$" <<<"$o" && grep -q "^OK encryption sessions bucket bkt default encryption none$" <<<"$o"'
+o="$(SB_VER='{"Status":"Suspended"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket check: Suspended versioning is NO" 'grep -q "^NO versioning sessions bucket bkt versioning is Suspended" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket check: Enabled, MFA delete off, SSE-S3, no lifecycle -> all four OK" '[[ "$(grep -c "^OK " <<<"$o")" == 4 && "$(grep -c -v "^OK " <<<"$o")" == 0 ]] && grep -q "^OK encryption sessions bucket bkt default encryption AES256 (SSE-S3)$" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled","MFADelete":"Enabled"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket check: MFA delete on is NO" 'grep -q "^NO mfa-delete sessions bucket bkt has MFA delete on: .* :: the bucket owner turns it off" <<<"$o" && grep -q "^OK versioning sessions bucket bkt versioning Enabled" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$KMS" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket check: aws:kms default encryption (the Terraform module's) is NO with the SSE-S3 fix" 'grep -q "^NO encryption sessions bucket bkt default encryption is aws:kms :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC='{"Rules":[{"ID":"abort","Status":"Enabled","Filter":{},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}},{"ID":"expire-noncurrent-versions","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' sbc bkt 96bulls)"
 expect "bucket check: a whole-bucket noncurrent expiry rule is NO (the abort-multipart rule is not)" \
-  'grep -q "^NO lifecycle rules on bucket bkt expire objects or versions under 96bulls/: expire-noncurrent-versions (NoncurrentVersionExpiration) :: " <<<"$o" && ! grep -q "abort" <<<"$o"'
-o="$(SB_VER='{"Status":"Enabled"}' SB_LC='{"Rules":[{"ID":"logs","Status":"Enabled","Filter":{"Prefix":"logs/"},"Expiration":{"Days":7}},{"ID":"off","Status":"Disabled","Filter":{},"Expiration":{"Days":1}}]}' sbc bkt)"
-expect "bucket check: expiry outside the key root or disabled is OK" 'grep -q "^OK no lifecycle rule expires objects or versions under 96bulls/ in bucket bkt$" <<<"$o"'
-o="$(SB_VER='{"Status":"Enabled"}' SB_LC='{"Rules":[{"ID":"r","Status":"Enabled","Filter":{"Prefix":"custom/"},"Expiration":{"ExpiredObjectDeleteMarker":true}}]}' sbc bkt custom)"
-expect "bucket check: the key root argument is used (delete-marker expiry under custom/ is NO)" 'grep -q "under custom/: r (ExpiredObjectDeleteMarker)" <<<"$o"'
-o="$(SB_VER_ERR='An error occurred (AccessDenied) when calling the GetBucketVersioning operation' SB_LC_ERR='An error occurred (AccessDenied) when calling the GetBucketLifecycleConfiguration operation' sbc bkt)"
-expect "bucket check: a denied read is UNKNOWN, never OK or NO" '[[ "$(grep -c "^UNKNOWN " <<<"$o")" == 2 && "$(grep -c -E "^(OK|NO) " <<<"$o")" == 0 ]] && grep -q "AccessDenied; s3:GetBucketVersioning" <<<"$o"'
-expect "bucket check: only read-only s3api calls" '! grep -vE "^s3api get-bucket-(versioning|lifecycle-configuration) " "$SB_LOG" | grep -q .'
-SBV="$T/sb-values.yaml"
-printf 'site:\n  domain: ar.example.org\n  sessionsBucket: "site-bkt"  # note\nsessions-pipeline:\n  ingestEdge:\n    keyRoot: kr\n    locker:\n      bucket: locker-bkt\n' > "$SBV"
-o="$(cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$1"' _ "$SBV")"
-expect "values_sessions_bucket: site.sessionsBucket first, keyRoot read" '[[ "$o" == "site-bkt kr" ]]'
-printf 'sessions-pipeline:\n  ingestEdge:\n    locker:\n      bucket: locker-bkt\nother:\n  sessionsBucket: nope\n' > "$SBV"
-o="$(cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$1"' _ "$SBV")"
-expect "values_sessions_bucket: falls back to ingestEdge.locker.bucket, default key root" '[[ "$o" == "locker-bkt 96bulls" ]]'
-o="$(cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$1"' _ "$T/no-such-values.yaml")"
-expect "values_sessions_bucket: no file -> nothing" '[[ -z "$o" ]]'
-expect "01 checks the sessions bucket with the shared read-only check and never FAILs on it" \
-  'grep -q "sessions_bucket_erase_checks \"\$SB\" \"\$SKR\"" "$KIT/01-preflight.sh" && ! grep -qE "put-bucket|delete-bucket" "$KIT/01-preflight.sh" && ! sed -n "/^log \"Sessions bucket/,/^log \"Edge/p" "$KIT/01-preflight.sh" | grep -qE "(^|[^a-z_])bad "'
+  'grep -q "^NO lifecycle lifecycle rules on bucket bkt expire objects, versions or delete markers under 96bulls/: expire-noncurrent-versions (NoncurrentVersionExpiration) :: " <<<"$o" && ! grep -q "abort" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC='{"Rules":[{"ID":"logs","Status":"Enabled","Filter":{"Prefix":"logs/"},"Expiration":{"Days":7}},{"ID":"off","Status":"Disabled","Filter":{},"Expiration":{"Days":1}}]}' sbc bkt 96bulls)"
+expect "bucket check: expiry outside the key root or disabled is OK" 'grep -q "^OK lifecycle no lifecycle rule expires objects, versions or delete markers under 96bulls/ of bucket bkt$" <<<"$o"'
+DM='{"Rules":[{"ID":"r","Status":"Enabled","Filter":{"Prefix":"custom/"},"Expiration":{"ExpiredObjectDeleteMarker":true}}]}'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM" sbc bkt custom)"
+expect "bucket check: delete-marker expiry under the key root is NO" 'grep -q "under custom/: r (ExpiredObjectDeleteMarker)" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM" sbc bkt 96bulls)"
+expect "bucket check: the same rule under another prefix is OK" 'grep -q "^OK lifecycle no lifecycle rule expires objects, versions or delete markers under 96bulls/" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM" sbc bkt)"
+expect "bucket check: an unknown key root checks every rule in the bucket (never assumes 96bulls/)" 'grep -q "^NO lifecycle .*anywhere in the bucket (the key root is unknown): r (ExpiredObjectDeleteMarker)" <<<"$o"'
+o="$(SB_VER_ERR='An error occurred (AccessDenied) when calling the GetBucketVersioning operation' SB_ENC_ERR='An error occurred (AccessDenied) when calling the GetBucketEncryption operation' SB_LC_ERR='An error occurred (AccessDenied) when calling the GetBucketLifecycleConfiguration operation' sbc bkt 96bulls)"
+expect "bucket check: a denied read is UNKNOWN, never OK or NO" '[[ "$(grep -c "^UNKNOWN " <<<"$o")" == 3 && "$(grep -c -E "^(OK|NO) " <<<"$o")" == 0 ]] && grep -q "AccessDenied; s3:GetBucketVersioning" <<<"$o"'
+expect "bucket check: only read-only s3api calls" '! grep -vE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration) " "$SB_LOG" | grep -q .'
+
+# values_sessions_bucket: the merged values files (later wins), PyYAML or the scanner
+vsb() { ( cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$@"' _ "$@" 2>&1 ); }
+SBD="$T/sbv"; mkdir -p "$SBD"
+printf 'site:\n  domain: ar.example.org\n  sessionsBucket: "site-bkt"  # note\nsessions-pipeline:\n  ingestEdge:\n    keyRoot: kr\n    locker:\n      bucket: locker-bkt\n' > "$SBD/both.yaml"
+printf 'sessions-pipeline:\n  worker:\n    extraEnv: []\n  ingestEdge:\n    locker:\n      bucket: locker-bkt\nother:\n  sessionsBucket: nope\n' > "$SBD/locker.yaml"
+printf 'site:\n  sessionsBucket: site-bkt\n' > "$SBD/site.yaml"
+printf 'sessions-pipeline:\n  ingestEdge:\n    keyRoot: extra\n' > "$SBD/extra-kr.yaml"
+printf 'sessions-pipeline: {ingestEdge: {keyRoot: custom}}\n' > "$SBD/flow.yaml"
+printf 'base: &b\n  keyRoot: anchored\nsessions-pipeline:\n  ingestEdge:\n    <<: *b\n' > "$SBD/merge.yaml"
+printf '# empty overlay\n{}\n' > "$SBD/empty.yaml"
+for eng in yaml scanner; do
+  [[ "$eng" == scanner ]] && export SESSIONS_VALUES_SCANNER=1
+  if [[ "$eng" == yaml ]] && ! python3 -c 'import yaml' 2>/dev/null; then t_ok "values_sessions_bucket [$eng]: PyYAML not installed, covered by the scanner run"; continue; fi
+  o="$(vsb "$SBD/both.yaml")"
+  expect "values_sessions_bucket [$eng]: site.sessionsBucket first, keyRoot read" 'grep -qx "bucket site-bkt from $SBD/both.yaml" <<<"$o" && grep -qx "keyroot kr from $SBD/both.yaml" <<<"$o"'
+  o="$(vsb "$SBD/locker.yaml")"
+  expect "values_sessions_bucket [$eng]: ingestEdge.locker.bucket fallback; no keyRoot anywhere is the labelled chart default" 'grep -qx "bucket locker-bkt from $SBD/locker.yaml" <<<"$o" && grep -qx "keyroot 96bulls chart default" <<<"$o"'
+  o="$(vsb "$SBD/extra-kr.yaml" "$SBD/empty.yaml" "$SBD/site.yaml")"
+  expect "values_sessions_bucket [$eng]: a key root set only in an extra (HELM_EXTRA_VALUES) file is used" 'grep -qx "keyroot extra from $SBD/extra-kr.yaml" <<<"$o" && grep -qx "bucket site-bkt from $SBD/site.yaml" <<<"$o"'
+  o="$(vsb "$SBD/extra-kr.yaml" "$SBD/both.yaml")"
+  expect "values_sessions_bucket [$eng]: a later file wins" 'grep -qx "keyroot kr from $SBD/both.yaml" <<<"$o"'
+  o="$(vsb "MISSING:values-eks.yaml" "$SBD/site.yaml")"
+  expect "values_sessions_bucket [$eng]: an extra file that can't be found makes the key root unknown, never 96bulls" 'grep -qx "keyroot - unknown: values-eks.yaml: not found" <<<"$o" && grep -qx "bucket site-bkt from $SBD/site.yaml" <<<"$o"'
+  o="$(vsb "$T/no-such-values.yaml")"
+  expect "values_sessions_bucket [$eng]: an unreadable file is unknown" 'grep -q "^bucket - unknown: " <<<"$o" && grep -q "^keyroot - unknown: " <<<"$o"'
+done
+unset SESSIONS_VALUES_SCANNER
+o="$(SESSIONS_VALUES_SCANNER=1 vsb "$SBD/flow.yaml" "$SBD/site.yaml")"
+expect "values_sessions_bucket [scanner]: an inline map over the key root is unknown, never a silent 96bulls" 'grep -q "^keyroot - unknown: $SBD/flow.yaml: line 1: flow map" <<<"$o" && grep -qx "bucket site-bkt from $SBD/site.yaml" <<<"$o"'
+o="$(SESSIONS_VALUES_SCANNER=1 vsb "$SBD/merge.yaml")"
+expect "values_sessions_bucket [scanner]: a merge key on the key root path is unknown" 'grep -q "^keyroot - unknown: .*merge key" <<<"$o"'
+if python3 -c 'import yaml' 2>/dev/null; then
+  o="$(vsb "$SBD/flow.yaml")"; expect "values_sessions_bucket [yaml]: PyYAML reads the inline map" 'grep -qx "keyroot custom from $SBD/flow.yaml" <<<"$o"'
+fi
+o="$(SESSIONS_VALUES_SCANNER=1 vsb "$REPO/charts/agent-relay/values-eks.yaml" "$REPO/charts/agent-relay/values-eks-native.yaml" "$REPO/charts/agent-relay/values-eks-rds-native.yaml" "$REPO/examples/aws/values.yaml")"
+expect "values_sessions_bucket [scanner]: the shipped EKS overlays and example values resolve" 'grep -qx "bucket example-agent-relay-sessions from $REPO/examples/aws/values.yaml" <<<"$o" && grep -qx "keyroot 96bulls chart default" <<<"$o"'
+
+# 01's section, run against the stubs: the merged files, the release fallback, the notes.
+sed -n '/^log "Sessions bucket/,/^log "Edge/p' "$KIT/01-preflight.sh" | sed '$d' > "$T/01-bucket.sh"
+p01() { ( cd "$SK" && PATH="$T/sbbin:$PATH" KIT_NO_ENV=1 KUBE_CONTEXT=stub NAMESPACE=agent-relay RELEASE=agent-relay \
+          HELM_CHART=oci://example/agent-relay CHART_VERSION=0.0.0 STATE_DIR="$T/state" env "$@" bash -c 'source ./lib.sh; source "$1"; echo "FAILS=$FAILS"' _ "$T/01-bucket.sh" 2>&1 ); }
+o="$(p01 HELM_EXTRA_VALUES="$SBD/extra-kr.yaml" VALUES="$SBD/site.yaml" SB_VER='{"Status":"Enabled","MFADelete":"Enabled"}' SB_ENC="$KMS" SB_LC="$DM")"
+expect "01: bucket from VALUES, key root from the extra file, every unmet setting a WARN with what 08 enforces, no FAIL" \
+  'grep -q "bucket site-bkt (from $SBD/site.yaml)" <<<"$o" && grep -q "key root extra/ (from $SBD/extra-kr.yaml)" <<<"$o" \
+   && grep -q "WARN  sessions bucket site-bkt has MFA delete on: .* (08-session-erase.sh does not check this; the eraser.s version deletes fail)" <<<"$o" \
+   && grep -q "WARN  sessions bucket site-bkt default encryption is aws:kms (with the fence-aware workers 08-session-erase.sh refuses it at --stage fence and --stage bytes)" <<<"$o" \
+   && grep -q "fix: .*aws s3api put-bucket-encryption" <<<"$o" && grep -q "PASS  no lifecycle rule expires objects, versions or delete markers under extra/" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+o="$(p01 HELM_EXTRA_VALUES="not-local.yaml" VALUES="$SBD/site.yaml" SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM" SB_HELM='{"sessions-pipeline":{"ingestEdge":{"keyRoot":"custom"}}}')"
+expect "01: a key root the files can't settle comes from the deployed release" 'grep -q "key root custom/ (from the deployed release agent-relay" <<<"$o" && grep -q "WARN  lifecycle rules on bucket site-bkt expire objects, versions or delete markers under custom/" <<<"$o"'
+o="$(p01 HELM_EXTRA_VALUES="not-local.yaml" VALUES="$SBD/site.yaml" SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM")"
+expect "01: no release either -> key root unknown (WARN), lifecycle checked over the whole bucket" 'grep -q "WARN  session key root unknown (unknown: not-local.yaml: not found)" <<<"$o" && grep -q "anywhere in the bucket (the key root is unknown)" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+o="$(p01 HELM_EXTRA_VALUES="" VALUES="$SBD/empty.yaml" SB_VER='{"Status":"Disabled"}')"
+expect "01: no bucket anywhere -> one WARN, no s3 call" 'grep -q "WARN  sessions bucket unknown (unset)" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+expect "01 and lib make only read-only AWS calls" '! grep -qE "put-bucket|delete-bucket|s3api (put|delete)" "$KIT/01-preflight.sh" && ! grep -E "^s3api " "$SB_LOG" | grep -qvE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration) "'
+expect "01 never FAILs on the sessions bucket" '! grep -qE "(^|[^a-z_])bad " "$T/01-bucket.sh"'
 
 # 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
 # /bin/bash like customers do (3.2 on macOS) for both the suite and 08 itself.
