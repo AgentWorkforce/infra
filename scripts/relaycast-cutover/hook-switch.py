@@ -104,12 +104,16 @@ def require_executable_helpers(data, label, home=None, linux_desktop=False):
 
 # Verified stale site-profile hooks this switch leaves alone, by (bundle, profile): the exact
 # (event, hook command) pairs observed on sf-mac-mini for the Apricot POC build.
+# Each exemption is bound to the client file it was observed in and to that build's socket id.
 SITE_PROFILE_EXEMPTIONS = {
     ("Agent Relay 2.app", "_408c5b034ff1"): {
-        ("SessionStart", "claude-session-hook"),
-        ("PostToolUse", "codex-stop-hook"),
-        ("SessionStart", "codex-stop-hook"),
-        ("Stop", "codex-stop-hook"),
+        "socket_id": "com.apricothealth.desktop",
+        "pairs": {
+            ("claude", "SessionStart", "claude-session-hook"),
+            ("codex", "PostToolUse", "codex-stop-hook"),
+            ("codex", "SessionStart", "codex-stop-hook"),
+            ("codex", "Stop", "codex-stop-hook"),
+        },
     },
 }
 SITE_PROFILE_ID = re.compile(r"[A-Za-z0-9_]+")
@@ -117,7 +121,7 @@ SITE_SOCKET = re.compile(r"Library/Application Support/([A-Za-z0-9_.-]+)/run/rel
 SITE_PROFILE_ARGUMENTS = re.compile(r"[A-Za-z0-9_./=' -]+")
 
 
-def site_profile_hook(entry, home=None, linux_desktop=False, event=None):
+def site_profile_hook(entry, home=None, linux_desktop=False, event=None, client=None):
     """A macOS hook of another site-profile build (its own bundle and --profile id), never switched.
 
     Accepted only in the exact shape `'<Applications>/<Bundle>.app/Contents/Helpers/Agent Relay Helper'
@@ -165,17 +169,18 @@ def site_profile_hook(entry, home=None, linux_desktop=False, event=None):
         index += 1
     profile = options.get("--profile", "")
     socket_path = options.get("--socket", "")
-    if ((event, hook_command) not in SITE_PROFILE_EXEMPTIONS.get((bundle, profile), set()) or
+    exemption = SITE_PROFILE_EXEMPTIONS.get((bundle, profile))
+    if (exemption is None or (client, event, hook_command) not in exemption["pairs"] or
             not SITE_PROFILE_ID.fullmatch(profile)):
         return False
     socket_prefix = str(home) + "/"
     if not socket_path.startswith(socket_prefix):
         return False
     match = SITE_SOCKET.fullmatch(socket_path[len(socket_prefix):])
-    return bool(match) and "alpha" not in match.group(1).lower() and match.group(1).lower() != "com.agentrelay.desktop"
+    return bool(match) and match.group(1) == exemption["socket_id"]
 
 
-def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
+def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False, client=None):
     """Refuse Relay-looking commands that the switch cannot safely classify."""
     helper_names = (("agent-relay-probe", "desktop.alpha") if sys.platform.startswith("linux")
                     else ("Agent Relay Helper", "Agent Relay Alpha Helper"))
@@ -188,7 +193,7 @@ def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
                         any(helper in normalized for helper in helper_names) and
                         any(name in command for name in HOOK_COMMANDS) and
                         flavor(hook, home, linux_desktop) is None and
-                        not site_profile_hook(hook, home, linux_desktop, event)):
+                        not site_profile_hook(hook, home, linux_desktop, event, client)):
                     raise ValueError("unrecognized Relay hook command syntax; refusing switch")
 
 
@@ -319,8 +324,8 @@ def main():
             raise ValueError(f"{target} must contain a hooks object")
         if not isinstance(reference_data, dict) or not isinstance(reference_data.get("hooks"), dict):
             raise ValueError(f"{reference} must contain a hooks object")
-        reject_unrecognized_relay_hooks(current_data, args.home, args.linux_desktop)
-        reject_unrecognized_relay_hooks(reference_data, args.home, args.linux_desktop)
+        reject_unrecognized_relay_hooks(current_data, args.home, args.linux_desktop, kind)
+        reject_unrecognized_relay_hooks(reference_data, args.home, args.linux_desktop, kind)
         prod_signatures = signatures(reference_data, "prod", args.home, args.linux_desktop)
         alpha_signatures = signatures(reference_data, "alpha", args.home, args.linux_desktop)
         asymmetric_claude = args.linux_desktop and kind == "claude"

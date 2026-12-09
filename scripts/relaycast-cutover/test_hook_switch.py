@@ -119,38 +119,49 @@ class HookSwitchTests(unittest.TestCase):
 
     def test_other_site_profile_hook_is_unrelated(self):
         profile_helper = "/Applications/Agent Relay 2.app/Contents/Helpers/Agent Relay Helper"
-        site_socket = f"{self.home}/Library/Application Support/com.example.desktop/run/relay.sock"
+        site_socket = f"{self.home}/Library/Application Support/com.apricothealth.desktop/run/relay.sock"
         site = {"command": f"'{profile_helper}' claude-session-hook --profile=_408c5b034ff1 --socket '{site_socket}'",
                 "type": "command"}
         data = {"hooks": {"SessionStart": [{"hooks": [self.prod, site]}]}}
-        hook_switch.reject_unrecognized_relay_hooks(data, self.home)
-        self.assertTrue(hook_switch.site_profile_hook(site, self.home, event="SessionStart"))
+        hook_switch.reject_unrecognized_relay_hooks(data, self.home, client="claude")
+        self.assertTrue(hook_switch.site_profile_hook(site, self.home, client="claude", event="SessionStart"))
         for event in (None, "Stop", "PreToolUse"):
-            self.assertFalse(hook_switch.site_profile_hook(site, self.home, event=event), event)
+            self.assertFalse(hook_switch.site_profile_hook(site, self.home, client="claude", event=event), event)
         codex_site = dict(site, command=site["command"].replace("claude-session-hook", "codex-stop-hook"))
         for event in ("PostToolUse", "SessionStart", "Stop"):
-            self.assertTrue(hook_switch.site_profile_hook(codex_site, self.home, event=event), event)
-        self.assertFalse(hook_switch.site_profile_hook(codex_site, self.home, event="PreToolUse"))
+            self.assertTrue(hook_switch.site_profile_hook(codex_site, self.home, client="codex", event=event), event)
+        self.assertFalse(hook_switch.site_profile_hook(codex_site, self.home, client="codex", event="PreToolUse"))
         question_site = dict(site, command=site["command"].replace("claude-session-hook", "claude-question-hook"))
-        self.assertFalse(hook_switch.site_profile_hook(question_site, self.home, event="PreToolUse"))
+        self.assertFalse(hook_switch.site_profile_hook(question_site, self.home, client="claude", event="PreToolUse"))
         stop_site = dict(site, command=site["command"].replace("claude-session-hook", "claude-stop-hook"))
         with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
-            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [stop_site]}]}}, self.home)
+            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [stop_site]}]}}, self.home, client="claude")
         with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
-            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [site]}]}}, self.home)
+            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [site]}]}}, self.home, client="claude")
         for refused_socket in ("", "/tmp/relay.sock", f"{self.home}/Library/Application Support/x/relay.sock",
                                f"{self.home}/Library/Application Support/com.agentrelay.desktop/run/relay.sock",
                                f"{self.home}/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock",
                                f"{self.home}/Library/Application Support/../x/run/relay.sock"):
             entry = dict(site, command=f"'{profile_helper}' claude-session-hook --profile=_408c5b034ff1 --socket '{refused_socket}'")
-            self.assertFalse(hook_switch.site_profile_hook(entry, self.home, event="SessionStart"), refused_socket)
+            self.assertFalse(hook_switch.site_profile_hook(entry, self.home, client="claude", event="SessionStart"), refused_socket)
         no_socket = dict(site, command=f"'{profile_helper}' claude-session-hook --profile=_408c5b034ff1")
-        self.assertFalse(hook_switch.site_profile_hook(no_socket, self.home, event="SessionStart"))
+        self.assertFalse(hook_switch.site_profile_hook(no_socket, self.home, client="claude", event="SessionStart"))
         other_profile = dict(site, command=site["command"].replace("_408c5b034ff1", "_other"))
-        self.assertFalse(hook_switch.site_profile_hook(other_profile, self.home, event="SessionStart"))
+        self.assertFalse(hook_switch.site_profile_hook(other_profile, self.home, client="claude", event="SessionStart"))
         self.assertIsNone(hook_switch.flavor(site, self.home))
         self.assertEqual(hook_switch.unrelated_hooks_sha256(data, self.home),
                          hook_switch.unrelated_hooks_sha256({"hooks": {"SessionStart": [{"hooks": [site]}]}}, self.home))
+        # Bound to the observed client file: the same command under the other client refuses.
+        self.assertFalse(hook_switch.site_profile_hook(site, self.home, client="codex", event="SessionStart"))
+        self.assertFalse(hook_switch.site_profile_hook(site, self.home, client=None, event="SessionStart"))
+        self.assertFalse(hook_switch.site_profile_hook(codex_site, self.home, client="claude", event="Stop"))
+        with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
+            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"SessionStart": [{"hooks": [site]}]}}, self.home, client="codex")
+        # Socket id pinned to the verified Apricot build; unlisted and dot-only ids refuse.
+        for socket_id in ("com.example.desktop", "com.apricothealth.desktop.alpha", ".", "..", "...", "-"):
+            sock = f"{self.home}/Library/Application Support/{socket_id}/run/relay.sock"
+            entry = dict(site, command=f"'{profile_helper}' claude-session-hook --profile=_408c5b034ff1 --socket '{sock}'")
+            self.assertFalse(hook_switch.site_profile_hook(entry, self.home, client="claude", event="SessionStart"), socket_id)
         prod_helper = "/Applications/Agent Relay.app/Contents/Helpers/Agent Relay Helper"
         alpha_socket = "/Users/u/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock"
         for refused in (
@@ -187,11 +198,11 @@ class HookSwitchTests(unittest.TestCase):
                 f"'{profile_helper}' claude-session-hook --profile x --socket "
                 "'/Users/u/Library/Application Support/com.agentrelay.desktop/run/relay.sock'"):
             entry = {"command": refused, "type": "command"}
-            self.assertFalse(hook_switch.site_profile_hook(entry, self.home, event="SessionStart"), refused)
+            self.assertFalse(hook_switch.site_profile_hook(entry, self.home, client="claude", event="SessionStart"), refused)
         home_helper = self.home / "Applications/Agent Relay 2.app/Contents/Helpers/Agent Relay Helper"
         self.assertTrue(hook_switch.site_profile_hook(
             {"command": f"'{home_helper}' claude-session-hook --profile _408c5b034ff1 --socket '{site_socket}'",
-             "type": "command"}, self.home, event="SessionStart"))
+             "type": "command"}, self.home, client="claude", event="SessionStart"))
         unquoted = {"command": profile_helper + " claude-session-hook --profile=x"}
         with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
             hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [unquoted]}]}}, self.home)
