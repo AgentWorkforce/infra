@@ -112,9 +112,14 @@ variable "existing_sessions_bucket" {
 }
 
 variable "existing_cloud_sql_instance" {
-  description = "Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP through Private Services Access, server CA mode GOOGLE_MANAGED_CAS_CA) to use instead of creating one. This root creates only the application databases on it."
+  description = "Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP on network_self_link through Private Services Access, server CA mode GOOGLE_MANAGED_CAS_CA) to use instead of creating one. This root creates only the application databases on it. Requires existing_cloud_sql_admin_username and existing_cloud_sql_admin_password_secret."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.existing_cloud_sql_instance == null || (var.existing_cloud_sql_admin_username != null && var.existing_cloud_sql_admin_password_secret != null)
+    error_message = "With existing_cloud_sql_instance, also set existing_cloud_sql_admin_username and existing_cloud_sql_admin_password_secret: cloud-sql-setup.sh needs the administrator login."
+  }
 }
 
 variable "existing_cloud_sql_dns_zone" {
@@ -124,13 +129,13 @@ variable "existing_cloud_sql_dns_zone" {
 }
 
 variable "existing_cloud_sql_admin_username" {
-  description = "With existing_cloud_sql_instance: the administrator user cloud-sql-setup.sh runs as (reported in output.postgres only)."
+  description = "With existing_cloud_sql_instance (required then): the administrator user cloud-sql-setup.sh runs as, for example agent_relay_admin from 1-BRING-YOUR-OWN.md. Reported in output.postgres."
   type        = string
-  default     = "postgres"
+  default     = null
 }
 
 variable "existing_cloud_sql_admin_password_secret" {
-  description = "With existing_cloud_sql_instance: Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value."
+  description = "With existing_cloud_sql_instance (required then): Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value."
   type        = string
   default     = null
 }

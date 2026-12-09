@@ -16,6 +16,7 @@ deletion_protection   = true
 # above when you set existing_sessions_bucket. Only one state owns a resource.
 # existing_cloud_sql_instance              = "my-pg"     # PG17, private IP, GOOGLE_MANAGED_CAS_CA
 # existing_cloud_sql_dns_zone              = true        # its private sql-psa.goog zone already exists
+# existing_cloud_sql_admin_username        = "agent_relay_admin"   # required with the instance
 # existing_cloud_sql_admin_password_secret = "projects/my-project/secrets/my-pg-admin-password"
 # existing_sessions_bucket                 = "my-sessions-bucket"
 

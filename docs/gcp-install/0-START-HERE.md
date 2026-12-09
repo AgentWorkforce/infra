@@ -67,8 +67,13 @@ Run [`preflight.sh`](preflight.sh) at any point to see which prerequisites
 exist for your profile (read-only, no secrets printed):
 
 ```sh
-PROJECT=<project id> REGION=<region> CLUSTER=<cluster> PROFILE=public|cloudflare|internal bash preflight.sh
+PROJECT=<project id> REGION=<region> CLUSTER=<cluster> PROFILE=internal bash preflight.sh
 ```
+
+Set `PROFILE` to `public`, `cloudflare` or `internal`. Optional variables
+(`CLOUD_SQL_INSTANCE`, `SESSIONS_BUCKET`, `REDIS_INSTANCE`, `PUBSUB_TOPIC`,
+`PUBSUB_SUBSCRIPTION`, `ADMIN_SECRET`, ...) make it check those exact
+resources; the script's header lists them.
 
 ## 1. Get the files
 
@@ -187,17 +192,23 @@ to the project id.
 Three cases:
 
 - **Nothing exists yet:** skip to step 4.
-- **Your own Terraform already created some of it** (the cluster, network,
-  Cloud SQL or bucket): use step 4 anyway, with the `existing_*` inputs below,
-  so the platform root adopts what exists and adds only what is missing.
+- **Your own Terraform already created some of it:** step 4 still works when
+  that is the cluster, the network, Cloud SQL or the sessions bucket. The
+  platform root never manages the cluster or network (it takes them as inputs,
+  as for every install) and adopts Cloud SQL and the bucket with the
+  `existing_*` inputs below. Those inputs need the platform root from a
+  release after agent-relay-2026.12.10. If your Terraform also created
+  Memorystore, Pub/Sub or the mirror repository, step 4 would create second
+  copies of them: use 1-BRING-YOUR-OWN.md for the whole data layer instead.
 - **Your team creates every resource by hand:** follow **1-BRING-YOUR-OWN.md**
   instead of step 4, then continue at step 5.
 
 ### Bringing your own Terraform
 
 Before Helm can install, all of these must exist in the cluster's project and
-region, on the cluster's VPC. Step 4 creates whichever ones you do not already
-have:
+region, on the cluster's VPC. Step 4 manages the first five rows (adopting
+Cloud SQL and the bucket when you name them); the edge resources come from
+your edge profile and the application secrets from step 10:
 
 | Resource | Requirement |
 |---|---|
@@ -217,21 +228,44 @@ their names:
 ```hcl
 existing_cloud_sql_instance              = "<instance name>"
 existing_cloud_sql_dns_zone              = true   # if your Terraform also created its private sql-psa.goog zone
+existing_cloud_sql_admin_username        = "<administrator, e.g. agent_relay_admin>"
 existing_cloud_sql_admin_password_secret = "projects/<project id>/secrets/<admin password secret>"
 existing_sessions_bucket                 = "<bucket name>"   # and leave sessions_bucket_name out
 ```
 
 The platform root then creates only the application databases on that
-instance and the bucket's Workload Identity grants, plus everything in the
-table it does not adopt. These inputs are in the platform root on `main` after
-agent-relay-2026.12.10; with an older checkout,
+instance and the bucket's Workload Identity grants, plus Memorystore, Pub/Sub
+and the optional mirror and edge policies. Its plan fails early if the
+instance is not PostgreSQL 17 and shared-CA with a private address on
+`network_self_link`, or if the bucket is not single-region. These inputs are in
+the platform root after agent-relay-2026.12.10; with an older checkout,
 `grep -c existing_cloud_sql_instance infra/terraform/examples/gcp/variables.tf`
-prints `0` and you use 1-BRING-YOUR-OWN.md instead. Its plan fails early if the instance is not
-shared-CA or has no private address.
+prints `0` and you use 1-BRING-YOUR-OWN.md instead.
 
-**Your Terraform state is only on a laptop?** Move it into the state bucket
-from step 4 before anyone else plans against the project. In your root, add a
-backend and migrate, with its own prefix:
+**Databases already on the instance?** If `cloud-sql-setup.sh` already ran,
+or an earlier teardown kept them, import them before the first apply instead of
+letting Terraform try to create them (an `already exists` error). Add one block
+per existing database to a file such as `imports.tf` next to `terraform.tfvars`:
+
+```hcl
+import {
+  to = google_sql_database.existing["relaycontrol"]
+  id = "projects/<project id>/instances/<instance name>/databases/relaycontrol"
+}
+```
+
+Repeat for `relaycast`, `hoopdb` and `relayhistory` as they exist. If another
+Terraform state lists those databases, `terraform state rm` them there first.
+
+**Switching an existing install to adoption is not supported.** On a state
+that already created `module.postgres` or `module.sessions_bucket`, setting the
+`existing_*` inputs plans to destroy them. Move ownership first
+(`terraform state rm` here, `import` in the state that will own them).
+
+**Your Terraform state is only on a laptop?** Create the state bucket first
+(the `gcloud storage buckets` commands at the start of step 4), then move the
+state into it before anyone else plans against the project. In your root, add
+a backend and migrate, with its own prefix:
 
 ```sh
 printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf
@@ -395,9 +429,18 @@ skip this step and follow [3-EDGE-HARDENING.md §4](3-EDGE-HARDENING.md#4-intern
 items 1–3 instead: a private address, DNS your VPN clients resolve, and your
 own certificate. Do not reserve a global address for an internal install.
 
-The HTTPS certificate is a Google-managed certificate. Google issues it only
-after all four names resolve to the load balancer's address, so create the
-records now:
+**Public + Cloudflare:** reserve the address below, then make the four records
+**proxied** in Cloudflare and use a Cloudflare Origin CA certificate, as in
+[3-EDGE-HARDENING.md §3](3-EDGE-HARDENING.md#3-cloudflare-in-front). The
+Google-managed certificate below does not apply, and proxied names resolve to
+Cloudflare's addresses, so this step's **Done when** check does not either:
+check with `dig +short api.<domain>` that each name answers (with Cloudflare
+addresses) and that the Cloudflare dashboard shows the records pointing at the
+reserved address.
+
+**Public:** the HTTPS certificate is a Google-managed certificate. Google
+issues it only after all four names resolve to the load balancer's address, so
+create the records now:
 
 ```sh
 gcloud compute addresses create agent-relay-ingress --global --ip-version IPV4
@@ -407,7 +450,7 @@ gcloud compute addresses describe agent-relay-ingress --global --format='value(a
 Create **A records** for `<domain>`, `api.<domain>`, `cast.<domain>` and
 `history.<domain>`, all pointing at that address.
 
-**Done when:** `getent hosts api.<domain>` (or `dig +short api.<domain>`)
+**Done when (Public):** `getent hosts api.<domain>` (or `dig +short api.<domain>`)
 prints the address, for all four names.
 
 **CAA records** on your domain? They must allow `pki.goog` and `letsencrypt.org`.
@@ -472,8 +515,11 @@ grep -m1 -o 'ghcr.io/cloudnative-pg/postgresql[^ ]*' infra/charts/sessions-pipel
 The second line prints `repository:tag@sha256:...`; `PSQL_IMAGE` takes it
 without the tag (`repository@sha256:...`), as step 5 mirrors by digest.
 
-**Brought your own resources (step 3)?** Replace the six lines between `PG=`
-and `unset` with the values from 1-BRING-YOUR-OWN.md.
+**Created every resource by hand (1-BRING-YOUR-OWN.md instead of step 4)?**
+Replace the six lines between `PG=` and `unset` with the values from
+1-BRING-YOUR-OWN.md. If step 4 adopted your Cloud SQL or bucket with the
+`existing_*` inputs, keep these lines: `terraform output` reports the adopted
+instance, its administrator and its password secret.
 
 **Done when:** only `settings checked` prints.
 
@@ -1404,10 +1450,10 @@ cd infra/terraform/examples/gcp
 sed -i.orig 's/^deletion_protection *= *true/deletion_protection  = false/' terraform.tfvars
 grep -n '^deletion_protection' terraform.tfvars
 terraform apply
-gcloud storage rm -r -a "gs://$SESSIONS_BUCKET/**"
+grep -q '^existing_sessions_bucket' terraform.tfvars || gcloud storage rm -r -a "gs://$SESSIONS_BUCKET/**"
 FEED="$(sed -n 's/^desktop_feed_bucket_name *= *"\(.*\)"/\1/p' terraform.tfvars)"
 [ -z "$FEED" ] || gcloud storage rm -r -a "gs://$FEED/**"
-terraform state list | grep -E '^module\.postgres\.google_sql_(database|user)\.' |
+terraform state list | grep -E '^module\.postgres(\[0\])?\.google_sql_(database|user)\.' |
   while read -r r; do terraform state rm "$r"; done
 terraform destroy
 cd -
@@ -1424,6 +1470,11 @@ cd -
   dropped`). The `state rm` loop takes the three databases and the admin user
   out of Terraform's state only; the instance deletion that follows removes
   them with it. Run it only as part of this full teardown.
+- **Adopted Cloud SQL or bucket (`existing_*` inputs):** teardown leaves them,
+  and their data, to the state that owns them. The bucket is not emptied, and
+  `terraform destroy` only forgets the application databases (they are
+  `ABANDON`): drop them yourself if you no longer need them. A later reinstall
+  on the same instance imports them (step 3).
 
 **Done when:** `terraform destroy` reports `Destroy complete!` and
 `terraform -chdir=infra/terraform/examples/gcp state list | grep -v '^data\.'`

@@ -74,6 +74,8 @@ locals {
   create_sessions       = var.existing_sessions_bucket == null
   create_cloud_sql_zone = local.create_postgres || !var.existing_cloud_sql_dns_zone
   application_databases = ["relaycontrol", "relaycast", "hoopdb", "relayhistory"]
+  # projects/<p>/global/networks/<n>, whether given as a path or a full URL.
+  network_path_re = "projects/[^/]+/global/networks/[^/]+$"
 }
 
 module "postgres" {
@@ -98,20 +100,34 @@ data "google_sql_database_instance" "existing" {
   project = var.project_id
   name    = var.existing_cloud_sql_instance
 
+  # The API always returns settings for a real instance. Mock providers in the
+  # tests cannot fill that deeply nested block, so the settings checks treat a
+  # missing block as unknown rather than wrong.
   lifecycle {
     postcondition {
-      condition     = try(self.settings[0].ip_configuration[0].server_ca_mode, "") == "GOOGLE_MANAGED_CAS_CA"
+      condition     = self.database_version == "POSTGRES_17"
+      error_message = "existing_cloud_sql_instance must be PostgreSQL 17 (database_version POSTGRES_17)."
+    }
+    postcondition {
+      condition     = length(self.settings) == 0 || try(self.settings[0].ip_configuration[0].server_ca_mode, "") == "GOOGLE_MANAGED_CAS_CA"
       error_message = "existing_cloud_sql_instance must use server CA mode GOOGLE_MANAGED_CAS_CA (shared CA): the services verify it with sslmode=verify-full against its DNS name."
     }
     postcondition {
       condition     = length([for i in self.dns_names : i.name if i.connection_type == "PRIVATE_SERVICES_ACCESS"]) == 1
-      error_message = "existing_cloud_sql_instance needs a private IP through Private Services Access on the cluster VPC."
+      error_message = "existing_cloud_sql_instance needs a private IP through Private Services Access."
+    }
+    postcondition {
+      condition     = length(self.settings) == 0 || try(regex(local.network_path_re, self.settings[0].ip_configuration[0].private_network), "") == try(regex(local.network_path_re, var.network_self_link), "-")
+      error_message = "existing_cloud_sql_instance must have its private IP on network_self_link, the cluster VPC."
     }
   }
 }
 
 # The application databases on an adopted instance. ABANDON: destroying this
-# root never drops a database on an instance it does not own.
+# root never drops a database on an instance it does not own. Databases that
+# already exist (cloud-sql-setup.sh ran, or a previous install's teardown kept
+# them) are imported first, not created: see "Bringing your own Terraform" in
+# docs/gcp-install/0-START-HERE.md for the import blocks.
 resource "google_sql_database" "existing" {
   for_each        = local.create_postgres ? toset([]) : toset(local.application_databases)
   project         = var.project_id
@@ -216,6 +232,13 @@ module "sessions_bucket" {
 data "google_storage_bucket" "existing_sessions" {
   count = local.create_sessions ? 0 : 1
   name  = var.existing_sessions_bucket
+
+  lifecycle {
+    postcondition {
+      condition     = can(regex("^[a-z]+-[a-z]+[0-9]+$", lower(self.location)))
+      error_message = "existing_sessions_bucket must be a single-region bucket: the pipeline's locker.region needs one region."
+    }
+  }
 }
 
 resource "google_storage_bucket_iam_member" "existing_sessions" {
@@ -237,6 +260,11 @@ locals {
 }
 
 # Existing states keep every address: these resources gained count above.
+# Created resources stay created: switching an existing install from created
+# to adopted (setting existing_* on a state that already owns module.postgres
+# or module.sessions_bucket) plans their destruction and is not supported.
+# Move ownership with `terraform state rm` and an import into the owning state
+# first, then set the existing_* inputs.
 moved {
   from = module.postgres
   to   = module.postgres[0]

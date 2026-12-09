@@ -37,8 +37,10 @@ uniform-access GCS bucket in the project (`<project id>-tfstate`, one prefix per
 root), never only on a laptop; see
 [step 4](0-START-HERE.md#4-create-the-google-cloud-resources-terraform-5-min).
 Already created the cluster, Cloud SQL or bucket with your own Terraform?
-Keep owning them there and adopt them in the platform root with its
-`existing_*` inputs ([step 3](0-START-HERE.md#bringing-your-own-terraform)).
+Keep owning them there: the platform root takes the cluster and network as
+inputs and adopts Cloud SQL and the bucket with its `existing_*` inputs
+([step 3](0-START-HERE.md#bringing-your-own-terraform)). It cannot adopt
+Memorystore, Pub/Sub or the mirror repository.
 Run [`preflight.sh`](preflight.sh) to see what is still missing. First apply
 [gcp-vpn-network](../../terraform/examples/gcp-vpn-network/README.md) if a VPN
 connector is needed, then pass its egress address into the

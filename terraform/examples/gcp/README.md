@@ -18,33 +18,42 @@ and VPC:
 - `gcp/search` on the GKE cluster (`enable_search`).
 - `gcp/functions` (`enable_functions`).
 
+Keep this root's state in a GCS backend (a private, versioned,
+uniform-access bucket such as `<project>-tfstate`, prefix `agent-relay`), never
+only on one laptop. Upgrades, adoption and teardown all need it. Step 4 of
+[the install guide](../../../docs/gcp-install/0-START-HERE.md) creates the
+bucket.
+
 ```sh
 cp terraform.tfvars.example terraform.tfvars   # fill in existing IDs
-terraform init && terraform plan
+printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf
+terraform init -backend-config="bucket=<project>-tfstate" -backend-config="prefix=agent-relay"
+terraform plan
 ```
-
-**State.** Keep this root's state in a GCS backend (a private, versioned,
-uniform-access bucket such as `<project>-tfstate`, prefix `agent-relay`), never
-only on one laptop. Upgrades, adoption and teardown all need it. See step 4
-of [the install guide](../../../docs/gcp-install/0-START-HERE.md).
 
 **Cloud SQL or bucket already exist?** When the customer's own Terraform (or
 the console) already created them, adopt them instead of creating a second
 copy. Only one state may own a resource:
 
 ```hcl
-existing_cloud_sql_instance              = "<instance name>"   # PG17, private IP, GOOGLE_MANAGED_CAS_CA
+existing_cloud_sql_instance              = "<instance name>"   # PG17, private IP on network_self_link, GOOGLE_MANAGED_CAS_CA
 existing_cloud_sql_dns_zone              = true                # a private zone for its sql-psa.goog name already exists
-existing_cloud_sql_admin_password_secret = "projects/<p>/secrets/<admin password secret>"
-existing_sessions_bucket                 = "<bucket name>"     # and leave sessions_bucket_name unset
+existing_cloud_sql_admin_username        = "<administrator>"   # required with the instance
+existing_cloud_sql_admin_password_secret = "projects/<p>/secrets/<admin password secret>"   # required with the instance
+existing_sessions_bucket                 = "<bucket name>"     # single region; leave sessions_bucket_name unset
 ```
 
-The root then reads those resources, creates only the application databases
-and the bucket's Workload Identity grants, and still creates Memorystore,
-Pub/Sub, the image mirror and the edge policies. Plan fails early if the
-instance is not shared-CA or has no Private Services Access address.
-Existing states upgrade in place: `moved` blocks keep the created
-`module.postgres`, `module.sessions_bucket` and Cloud SQL DNS addresses.
+The root then reads those resources and creates only the application
+databases (import any that already exist into `google_sql_database.existing`)
+and the bucket's Workload Identity grants. It still creates Memorystore and
+Pub/Sub, plus the image mirror when `image_mirror_repository` is set and the
+Cloud Armor policy when `edge_security_policy.create` is true; it cannot adopt
+those. Plan fails early if the instance is not PostgreSQL 17 and shared-CA
+with a Private Services Access address on `network_self_link`, or the bucket is
+not single-region. Existing states upgrade in place: `moved` blocks keep the
+created `module.postgres`, `module.sessions_bucket` and Cloud SQL DNS
+addresses. Switching a state that created those resources to adoption plans
+their destruction and is not supported.
 
 `chart_values` is a complete, nested non-secret overlay for
 `values-gcp.yaml` (native on its own), including the eight required
@@ -134,10 +143,10 @@ Terraform or OpenTofu >= 1.11 (the Cloud SQL admin password is write-only).
 | edge\_ssl\_policy | Compute SSL policy for the GKE Ingress HTTPS listener, exported as gkeIngress.sslPolicy in chart\_values. create = false leaves Google's default policy (TLS 1.0 and later). | ```object({ create = optional(bool, true) profile = optional(string, "MODERN") min_tls_version = optional(string, "TLS_1_2") })``` | `{}` | no |
 | enable\_functions | Create the optional event-driven pipeline (Cloud Run functions). | `bool` | `false` | no |
 | enable\_search | Install the optional OpenSearch cluster on GKE. | `bool` | `false` | no |
-| existing\_cloud\_sql\_admin\_password\_secret | With existing\_cloud\_sql\_instance: Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value. | `string` | `null` | no |
-| existing\_cloud\_sql\_admin\_username | With existing\_cloud\_sql\_instance: the administrator user cloud-sql-setup.sh runs as (reported in output.postgres only). | `string` | `"postgres"` | no |
+| existing\_cloud\_sql\_admin\_password\_secret | With existing\_cloud\_sql\_instance (required then): Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value. | `string` | `null` | no |
+| existing\_cloud\_sql\_admin\_username | With existing\_cloud\_sql\_instance (required then): the administrator user cloud-sql-setup.sh runs as, for example agent\_relay\_admin from 1-BRING-YOUR-OWN.md. Reported in output.postgres. | `string` | `null` | no |
 | existing\_cloud\_sql\_dns\_zone | With existing\_cloud\_sql\_instance: true when a private DNS zone resolving the instance's sql-psa.goog name on the cluster VPC already exists, so this root does not create a second one. | `bool` | `false` | no |
-| existing\_cloud\_sql\_instance | Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP through Private Services Access, server CA mode GOOGLE\_MANAGED\_CAS\_CA) to use instead of creating one. This root creates only the application databases on it. | `string` | `null` | no |
+| existing\_cloud\_sql\_instance | Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP on network\_self\_link through Private Services Access, server CA mode GOOGLE\_MANAGED\_CAS\_CA) to use instead of creating one. This root creates only the application databases on it. Requires existing\_cloud\_sql\_admin\_username and existing\_cloud\_sql\_admin\_password\_secret. | `string` | `null` | no |
 | existing\_sessions\_bucket | Name of an existing GCS bucket to use for session objects instead of creating one. This root adds only the object-level Workload Identity grants. | `string` | `null` | no |
 | gke\_cluster\_location | Its region or zone. | `string` | `null` | no |
 | gke\_cluster\_name | Existing GKE cluster that runs agent-relay (only for enable\_search). | `string` | `null` | no |

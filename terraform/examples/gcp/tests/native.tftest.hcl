@@ -16,17 +16,15 @@ mock_provider "google" {
   # An instance another state owns (existing_cloud_sql_instance).
   mock_data "google_sql_database_instance" {
     defaults = {
-      name               = "customer-pg"
+      database_version   = "POSTGRES_17"
       connection_name    = "example:us-central1:customer-pg"
       private_ip_address = "10.64.128.2"
       dns_names          = [{ connection_type = "PRIVATE_SERVICES_ACCESS", dns_scope = "INSTANCE", name = "customer-pg.def456.us-central1.sql-psa.goog." }]
       server_ca_cert     = [{ cert = "-----BEGIN CUSTOMER CERTIFICATE-----", common_name = "", create_time = "", expiration_time = "", sha1_fingerprint = "" }]
-      settings           = [{ ip_configuration = [{ server_ca_mode = "GOOGLE_MANAGED_CAS_CA" }] }]
     }
   }
   mock_data "google_storage_bucket" {
     defaults = {
-      name     = "customer-sessions"
       location = "US-CENTRAL1"
     }
   }
@@ -302,6 +300,7 @@ run "adopts_existing_cloud_sql_and_bucket" {
     existing_sessions_bucket                 = "customer-sessions"
     existing_cloud_sql_instance              = "customer-pg"
     existing_cloud_sql_dns_zone              = true
+    existing_cloud_sql_admin_username        = "relay_admin"
     existing_cloud_sql_admin_password_secret = "projects/example/secrets/customer-pg-admin-password"
   }
 
@@ -333,13 +332,19 @@ run "adopts_existing_cloud_sql_and_bucket" {
     condition     = output.postgres.database_url_template == "postgresql://<role>:<password>@customer-pg.def456.us-central1.sql-psa.goog.:5432/<database>?sslmode=verify-full" && output.postgres.admin_password_secret_id == "projects/example/secrets/customer-pg-admin-password"
     error_message = "output.postgres must describe the adopted instance with its verify-full DNS identity."
   }
+  assert {
+    condition     = output.postgres.admin_username == "relay_admin"
+    error_message = "output.postgres must report the adopted instance's administrator for cloud-sql-setup.sh."
+  }
 }
 
 run "adopted_cloud_sql_without_zone_creates_one" {
   command = apply
 
   variables {
-    existing_cloud_sql_instance = "customer-pg"
+    existing_cloud_sql_instance              = "customer-pg"
+    existing_cloud_sql_admin_username        = "relay_admin"
+    existing_cloud_sql_admin_password_secret = "projects/example/secrets/customer-pg-admin-password"
   }
 
   assert {
@@ -356,4 +361,14 @@ run "bucket_inputs_are_exclusive" {
   }
 
   expect_failures = [var.sessions_bucket_name]
+}
+
+run "adopting_cloud_sql_requires_the_admin_login" {
+  command = plan
+
+  variables {
+    existing_cloud_sql_instance = "customer-pg"
+  }
+
+  expect_failures = [var.existing_cloud_sql_instance]
 }
