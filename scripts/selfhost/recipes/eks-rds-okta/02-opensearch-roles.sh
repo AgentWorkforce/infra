@@ -246,16 +246,20 @@ fi
 
 log "Reading back"
 # A role or mapping that could not be read says UNREADABLE, not drift (09 repairs drift only).
-# read_ok kind name: after an os GET in $(...), 0 when it read (200); else reports why.
+# read_ok kind name body: after an os GET in $(...), 0 when it read the named object (200);
+# else reports why. Only the Security API's own NOT_FOUND is "missing" (drift 09 may repair);
+# a proxy 404 or a malformed 200 is UNREADABLE (09 stops before its questions).
 read_ok() {
   local code; code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
-  [[ "$code" == 200 ]] && return 0
-  if [[ "$code" == 404 ]]; then bad "$1 $2 missing"; else bad "$1 $2 UNREADABLE (HTTP $code)"; fi
+  if [[ "$code" == 200 ]] && jq -e --arg n "$2" '.[$n] | type == "object"' <<<"$3" >/dev/null 2>&1; then return 0; fi
+  if not_found "$code" "$3"; then bad "$1 $2 missing"
+  elif [[ "$code" == 200 || "$code" == 404 ]]; then bad "$1 $2 UNREADABLE (HTTP $code, not a Security API answer)"
+  else bad "$1 $2 UNREADABLE (HTTP $code)"; fi
   return 1
 }
 check_role() { # role wantJSON
   local r; r="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null)" || true
-  read_ok role "$1" || return 0
+  read_ok role "$1" "$r" || return 0
   if jq -e --arg r "$1" '.[$r] | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$r" >/dev/null 2>&1 \
      || jq -e --arg r "$1" "$FILTERED" <<<"$r" >/dev/null 2>&1; then
     info "NOREPAIR role $1 is reserved or has a document/field filter: 02 does not update it (the OpenSearch admin does)"
@@ -273,7 +277,9 @@ check_role() { # role wantJSON
 }
 check_map() { # role arn
   local m want; m="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null)" || true
-  read_ok mapping "$1" || return 0
+  read_ok mapping "$1" "$m" || return 0
+  jq -e --arg n "$1" '.[$n] | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$m" >/dev/null 2>&1 \
+    && info "NOREPAIR mapping $1 is reserved/static/hidden: 02 does not update it (the OpenSearch admin does)"
   want="$(arns "$2")"
   if jq -e --arg n "$1" --argjson w "$want" '(.[$n].backend_roles // []) as $b | any($w[]; . as $x | $b | index($x))' <<<"$m" >/dev/null 2>&1
   then ok "mapping $1 includes $2"

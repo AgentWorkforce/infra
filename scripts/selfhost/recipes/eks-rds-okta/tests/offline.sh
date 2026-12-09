@@ -200,7 +200,7 @@ SPLIT_ROLE="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
   | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
   | .index_permissions += [{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:admin/analyze"]}])}')"
 role_check() ( # role JSON -> check_role output, using the recipe's actual function
-  eval "$(sed -n '/^check_role() {/,/^}/p; /^read_ok() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^check_role() {/,/^}/p; /^read_ok() {/,/^}/p; /^not_found() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
   ok() { echo "OK $*"; }
   bad() { echo "BAD $*"; }
   info() { echo "INFO $*"; }
@@ -214,8 +214,12 @@ expect "02 readback accepts analyze grant in a separate unrestricted entry" '[[ 
 MISSING_ANALYZE="$(jq -c '.relayhistory_indexer.index_permissions |= .[:1]' <<<"$SPLIT_ROLE")"
 o="$(role_check "$MISSING_ANALYZE")"
 expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
-o="$(ROLE_CODE=404 role_check '{}')"
-expect "02 readback: a 404 role is missing (drift)" '[[ "$o" == "BAD role relayhistory_indexer missing" ]]'
+o="$(ROLE_CODE=404 role_check '{"status":"NOT_FOUND","message":"Resource relayhistory_indexer not found."}')"
+expect "02 readback: a Security API NOT_FOUND role is missing (drift)" '[[ "$o" == "BAD role relayhistory_indexer missing" ]]'
+o="$(ROLE_CODE=404 role_check '<html>404 Not Found</html>')"
+expect "02 readback: a proxy 404 is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 404, not a Security API answer)" ]]'
+o="$(role_check '{"error":"something else"}')"
+expect "02 readback: a 200 without the named role is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 200, not a Security API answer)" ]]'
 o="$(ROLE_CODE=403 role_check '{}')"
 expect "02 readback: a 403 role is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 403)" ]]'
 # 02 apply ADDS to existing roles and mappings (review #728): other grants, tenant
