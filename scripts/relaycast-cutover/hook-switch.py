@@ -103,6 +103,7 @@ def require_executable_helpers(data, label, home=None, linux_desktop=False):
 
 
 SITE_PROFILE_ID = re.compile(r"[A-Za-z0-9_]+")
+SITE_PROFILE_ARGUMENTS = re.compile(r"[A-Za-z0-9_./=' -]+")
 
 
 def site_profile_hook(entry, home=None, linux_desktop=False):
@@ -126,11 +127,15 @@ def site_profile_hook(entry, home=None, linux_desktop=False):
         return False
     bundle_path = executable[:-len(suffix)]
     parent, _, bundle = bundle_path.rpartition("/")
-    if (parent not in ("/Applications", str(home / "Applications")) or not bundle.endswith(".app") or
-            "alpha" in bundle.lower() or bundle == "Agent Relay.app"):
+    if (parent.lower() not in ("/applications", str(home / "Applications").lower()) or
+            not bundle.lower().endswith(".app") or "alpha" in bundle.lower() or
+            bundle.lower() == "agent relay.app"):
+        return False
+    arguments = command[len(executable) + 2:]
+    if not SITE_PROFILE_ARGUMENTS.fullmatch(arguments):
         return False
     try:
-        words = shlex.split(command[len(executable) + 2:])
+        words = shlex.split(arguments)
     except ValueError:
         return False
     if not words or words[0] != hook_command:
@@ -150,7 +155,8 @@ def site_profile_hook(entry, home=None, linux_desktop=False):
     profile = options.get("--profile", "")
     socket_path = options.get("--socket", "")
     return (bool(SITE_PROFILE_ID.fullmatch(profile)) and profile.lower() != "alpha" and
-            "alpha" not in socket_path.lower())
+            "alpha" not in socket_path.lower() and
+            "/com.agentrelay.desktop/" not in socket_path.lower())
 
 
 def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):

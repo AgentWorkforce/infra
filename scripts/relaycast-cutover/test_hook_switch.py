@@ -151,7 +151,18 @@ class HookSwitchTests(unittest.TestCase):
                 "'/Applications/Agent Relay Alpha 2.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
                 f"'{prod_helper}' claude-session-hook --profile=x",
                 "'/opt/X.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
-                "'/opt/Agent Relay Helper' claude-session-hook --profile=x"):
+                "'/opt/Agent Relay Helper' claude-session-hook --profile=x",
+                "'/Applications/agent relay.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile x",
+                f"'{self.home}/Applications/Agent relay.app/Contents/Helpers/Agent Relay Helper' codex-stop-hook --profile x",
+                f"'{profile_helper}' claude-session-hook --profile x --socket "
+                "/Users/u/Library/Application?Support/com.agentrelay.desktop.al?ha/run/relay.sock",
+                f"'{profile_helper}' claude-session-hook --profile x --socket "
+                "/Users/u/Library/Application' 'Support/com.agentrelay.desktop.{al,x}pha/run/relay.sock",
+                f"'{profile_helper}' claude-session-hook --profile x --socket /*",
+                f"'{profile_helper}' claude-session-hook --profile x --socket (id)",
+                f"'{profile_helper}' claude-session-hook --profile x --socket ~/relay.sock",
+                f"'{profile_helper}' claude-session-hook --profile x --socket "
+                "'/Users/u/Library/Application Support/com.agentrelay.desktop/run/relay.sock'"):
             entry = {"command": refused, "type": "command"}
             self.assertFalse(hook_switch.site_profile_hook(entry, self.home), refused)
         home_helper = self.home / "Applications/Other.app/Contents/Helpers/Agent Relay Helper"
