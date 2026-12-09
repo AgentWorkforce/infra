@@ -101,6 +101,24 @@ def require_executable_helpers(data, label, home=None, linux_desktop=False):
                         raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
+def site_profile_hook(entry, home=None, linux_desktop=False):
+    """A macOS hook of another site-profile build (its own bundle and --profile id), never switched."""
+    if sys.platform.startswith("linux") or flavor(entry, home, linux_desktop) is not None:
+        return False
+    parts = command_parts(entry)
+    if parts is None:
+        return False
+    executable, _ = parts
+    bundle = executable.split("/Contents/Helpers/", 1)[0].rsplit("/", 1)[-1]
+    if (not executable.endswith("/Contents/Helpers/Agent Relay Helper") or not bundle.endswith(".app") or
+            bundle in ("Agent Relay.app", "Agent Relay Alpha.app")):
+        return False
+    words = entry["command"][entry["command"].find(executable) + len(executable) + 1:].split()
+    profiles = [word.split("=", 1)[1] for word in words if word.startswith("--profile=")]
+    profiles += [words[index + 1] for index in range(len(words) - 1) if words[index] == "--profile"]
+    return len(profiles) == 1 and bool(profiles[0]) and profiles[0] != "alpha"
+
+
 def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
     """Refuse Relay-looking commands that the switch cannot safely classify."""
     helper_names = (("agent-relay-probe", "desktop.alpha") if sys.platform.startswith("linux")
@@ -113,7 +131,8 @@ def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
                 if (isinstance(command, str) and
                         any(helper in normalized for helper in helper_names) and
                         any(name in command for name in HOOK_COMMANDS) and
-                        flavor(hook, home, linux_desktop) is None):
+                        flavor(hook, home, linux_desktop) is None and
+                        not site_profile_hook(hook, home, linux_desktop)):
                     raise ValueError("unrecognized Relay hook command syntax; refusing switch")
 
 

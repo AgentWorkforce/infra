@@ -117,6 +117,29 @@ class HookSwitchTests(unittest.TestCase):
         self.assertEqual(self.managed.read_bytes(), before_claude)
         self.assertEqual(self.codex.read_bytes(), before_codex)
 
+    def test_other_site_profile_hook_is_unrelated(self):
+        profile_helper = "/Applications/Agent Relay 2.app/Contents/Helpers/Agent Relay Helper"
+        site = {"command": f"'{profile_helper}' claude-session-hook --profile=_408c5b034ff1 "
+                           "--socket '/Users/x/Library/Application Support/com.example.desktop/run/relay.sock'",
+                "type": "command"}
+        data = {"hooks": {"SessionStart": [{"hooks": [self.prod, site]}]}}
+        hook_switch.reject_unrecognized_relay_hooks(data, self.home)
+        self.assertTrue(hook_switch.site_profile_hook(site, self.home))
+        self.assertIsNone(hook_switch.flavor(site, self.home))
+        self.assertEqual(hook_switch.unrelated_hooks_sha256(data, self.home),
+                         hook_switch.unrelated_hooks_sha256({"hooks": {"SessionStart": [{"hooks": [site]}]}}, self.home))
+        for refused in (
+                f"'{profile_helper}' claude-session-hook",
+                f"'{profile_helper}' claude-session-hook --profile=alpha",
+                f"'{profile_helper}' claude-session-hook --profile=a --profile=b",
+                "'/Applications/Agent Relay.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
+                "'/opt/Agent Relay Helper' claude-session-hook --profile=x"):
+            entry = {"command": refused, "type": "command"}
+            self.assertFalse(hook_switch.site_profile_hook(entry, self.home), refused)
+        unquoted = {"command": profile_helper + " claude-session-hook --profile=x"}
+        with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
+            hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [unquoted]}]}}, self.home)
+
     def test_unpaired_event_blocks_cut_before_write(self):
         reference = json.loads((self.backup / "codex-hooks.json").read_text())
         reference["hooks"]["Stop"] = [{"hooks": [self.prod]}]
