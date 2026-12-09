@@ -673,3 +673,28 @@ if MOCK_SETUP_JOB_FAILED=true STATE_DIR="$FAIL_STATE" "$TEST_BASH" "$SCRIPT" pre
 fi
 grep -F 'delete secret agent-relay-cloud-sql-pre-secret --ignore-not-found' "$LOG" >/dev/null || fail "failed pre did not clean up its temporary Secret"
 pass "failed setup cleans up temporary credentials"
+
+# Every in-cluster Job script the setup writes from a quoted heredoc must parse
+# under the Job image's /bin/sh. A missing quote here (the post Job, 2026-12-09)
+# only failed live, after migrations, on every fresh dedicated-owner install.
+python3 - "$SCRIPT" "$ROOT/heredocs" <<'PY'
+import os, re, sys
+src = open(sys.argv[1]).read().split("\n"); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+n = 0; i = 0
+while i < len(src):
+    m = re.search(r"<<'(EOS)'\s*$", src[i])
+    if m and ("cat >" in src[i] or "cat >>" in src[i]):
+        body = []; i += 1
+        while i < len(src) and src[i] != m.group(1):
+            body.append(src[i]); i += 1
+        n += 1
+        open(os.path.join(out, f"{n:02d}.sh"), "w").write("\n".join(body) + "\n")
+    i += 1
+print(n)
+PY
+heredoc_count="$(find "$ROOT/heredocs" -name '*.sh' | wc -l | tr -d ' ')"
+[ "$heredoc_count" -ge 3 ] || fail "found only $heredoc_count Job scripts to syntax-check"
+for f in "$ROOT"/heredocs/*.sh; do
+  sh -n "$f" 2>"$ROOT/heredoc.err" || { cat "$ROOT/heredoc.err" >&2; fail "Job script $(basename "$f") does not parse under sh"; }
+done
+pass "every generated Job script parses under sh ($heredoc_count scripts)"
