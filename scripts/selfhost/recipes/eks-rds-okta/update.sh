@@ -86,24 +86,24 @@ usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}/
 
 # The recipe scripts this file runs: public repo, one commit, and the SHA-256
 # of each file there.
-# KIT_COMMIT is b2153740 on #728 (infra main 1ba7ca19 + additive OpenSearch role repair in
+# KIT_COMMIT is ecd4f661 on #728 (infra main 1ba7ca19 + additive OpenSearch role repair in
 # 02/09; reachable at refs/pull/728/head). To move it, recompute the pins from the new commit:
 #   for f in $(sed -n "/^kit_pins() { cat <<'PINS'$/,/^PINS$/p" update.sh | sed '1d;$d' | awk '{print $2}'); do
 #     printf '%s  %s\n' "$(git show <commit>:scripts/selfhost/recipes/eks-rds-okta/$f | shasum -a 256 | cut -d' ' -f1)" "$f"; done
 # tests/update.sh checks every pin against that commit. The SHA-256 values
 # below stay valid if those eight files land unchanged.
 KIT_REPO_RAW="${UPDATE_KIT_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
-KIT_COMMIT="b21537409f53e82db0b54e384259ed8419097655"
+KIT_COMMIT="ecd4f6618a4f0a80c81a61cd5d1599ce9613064c"
 KIT_PATH="scripts/selfhost/recipes/eks-rds-okta"
 kit_pins() { cat <<'PINS'
 ec0febeb1b0e3dec2ccc16b13a2e7f035f87bc9173e4ff332a3490cebfea6c4f  lib.sh
 096ceb64a1f6311c7744ee26d55854b9c40a62a667788be2da57a4f8dbe85113  redact.py
 dc7f52068c8cb17b56cab76c1795488b7e873708faa7ee0a37a810e94a331ff7  vendor/SHA256SUMS
-e0fa567c97f79c3c9e08c7ab270d69a2cd5d26313b7dec2abbed0f4e922fd83e  02-opensearch-roles.sh
+b173fc9ae4484978f9dc74c203f499ebdeaa859377eaf83590c2e9c23f4834c7  02-opensearch-roles.sh
 9d7e86dacbd8e0bf82d72be946d58dc71825a1519fede9de98f77541ed545115  03-install.sh
 536765492b6319d1866c8e3231b77761d27a341757f75a5b8559ed16a95353e7  07-verify.sh
 ad2d6f7213607ff8561a88af2902d4f61d439fdf1655a0e9be1d15f5d58e8756  08-session-erase.sh
-914162997824732f5c9f731ee17e0fbf959887793a0ad31e7acf828211795780  09-upgrade.sh
+d4cb37967975845775b777ea047c1998c95bfff5b1d34f637b51c0fdd28409c1  09-upgrade.sh
 PINS
 }
 # Agent Relay support can point at another commit without editing this file:
