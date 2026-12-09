@@ -294,6 +294,7 @@ record_state(){ # versions now running, for the run record
 # wait_release_jobs <release> <ns> <RFC3339 start> <timeout seconds>: helm --wait does not wait for plain Jobs
 # (migrations). Wait until every Job of this release created since the upgrade started has succeeded; fail as
 # soon as one fails, or at the timeout.
+# Jobs owned by a CronJob are never waited on (they run on the CronJob schedule, not because of the upgrade).
 # With a 5th argument "existing", also Jobs Helm itself rendered for the release before the upgrade (annotated with
 # the release name, not created by a CronJob): a forced re-upgrade leaves a hash-named migration Job from an
 # earlier failed or unfinished attempt in place, so it must still finish here.
@@ -305,6 +306,9 @@ wait_release_jobs(){
           and .metadata.annotations["meta.helm.sh/release-name"] == $r
           and ([.metadata.ownerReferences[]? | select(.kind == "CronJob")] | length) == 0))
       | select(.metadata.annotations["meta.helm.sh/release-name"] == $r or .metadata.labels["app.kubernetes.io/instance"] == $r)
+      # A Job that a CronJob started on its own schedule is not part of this upgrade (a long or back-to-back
+      # schedule, e.g. the rearm sweeper passes of about 16 min, would otherwise hold every apply to the timeout).
+      | select(([.metadata.ownerReferences[]? | select(.kind == "CronJob")] | length) == 0)
       | {name: .metadata.name, failed: ((.status.conditions // []) | any(.type == "Failed" and .status == "True")),
          done: ((.status.conditions // []) | any(.type == "Complete" and .status == "True"))}]') || return 1
     failed=$(jq -r '[.[] | select(.failed) | .name] | join(" ")' <<<"$jobs")
