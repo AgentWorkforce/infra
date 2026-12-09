@@ -23,6 +23,29 @@ cp terraform.tfvars.example terraform.tfvars   # fill in existing IDs
 terraform init && terraform plan
 ```
 
+**State.** Keep this root's state in a GCS backend (a private, versioned,
+uniform-access bucket such as `<project>-tfstate`, prefix `agent-relay`), never
+only on one laptop. Upgrades, adoption and teardown all need it. See step 4
+of [the install guide](../../../docs/gcp-install/0-START-HERE.md).
+
+**Cloud SQL or bucket already exist?** When the customer's own Terraform (or
+the console) already created them, adopt them instead of creating a second
+copy. Only one state may own a resource:
+
+```hcl
+existing_cloud_sql_instance              = "<instance name>"   # PG17, private IP, GOOGLE_MANAGED_CAS_CA
+existing_cloud_sql_dns_zone              = true                # a private zone for its sql-psa.goog name already exists
+existing_cloud_sql_admin_password_secret = "projects/<p>/secrets/<admin password secret>"
+existing_sessions_bucket                 = "<bucket name>"     # and leave sessions_bucket_name unset
+```
+
+The root then reads those resources, creates only the application databases
+and the bucket's Workload Identity grants, and still creates Memorystore,
+Pub/Sub, the image mirror and the edge policies. Plan fails early if the
+instance is not shared-CA or has no Private Services Access address.
+Existing states upgrade in place: `moved` blocks keep the created
+`module.postgres`, `module.sessions_bucket` and Cloud SQL DNS addresses.
+
 `chart_values` is a complete, nested non-secret overlay for
 `values-gcp.yaml` (native on its own), including the eight required
 worker/search pipeline variables, the `sessions_pipeline_runtime` role and the
@@ -84,9 +107,13 @@ Terraform or OpenTofu >= 1.11 (the Cloud SQL admin password is write-only).
 | [google_pubsub_topic_iam_member.pubsub_dead_letter](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/pubsub_topic_iam_member) | resource |
 | [google_redis_instance.pipeline](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/redis_instance) | resource |
 | [google_service_account_iam_member.desktop_feed_sign_self](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_iam_member) | resource |
+| [google_sql_database.existing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/sql_database) | resource |
+| [google_storage_bucket_iam_member.existing_sessions](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket_iam_member) | resource |
 | [google_client_config.this](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/client_config) | data source |
 | [google_container_cluster.this](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/container_cluster) | data source |
 | [google_project.this](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/project) | data source |
+| [google_sql_database_instance.existing](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/sql_database_instance) | data source |
+| [google_storage_bucket.existing_sessions](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/storage_bucket) | data source |
 
 ### Inputs
 
@@ -95,7 +122,6 @@ Terraform or OpenTofu >= 1.11 (the Cloud SQL admin password is write-only).
 | network\_self\_link | Existing VPC with Private Services Access configured (Cloud SQL private IP). | `string` | n/a | yes |
 | project\_id | GCP project. | `string` | n/a | yes |
 | region | GCP region. | `string` | n/a | yes |
-| sessions\_bucket\_name | Globally unique GCS bucket name for session objects. | `string` | n/a | yes |
 | admin\_secret\_kms\_key\_name | CMEK key for the Secret Manager secret that holds the Cloud SQL admin password (null: Google-managed, automatic replication). The key must be in var.region; the secret is then replicated to that region only. Grant the Secret Manager service agent (service-<project number>@gcp-sa-secretmanager.iam.gserviceaccount.com) roles/cloudkms.cryptoKeyEncrypterDecrypter on it first. Set at creation: a secret's replication cannot be changed afterwards. | `string` | `null` | no |
 | deletion\_protection | Prevent deletion of Cloud SQL, Memorystore and Pub/Sub data resources. Disable only for a disposable proof environment. | `bool` | `true` | no |
 | desktop\_feed\_bucket\_name | Globally unique bucket for relay-control's signed Desktop feed (SELFHOST\_DESKTOP\_FEED\_GCS\_BUCKET). Empty disables it. | `string` | `""` | no |
@@ -108,6 +134,11 @@ Terraform or OpenTofu >= 1.11 (the Cloud SQL admin password is write-only).
 | edge\_ssl\_policy | Compute SSL policy for the GKE Ingress HTTPS listener, exported as gkeIngress.sslPolicy in chart\_values. create = false leaves Google's default policy (TLS 1.0 and later). | ```object({ create = optional(bool, true) profile = optional(string, "MODERN") min_tls_version = optional(string, "TLS_1_2") })``` | `{}` | no |
 | enable\_functions | Create the optional event-driven pipeline (Cloud Run functions). | `bool` | `false` | no |
 | enable\_search | Install the optional OpenSearch cluster on GKE. | `bool` | `false` | no |
+| existing\_cloud\_sql\_admin\_password\_secret | With existing\_cloud\_sql\_instance: Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value. | `string` | `null` | no |
+| existing\_cloud\_sql\_admin\_username | With existing\_cloud\_sql\_instance: the administrator user cloud-sql-setup.sh runs as (reported in output.postgres only). | `string` | `"postgres"` | no |
+| existing\_cloud\_sql\_dns\_zone | With existing\_cloud\_sql\_instance: true when a private DNS zone resolving the instance's sql-psa.goog name on the cluster VPC already exists, so this root does not create a second one. | `bool` | `false` | no |
+| existing\_cloud\_sql\_instance | Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP through Private Services Access, server CA mode GOOGLE\_MANAGED\_CAS\_CA) to use instead of creating one. This root creates only the application databases on it. | `string` | `null` | no |
+| existing\_sessions\_bucket | Name of an existing GCS bucket to use for session objects instead of creating one. This root adds only the object-level Workload Identity grants. | `string` | `null` | no |
 | gke\_cluster\_location | Its region or zone. | `string` | `null` | no |
 | gke\_cluster\_name | Existing GKE cluster that runs agent-relay (only for enable\_search). | `string` | `null` | no |
 | gke\_node\_service\_account | Email of the GKE node pool's service account, granted roles/artifactregistry.reader on the mirror. Empty: the project's default Compute Engine service account (a node pool whose serviceAccount is "default"). | `string` | `""` | no |
@@ -131,6 +162,7 @@ Terraform or OpenTofu >= 1.11 (the Cloud SQL admin password is write-only).
 | search\_admin\_credentials\_secret\_name | Existing Secret (in the search namespace) with the OpenSearch admin username and password. | `string` | `"opensearch-admin"` | no |
 | search\_security\_config\_secret\_name | Existing Secret (in the search namespace) with the security plugin configuration. | `string` | `"opensearch-security-config"` | no |
 | search\_storage\_class | StorageClass for OpenSearch volumes. | `string` | `null` | no |
+| sessions\_bucket\_name | Globally unique GCS bucket name for session objects, created by this root. Leave null when existing\_sessions\_bucket adopts a bucket another state owns. | `string` | `null` | no |
 | vpc\_connector | Existing Serverless VPC Access connector for the pipeline function (reaches the private Cloud SQL). Required with enable\_functions. | `string` | `null` | no |
 
 ### Outputs

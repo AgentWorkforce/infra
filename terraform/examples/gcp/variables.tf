@@ -89,8 +89,50 @@ variable "release_name" {
 # --- Components ---------------------------------------------------------------
 
 variable "sessions_bucket_name" {
-  description = "Globally unique GCS bucket name for session objects."
+  description = "Globally unique GCS bucket name for session objects, created by this root. Leave null when existing_sessions_bucket adopts a bucket another state owns."
   type        = string
+  default     = null
+
+  validation {
+    condition     = (var.sessions_bucket_name == null) != (var.existing_sessions_bucket == null)
+    error_message = "Set exactly one of sessions_bucket_name (this root creates the bucket) or existing_sessions_bucket (adopt one another state owns)."
+  }
+}
+
+# --- Adopting resources another state owns -------------------------------------
+# For a project whose Cloud SQL or sessions bucket was already created by the
+# customer's own Terraform or by hand. Only one Terraform state may own each
+# resource: these inputs read the resource and add only what the application
+# needs (databases, Workload Identity grants), never its settings.
+
+variable "existing_sessions_bucket" {
+  description = "Name of an existing GCS bucket to use for session objects instead of creating one. This root adds only the object-level Workload Identity grants."
+  type        = string
+  default     = null
+}
+
+variable "existing_cloud_sql_instance" {
+  description = "Name of an existing Cloud SQL for PostgreSQL 17 instance (private IP through Private Services Access, server CA mode GOOGLE_MANAGED_CAS_CA) to use instead of creating one. This root creates only the application databases on it."
+  type        = string
+  default     = null
+}
+
+variable "existing_cloud_sql_dns_zone" {
+  description = "With existing_cloud_sql_instance: true when a private DNS zone resolving the instance's sql-psa.goog name on the cluster VPC already exists, so this root does not create a second one."
+  type        = bool
+  default     = false
+}
+
+variable "existing_cloud_sql_admin_username" {
+  description = "With existing_cloud_sql_instance: the administrator user cloud-sql-setup.sh runs as (reported in output.postgres only)."
+  type        = string
+  default     = "postgres"
+}
+
+variable "existing_cloud_sql_admin_password_secret" {
+  description = "With existing_cloud_sql_instance: Secret Manager secret holding that administrator's password (projects/<p>/secrets/<id>), reported in output.postgres for cloud-sql-setup.sh. Never a password value."
+  type        = string
+  default     = null
 }
 
 variable "pipeline_redis_memory_size_gb" {

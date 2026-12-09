@@ -13,6 +13,23 @@ mock_provider "google" {
       server_ca_cert     = [{ cert = "-----BEGIN CERTIFICATE-----", common_name = "", create_time = "", expiration_time = "", sha1_fingerprint = "" }]
     }
   }
+  # An instance another state owns (existing_cloud_sql_instance).
+  mock_data "google_sql_database_instance" {
+    defaults = {
+      name               = "customer-pg"
+      connection_name    = "example:us-central1:customer-pg"
+      private_ip_address = "10.64.128.2"
+      dns_names          = [{ connection_type = "PRIVATE_SERVICES_ACCESS", dns_scope = "INSTANCE", name = "customer-pg.def456.us-central1.sql-psa.goog." }]
+      server_ca_cert     = [{ cert = "-----BEGIN CUSTOMER CERTIFICATE-----", common_name = "", create_time = "", expiration_time = "", sha1_fingerprint = "" }]
+      settings           = [{ ip_configuration = [{ server_ca_mode = "GOOGLE_MANAGED_CAS_CA" }] }]
+    }
+  }
+  mock_data "google_storage_bucket" {
+    defaults = {
+      name     = "customer-sessions"
+      location = "US-CENTRAL1"
+    }
+  }
   mock_resource "google_service_account" {
     defaults = {
       email = "agent-relay-control@example.iam.gserviceaccount.com"
@@ -42,15 +59,15 @@ run "native_data_services_are_complete" {
   command = apply
 
   assert {
-    condition     = toset(module.postgres.databases) == toset(["relaycontrol", "relaycast", "hoopdb", "relayhistory"])
+    condition     = toset(module.postgres[0].databases) == toset(["relaycontrol", "relaycast", "hoopdb", "relayhistory"])
     error_message = "The native profile must preserve the legacy RelayHistory database during cutover."
   }
   assert {
-    condition     = module.postgres.database_url_template == "postgresql://<role>:<password>@agent-relay-pg.abc123.us-central1.sql-psa.goog.:5432/<database>?sslmode=verify-full"
+    condition     = module.postgres[0].database_url_template == "postgresql://<role>:<password>@agent-relay-pg.abc123.us-central1.sql-psa.goog.:5432/<database>?sslmode=verify-full"
     error_message = "Cloud SQL URLs must use its shared-CA DNS identity and verify-full."
   }
   assert {
-    condition     = one(google_dns_record_set.cloud_sql.rrdatas) == "10.20.0.5"
+    condition     = one(google_dns_record_set.cloud_sql[0].rrdatas) == "10.20.0.5"
     error_message = "Private DNS resolves the certificate DNS name to the private Cloud SQL address."
   }
   assert {
@@ -275,4 +292,68 @@ run "edge_rule_counts_are_reported" {
     condition     = output.edge.rule_counts.advanced == 3 && output.edge.rule_counts.total == 4
     error_message = "The default Cloud Armor policy needs 3 advanced rules and 4 rules in all."
   }
+}
+
+run "adopts_existing_cloud_sql_and_bucket" {
+  command = apply
+
+  variables {
+    sessions_bucket_name                     = null
+    existing_sessions_bucket                 = "customer-sessions"
+    existing_cloud_sql_instance              = "customer-pg"
+    existing_cloud_sql_dns_zone              = true
+    existing_cloud_sql_admin_password_secret = "projects/example/secrets/customer-pg-admin-password"
+  }
+
+  assert {
+    condition     = length(module.postgres) == 0 && length(module.sessions_bucket) == 0
+    error_message = "Adopting must not create a second Cloud SQL instance or bucket."
+  }
+  assert {
+    condition     = length(google_dns_managed_zone.cloud_sql) == 0 && length(google_dns_record_set.cloud_sql) == 0
+    error_message = "existing_cloud_sql_dns_zone = true must not create a second private zone for the same name."
+  }
+  assert {
+    condition     = toset(keys(google_sql_database.existing)) == toset(["relaycontrol", "relaycast", "hoopdb", "relayhistory"]) && google_sql_database.existing["hoopdb"].deletion_policy == "ABANDON"
+    error_message = "The adopted instance gets the application databases, never dropped on destroy."
+  }
+  assert {
+    condition     = google_storage_bucket_iam_member.existing_sessions["agent-relay/agent-relay-worker"].role == "roles/storage.objectUser" && length(google_storage_bucket_iam_member.existing_sessions) == 5
+    error_message = "The adopted bucket gets the same object-level Workload Identity grants as a created one."
+  }
+  assert {
+    condition     = output.chart_values["sessions-pipeline"].worker.locker.bucket == "customer-sessions" && output.chart_values["sessions-pipeline"].worker.locker.region == "us-central1"
+    error_message = "chart_values must point at the adopted bucket."
+  }
+  assert {
+    condition     = output.chart_values["sessions-pipeline"].worker.extraEnv[0].value == "example:us-central1:customer-pg" && output.chart_values["sessions-pipeline"].sessionReadApi.postgresCa.sha256 == sha256("-----BEGIN CUSTOMER CERTIFICATE-----")
+    error_message = "chart_values must use the adopted instance's connection name and pin its CA."
+  }
+  assert {
+    condition     = output.postgres.database_url_template == "postgresql://<role>:<password>@customer-pg.def456.us-central1.sql-psa.goog.:5432/<database>?sslmode=verify-full" && output.postgres.admin_password_secret_id == "projects/example/secrets/customer-pg-admin-password"
+    error_message = "output.postgres must describe the adopted instance with its verify-full DNS identity."
+  }
+}
+
+run "adopted_cloud_sql_without_zone_creates_one" {
+  command = apply
+
+  variables {
+    existing_cloud_sql_instance = "customer-pg"
+  }
+
+  assert {
+    condition     = google_dns_managed_zone.cloud_sql[0].dns_name == "customer-pg.def456.us-central1.sql-psa.goog." && one(google_dns_record_set.cloud_sql[0].rrdatas) == "10.64.128.2"
+    error_message = "Without an existing zone, the root resolves the adopted instance's DNS identity itself."
+  }
+}
+
+run "bucket_inputs_are_exclusive" {
+  command = plan
+
+  variables {
+    existing_sessions_bucket = "customer-sessions"
+  }
+
+  expect_failures = [var.sessions_bucket_name]
 }

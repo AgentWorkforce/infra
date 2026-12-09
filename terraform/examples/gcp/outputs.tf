@@ -1,7 +1,7 @@
 locals {
-  cloud_sql_ca_sha256 = sha256(module.postgres.server_ca_cert)
+  cloud_sql_ca_sha256 = sha256(local.pg.server_ca_cert)
   pipeline_extra_env = [
-    { name = "CLOUD_SQL_CONNECTION_NAME", value = module.postgres.connection_name },
+    { name = "CLOUD_SQL_CONNECTION_NAME", value = local.pg.connection_name },
     { name = "REDIS_HOST", value = google_redis_instance.pipeline.host },
     { name = "REDIS_PORT", value = tostring(google_redis_instance.pipeline.port) },
     { name = "REDIS_AUTH_ENABLED", value = "false" },
@@ -24,8 +24,8 @@ output "chart_values" {
     "sessions-pipeline" = {
       worker = {
         locker = {
-          bucket = module.sessions_bucket.bucket_name
-          region = module.sessions_bucket.region
+          bucket = local.sessions.bucket_name
+          region = local.sessions.region
         }
         migrations = {
           runtimeRole      = "sessions_pipeline_runtime"
@@ -43,8 +43,8 @@ output "chart_values" {
         postgresCa = local.postgres_ca
         extraEnv = [
           { name = "LOCKER_PROVIDER", value = "gcs" },
-          { name = "LOCKER_BUCKET", value = module.sessions_bucket.bucket_name },
-          { name = "LOCKER_REGION", value = module.sessions_bucket.region },
+          { name = "LOCKER_BUCKET", value = local.sessions.bucket_name },
+          { name = "LOCKER_REGION", value = local.sessions.region },
           { name = "PIPELINE_KEY_PREFIX", value = "96bulls" },
           { name = "PIPELINE_ORG_FROM_PREFIX", value = "true" },
         ]
@@ -52,8 +52,8 @@ output "chart_values" {
       ingestEdge = {
         locker = {
           provider = "gcs"
-          bucket   = module.sessions_bucket.bucket_name
-          region   = module.sessions_bucket.region
+          bucket   = local.sessions.bucket_name
+          region   = local.sessions.region
         }
         postgres = {
           caConfigMap = "cloud-sql-ca"
@@ -64,8 +64,8 @@ output "chart_values" {
       searchIndexer = {
         locker = {
           provider = "gcs"
-          bucket   = module.sessions_bucket.bucket_name
-          region   = module.sessions_bucket.region
+          bucket   = local.sessions.bucket_name
+          region   = local.sessions.region
         }
         postgres = {
           tlsProfile  = "custom-ca"
@@ -125,13 +125,13 @@ output "edge" {
 output "postgres" {
   description = "Cloud SQL private IP, admin secret and URL template. connection_name feeds CLOUD_SQL_CONNECTION_NAME in the sessions worker and alleyoop extraEnv."
   value = {
-    private_ip_address       = module.postgres.private_ip_address
-    dns_name                 = module.postgres.dns_name
-    connection_name          = module.postgres.connection_name
-    admin_username           = module.postgres.admin_username
-    admin_password_secret_id = module.postgres.admin_password_secret_id
-    database_url_template    = module.postgres.database_url_template
-    server_ca_cert           = module.postgres.server_ca_cert
+    private_ip_address       = local.pg.private_ip_address
+    dns_name                 = local.pg.dns_name
+    connection_name          = local.pg.connection_name
+    admin_username           = local.pg.admin_username
+    admin_password_secret_id = local.pg.admin_password_secret_id
+    database_url_template    = local.pg.database_url_template
+    server_ca_cert           = local.pg.server_ca_cert
   }
 }
 

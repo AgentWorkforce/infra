@@ -64,8 +64,21 @@ provider "helm" {
 # relayhistory is retained so applying this root to a legacy installation can
 # never schedule deletion of its history database. The native profile does not
 # connect to it. Add a database here if you enable durable-actors or Relayfile.
+#
+# existing_cloud_sql_instance adopts a Cloud SQL instance another state owns
+# (the customer's own Terraform, or the console): this root then reads it,
+# creates only the application databases on it, and never manages the
+# instance itself.
+locals {
+  create_postgres       = var.existing_cloud_sql_instance == null
+  create_sessions       = var.existing_sessions_bucket == null
+  create_cloud_sql_zone = local.create_postgres || !var.existing_cloud_sql_dns_zone
+  application_databases = ["relaycontrol", "relaycast", "hoopdb", "relayhistory"]
+}
+
 module "postgres" {
   source = "../../modules/gcp/postgres"
+  count  = local.create_postgres ? 1 : 0
 
   project_id        = var.project_id
   region            = var.region
@@ -74,26 +87,83 @@ module "postgres" {
   kms_key_name      = var.kms_key_name
   # CMEK for the admin password secret needs a replica in the key's region.
   admin_user          = { secret_kms_key = var.admin_secret_kms_key_name, secret_locations = var.admin_secret_kms_key_name == null ? [] : [var.region] }
-  databases           = ["relaycontrol", "relaycast", "hoopdb", "relayhistory"]
+  databases           = local.application_databases
   deletion_protection = var.deletion_protection
   server_ca_mode      = "GOOGLE_MANAGED_CAS_CA"
   labels              = var.labels
 }
 
+data "google_sql_database_instance" "existing" {
+  count   = local.create_postgres ? 0 : 1
+  project = var.project_id
+  name    = var.existing_cloud_sql_instance
+
+  lifecycle {
+    postcondition {
+      condition     = try(self.settings[0].ip_configuration[0].server_ca_mode, "") == "GOOGLE_MANAGED_CAS_CA"
+      error_message = "existing_cloud_sql_instance must use server CA mode GOOGLE_MANAGED_CAS_CA (shared CA): the services verify it with sslmode=verify-full against its DNS name."
+    }
+    postcondition {
+      condition     = length([for i in self.dns_names : i.name if i.connection_type == "PRIVATE_SERVICES_ACCESS"]) == 1
+      error_message = "existing_cloud_sql_instance needs a private IP through Private Services Access on the cluster VPC."
+    }
+  }
+}
+
+# The application databases on an adopted instance. ABANDON: destroying this
+# root never drops a database on an instance it does not own.
+resource "google_sql_database" "existing" {
+  for_each        = local.create_postgres ? toset([]) : toset(local.application_databases)
+  project         = var.project_id
+  instance        = var.existing_cloud_sql_instance
+  name            = each.value
+  deletion_policy = "ABANDON"
+}
+
+locals {
+  existing_pg_dns = local.create_postgres ? null : one([
+    for i in data.google_sql_database_instance.existing[0].dns_names : i.name
+    if i.connection_type == "PRIVATE_SERVICES_ACCESS"
+  ])
+  pg = local.create_postgres ? {
+    instance_name            = module.postgres[0].instance_name
+    connection_name          = module.postgres[0].connection_name
+    private_ip_address       = module.postgres[0].private_ip_address
+    dns_name                 = module.postgres[0].dns_name
+    server_ca_cert           = module.postgres[0].server_ca_cert
+    admin_username           = module.postgres[0].admin_username
+    admin_password_secret_id = module.postgres[0].admin_password_secret_id
+    database_url_template    = module.postgres[0].database_url_template
+    databases                = module.postgres[0].databases
+    } : {
+    instance_name            = data.google_sql_database_instance.existing[0].name
+    connection_name          = data.google_sql_database_instance.existing[0].connection_name
+    private_ip_address       = data.google_sql_database_instance.existing[0].private_ip_address
+    dns_name                 = local.existing_pg_dns
+    server_ca_cert           = nonsensitive(data.google_sql_database_instance.existing[0].server_ca_cert[0].cert)
+    admin_username           = var.existing_cloud_sql_admin_username
+    admin_password_secret_id = var.existing_cloud_sql_admin_password_secret
+    database_url_template    = "postgresql://<role>:<password>@${local.existing_pg_dns}:5432/<database>?sslmode=verify-full"
+    databases                = [for d in google_sql_database.existing : d.name]
+  }
+}
+
 # Shared-CA Cloud SQL certificates carry the instance DNS identity. Resolve
 # that identity to the private address inside this VPC so every service can use
-# sslmode=verify-full without a proxy or public IP.
+# sslmode=verify-full without a proxy or public IP. An adopted instance whose
+# owner already created this zone sets existing_cloud_sql_dns_zone = true.
 resource "google_dns_managed_zone" "cloud_sql" {
+  count       = local.create_cloud_sql_zone ? 1 : 0
   labels      = var.labels
   project     = var.project_id
   name        = "${var.name}-cloud-sql"
-  dns_name    = module.postgres.dns_name
+  dns_name    = local.pg.dns_name
   description = "Private verified-DNS route to ${var.name} Cloud SQL"
   visibility  = "private"
 
   lifecycle {
     precondition {
-      condition     = can(regex("^[^.].*\\.sql-psa\\.goog\\.$", module.postgres.dns_name))
+      condition     = can(regex("^[^.].*\\.sql-psa\\.goog\\.$", local.pg.dns_name))
       error_message = "Cloud SQL did not return a private-services-access DNS identity; refusing to create an empty or root private DNS zone."
     }
   }
@@ -106,33 +176,85 @@ resource "google_dns_managed_zone" "cloud_sql" {
 }
 
 resource "google_dns_record_set" "cloud_sql" {
+  count        = local.create_cloud_sql_zone ? 1 : 0
   project      = var.project_id
-  managed_zone = google_dns_managed_zone.cloud_sql.name
-  name         = module.postgres.dns_name
+  managed_zone = google_dns_managed_zone.cloud_sql[0].name
+  name         = local.pg.dns_name
   type         = "A"
   ttl          = 300
-  rrdatas      = [module.postgres.private_ip_address]
+  rrdatas      = [local.pg.private_ip_address]
 }
 
 # Session objects (Locker), read and written by the native pipeline pods
 # through GKE Workload Identity (direct principals; no Google service account).
+locals {
+  sessions_workloads = concat([
+    for sa in ["worker", "alleyoop", "session-ingest-api"] :
+    { namespace = var.namespace, name = "${var.release_name}-${sa}" }
+    ], [
+    { namespace = var.namespace, name = "agent-relay-read-api" },
+    { namespace = var.namespace, name = "agent-relay-search-indexer" },
+  ])
+}
+
 module "sessions_bucket" {
   source = "../../modules/gcp/object-storage"
+  count  = local.create_sessions ? 1 : 0
 
   project_id   = var.project_id
   bucket_name  = var.sessions_bucket_name
   location     = var.region
   kms_key_name = var.kms_key_name
   workload_identity = {
-    direct_kubernetes_service_accounts = concat([
-      for sa in ["worker", "alleyoop", "session-ingest-api"] :
-      { namespace = var.namespace, name = "${var.release_name}-${sa}" }
-      ], [
-      { namespace = var.namespace, name = "agent-relay-read-api" },
-      { namespace = var.namespace, name = "agent-relay-search-indexer" },
-    ])
+    direct_kubernetes_service_accounts = local.sessions_workloads
   }
   labels = var.labels
+}
+
+# An adopted bucket (existing_sessions_bucket) gets only the same object-level
+# Workload Identity grants; its settings stay with the state that owns it.
+data "google_storage_bucket" "existing_sessions" {
+  count = local.create_sessions ? 0 : 1
+  name  = var.existing_sessions_bucket
+}
+
+resource "google_storage_bucket_iam_member" "existing_sessions" {
+  for_each = local.create_sessions ? {} : { for k in local.sessions_workloads : "${k.namespace}/${k.name}" => k }
+  bucket   = var.existing_sessions_bucket
+  role     = "roles/storage.objectUser"
+  member   = "principal://iam.googleapis.com/projects/${data.google_project.this.number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${each.value.namespace}/sa/${each.value.name}"
+}
+
+locals {
+  existing_sessions_location = local.create_sessions ? null : lower(data.google_storage_bucket.existing_sessions[0].location)
+  sessions = local.create_sessions ? {
+    bucket_name = module.sessions_bucket[0].bucket_name
+    region      = module.sessions_bucket[0].region
+    } : {
+    bucket_name = data.google_storage_bucket.existing_sessions[0].name
+    region      = can(regex("^[a-z]+-[a-z]+[0-9]+$", local.existing_sessions_location)) ? local.existing_sessions_location : null
+  }
+}
+
+# Existing states keep every address: these resources gained count above.
+moved {
+  from = module.postgres
+  to   = module.postgres[0]
+}
+
+moved {
+  from = google_dns_managed_zone.cloud_sql
+  to   = google_dns_managed_zone.cloud_sql[0]
+}
+
+moved {
+  from = google_dns_record_set.cloud_sql
+  to   = google_dns_record_set.cloud_sql[0]
+}
+
+moved {
+  from = module.sessions_bucket
+  to   = module.sessions_bucket[0]
 }
 
 # Optional: OpenSearch on GKE as the transcript search index.
@@ -158,7 +280,7 @@ module "functions" {
   project_id            = var.project_id
   region                = var.region
   name                  = var.name
-  bucket_name           = module.sessions_bucket.bucket_name
+  bucket_name           = local.sessions.bucket_name
   source_archive        = var.pipeline_source_archive
   vpc_connector         = var.vpc_connector
   notification_channels = var.notification_channels

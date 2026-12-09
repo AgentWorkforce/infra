@@ -6,6 +6,14 @@ customer-operated install, use the [operator reference](0-START-HERE.md).
 
 ## 1. Confirm the inputs
 
+**First, choose the edge profile** (Public, Public + Cloudflare, or Internal
+behind your VPN) using the table in
+[0-START-HERE.md](0-START-HERE.md#before-step-1-choose-your-edge-profile-required).
+It decides the address type, DNS target, certificate and Helm values, and
+everyone who touches the project must build the same one. Mixing profiles
+(for example a global public IP plus an internal load balancer) leaves an
+install that does not serve.
+
 Confirm the GCP project ID/number, region, GKE cluster/VPC, non-overlapping
 network/VPN ranges, four hostnames (website, API, Relaycast, History), DNS owner,
 TLS choice, first administrator and required labels. Agent Relay prepares the
@@ -24,7 +32,14 @@ is manual. This guide does not claim a complete one-command installer.
 
 ## 2. Review and apply Terraform
 
-Use the completed inputs and customer-approved state/backend. First apply
+Use the completed inputs. Every root keeps its state in a versioned,
+uniform-access GCS bucket in the project (`<project id>-tfstate`, one prefix per
+root), never only on a laptop; see
+[step 4](0-START-HERE.md#4-create-the-google-cloud-resources-terraform-5-min).
+Already created the cluster, Cloud SQL or bucket with your own Terraform?
+Keep owning them there and adopt them in the platform root with its
+`existing_*` inputs ([step 3](0-START-HERE.md#bringing-your-own-terraform)).
+Run [`preflight.sh`](preflight.sh) to see what is still missing. First apply
 [gcp-vpn-network](../../terraform/examples/gcp-vpn-network/README.md) if a VPN
 connector is needed, then pass its egress address into the
 [gcp platform root](../../terraform/examples/gcp/README.md). Keep separate state.
