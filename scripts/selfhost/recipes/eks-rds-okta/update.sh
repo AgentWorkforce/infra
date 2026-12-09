@@ -451,7 +451,12 @@ step_upgrade() {
   local args=("$TO")
   if [[ "$CAP" == enforce ]]; then args+=(--enforce-capture-policy); else args+=(--capture-policy "$CAP"); fi
   args+=(${EDGE[@]+"${EDGE[@]}"})
-  if (( DRY )); then info "WOULD run: bash 09-upgrade.sh ${args[*]}"; result upgrade "would run"; return 0; fi
+  if (( DRY )); then
+    info "WOULD run: bash 09-upgrade.sh ${args[*]}"
+    [[ "${UPGRADE_REPAIR_ROLES:-yes}" != yes ]] \
+      || info "  (with UPGRADE_REPAIR_ROLES=yes: if 02 --check finds the indexer/reader OpenSearch roles missing something $TO needs, 09 ADDS it with 02 --no-eraser after its questions)"
+    result upgrade "would run"; return 0
+  fi
   # UPGRADE_REPAIR_ROLES=yes: when 02 --check finds the indexer/reader roles only MISSING
   # something the target needs (2026.12.x added indices:admin/analyze), 09 adds it with
   # 02 --no-eraser after its questions, before anything else changes (additive: other

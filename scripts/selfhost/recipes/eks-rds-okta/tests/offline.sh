@@ -200,9 +200,10 @@ SPLIT_ROLE="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
   | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
   | .index_permissions += [{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:admin/analyze"]}])}')"
 role_check() ( # role JSON -> check_role output, using the recipe's actual function
-  eval "$(sed -n '/^check_role() {/,/^}/p; /^read_ok() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^check_role() {/,/^}/p; /^read_ok() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
   ok() { echo "OK $*"; }
   bad() { echo "BAD $*"; }
+  info() { echo "INFO $*"; }
   OSOUT="$T/osout"; echo "${ROLE_CODE:-200}" > "$OSOUT.code"
   os() { printf '%s' "$ROLE_BODY"; }
   ROLE_BODY="$1"
@@ -220,7 +221,7 @@ expect "02 readback: a 403 role is UNREADABLE, not drift" '[[ "$o" == "BAD role 
 # 02 apply ADDS to existing roles and mappings (review #728): other grants, tenant
 # permissions, description and and_backend_roles survive; filtered or reserved roles are refused.
 merge_fn() ( # fn name body code want -> the recipe function's stdout and exit
-  eval "$(sed -n '/^merged_role() {/,/^}/p; /^merged_mapping() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^merged_role() {/,/^}/p; /^merged_mapping() {/,/^}/p; /^not_found() {/,/^}/p; /^remember() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
   OSOUT="$T/osout"; echo "$4" > "$OSOUT.code"
   BODY="$3"; os() { printf '%s' "$BODY"; [[ "$(cat "$OSOUT.code")" == 2* ]]; }
   "$1" "$2" "$5"
@@ -237,8 +238,32 @@ o="$(merge_fn merged_role relayhistory_indexer "$OLD_IDX" 200 "$IDX_ROLE")"; rc=
 expect "02 merged role: adds the missing action, keeps every custom grant, tenant permissions and description" \
   '[[ $rc == 0 ]] && jq -e "(.index_permissions[0].allowed_actions | index(\"indices:admin/analyze\") and index(\"indices:custom/extra\")) and (.cluster_permissions | index(\"cluster:custom/extra\")) and (.index_permissions[1].index_patterns == [\"other-*\"]) and (.tenant_permissions[0].tenant_patterns == [\"t\"]) and .description == \"kept\" and (has(\"reserved\") | not)" <<<"$o" >/dev/null'
 expect "02 merged role passes 02's own readback" '[[ "$(role_check "$(jq -c "{relayhistory_indexer: .}" <<<"$o")")" == OK* ]]'
-o="$(merge_fn merged_role relayhistory_indexer '{}' 404 "$IDX_ROLE")"; rc=$?
-expect "02 merged role: no role yet (404) writes the release's role" '[[ $rc == 0 && "$(jq -cS . <<<"$o")" == "$(jq -cS . <<<"$IDX_ROLE")" ]]'
+o="$(merge_fn merged_role relayhistory_indexer '{"status":"NOT_FOUND","message":"Resource relayhistory_indexer not found."}' 404 "$IDX_ROLE")"; rc=$?
+expect "02 merged role: no role yet (Security API NOT_FOUND) writes the release's role" '[[ $rc == 0 && "$(jq -cS . <<<"$o")" == "$(jq -cS . <<<"$IDX_ROLE")" ]]'
+o="$(merge_fn merged_role relayhistory_indexer '<html>Not Found</html>' 404 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a proxy/wrong-route 404 (no NOT_FOUND body) is a failed read, never a replacement" '[[ $rc != 0 ]] && grep -q "not replacing" <<<"$o"'
+o="$(merge_fn merged_mapping relayhistory_indexer '{}' 404 '["arn:aws:iam::1:role/idx"]' 2>&1)"; rc=$?
+expect "02 merged mapping: a 404 without NOT_FOUND is a failed read" '[[ $rc != 0 ]]'
+o="$(merge_fn merged_role relayhistory_indexer "$(jq -c '.relayhistory_indexer.index_permissions[1].index_patterns = ["relay*-private"] | .relayhistory_indexer.index_permissions[1].dls = "{}"' <<<"$OLD_IDX")" 200 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a filter on ANY pattern (relay*-private overlaps relayhistory-*) is refused" '[[ $rc != 0 ]] && grep -q "document or field filter" <<<"$o"'
+o="$(role_check "$(jq -c '.relayhistory_indexer.index_permissions[0].fls = ["x"]' <<<"$MISSING_ANALYZE")")"
+expect "02 --check marks a filtered role NOREPAIR (09 refuses before its questions)" 'grep -q "INFO NOREPAIR role relayhistory_indexer" <<<"$o"'
+# Each write re-reads its object first and stops when an admin changed it since 02 read it.
+unchanged_fn() ( # kind name readBody readCode nowBody nowCode -> exit of unchanged
+  eval "$(sed -n '/^not_found() {/,/^}/p; /^remember() {/,/^}/p; /^unchanged() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  die() { echo "DIE $*"; exit 1; }
+  OSOUT="$T/osout-u"; remember "$1" "$2" "$4" "$3"
+  echo "$6" > "$OSOUT.code"; NOW="$5"; os() { printf '%s' "$NOW"; }
+  unchanged "$1" "$2"
+)
+o="$(unchanged_fn roles relayhistory_indexer "$OLD_IDX" 200 "$(jq -c . <<<"$OLD_IDX")" 200)"; rc=$?
+expect "02 write: an unchanged role (same JSON) is written" '[[ $rc == 0 ]]'
+o="$(unchanged_fn roles relayhistory_indexer "$OLD_IDX" 200 "$(jq -c '.relayhistory_indexer.cluster_permissions += ["admin:added"]' <<<"$OLD_IDX")" 200)"; rc=$?
+expect "02 write: a role an admin changed since the read is not overwritten" '[[ $rc != 0 ]] && grep -q "changed while 02 ran" <<<"$o"'
+o="$(unchanged_fn roles relayhistory_indexer '{"status":"NOT_FOUND"}' 404 "$OLD_IDX" 200)"; rc=$?
+expect "02 write: a role created by someone else since the read is not overwritten" '[[ $rc != 0 ]]'
+o="$(unchanged_fn rolesmapping relayhistory_indexer '{"relayhistory_indexer":{"backend_roles":["a"]}}' 200 '' 503)"; rc=$?
+expect "02 write: a failed re-read stops the write" '[[ $rc != 0 ]] && grep -q "re-reading" <<<"$o"'
 for f in dls fls masked_fields; do
   case $f in dls) v='"{\"term\":{\"org\":\"x\"}}"' ;; *) v='["secret"]' ;; esac
   o="$(merge_fn merged_role relayhistory_indexer "$(jq -c --argjson v "$v" ".relayhistory_indexer.index_permissions[0].$f = \$v" <<<"$OLD_IDX")" 200 "$IDX_ROLE" 2>&1)"; rc=$?
@@ -397,8 +422,8 @@ w(){ if (( W )); then [[ -n "$out" && "$out" != /dev/null ]] && printf '%s' "$2"
 case "$url" in
   *127.0.0.1*) exit 0 ;;
   *authinfo*) w 200 '{"user_name":"admin","backend_roles":[]}' ;;
-  *rolesmapping/*) if [[ $m == GET ]]; then w "${STUB_MAP_GET:-200}" "${STUB_MAP_BODY:-}"; else w 200 '{}'; fi ;;
-  *roles/*) if [[ $m == GET ]]; then w 404 '{}'; else w 200 '{}'; fi ;;
+  *rolesmapping/*) if [[ $m == GET ]]; then c="${STUB_MAP_GET:-200}"; body="${STUB_MAP_BODY:-}"; [[ "$c" != 404 || -n "$body" ]] || body='{"status":"NOT_FOUND","message":"Resource not found"}'; w "$c" "$body"; else w 200 '{}'; fi ;;
+  *roles/*) if [[ $m == GET ]]; then w 404 '{"status":"NOT_FOUND","message":"Resource not found"}'; else w 200 '{}'; fi ;;
   *okta.example/.well-known*) w 200 '{"issuer":"https://org.okta.example"}' ;;
   *okta.example/api/v1/users/me*) w 200 '{"id":"admin"}' ;;
   *okta.example/api/v1/groups*) w 200 '[{"id":"g1","profile":{"name":"g"}}]' ;;

@@ -7,7 +7,8 @@
 #   bash 09-upgrade.sh 2026.12.5 --capture-policy report    # log violations only (the docs' first step)
 #   bash 09-upgrade.sh 2026.12.5 --no-edge                  # 07 without the public ALB checks
 #
-# In order, and nothing changes before step 5:
+# In order, and nothing changes before step 5 (except step 4b's OpenSearch role
+# repair, only with UPGRADE_REPAIR_ROLES=yes and only after both questions):
 #   1 reads the release as Helm has it (refuses a release mid-operation)
 #   2 checks the target is a published release: its release-manifest.json
 #     (the file configure-rds.sh reads), its chart in the OCI registry; refuses
@@ -323,7 +324,7 @@ else
     ROLES_OUT="$(private_tmp)"
     set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --no-eraser --check | tee "$ROLES_OUT"; rc2="${PIPESTATUS[0]}"; set -e
     if (( rc2 == 1 )) && [[ "${UPGRADE_REPAIR_ROLES:-}" == yes ]] && grep -q 'RESULT: FAIL' "$ROLES_OUT" \
-       && grep -qE '^ *FAIL +(role|mapping) relayhistory_(indexer|reader) ' "$ROLES_OUT" && ! grep -q 'UNREADABLE' "$ROLES_OUT"; then
+       && grep -qE '^ *FAIL +(role|mapping) relayhistory_(indexer|reader) ' "$ROLES_OUT" && ! grep -qE 'UNREADABLE|NOREPAIR' "$ROLES_OUT"; then
       REPAIR_ROLES=1
       warn "the OpenSearch roles are missing something for $TO (FAIL above): 02 adds it after the questions, before anything else changes (UPGRADE_REPAIR_ROLES=yes)"
     else
