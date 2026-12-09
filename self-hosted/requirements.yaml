@@ -3079,9 +3079,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.128
+    - id: agent-relay-0.7.129
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.129, relay-control: 0.4.33, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.88, relay-control: 0.4.33, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1 (5ba740e8, run 48249230733): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Password self-service without email. Carries 0.7.128. relay-control 0.4.33 defaults to relay-control 0.5.48 (a5024a4, run 48249226667; adds migration 0112_password_reset_link_organization, forward only: back up the Control database before upgrading; a rollback restores that backup), and the customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin it and relay-webapp 5ba740e8 (run 48249230733). A signed-in person changes their own password in the web app (it revokes their personal enrollment keys, other sessions and MCP grants), an invite link lets a new person set a password and join, and an owner or admin creates a single-use password-reset link for a member; none of it needs email or SMTP. relay-control also puts the identity paths on one lock order, fixing several deadlocks. Both images still read the cut-1 erasure receipts (relay-control #434 and relay-web #199 are ancestors); 08-session-erase.sh lists their digests as receipt readers. The services image is unchanged (sessions-pipeline@sha256:10848c5e).'
+    - id: agent-relay-0.7.128
+      status: planned
       charts: { agent-relay: 0.7.128, relay-control: 0.4.32, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:

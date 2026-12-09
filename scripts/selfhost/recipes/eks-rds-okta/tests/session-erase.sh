@@ -344,6 +344,8 @@ if "logs" in a:
     p = os.environ.get("STUB_ROLE_PROBE", "assumed")
     if "fghij" in j: p = os.environ.get("STUB_ROLE_PROBE2", p)
     if p == "assumed": print('{"event":"session_erase_aws_role","outcome":"assumed"}')
+    elif p == "assumed-filtered": print('{"ts":"2026-12-08T21:27:00.000Z","level":"info","service":"session-ingest","message":"session erase","outcome":"assumed"}')
+    elif p == "failed-filtered": print('{"ts":"2026-12-08T21:27:00.000Z","level":"info","service":"session-ingest","message":"session erase","outcome":"failed"}')
     elif p == "failed": print('{"event":"session_erase_aws_role","outcome":"failed","code":"session_erase_aws_sts_http_403"}')
     # "none": no probe line
     sys.exit(0)
@@ -846,11 +848,15 @@ expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refus
 # relay-control and relay-webapp image digests, never a local version string.
 CTL_OK="registry.example/mirror/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"
 WEB_OK="ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"
-grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"' "$T/08-final.sh" \
-  && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"' "$T/08-final.sh" \
+grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03"' "$T/08-final.sh" \
+  && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1"' "$T/08-final.sh" \
   && ! grep -q 'RELEASE_VERSION' <(grep -n 'receipt_readers' "$T/08-final.sh") \
-  && t_ok "the shipped receipt readers are relay-control 64108eb7 and relay-webapp 6cc056f4, not a version floor" \
-  || t_bad "the shipped receipt readers are relay-control 64108eb7 and relay-webapp 6cc056f4, not a version floor"
+  && t_ok "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4, not a version floor" \
+  || t_bad "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4, not a version floor"
+reset
+o="$(STUB_CONTROL_IMAGE="registry.example/mirror/relay-control@sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03" STUB_WEBAPP_IMAGE="ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1" ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
+expect "FAW fence: relay-control 0.5.48 and relay-webapp 5ba740e8 are listed receipt readers too: no confirmation needed" \
+  '[[ $rc == 0 ]] && grep -q "the cluster runs the receipt-reader images (" <<<"$o" && grep -q "compatibleReceiptReaders: true" <<<"$o"'
 reset
 o="$(ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
 expect "FAW fence: readers not proven (old Control image, no relay-webapp): its own confirmation is needed (ERASE_CONFIRM=yes is not it, no terminal): refused, nothing changed" \
@@ -931,6 +937,10 @@ expect "role bytes: static bytes already on -> refused, names bytes-off then byt
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"role\", \"osAuth\": \"sigv4\"}" > "$W/state.json"
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "role bytes: already on but the assume failed -> refused, not 'already on'" '[[ $rc != 0 ]] && ! grep -q "byte deletion is already on" <<<"$o" && grep -q "could not assume the eraser role (session_erase_aws_sts_http_403)" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
+o="$(STUB_ROLE_PROBE=assumed-filtered run08 --check)"; rc=$?
+expect "role: the released image's filtered probe line (message session erase, outcome assumed) counts as assumed (no role FAIL; this state's only FAIL is the VALUES keys, so rc 1)" '[[ $rc == 1 ]] && grep -q "assumed the eraser role at startup" <<<"$o" && ! grep -qE "FAIL .*(assume|eraser role)" <<<"$o" && [[ "$(grep -c "^ *FAIL " <<<"$o")" == 1 ]] && grep -q "FAIL  VALUES lacks erase keys" <<<"$o"'
+o="$(STUB_ROLE_PROBE=failed-filtered run08 --check)"; rc=$?
+expect "role: a filtered failed probe line refuses (fail closed)" '[[ $rc != 0 ]] && grep -q "could not assume the eraser role" <<<"$o" && ! grep -q "assumed the eraser role at startup" <<<"$o"'
 o="$(STUB_ROLE_PROBE=none ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: no assume evidence in the ingest logs -> refused" '[[ $rc != 0 ]] && grep -q "no session_erase_aws_role line in the ingest logs" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?

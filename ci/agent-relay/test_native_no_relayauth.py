@@ -379,10 +379,10 @@ class NativeNoRelayauth(unittest.TestCase):
         self.assertIn('agent-relay-read-api', services)
         self.assertEqual(
             deployments['relay-control']['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2')
+            'ghcr.io/agentworkforce/relay-control@sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03')
         self.assertEqual(
             deployments['relay-webapp']['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77')
+            'ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1')
         control_env = {
             item['name']: item.get('value')
             for item in deployments['relay-control']['spec']['template']['spec']['containers'][0]['env']
@@ -474,10 +474,10 @@ class NativeNoRelayauth(unittest.TestCase):
         webapp_deploy = next(doc for doc in docs if doc.get('kind') == 'Deployment' and doc['metadata']['name'] == 'relay-webapp')
         self.assertEqual(
             control_deploy['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2')
+            'ghcr.io/agentworkforce/relay-control@sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03')
         self.assertEqual(
             webapp_deploy['spec']['template']['spec']['containers'][0]['image'],
-            'ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77')
+            'ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1')
         env = {e['name']: e.get('value') for e in control_deploy['spec']['template']['spec']['containers'][0]['env']}
         self.assertEqual(env['SELFHOST_FEATURES'], 'usage,launch')
         self.assertEqual(env['RELAYHISTORY_BACKEND'], 'native')

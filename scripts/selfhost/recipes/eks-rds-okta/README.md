@@ -24,6 +24,24 @@ when a person must act (it says what, and the exact rerun) and exit 1 on a
 failure; rerun the same command and it resumes (`--from <step>` to start
 later). `bash update.sh --help` lists every option.
 
+- **Dated copies.** An install is sent `update-MM-DD-YY.sh`, a byte-identical
+  copy of `update.sh` named from its `UPDATE_SCRIPT_DATE`
+  (`scripts/package-customer-handoff.sh build` writes it next to the
+  archives; a `--mode preview` build names it `update-MM-DD-YY-DEVELOPMENT-PREVIEW.sh`,
+  like its archives). It prints its name, date and recipe kit commit when it starts;
+  `bash update-MM-DD-YY.sh --version` prints just that. Change
+  `UPDATE_SCRIPT_DATE` whenever the script or its `KIT_COMMIT` changes for a
+  new handoff.
+- **Image checks.** Before 09 it compares the image pins in `VALUES` with the
+  target's `release-manifest.json`: a pin on an older digest (typically a
+  registry mirror, which 03's release-pin rewrite does not touch) stops the
+  update until the new digest is mirrored and set
+  (`UPDATE_ALLOW_STALE_PINS=yes` keeps them on purpose, and verify then accepts
+  those digests with a warning). After `07-verify.sh`
+  passes, every running pod of the release that runs a release image must run
+  the release's digest (the pod spec's pin or the runtime image ID; init containers
+  included), or verify fails.
+
 - **Eraser role.** By default it prints the three policies
   (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the
   AWS admin and pauses; rerun with `ERASER_ROLE_ARN=<arn>`. An operator with
