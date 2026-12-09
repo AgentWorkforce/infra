@@ -268,9 +268,9 @@ sessions-pipeline:
 relay-control:
   fullnameOverride: relay-control
   image:
-    # Release image (public GHCR, relay-control 0.5.47, 956c37a; publish run
-    # 48013495030, GitHub build-provenance attestation; FSL-1.1-ALv2). Control
-    # migrations through 0111 and optional env only. The
+    # Release image (public GHCR, relay-control 0.5.48, a5024a4; publish run
+    # 48249226667, GitHub build-provenance attestation; FSL-1.1-ALv2). Control
+    # migrations through 0112 and optional env only. The
     # migrations are forward only: back up the Control database before
     # upgrading. On a gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
@@ -278,9 +278,10 @@ relay-control:
     # supports the setup key and password sign-in without SMTP. Mirror it by
     # digest to your registry and override repository.
     # Reads the cut-1 session erasure receipts: erased_unverified is never
-    # shown as completed.
+    # shown as completed. People change their own password and set or reset
+    # one from an invite or an owner's reset link without email (no SMTP).
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2
+    digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
   # The customer profile opts into the owner-only Usage page and qualified
   # MCP agent launch. Remove launch if the enrolled owner/admin Desktop target
   # fails its install-time lifecycle check; Usage remains independent.
@@ -347,13 +348,14 @@ relay-control:
 relay-webapp:
   fullnameOverride: relay-webapp
   image:
-    # Release image (public GHCR, relay-webapp main a13b4c6b) with the owner-only
+    # Release image (public GHCR, relay-webapp main 5ba740e8) with the owner-only
     # Usage and Policies pages, split-host download fixes, session links and
     # the script-free hosted-brand CSP.
     # Shows erased_unverified as a terminal warning, never as verified
-    # (container run 48013534215, GitHub build-provenance attestation).
+    # (container run 48249230733, GitHub build-provenance attestation).
+    # Settings: change your own password; Members: an owner's reset link.
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77
+    digest: sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1
   runtime:
     coordinationOverlapsEnabled: false
     # REQUIRED OVERRIDE: the public dashboard origin.

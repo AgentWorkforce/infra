@@ -29,6 +29,11 @@ import zipfile
 
 
 ARTIFACT_NAME = "agent-relay-customer-handoff"
+# The one-file EKS update (scripts/selfhost/recipes/eks-rds-okta/update.sh) is also
+# written next to the archives as update-MM-DD-YY.sh, named from its UPDATE_SCRIPT_DATE:
+# the file an install is sent. It is byte-identical to the archived update.sh.
+UPDATE_SCRIPT = "scripts/selfhost/recipes/eks-rds-okta/update.sh"
+UPDATE_COPY = re.compile(r"^update-(\d\d)-(\d\d)-(\d\d)\.sh$")
 MANIFEST_NAME = "RELEASE-MANIFEST.json"
 CHECKSUMS_NAME = "SHA256SUMS"
 
@@ -958,8 +963,26 @@ def build(repo: Path, args: argparse.Namespace) -> None:
             temporary_path.unlink(missing_ok=True)
         completed.append(final_path)
 
+    outer_files = list(completed)
+    if UPDATE_SCRIPT in source_files:
+        update_data = source_files[UPDATE_SCRIPT][1]
+        copy_name, kit = update_script_copy(update_data)
+        check_kit_commit(repo, kit, revision, preview)
+        copy_path = output_dir / copy_name
+        fd, temporary_name = tempfile.mkstemp(prefix=f".{copy_name}.", dir=output_dir)
+        os.close(fd)
+        temporary_path = Path(temporary_name)
+        try:
+            temporary_path.write_bytes(update_data)
+            temporary_path.chmod(0o755)
+            os.replace(temporary_path, copy_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        outer_files.append(copy_path)
+        print(f"update script: {copy_path} (kit {kit[:12]})")
+
     outer_checksums = "".join(
-        f"{sha256(path.read_bytes())}  {path.name}\n" for path in sorted(completed)
+        f"{sha256(path.read_bytes())}  {path.name}\n" for path in sorted(outer_files)
     ).encode("utf-8")
     checksum_path = output_dir / CHECKSUMS_NAME
     fd, temporary_name = tempfile.mkstemp(
@@ -977,6 +1000,39 @@ def build(repo: Path, args: argparse.Namespace) -> None:
         print(f"{sha256(path.read_bytes())}  {path}")
     print(f"checksums: {checksum_path}")
     print(f"source revision: {revision}")
+
+
+def update_script_copy(data: bytes) -> tuple[str, str]:
+    """(dated file name, KIT_COMMIT) of an update.sh, from its UPDATE_SCRIPT_DATE."""
+    text = data.decode("utf-8")
+    date = re.search(r'^UPDATE_SCRIPT_DATE="(\d{4})-(\d\d)-(\d\d)"$', text, re.M)
+    kit = re.search(r'^KIT_COMMIT="([0-9a-f]{40})"$', text, re.M)
+    if not date or not kit:
+        raise HandoffError(f"{UPDATE_SCRIPT} has no UPDATE_SCRIPT_DATE or KIT_COMMIT line")
+    year, month, day = date.groups()
+    dt.date(int(year), int(month), int(day))
+    return f"update-{month}-{day}-{year[2:]}.sh", kit.group(1)
+
+
+def check_kit_commit(repo: Path, kit: str, revision: str, preview: bool) -> None:
+    """update.sh downloads the recipe kit at KIT_COMMIT from the public repository. A
+    commit that is not part of the packaged history (for example a pre-squash PR
+    commit) may stop being fetchable: release mode refuses it."""
+    reachable = subprocess.run(
+        ("git", "-C", str(repo), "merge-base", "--is-ancestor", kit, revision),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if reachable:
+        return
+    message = (
+        f"{UPDATE_SCRIPT} pins KIT_COMMIT {kit[:12]}, which is not an ancestor of "
+        f"{revision[:12]}: after the PR merges, point KIT_COMMIT at the merged main "
+        "commit and recompute its pins (see the comment above KIT_COMMIT)"
+    )
+    if not preview:
+        raise HandoffError(message)
+    print(f"warning: {message}", file=sys.stderr)
 
 
 def verify_outer_checksums(path: Path) -> list[Path]:
@@ -1005,7 +1061,11 @@ def verify(repo: Path, args: argparse.Namespace) -> None:
         expected = git(
             repo, "rev-parse", "--verify", f"{args.expect_revision}^{{commit}}"
         ).decode().strip()
-    archives = verify_outer_checksums(target) if target.is_dir() else [target]
+    outer = verify_outer_checksums(target) if target.is_dir() else [target]
+    archives = [path for path in outer if not UPDATE_COPY.match(path.name)]
+    copies = [path for path in outer if UPDATE_COPY.match(path.name)]
+    if len(copies) > 1:
+        raise HandoffError("more than one update-MM-DD-YY.sh in the output directory")
     for archive in archives:
         result = verify_archive(
             archive,
@@ -1021,6 +1081,20 @@ def verify(repo: Path, args: argparse.Namespace) -> None:
             f"revision={result['revision']} files={result['fileCount']} "
             f"sha256={result['sha256']}"
         )
+    for copy in copies:
+        data = copy.read_bytes()
+        name, _ = update_script_copy(data)
+        if name != copy.name:
+            raise HandoffError(f"{copy.name} says UPDATE_SCRIPT_DATE for {name}")
+        for archive in archives:
+            if archive.name.endswith(".tar.gz"):
+                entries, _ = load_tar(archive)
+            else:
+                entries, _ = load_zip(archive)
+            member = f"{ARTIFACT_NAME}/{UPDATE_SCRIPT}"
+            if member not in entries or entries[member].get("data") != data:
+                raise HandoffError(f"{copy.name} differs from {UPDATE_SCRIPT} in {archive.name}")
+        print(f"VERIFIED {copy} (= {UPDATE_SCRIPT} in every archive)")
 
 
 def parser() -> argparse.ArgumentParser:

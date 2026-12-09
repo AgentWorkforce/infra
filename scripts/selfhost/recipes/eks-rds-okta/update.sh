@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# update.sh  CHANGES THE INSTALL. The whole upgrade of an existing EKS + RDS +
+# update.sh  CHANGES THE INSTALL. Sent to an install as update-MM-DD-YY.sh, the date in
+#   UPDATE_SCRIPT_DATE below (bash update-MM-DD-YY.sh --version prints it and the kit commit). The whole upgrade of an existing EKS + RDS +
 #   OpenSearch install, in order, every step resumable: rerun the same command
 #   after fixing what it stopped on and it picks up where it left off.
 #
@@ -66,6 +67,16 @@
 #   --stop-legacy-indexer             scale only sessions-pipeline.worker.components.hoopdb-indexer to 0 (VALUES + 03)
 #   --snapshot                        create the RDS snapshot instead of asking for one
 #                                     (RDS_INSTANCE_ID=<id> if RDS_HOST is not an instance endpoint)
+#   --version                         print this script's date and recipe kit commit, then exit
+#
+# Image checks (read the target's release-manifest.json, as 09 does):
+#   before 09     VALUES must not pin an image older than the target release ships: a pin whose
+#                 repository's last path segment names a release image (relay-control, a mirror's
+#                 .../relay-control, ...) and whose digest is not the release's stops the update
+#                 (03 rewrites the release's own GHCR pins itself; a mirror keeps the digest, so
+#                 mirror the new digest first). UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
+#   verify        after 07 passes, every running pod of the release that runs a release image
+#                 must run the release's digest (imageID); otherwise verify fails
 #
 # Never: --reset-databases (no step passes it), IAM changes without --create-eraser-role,
 # the ingest writer's role as the eraser, a password in argv.
@@ -79,6 +90,10 @@
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 3 ]; then echo "ERROR: run this with bash: bash update.sh <version>" >&2; exit 1; fi
 set -euo pipefail
 umask 077
+# The date this script was cut for an install; the customer-facing copy is named from it
+# (update-MM-DD-YY.sh; scripts/package-customer-handoff.sh writes that copy).
+UPDATE_SCRIPT_DATE="2026-12-09"
+IFS=- read -r _y _m _d <<<"$UPDATE_SCRIPT_DATE"; UPDATE_SCRIPT_NAME="update-$_m-$_d-${_y:2}.sh"
 ARG_ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}"
 ORIG_ARGS=("$@")
 _die0() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -139,6 +154,7 @@ while (( $# )); do
     --no-edge) EDGE=(--no-edge) ;;
     --reset-databases) _die0 "update.sh never resets databases (a 03-install.sh decision for an install with nothing stored)" ;;
     -h|--help) usage; exit 0 ;;
+    --version) printf '%s (%s), recipe kit %s\n' "$UPDATE_SCRIPT_NAME" "$UPDATE_SCRIPT_DATE" "${KIT_COMMIT:0:12}"; exit 0 ;;
     -*) _die0 "unknown option $1 (bash update.sh --help)" ;;
     *) [[ -z "$TO_ARG" ]] || _die0 "one target version"; TO_ARG="$1" ;;
   esac
@@ -170,6 +186,7 @@ HOME_KIT="$(cd "$(dirname "$ENVF")" && pwd)"; ENVF="$HOME_KIT/$(basename "$ENVF"
 for t in curl python3; do command -v "$t" >/dev/null || _die0 "$t is not installed"; done
 TK="$(mktemp -d "${TMPDIR:-/tmp}/ar-update.XXXXXX")"; chmod 700 "$TK"
 trap 'rm -rf "$TK"' EXIT
+printf '==> %s (%s), recipe kit %s\n' "$UPDATE_SCRIPT_NAME" "$UPDATE_SCRIPT_DATE" "${KIT_COMMIT:0:12}"
 printf '==> Recipe scripts: %s at %s\n' "${KIT_REPO_RAW#https://}" "${KIT_COMMIT:0:12}"
 kit_pins > "$TK/.pins"
 while read -r want path; do
@@ -428,6 +445,108 @@ step_snapshot() {
   mark snapshot "$id ($kind snapshot of ${src:-${db:-?}}, given by the operator, $how)"; result snapshot "recorded $id"
 }
 
+# --- the target release's images (release-manifest.json, the file 09 reads) ------------
+RELEASE_DOWNLOAD="${UPDATE_RELEASE_DOWNLOAD:-https://github.com/AgentWorkforce/infra/releases/download}"
+PINS_RAW="${UPDATE_PINS_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
+REL_MAN=""
+release_images() { # -> "repository digest" lines for the target release; 1 when unreadable
+  if [[ -z "$REL_MAN" ]]; then
+    local f="$_PRIV/release-manifest-$TO.json"
+    curl -fsSL --max-time 60 "$RELEASE_DOWNLOAD/agent-relay-$TO/release-manifest.json" -o "$f" 2>/dev/null || return 1
+    REL_MAN="$f"
+  fi
+  jq -er '[.images[]? | .ref | select(test("^[^@ ]+@sha256:[0-9a-f]{64}$")) | sub("@"; " ")] | if length == 0 then error("no images") else .[] end' "$REL_MAN" 2>/dev/null
+}
+# Python: REL ("repository digest" lines) keyed by the repository's last path segment, so a
+# mirror (123.dkr.ecr.../agentworkforce/relay-control) is compared with the GHCR image.
+# shellcheck disable=SC2016  # Python source
+IMG_PY='
+import os, re
+rel = {}
+for l in os.environ["REL"].splitlines():
+    repo, dig = l.split()
+    rel.setdefault(repo.rsplit("/", 1)[-1], set()).add(dig)
+def base(ref):
+    ref = ref.split("@", 1)[0]
+    last = ref.rsplit("/", 1)[-1]
+    return last.split(":", 1)[0]
+'
+stale_pins() { # VALUES pins against the target release (read-only)
+  local rel out rw stale r d w n
+  if ! rel="$(release_images)"; then
+    warn "can't read $TO's release-manifest.json: VALUES image pins not compared (09 refuses an unpublished release)"; return 0
+  fi
+  # the repositories 03 (configure-rds.sh) rewrites to the release digest in VALUES itself
+  rw=""
+  if curl -fsSL --max-time 60 "$PINS_RAW/agent-relay-$TO/releases/agent-relay-$TO/pins.json" -o "$_PRIV/pins-$TO.json" 2>/dev/null; then
+    rw="$(jq -r '.pins[]?.repository' "$_PRIV/pins-$TO.json" 2>/dev/null || true)"
+  fi
+  out="$(REL="$rel" REWRITE="$rw" python3 -I -c "$IMG_PY"'
+import sys
+rewrite = set(os.environ["REWRITE"].split())
+lines = open(sys.argv[1]).read().split("\n")
+def emit(repo, dig, n):
+    b = base(repo)
+    if b not in rel or dig in rel[b]:
+        return
+    kind = "REWRITE" if repo in rewrite else "STALE"
+    print(kind, repo, dig, sorted(rel[b])[0], n)
+code = [re.split(r"(^|\s)#", l, maxsplit=1)[0] for l in lines]
+for i, c in enumerate(code):
+    for m in re.finditer(r"([A-Za-z0-9][A-Za-z0-9._/:-]*)@(sha256:[0-9a-f]{64})", c):
+        emit(m.group(1), m.group(2), i + 1)
+    m = re.search(r"repository:\s*[\"\x27]?([^\s,\"\x27}]+)", c)
+    if m:
+        for j in range(i, min(i + 3, len(code))):
+            d = re.search(r"digest:\s*[\"\x27]?(sha256:[0-9a-f]{64})", code[j])
+            if d:
+                emit(m.group(1), d.group(1), j + 1)
+                break
+' "$VALUES")" || { warn "could not read the image pins in VALUES ($VALUES): not compared"; return 0; }
+  while read -r _ r d w n; do
+    [[ -n "${r:-}" ]] && info "VALUES line $n pins $r@${d:7:12}; 03 sets $TO's ${w:7:12} there itself"
+  done < <(grep '^REWRITE ' <<<"$out" || true)
+  stale="$(grep '^STALE ' <<<"$out" || true)"
+  if [[ -z "$stale" ]]; then ok "VALUES pins no image older than $TO's (release-manifest.json)"; return 0; fi
+  while read -r _ r d w n; do
+    warn "VALUES line $n pins $r@${d:7:12}, but $TO ships ${w:7:12}: Helm would keep running the old image"
+  done <<<"$stale"
+  info "Mirror $TO's digests (bash 09-upgrade.sh lists them; release-manifest.json .images) and set them in"
+  info "VALUES, then rerun. A registry mirror keeps the digest: only the repository differs."
+  if (( DRY )); then info "WOULD stop here (stale image pins)"; return 0; fi
+  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]]; then warn "UPDATE_ALLOW_STALE_PINS=yes: keeping the pins above"; return 0; fi
+  stop "VALUES pins images older than $TO's (above); nothing changed. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose" upgrade
+}
+# The running pods of the release against the target release's digests. Prints what differs
+# ("" = all match); 1 when it can't tell.
+running_mismatch() {
+  local rel pods
+  rel="$(release_images)" || { echo "can't read $TO's release-manifest.json"; return 1; }
+  pods="$(k get pods -l "app.kubernetes.io/instance=$RELEASE" -o json 2>/dev/null)" || { echo "can't list the release's pods (kubectl get pods)"; return 1; }
+  REL="$rel" python3 -I -c "$IMG_PY"'
+import json, sys
+try:
+    items = json.load(sys.stdin)["items"]
+except Exception:
+    print("can not read the pod list"); sys.exit(1)
+seen = 0
+for p in items:
+    if (p.get("status") or {}).get("phase") != "Running":
+        continue
+    for cs in (p.get("status") or {}).get("containerStatuses") or []:
+        b = base(cs.get("image", ""))
+        if b not in rel:
+            continue
+        seen += 1
+        m = re.search(r"sha256:[0-9a-f]{64}$", cs.get("imageID", ""))
+        got = m.group(0) if m else ""
+        if got not in rel[b]:
+            print("%s/%s runs %s@%s, not %s" % (p["metadata"]["name"], cs.get("name"), b, got[7:19] or "<no digest>", sorted(rel[b])[0][7:19]))
+if not seen:
+    print("no running pod of the release runs a release image"); sys.exit(1)
+' <<<"$pods"
+}
+
 # --- upgrade (09) ---------------------------------------------------------------
 # A 09 CHECK result needs a person's yes (or UPDATE_ACCEPT_CHECK=yes), on this run or a later one.
 accept_check() {
@@ -448,6 +567,7 @@ step_upgrade() {
     fi
     ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"; mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0
   fi
+  stale_pins
   local args=("$TO")
   if [[ "$CAP" == enforce ]]; then args+=(--enforce-capture-policy); else args+=(--capture-policy "$CAP"); fi
   args+=(${EDGE[@]+"${EDGE[@]}"})
@@ -991,12 +1111,21 @@ step_erase() {
 }
 
 # --- verify (07) --------------------------------------------------------------------------
-VERIFY_RC=0
+VERIFY_RC=0; VERIFY_WHY=""
 step_verify() {
   say_step "verify (07-verify.sh)"
   if (( DRY )); then info "WOULD run: bash 07-verify.sh ${EDGE[*]:-}"; result verify "would run"; return 0; fi
   set +e; child 07-verify.sh ${EDGE[@]+"${EDGE[@]}"}; VERIFY_RC=$?; set -e
-  if (( VERIFY_RC == 0 )); then mark verify "07 passed"; result verify "07 passed"; else result verify "07 exited $VERIFY_RC"; fi
+  if (( VERIFY_RC != 0 )); then result verify "07 exited $VERIFY_RC"; return 0; fi
+  # The pods run what the release ships (07 checks health, not which build answers).
+  local diff rc; set +e; diff="$(running_mismatch)"; rc=$?; set -e
+  if (( rc != 0 )) || [[ -n "$diff" ]]; then
+    while IFS= read -r l; do [[ -z "$l" ]] || printf '    FAIL  %s\n' "$l"; done <<<"$diff"
+    VERIFY_RC=1; VERIFY_WHY="the running pods are not on $TO's image digests (above)"
+    result verify "07 passed; FAIL: pods not on $TO's digests"; return 0
+  fi
+  ok "every running pod of $RELEASE that runs a $TO image runs $TO's digest"
+  mark verify "07 passed, digests match"; result verify "07 passed, pods on $TO's digests"
 }
 
 for s in snapshot upgrade eraser-role opensearch legacy-workers erase verify; do
@@ -1021,5 +1150,5 @@ info "   for the 'session predates the policy' check. It is an app setting only 
 info "2. Reinstall the desktop app on every machine from the customer-profile build of $TO."
 info "3. Move the Secret backups in $STATE_DIR/backups/ into your secret store, then delete the laptop copies."
 info "State and records: $SD"
-(( VERIFY_RC == 0 )) || { printf '\nSTOPPED: 07-verify.sh exited %s (above). Fix it, then rerun: bash update.sh %s --from verify\n' "$VERIFY_RC" "$TO" >&2; exit 1; }
+(( VERIFY_RC == 0 )) || { printf '\nSTOPPED: %s. Fix it, then rerun: %s\n' "${VERIFY_WHY:-07-verify.sh exited $VERIFY_RC (above)}" "$(rerun_cmd --from verify)" >&2; exit 1; }
 info "RESULT: PASS. $RELEASE runs $TO; session erase is on."

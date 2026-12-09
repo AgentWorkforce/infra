@@ -16,7 +16,7 @@ expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 B="${UPDATE_TEST_BASH:-bash}"
 unset ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN ERASER_ROLE_NAME ERASE_INGEST_ROLE_ARN ERASE_OPENSEARCH_ROLE_MAPPED \
   INDEXER_ROLE_ARN READER_ROLE_ARN RDS_SNAPSHOT_ID RDS_SNAPSHOT_CONFIRMED RDS_INSTANCE_ID RDS_ADMIN_SECRET_ARN \
-  TARGET_VERSION UPGRADE_REPAIR_ROLES UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
+  TARGET_VERSION UPGRADE_REPAIR_ROLES UPDATE_ALLOW_STALE_PINS UPDATE_RELEASE_DOWNLOAD UPDATE_PINS_RAW UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
   UPDATE_KIT_SUMS STATE_DIR SNAPSHOT_POLL SNAPSHOT_WAIT_LOOPS KUBE_CONTEXT EKS_CLUSTER NAMESPACE RELEASE
 export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
 
@@ -71,9 +71,19 @@ case "$a" in
   *) exit 0 ;;
 esac
 X
+# kubectl get pods: the release's running pods, on the stub release's digests unless
+# STUB_POD_CTL=<digest> (relay-control's imageID) or STUB_PODS_FAIL=1.
 cat > "$T/bin/kubectl" <<'X'
 #!/usr/bin/env bash
-case "$*" in *"config get-contexts -o name"*) echo other; echo stub ;; *) exit 0 ;; esac
+case "$*" in
+  *"config get-contexts -o name"*) echo other; echo stub ;;
+  *" get pods "*"-o json"*)
+    [[ -z "${STUB_PODS_FAIL:-}" ]] || { echo "error: the server has asked for the client to provide credentials" >&2; exit 1; }
+    c="${STUB_POD_CTL:-$DCTL}"
+    printf '{"items":[{"metadata":{"name":"relay-control-7d9"},"status":{"phase":"Running","containerStatuses":[{"name":"relay-control","image":"123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s","imageID":"123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s"}]}},{"metadata":{"name":"relay-webapp-5c1"},"status":{"phase":"Running","containerStatuses":[{"name":"relay-webapp","image":"ghcr.io/agentworkforce/relay-webapp@%s","imageID":"docker-pullable://ghcr.io/agentworkforce/relay-webapp@%s"},{"name":"otel","image":"otel/opentelemetry-collector:0.1","imageID":"otel@sha256:%s"}]}},{"metadata":{"name":"relay-control-old"},"status":{"phase":"Succeeded","containerStatuses":[{"name":"relay-control","image":"ghcr.io/agentworkforce/relay-control@sha256:%s","imageID":"x@sha256:%s"}]}}]}\n' \
+      "$c" "$c" "$DWEB" "$DWEB" "$(printf 'e%.0s' {1..64})" "$(printf 'a%.0s' {1..64})" "$(printf 'a%.0s' {1..64})" ;;
+  *) exit 0 ;;
+esac
 X
 cat > "$T/bin/aws" <<'X'
 #!/usr/bin/env bash
@@ -218,7 +228,15 @@ chmod +x "$T/bin/curl"
 ( cd "$RK" && for f in lib.sh redact.py vendor/SHA256SUMS 02-opensearch-roles.sh 03-install.sh 07-verify.sh 08-session-erase.sh 09-upgrade.sh; do
     printf '%s  %s\n' "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$f"; done ) > "$T/sums"
 export RAW_DIR="$T/raw" UPDATE_KIT_RAW=https://raw.test/AgentWorkforce/infra UPDATE_KIT_COMMIT=$C UPDATE_KIT_SUMS="$T/sums" \
-  RELEASE_SCRIPTS_URL=https://raw.test/vendor
+  RELEASE_SCRIPTS_URL=https://raw.test/vendor UPDATE_RELEASE_DOWNLOAD=https://raw.test/releases UPDATE_PINS_RAW=https://raw.test/pins
+# The target release's images (release-manifest.json) and the pins 03 rewrites (pins.json).
+DCTL="sha256:$(printf 'c%.0s' {1..64})"; DWEB="sha256:$(printf 'b%.0s' {1..64})"; DOLD="sha256:$(printf '1%.0s' {1..64})"
+export DCTL DWEB
+mkdir -p "$T/raw/releases/agent-relay-2026.12.6" "$T/raw/pins/agent-relay-2026.12.6/releases/agent-relay-2026.12.6"
+printf '{"version":"2026.12.6","images":[{"name":"relay-control","ref":"ghcr.io/agentworkforce/relay-control@%s"},{"name":"relay-webapp","ref":"ghcr.io/agentworkforce/relay-webapp@%s"}]}\n' "$DCTL" "$DWEB" \
+  > "$T/raw/releases/agent-relay-2026.12.6/release-manifest.json"
+printf '{"pins":{"relay-control":{"repository":"ghcr.io/agentworkforce/relay-control","digest":"%s"}}}\n' "$DCTL" \
+  > "$T/raw/pins/agent-relay-2026.12.6/releases/agent-relay-2026.12.6/pins.json"
 # C2: a pinned kit whose 08 predates fence-aware workers (no ERASE_FENCE_AWARE_WORKERS, no WT_FUNCTION)
 C2=89abcdef0123456789abcdef0123456789abcdef; RK2="$T/raw/AgentWorkforce/infra/$C2/scripts/selfhost/recipes/eks-rds-okta"
 mkdir -p "$(dirname "$RK2")"; cp -R "$RK" "$RK2"
@@ -357,6 +375,55 @@ expect "08 --check FAIL: stop, no stage" '[[ $rc == 1 ]] && ! grep -q "^08 --sta
 reset
 o="$(STUB_07_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "07 fails: exit 1 after the summary, resume at verify" '[[ $rc == 1 ]] && grep -q "Still to do" <<<"$o" && grep -q -- "--from verify" <<<"$o"'
+
+# verify: the running pods must run the release's digests --------------------------------------
+reset
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "verify: pods on the release digests (a mirror keeps the digest; other images and finished pods ignored): PASS" \
+  '[[ $rc == 0 ]] && grep -q "every running pod of agent-relay that runs a 2026.12.6 image runs 2026.12.6.s digest" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+reset
+o="$(STUB_POD_CTL=$DOLD ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "verify: a running pod on another digest fails verify (exit 1), names the pod, resume at verify" \
+  '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9/relay-control runs relay-control@111111111111, not cccccccccccc" <<<"$o" && grep -q "running pods are not on 2026.12.6.s image digests" <<<"$o" && grep -q -- "--from verify" <<<"$o" && ! grep -q "RESULT: PASS" <<<"$o"'
+reset
+o="$(STUB_PODS_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "verify: pods that can't be listed fail verify (never a silent pass)" '[[ $rc == 1 ]] && grep -q "can.t list the release.s pods" <<<"$o"'
+o="$(STUB_POD_CTL=$DOLD ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
+expect "verify: --from verify checks the digests again" '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9" <<<"$o"'
+
+# stale image pins in VALUES, before 09 --------------------------------------------------------
+STALE_VALUES="$VALUES0
+relay-control:
+  image:
+    # mirrored: 03's release-pin rewrite does not touch it
+    repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control
+    digest: $DOLD
+relay-webapp:
+  image: { repository: ghcr.io/agentworkforce/relay-webapp, digest: \"$DWEB\" }
+# old: ghcr.io/agentworkforce/relay-webapp@$DOLD (a comment, ignored)"
+reset; printf '%s\n' "$STALE_VALUES" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: a mirrored relay-control pin older than the release stops before 09 (exit 1), line named; nothing else listed" \
+  '[[ $rc == 1 && "$(calls)" != *"09 "* ]] && grep -q "VALUES line 10 pins 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@111111111111, but 2026.12.6 ships cccccccccccc" <<<"$o" && [[ "$(grep -c "VALUES line" <<<"$o")" == 1 ]] && grep -q "UPDATE_ALLOW_STALE_PINS=yes" <<<"$o" && grep -q -- "--from upgrade" <<<"$o"'
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --dry-run </dev/null)"; rc=$?
+expect "stale pins, --dry-run: reported, not stopped" '[[ $rc == 0 ]] && grep -q "WOULD stop here (stale image pins)" <<<"$o"'
+o="$(UPDATE_ALLOW_STALE_PINS=yes ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins, UPDATE_ALLOW_STALE_PINS=yes: warned, 09 runs" '[[ "$(calls)" == "09 "* ]] && grep -q "keeping the pins above" <<<"$o"'
+reset; printf '%s\nrelay-control:\n  image:\n    repository: ghcr.io/agentworkforce/relay-control\n    digest: %s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: an old GHCR pin that 03 rewrites (pins.json) is reported, not a stop" '[[ "$(calls)" == "09 "* ]] && grep -q "03 sets 2026.12.6.s cccccccccccc there itself" <<<"$o"'
+reset; printf '%s\nx:\n  image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-webapp:v1@%s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: an image string (repo:tag@digest) is compared too" '[[ $rc == 1 ]] && grep -q "VALUES line 7 pins 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-webapp:v1@111111111111" <<<"$o"'
+reset
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: VALUES with no image pins passes the check" '[[ $rc == 0 ]] && grep -q "VALUES pins no image older than 2026.12.6.s" <<<"$o"'
+
+# the dated script --------------------------------------------------------------------------------
+o="$(cd "$T" && "$B" "$SK/update.sh" --version 2>&1)"; rc=$?
+expect "--version: the dated name, its date and the kit commit, no env.sh needed" '[[ $rc == 0 && "$(tail -n1 <<<"$o")" == "update-12-09-26.sh (2026-12-09), recipe kit ${C:0:12}" ]]'
+expect "the start banner names the dated script and the kit commit" 'grep -q "^==> update-12-09-26.sh (2026-12-09), recipe kit ${C:0:12}$" <<<"$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --dry-run </dev/null)"'
+expect "UPDATE_SCRIPT_DATE is a real date in update.sh" 'd="$(sed -nE "s/^UPDATE_SCRIPT_DATE=\"([0-9]{4}-[0-9]{2}-[0-9]{2})\"$/\1/p" "$KIT/update.sh")"; python3 -c "import datetime,sys; datetime.date.fromisoformat(sys.argv[1])" "$d"'
 
 # 10 arguments and an old kit ----------------------------------------------------------------------------
 reset

@@ -10,10 +10,10 @@ relay-control:
   nameOverride: relay-cloud-api
   fullnameOverride: relay-cloud-api
   image:
-    # relay-control 0.5.47, 956c37a (publish run 48013495030). The session
+    # relay-control 0.5.48, a5024a4 (publish run 48249226667). The session
     # read handoff needs 0.5.1 or later and stays off unless enabled below.
     # The earlier 17bdc78 proof build was only in the private proof registry.
-    digest: sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2
+    digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
   resources:
     requests: { cpu: 25m, memory: 128Mi }
     limits: { memory: 512Mi }

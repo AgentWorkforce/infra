@@ -19,6 +19,30 @@ bash "$repo/scripts/package-customer-handoff.sh" build \
   --mode preview --dev-allow-dirty --format both --output-dir "$work/out"
 bash "$repo/scripts/package-customer-handoff.sh" verify "$work/out" --dev-allow-preview
 
+# The dated one-file update (update-MM-DD-YY.sh, named from UPDATE_SCRIPT_DATE) sits next
+# to the archives, byte-identical to the committed update.sh and in the outer SHA256SUMS;
+# verify refuses a copy that differs from the archived update.sh.
+upd="$repo/scripts/selfhost/recipes/eks-rds-okta/update.sh"
+d=$(sed -nE 's/^UPDATE_SCRIPT_DATE="([0-9]{4})-([0-9]{2})-([0-9]{2})"$/\2-\3-\1/p' "$upd")
+dated="update-${d%-*}-$(printf '%s' "${d##*-}" | cut -c3-4).sh"
+test -f "$work/out/$dated" || { echo "error: handoff output has no $dated" >&2; exit 1; }
+git -C "$repo" show HEAD:scripts/selfhost/recipes/eks-rds-okta/update.sh | cmp -s - "$work/out/$dated" \
+  || { echo "error: $dated differs from the committed update.sh" >&2; exit 1; }
+grep -q "  $dated\$" "$work/out/SHA256SUMS" || { echo "error: $dated is not in the outer SHA256SUMS" >&2; exit 1; }
+cp -R "$work/out" "$work/tampered"
+echo '# changed' >> "$work/tampered/$dated"
+( cd "$work/tampered" && python3 - "$dated" <<'PY'
+import hashlib, sys
+name = sys.argv[1]
+lines = open("SHA256SUMS").read().splitlines()
+digest = hashlib.sha256(open(name, "rb").read()).hexdigest()
+open("SHA256SUMS", "w").write("".join((f"{digest}  {name}" if l.endswith("  " + name) else l) + "\n" for l in lines))
+PY
+)
+if bash "$repo/scripts/package-customer-handoff.sh" verify "$work/tampered" --dev-allow-preview >/dev/null 2>&1; then
+  echo "error: verify accepted an update-MM-DD-YY.sh that differs from the archived update.sh" >&2; exit 1
+fi
+
 rev12=$(git -C "$repo" rev-parse HEAD | cut -c1-12)
 tarball="$work/out/agent-relay-customer-handoff-$rev12-DEVELOPMENT-PREVIEW.tar.gz"
 zipball="$work/out/agent-relay-customer-handoff-$rev12-DEVELOPMENT-PREVIEW.zip"
