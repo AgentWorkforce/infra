@@ -20,8 +20,9 @@ done: preflight (tools, AWS identity, kube context, `env.sh`), the RDS snapshot
 --enforce-capture-policy`, the session eraser's IAM role, `02-opensearch-roles.sh`
 for it, the legacy-worker check, `08-session-erase.sh --check` and each stage
 (`fence`, `bytes`, `api`, one per run), and `07-verify.sh`. It stops with exit 3
-when a person must act (it says what, and the exact rerun) and exit 1 on a
-failure; rerun the same command and it resumes (`--from <step>` to start
+when a person must act (it says what, and the exact rerun), exit 1 on a
+failure, and exit 4 when it finished but workloads were kept on older images
+(`UPDATE_ALLOW_STALE_PINS=yes`, below); rerun the same command and it resumes (`--from <step>` to start
 later). `bash update.sh --help` lists every option.
 
 - **Dated copies.** An install is sent `update-MM-DD-YY.sh`, a byte-identical
@@ -35,12 +36,24 @@ later). `bash update.sh --help` lists every option.
 - **Image checks.** Before 09 it compares the image pins in `VALUES` with the
   target's `release-manifest.json`: a pin on an older digest (typically a
   registry mirror, which 03's release-pin rewrite does not touch) stops the
-  update until the new digest is mirrored and set
-  (`UPDATE_ALLOW_STALE_PINS=yes` keeps them on purpose, and verify then accepts
-  those digests with a warning). After `07-verify.sh`
-  passes, every running pod of the release that runs a release image must run
-  the release's digest (the pod spec's pin or the runtime image ID; init containers
-  included), or verify fails.
+  update until the new digest is mirrored and set. `--fix-pins` sets them for
+  you: it copies `VALUES` into the update's state folder, then replaces exactly
+  the stale digests with the release's on the same lines (the repository is
+  kept; for a mirror it warns that the mirror must hold the new digest first),
+  and carries on; with `--dry-run` it prints each change. Postgres images are
+  never compared or changed. `UPDATE_ALLOW_STALE_PINS=yes` keeps the old pins on
+  purpose, but those workloads then lack the release's features: verify lists
+  them as KEPT (never "pods on the release's digests"), and the run ends
+  `RESULT: NOT A PASS: KEPT OLD IMAGES` with exit 4 and the command that moves
+  them. After `07-verify.sh` passes, every running pod of the release that runs
+  a release image must run the release's digest (the pod spec's pin or the
+  runtime image ID; init containers included), or verify fails.
+- **Re-apply.** The upgrade step is skipped only when Helm runs the target
+  chart *and* no Deployment or StatefulSet of the release runs an image older
+  than the target's. Target chart but older images (because `VALUES` pinned
+  them, since fixed or with `--fix-pins`): it reruns `09` at the same release,
+  which reruns `03` (a repair). While `UPDATE_ALLOW_STALE_PINS=yes` keeps them
+  it stays skipped and says so loudly.
 
 - **Eraser role.** By default it prints the three policies
   (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the

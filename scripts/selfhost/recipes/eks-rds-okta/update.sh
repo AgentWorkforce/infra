@@ -23,7 +23,11 @@
 #   snapshot      a manual RDS snapshot for this upgrade: asks for its identifier and checks it is
 #                 available (RDS_SNAPSHOT_ID=<id> answers), or with --snapshot creates one and waits
 #   upgrade       09-upgrade.sh <version> --enforce-capture-policy (skipped when Helm already runs the
-#                 target chart with the capture-policy keys). 09 asks again to confirm the snapshot.
+#                 target chart with the capture-policy keys AND no Deployment of the release runs an
+#                 image older than the target's). Target chart but older images (VALUES pinned them,
+#                 since fixed): 09 runs again at the same release (a repair: it reruns 03). Older images
+#                 VALUES pins under UPDATE_ALLOW_STALE_PINS=yes stay skipped, with a loud warning.
+#                 09 asks again to confirm the snapshot.
 #                 When 02 --check finds the indexer/reader OpenSearch roles MISSING something the
 #                 target needs, 09 adds it (02 --no-eraser, additive) after its questions and before
 #                 anything else changes (UPGRADE_REPAIR_ROLES=yes, set here; =no keeps 09's stop)
@@ -65,6 +69,9 @@
 #                                     policy agent-relay-assume-session-eraser (ingestRoleStatement) on the
 #                                     ingest Pod Identity role. Nothing else in IAM
 #   --stop-legacy-indexer             scale only sessions-pipeline.worker.components.hoopdb-indexer to 0 (VALUES + 03)
+#   --fix-pins                        set the target's digest in VALUES in place of each stale pin (see
+#                                     Image checks), then carry on; also makes the upgrade step move
+#                                     workloads UPDATE_ALLOW_STALE_PINS=yes kept
 #   --snapshot                        create the RDS snapshot instead of asking for one
 #                                     (RDS_INSTANCE_ID=<id> if RDS_HOST is not an instance endpoint)
 #   --version                         print this script's date and recipe kit commit, then exit
@@ -74,14 +81,24 @@
 #                 repository's last path segment names a release image (relay-control, a mirror's
 #                 .../relay-control, ...) and whose digest is not the release's stops the update
 #                 (03 rewrites the release's own GHCR pins itself; a mirror keeps the digest, so
-#                 mirror the new digest first). UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
+#                 mirror the new digest first). --fix-pins instead backs VALUES up under the state
+#                 folder and replaces exactly those digests with the release's on the same lines (the
+#                 repository is kept; for a mirror it warns that the mirror must hold the new digest);
+#                 --dry-run with it prints each change. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
+#   upgrade       the release's Deployments/StatefulSets are compared with the same images: one on
+#                 an older digest makes the upgrade step rerun (above), unless kept
 #   verify        after 07 passes, every running pod of the release that runs a release image
-#                 must run the release's digest (imageID); otherwise verify fails
+#                 must run the release's digest (imageID); otherwise verify fails. A pod on a digest
+#                 kept by UPDATE_ALLOW_STALE_PINS=yes is not a failure and not a pass: verify lists it
+#                 as KEPT, and the run ends "RESULT: NOT A PASS: KEPT OLD IMAGES" with the next step, exit 4
+# Postgres images (the release's database server) are never compared, rewritten or re-applied.
 #
 # Never: --reset-databases (no step passes it), IAM changes without --create-eraser-role,
 # the ingest writer's role as the eraser, a password in argv.
 # Exit: 0 done, 1 a step failed (fix it, rerun), 3 paused for a person (the
-# message says what to provide; rerun the same command). Every confirmation the
+# message says what to provide; rerun the same command), 4 done but workloads KEPT on images
+# older than the release's (UPDATE_ALLOW_STALE_PINS=yes: they lack its features; the message
+# gives the command that moves them). Every confirmation the
 # numbered scripts ask still comes up (UPGRADE_CONFIRM=yes / ERASE_CONFIRM=yes
 # answer them, as for 09 and 08; UPDATE_ACCEPT_CHECK=yes accepts a 09 CHECK result;
 # RDS_SNAPSHOT_CONFIRMED=<id> confirms a snapshot this login can't describe).
@@ -136,7 +153,7 @@ fi
 
 STEPS="preflight snapshot upgrade eraser-role opensearch legacy-workers erase verify"
 TO="${TARGET_VERSION:-}"; CAP=enforce; EDGE=(); DRY=0; FROM=""; SNAP=0; STOP_LEGACY=0; ENV_ARG=""; TO_ARG=""; CREATE_ROLE=0
-STOP_INDEXER=0
+STOP_INDEXER=0; FIX_PINS=0
 while (( $# )); do
   case "$1" in
     --to) [[ $# -ge 2 ]] || _die0 "--to needs a version"; TO_ARG="$2"; shift ;;
@@ -152,6 +169,7 @@ while (( $# )); do
     --stop-legacy-workers) STOP_LEGACY=1 ;;
     --create-eraser-role) CREATE_ROLE=1 ;;
     --stop-legacy-indexer) STOP_INDEXER=1 ;;
+    --fix-pins) FIX_PINS=1 ;;
     --enforce-capture-policy) CAP=enforce ;;
     --capture-policy) [[ $# -ge 2 ]] || _die0 "--capture-policy needs report or enforce"; CAP="$2"; shift ;;
     --capture-policy=*) CAP="${1#--capture-policy=}" ;;
@@ -278,15 +296,63 @@ read_release() {
   read -r H_REV H_STATUS H_CHART <<<"$(jq -r '.[0] | "\(.revision) \(.status) \(.chart | sub("^.*-"; ""))"' <<<"$l" 2>/dev/null)" || return 1
   [[ -n "$H_REV" && "$H_REV" != null ]]
 }
-# Done = env.sh names the target, Helm runs the chart env.sh pins (deployed),
+# Chart done = env.sh names the target, Helm runs the chart env.sh pins (deployed),
 # and the deployed values carry the capture-policy mode on both keys.
-upgrade_done() {
+chart_done() {
   [[ "${RELEASE_VERSION:-}" == "$TO" ]] || return 1
   read_release || return 1
   [[ "$H_STATUS" == deployed && "$H_CHART" == "${CHART_VERSION:-${HELM_CHART_VERSION:-}}" ]] || return 1
   local v; v="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json 2>/dev/null)" || return 1
   [[ "$(jq -r --arg m "$CAP" '(.["sessions-pipeline"].ingestEdge.capturePolicyUploads == $m) and (.["relay-control"].capturePolicyUploads == $m)' <<<"$v" 2>/dev/null)" == true ]]
 }
+# The release's Deployments and StatefulSets against the target's images (release-manifest.json
+# .images, matched by the repository's last path segment as stale_pins and verify do; postgres
+# never). Sets DEPLOY_OLD (workloads on another digest: the upgrade step re-applies the release)
+# and DEPLOY_KEPT (ones on a digest VALUES pins while UPDATE_ALLOW_STALE_PINS=yes keeps it, unless
+# --fix-pins). Can't tell (manifest or kubectl unreadable): both empty, said once; verify still checks.
+DEPLOY_OLD=""; DEPLOY_KEPT=""; DEPLOY_SAID=""
+deploy_images() {
+  DEPLOY_OLD=""; DEPLOY_KEPT=""
+  local rel objs keep="" out
+  if ! rel="$(release_images)"; then
+    [[ -n "$DEPLOY_SAID" ]] || warn "can't read $TO's release-manifest.json: the Deployments' images not compared with it (verify compares the pods)"
+    DEPLOY_SAID=1; return 0
+  fi
+  if ! objs="$(k get deployments,statefulsets -l "app.kubernetes.io/instance=$RELEASE" -o json 2>/dev/null)"; then
+    [[ -n "$DEPLOY_SAID" ]] || warn "can't list the release's Deployments (kubectl get deployments): their images not compared with $TO's (verify compares the pods)"
+    DEPLOY_SAID=1; return 0
+  fi
+  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]] && (( ! FIX_PINS )); then
+    keep="$(grep -oE 'sha256:[0-9a-f]{64}' "$VALUES" 2>/dev/null | sort -u || true)"
+  fi
+  out="$(REL="$rel" KEEP="$keep" python3 -I -c "$IMG_PY"'
+import json, sys
+keep = set(os.environ["KEEP"].split())
+for o in json.load(sys.stdin).get("items") or []:
+    spec = ((o.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
+        ref = c.get("image", "")
+        b = base(ref)
+        if b not in rel:
+            continue
+        m = re.search(r"@(sha256:[0-9a-f]{64})$", ref)
+        d = m.group(1) if m else ""
+        if d in rel[b]:
+            continue
+        print("%s %s/%s/%s %s@%s" % ("KEPT" if d in keep else "OLD", o.get("kind", "?"), (o.get("metadata") or {}).get("name", "?"), c.get("name"), b, d[7:19] if d else "<no digest>"))
+' <<<"$objs")" || { [[ -n "$DEPLOY_SAID" ]] || warn "can't read the release's Deployments: their images not compared with $TO's"; DEPLOY_SAID=1; return 0; }
+  DEPLOY_OLD="$(sed -n 's/^OLD //p' <<<"$out")"; DEPLOY_KEPT="$(sed -n 's/^KEPT //p' <<<"$out")"
+}
+# Done = the chart is done and no Deployment runs an image older than the target's, except
+# ones UPDATE_ALLOW_STALE_PINS=yes keeps (DEPLOY_KEPT; the upgrade step says so loudly).
+upgrade_done() {
+  DEPLOY_OLD=""; DEPLOY_KEPT=""
+  chart_done || return 1
+  deploy_images
+  [[ -z "$DEPLOY_OLD" ]]
+}
+n_lines() { grep -c . <<<"$1" || true; }
+one_line() { paste -sd';' - <<<"$1" | sed 's/;/; /g'; }
 
 # Assign VAR='value' in env.sh exactly once (edit the one assignment, or append
 # one). A copy of env.sh is kept under $SD first.
@@ -463,29 +529,38 @@ release_images() { # -> "repository digest" lines for the target release; 1 when
 }
 # Python: REL ("repository digest" lines) keyed by the repository's last path segment, so a
 # mirror (123.dkr.ecr.../agentworkforce/relay-control) is compared with the GHCR image.
+# A postgres image (the release's database server, e.g. .../postgresql) is never compared,
+# rewritten or re-applied: the upgrade does not move a database server.
 # shellcheck disable=SC2016  # Python source
 IMG_PY='
 import os, re
 rel = {}
+relrepo = {}
 for l in os.environ["REL"].splitlines():
     repo, dig = l.split()
-    rel.setdefault(repo.rsplit("/", 1)[-1], set()).add(dig)
+    b = repo.rsplit("/", 1)[-1]
+    if "postgres" in b:
+        continue
+    rel.setdefault(b, set()).add(dig)
+    relrepo.setdefault(b, set()).add(repo)
 def base(ref):
     ref = ref.split("@", 1)[0]
     last = ref.rsplit("/", 1)[-1]
     return last.split(":", 1)[0]
 '
-stale_pins() { # VALUES pins against the target release (read-only)
-  local rel out rw stale r d w n
+# "REWRITE|STALE repository old-digest release-digest line origin(release|mirror) n-release-digests"
+# for each pin in VALUES older than the target's; 1 (said why, on stderr) when it can't tell.
+pins_scan() {
+  local rel rw
   if ! rel="$(release_images)"; then
-    warn "can't read $TO's release-manifest.json: VALUES image pins not compared (09 refuses an unpublished release)"; return 0
+    warn "can't read $TO's release-manifest.json: VALUES image pins not compared (09 refuses an unpublished release)" >&2; return 1
   fi
   # the repositories 03 (configure-rds.sh) rewrites to the release digest in VALUES itself
   rw=""
   if curl -fsSL --max-time 60 "$PINS_RAW/agent-relay-$TO/releases/agent-relay-$TO/pins.json" -o "$_PRIV/pins-$TO.json" 2>/dev/null; then
     rw="$(jq -r '.pins[]?.repository' "$_PRIV/pins-$TO.json" 2>/dev/null || true)"
   fi
-  out="$(REL="$rel" REWRITE="$rw" python3 -I -c "$IMG_PY"'
+  REL="$rel" REWRITE="$rw" python3 -I -c "$IMG_PY"'
 import sys
 lines = open(sys.argv[1]).read().split("\n")
 # The digests 03 rewrites itself: configure-rds.sh'"'"'s own rule, byte for byte (an UNQUOTED
@@ -502,7 +577,11 @@ def emit(repo, dig, j):
     b = base(repo)
     if b not in rel or dig in rel[b]:
         return
-    print("REWRITE" if j in rewritten else "STALE", repo, dig, sorted(rel[b])[0], j + 1)
+    name = repo.split("@", 1)[0]
+    head, _, last = name.rpartition("/")
+    name = (head + "/" if head else "") + last.split(":", 1)[0]
+    origin = "release" if name in relrepo[b] else "mirror"
+    print("REWRITE" if j in rewritten else "STALE", repo, dig, sorted(rel[b])[0], j + 1, origin, len(rel[b]))
 code = [re.split(r"(^|\s)#", l, maxsplit=1)[0] for l in lines]
 def indent(c):
     m = re.match(r"^(\s*(?:-\s+)*)\S", c)
@@ -545,20 +624,65 @@ for i, c in enumerate(code):
         j -= 1
     if found:
         emit(m.group(1), found[0], found[1])
-' "$VALUES")" || { warn "could not read the image pins in VALUES ($VALUES): not compared"; return 0; }
-  while read -r _ r d w n; do
+' "$VALUES" || { warn "could not read the image pins in VALUES ($VALUES): not compared" >&2; return 1; }
+}
+# --fix-pins: put the release's digest in place of each stale one, on the line that pins it. Digest
+# only: the repository (a mirror's too) is kept. A copy of VALUES is kept under $SD first.
+fix_pins() { # STALE lines from pins_scan
+  local spec="" n_fix=0 r d w n o c bak
+  while read -r _ r d w n o c; do
+    [[ -n "${r:-}" ]] || continue
+    if [[ "$c" != 1 ]]; then warn "VALUES line $n: $TO ships $c digests of ${r##*/}: --fix-pins leaves it; set the right one by hand"; continue; fi
+    [[ "$o" != mirror ]] || warn "VALUES line $n: ${r%%@*} is a mirror: --fix-pins keeps that repository and sets only $TO's digest ${w:7:12}. The mirror must hold $w (copy it there first), or the pods can't pull it"
+    if (( DRY )); then info "WOULD set VALUES line $n: ${r##*/}@${d:7:12} -> ${w:7:12} (--fix-pins)"
+    else info "VALUES line $n: ${r##*/}@${d:7:12} -> ${w:7:12}"; fi
+    spec="$spec$n $d $w"$'\n'; n_fix=$((n_fix + 1))
+  done <<<"$1"
+  if (( DRY )); then (( n_fix == 0 )) || info "WOULD keep a copy of VALUES under $SD first"; return 0; fi
+  (( n_fix )) || return 0
+  bak="$SD/values.yaml.before-fix-pins"; [[ ! -e "$bak" ]] || bak="$bak.$(date -u +%Y%m%dT%H%M%SZ)"
+  cp -p "$VALUES" "$bak" || die "could not copy VALUES to $bak; VALUES unchanged"
+  FIX="$spec" python3 -I - "$VALUES" <<'PY' || die "could not set the digests in VALUES ($VALUES; copy: $bak)"
+import os, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+for l in os.environ["FIX"].split("\n"):
+    if not l.strip():
+        continue
+    n, old, new = l.split()
+    i = int(n) - 1
+    if lines[i].count(old) != 1:
+        sys.exit("line %s does not hold %s once" % (n, old))
+    lines[i] = lines[i].replace(old, new)
+open(p, "w").write("\n".join(lines))
+PY
+  ok "VALUES: $n_fix stale digest(s) set to $TO's (--fix-pins; before: $bak)"
+}
+stale_pins() { # VALUES pins against the target release; --fix-pins sets the release's digests
+  local out stale r d w n
+  out="$(pins_scan)" || return 0
+  while read -r _ r d w n _; do
     [[ -n "${r:-}" ]] && info "VALUES line $n pins $r@${d:7:12}; 03 sets $TO's ${w:7:12} there itself"
   done < <(grep '^REWRITE ' <<<"$out" || true)
   stale="$(grep '^STALE ' <<<"$out" || true)"
   if [[ -z "$stale" ]]; then ok "VALUES pins no image older than $TO's (release-manifest.json)"; return 0; fi
-  while read -r _ r d w n; do
+  while read -r _ r d w n _; do
     warn "VALUES line $n pins $r@${d:7:12}, but $TO ships ${w:7:12}: Helm would keep running the old image"
   done <<<"$stale"
+  if (( FIX_PINS )); then
+    fix_pins "$stale"
+    if (( DRY )); then info "WOULD carry on with those digests in VALUES"; return 0; fi
+    out="$(pins_scan)" || return 0
+    stale="$(grep '^STALE ' <<<"$out" || true)"
+    if [[ -z "$stale" ]]; then ok "VALUES pins no image older than $TO's now"; return 0; fi
+    warn "--fix-pins left $(grep -c . <<<"$stale") stale pin(s) (above): set them by hand"
+  fi
   info "Mirror $TO's digests (bash 09-upgrade.sh lists them; release-manifest.json .images) and set them in"
   info "VALUES, then rerun. A registry mirror keeps the digest: only the repository differs."
+  (( FIX_PINS )) || info "Or rerun with --fix-pins: it sets $TO's digest on each line above (digest only; a copy of VALUES is kept)."
   if (( DRY )); then info "WOULD stop here (stale image pins)"; return 0; fi
-  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]]; then warn "UPDATE_ALLOW_STALE_PINS=yes: keeping the pins above"; return 0; fi
-  stop "VALUES pins images older than $TO's (above); nothing changed. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose" upgrade
+  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]]; then warn "UPDATE_ALLOW_STALE_PINS=yes: keeping the pins above (those workloads stay on older images, without $TO's features)"; return 0; fi
+  stop "VALUES pins images older than $TO's (above); nothing changed. --fix-pins sets $TO's digests there (a mirror must hold them); UPDATE_ALLOW_STALE_PINS=yes keeps the old ones on purpose" upgrade
 }
 # The running pods of the release against the target release's digests. Prints what differs
 # ("" = all match); 1 when it can't tell.
@@ -628,7 +752,26 @@ step_upgrade() {
       warn "09 ended CHECK on an earlier run (03 exited non-zero; its evidence: $(cat "$SD/upgrade.check")): not accepted yet"
       accept_check
     fi
-    ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"; mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0
+    ok "Helm runs $TO (chart $H_CHART, revision $H_REV) with capturePolicyUploads: $CAP"
+    if [[ -n "$DEPLOY_KEPT" ]]; then
+      local nk; nk="$(n_lines "$DEPLOY_KEPT")"
+      warn "!!! $nk workload(s) of $RELEASE run images OLDER than $TO's, kept by UPDATE_ALLOW_STALE_PINS=yes."
+      warn "!!! They do NOT have $TO's features or fixes:"
+      while IFS= read -r l; do [[ -z "$l" ]] || warn "!!!   $l (VALUES pins it)"; done <<<"$DEPLOY_KEPT"
+      warn "!!! The upgrade step stays skipped while they are kept. To move them to $TO: rerun with --fix-pins"
+      warn "!!! (sets $TO's digests in VALUES, a copy kept; a mirror must hold them first), or set them in VALUES yourself"
+      warn "!!! and drop UPDATE_ALLOW_STALE_PINS=yes; the upgrade step then re-applies $TO."
+      mark upgrade "chart on $TO; $nk workload(s) kept on older images"
+      result upgrade "skipped: chart on $TO, but $nk workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes)"; return 0
+    fi
+    mark upgrade "already on $TO"; result upgrade "skipped (already on $TO)"; return 0
+  fi
+  local repair=""
+  if [[ -n "$DEPLOY_OLD" ]]; then
+    repair="$DEPLOY_OLD"
+    warn "Helm runs $TO's chart (${H_CHART}), but $(n_lines "$repair") workload(s) run images older than $TO ships:"
+    while IFS= read -r l; do [[ -z "$l" ]] || warn "  $l"; done <<<"$repair"
+    info "Re-applying $TO: 09 at the same release reruns 03 (a repair) with VALUES as it is now."
   fi
   stale_pins
   local args=("$TO")
@@ -638,7 +781,7 @@ step_upgrade() {
     info "WOULD run: bash 09-upgrade.sh ${args[*]}"
     [[ "${UPGRADE_REPAIR_ROLES:-yes}" != yes ]] \
       || info "  (with UPGRADE_REPAIR_ROLES=yes: if 02 --check finds the indexer/reader OpenSearch roles missing something $TO needs, 09 ADDS it with 02 --no-eraser after its questions)"
-    result upgrade "would run"; return 0
+    result upgrade "would run${repair:+ (re-apply $TO: workloads on older images)}"; return 0
   fi
   # UPGRADE_REPAIR_ROLES=yes: when 02 --check finds the indexer/reader roles only MISSING
   # something the target needs (2026.12.x added indices:admin/analyze), 09 adds it with
@@ -655,8 +798,12 @@ step_upgrade() {
        accept_check ;;
     *) stop "09-upgrade.sh exited $rc (its RESULT and rollback steps are above)" upgrade ;;
   esac
-  upgrade_done || stop "after 09, Helm does not run $TO with capturePolicyUploads: $CAP (helm history; bash 09-upgrade.sh --help)" upgrade
-  mark upgrade "upgraded to $TO"; result upgrade "upgraded to $TO (chart $H_CHART)"
+  chart_done || stop "after 09, Helm does not run $TO with capturePolicyUploads: $CAP (helm history; bash 09-upgrade.sh --help)" upgrade
+  upgrade_done || stop "after 09, $(n_lines "$DEPLOY_OLD") workload(s) still run images older than $TO's: $(one_line "$DEPLOY_OLD"). VALUES (or an extra values file) still sets them: set $TO's digests (release-manifest.json .images) or rerun with --fix-pins" upgrade
+  local how="upgraded to $TO (chart $H_CHART)"
+  [[ -z "$repair" ]] || how="re-applied $TO (chart $H_CHART): $(n_lines "$repair") workload(s) moved to $TO's images"
+  [[ -z "$DEPLOY_KEPT" ]] || how="$how; $(n_lines "$DEPLOY_KEPT") workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes)"
+  mark upgrade "$how"; result upgrade "$how"
 }
 
 # --- eraser role (IAM by the AWS admin; checked read-only here) ------------------
@@ -1179,7 +1326,7 @@ step_erase() {
 }
 
 # --- verify (07) --------------------------------------------------------------------------
-VERIFY_RC=0; VERIFY_WHY=""
+VERIFY_RC=0; VERIFY_WHY=""; VERIFY_KEPT=""
 step_verify() {
   say_step "verify (07-verify.sh)"
   if (( DRY )); then info "WOULD run: bash 07-verify.sh ${EDGE[*]:-}"; result verify "would run"; return 0; fi
@@ -1193,6 +1340,13 @@ step_verify() {
     while IFS= read -r l; do [[ -z "$l" ]] || printf '    FAIL  %s\n' "$l"; done <<<"$diff"
     VERIFY_RC=1; VERIFY_WHY="the running pods are not on $TO's image digests (above)"
     result verify "07 passed; FAIL: pods not on $TO's digests"; return 0
+  fi
+  if [[ -n "$kept" ]]; then
+    # Not "on $TO's digests": these run an older release's images, without its features.
+    local list; list="$(sed -E 's/^KEPT ([^ ]+) runs ([^ ]+) .*$/\1 (\2)/' <<<"$kept" | paste -sd';' - | sed 's/;/; /g')"
+    VERIFY_KEPT="$(n_lines "$kept") workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes): $list"
+    warn "every other running pod of $RELEASE that runs a $TO image runs $TO's digest; $VERIFY_KEPT"
+    mark verify "07 passed; $VERIFY_KEPT"; result verify "07 passed; $VERIFY_KEPT"; return 0
   fi
   ok "every running pod of $RELEASE that runs a $TO image runs $TO's digest"
   mark verify "07 passed, digests match"; result verify "07 passed, pods on $TO's digests"
@@ -1221,4 +1375,12 @@ info "2. Reinstall the desktop app on every machine from the customer-profile bu
 info "3. Move the Secret backups in $STATE_DIR/backups/ into your secret store, then delete the laptop copies."
 info "State and records: $SD"
 (( VERIFY_RC == 0 )) || { printf '\nSTOPPED: %s. Fix it, then rerun: %s\n' "${VERIFY_WHY:-07-verify.sh exited $VERIFY_RC (above)}" "$(rerun_cmd --from verify)" >&2; exit 1; }
+if [[ -n "$VERIFY_KEPT" ]]; then
+  # Exit 4, not 0: the install answers, but these workloads lack the release's features.
+  printf '\nRESULT: NOT A PASS: KEPT OLD IMAGES. %s runs chart %s of %s, but %s.\n' "$RELEASE" "${H_CHART:-?}" "$TO" "$VERIFY_KEPT" >&2
+  printf '%s\n' "Those workloads do not have $TO's features or fixes." >&2
+  printf 'NEXT: set %s\n' "$TO's digests in VALUES and drop UPDATE_ALLOW_STALE_PINS=yes (environment or env.sh). --fix-pins does the VALUES part (a copy is kept; a registry mirror must hold the new digests first), and the upgrade step then re-applies $TO:" >&2
+  printf '      %s\n' "$(rerun_cmd --fix-pins)" >&2
+  exit 4
+fi
 info "RESULT: PASS. $RELEASE runs $TO; session erase is on."
