@@ -84,7 +84,10 @@
 #                 mirror the new digest first). --fix-pins instead backs VALUES up under the state
 #                 folder and replaces exactly those digests with the release's on the same lines (the
 #                 repository is kept; for a mirror it warns that the mirror must hold the new digest);
-#                 --dry-run with it prints each change. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
+#                 --dry-run with it prints each change. If 09 then does not finish (declined, refused,
+#                 failed), VALUES is put back as it was. Digests in a qualification list
+#                 (global.operatorSessionErase.fenceCapableWorkerDigests) and in comments are not pins:
+#                 never reported or changed. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
 #   upgrade       the release's Deployments/StatefulSets are compared with the same images: one on
 #                 an older digest makes the upgrade step rerun (above), unless kept
 #   verify        after 07 passes, every running pod of the release that runs a release image
@@ -323,11 +326,11 @@ deploy_images() {
     DEPLOY_SAID=1; return 0
   fi
   if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]] && (( ! FIX_PINS )); then
-    keep="$(grep -oE 'sha256:[0-9a-f]{64}' "$VALUES" 2>/dev/null | sort -u || true)"
+    keep="$(kept_pins)"
   fi
   out="$(REL="$rel" KEEP="$keep" python3 -I -c "$IMG_PY"'
 import json, sys
-keep = set(os.environ["KEEP"].split())
+keep = {tuple(l.split()) for l in os.environ["KEEP"].splitlines() if len(l.split()) == 2}   # (image, digest)
 for o in json.load(sys.stdin).get("items") or []:
     spec = ((o.get("spec") or {}).get("template") or {}).get("spec") or {}
     for c in (spec.get("containers") or []) + (spec.get("initContainers") or []):
@@ -339,7 +342,7 @@ for o in json.load(sys.stdin).get("items") or []:
         d = m.group(1) if m else ""
         if d in rel[b]:
             continue
-        print("%s %s/%s/%s %s@%s" % ("KEPT" if d in keep else "OLD", o.get("kind", "?"), (o.get("metadata") or {}).get("name", "?"), c.get("name"), b, d[7:19] if d else "<no digest>"))
+        print("%s %s/%s/%s %s@%s" % ("KEPT" if (b, d) in keep else "OLD", o.get("kind", "?"), (o.get("metadata") or {}).get("name", "?"), c.get("name"), b, d[7:19] if d else "<no digest>"))
 ' <<<"$objs")" || { [[ -n "$DEPLOY_SAID" ]] || warn "can't read the release's Deployments: their images not compared with $TO's"; DEPLOY_SAID=1; return 0; }
   DEPLOY_OLD="$(sed -n 's/^OLD //p' <<<"$out")"; DEPLOY_KEPT="$(sed -n 's/^KEPT //p' <<<"$out")"
 }
@@ -575,7 +578,7 @@ for repo in os.environ["REWRITE"].split():
                     break
 def emit(repo, dig, j):
     b = base(repo)
-    if b not in rel or dig in rel[b]:
+    if b not in rel or dig in rel[b] or j in policy:
         return
     name = repo.split("@", 1)[0]
     head, _, last = name.rpartition("/")
@@ -583,6 +586,25 @@ def emit(repo, dig, j):
     origin = "release" if name in relrepo[b] else "mirror"
     print("REWRITE" if j in rewritten else "STALE", repo, dig, sorted(rel[b])[0], j + 1, origin, len(rel[b]))
 code = [re.split(r"(^|\s)#", l, maxsplit=1)[0] for l in lines]
+# Lines inside a qualification list (global.operatorSessionErase.fenceCapableWorkerDigests) are
+# not workload pins: never reported, never rewritten by --fix-pins.
+policy = set()
+stack = []
+for i, c in enumerate(code):
+    if not c.strip():
+        continue
+    ind = len(c) - len(c.lstrip())
+    body = c.lstrip()
+    km = None if body.startswith("- ") else re.match(r"([A-Za-z0-9_.-]+|\"[^\"]+\")\s*:(\s|$)", body)
+    if km:
+        while stack and stack[-1][0] >= ind:
+            stack.pop()
+        stack.append((ind, km.group(1).strip("\"")))
+    else:
+        while stack and stack[-1][0] > ind:
+            stack.pop()
+    if any(k == "fenceCapableWorkerDigests" for _, k in stack):
+        policy.add(i)
 def indent(c):
     m = re.match(r"^(\s*(?:-\s+)*)\S", c)
     return len(m.group(1)) if m else None
@@ -626,6 +648,10 @@ for i, c in enumerate(code):
         emit(m.group(1), found[0], found[1])
 ' "$VALUES" || { warn "could not read the image pins in VALUES ($VALUES): not compared" >&2; return 1; }
 }
+# "image digest" for each older pin VALUES sets (the same pins stale_pins reads: no comment, no
+# qualification list), so UPDATE_ALLOW_STALE_PINS=yes keeps exactly what VALUES pins for that image.
+kept_pins() { pins_scan 2>/dev/null | while read -r _ r d _; do printf '%s %s\n' "$(base_name "$r")" "$d"; done; }
+base_name() { local n="${1%%@*}"; n="${n##*/}"; printf '%s' "${n%%:*}"; }
 # --fix-pins: put the release's digest in place of each stale one, on the line that pins it. Digest
 # only: the repository (a mirror's too) is kept. A copy of VALUES is kept under $SD first.
 fix_pins() { # STALE lines from pins_scan
@@ -657,6 +683,22 @@ for l in os.environ["FIX"].split("\n"):
 open(p, "w").write("\n".join(lines))
 PY
   ok "VALUES: $n_fix stale digest(s) set to $TO's (--fix-pins; before: $bak)"
+  FIXED_BAK="$bak"; FIXED_COPY="$(private_tmp)"; cp -p "$VALUES" "$FIXED_COPY"
+}
+# 09 did not finish (it declined, refused or failed): put VALUES back as it was before --fix-pins,
+# so the release Helm still runs keeps the pins it was deployed with. 09 copies VALUES only after
+# --fix-pins edited it, so its rollback steps name the edited copy: the original is $FIXED_BAK.
+FIXED_BAK=""; FIXED_COPY=""
+undo_fix_pins() {
+  [[ -n "$FIXED_BAK" ]] || return 0
+  if cmp -s "$VALUES" "$FIXED_COPY" || cmp -s "$VALUES" "$FIXED_BAK"; then
+    if cp -p "$FIXED_BAK" "$VALUES" && cmp -s "$FIXED_BAK" "$VALUES"; then
+      warn "VALUES restored from $FIXED_BAK: the --fix-pins change is undone (09 did not finish)"
+    else warn "COULD NOT RESTORE VALUES: do it by hand: cp '$FIXED_BAK' '$VALUES'"; fi
+  else
+    warn "09 changed VALUES after --fix-pins: not restored. VALUES before --fix-pins: $FIXED_BAK"
+  fi
+  warn "If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
 }
 stale_pins() { # VALUES pins against the target release; --fix-pins sets the release's digests
   local out stale r d w n
@@ -694,10 +736,10 @@ running_mismatch() {
   local rel pods keep=""
   rel="$(release_images)" || { echo "can't read $TO's release-manifest.json"; return 1; }
   pods="$(k get pods -l "app.kubernetes.io/instance=$RELEASE" -o json 2>/dev/null)" || { echo "can't list the release's pods (kubectl get pods)"; return 1; }
-  [[ "${UPDATE_ALLOW_STALE_PINS:-}" != yes ]] || keep="$(grep -oE 'sha256:[0-9a-f]{64}' "$VALUES" 2>/dev/null | sort -u || true)"
+  [[ "${UPDATE_ALLOW_STALE_PINS:-}" != yes ]] || keep="$(kept_pins)"
   REL="$rel" KEEP="$keep" python3 -I -c "$IMG_PY"'
 import json, sys
-keep = set(os.environ["KEEP"].split())
+keep = {tuple(l.split()) for l in os.environ["KEEP"].splitlines() if len(l.split()) == 2}   # (image, digest)
 try:
     items = json.load(sys.stdin)["items"]
 except Exception:
@@ -725,7 +767,7 @@ for p in items:
             continue
         name = "%s/%s" % (p["metadata"]["name"], cs.get("name"))
         shown = got[0][7:19] if got else "<no digest>"
-        if any(d in keep for d in got):
+        if any((b, d) in keep for d in got):
             print("KEPT %s runs %s@%s (kept: UPDATE_ALLOW_STALE_PINS=yes), not %s" % (name, b, shown, sorted(rel[b])[0][7:19]))
         else:
             print("%s runs %s@%s, not %s" % (name, b, shown, sorted(rel[b])[0][7:19]))
@@ -796,8 +838,10 @@ step_upgrade() {
        warn "only UNKNOWN rows for the IAM simulator or S3 are expected)."
        echo "$HOME_KIT/evidence (latest *-03-install-*)" > "$SD/upgrade.check"
        accept_check ;;
-    *) stop "09-upgrade.sh exited $rc (its RESULT and rollback steps are above)" upgrade ;;
+    *) undo_fix_pins
+       stop "09-upgrade.sh exited $rc (its RESULT and rollback steps are above)" upgrade ;;
   esac
+  [[ -z "$FIXED_BAK" ]] || info "To roll this back, VALUES before --fix-pins is $FIXED_BAK (09's rollback copy already has $TO's digests)"
   chart_done || stop "after 09, Helm does not run $TO with capturePolicyUploads: $CAP (helm history; bash 09-upgrade.sh --help)" upgrade
   upgrade_done || stop "after 09, $(n_lines "$DEPLOY_OLD") workload(s) still run images older than $TO's: $(one_line "$DEPLOY_OLD"). VALUES (or an extra values file) still sets them: set $TO's digests (release-manifest.json .images) or rerun with --fix-pins" upgrade
   local how="upgraded to $TO (chart $H_CHART)"

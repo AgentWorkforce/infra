@@ -537,6 +537,27 @@ UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_A
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "UPDATE_ALLOW_STALE_PINS dropped but VALUES still pins the old digests: the upgrade step stops on them and offers --fix-pins" \
   '[[ $rc == 1 ]] && ! grep -q "^09" "$W/calls.log" && grep -q "VALUES line 9 pins" <<<"$o" && grep -q "Or rerun with --fix-pins" <<<"$o" && grep -q "STOPPED: VALUES pins images older than 2026.12.6.s (above); nothing changed. --fix-pins sets" <<<"$o"'
+reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
+UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null >/dev/null
+printf '%s\n# previous relay-control: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s\n' "$FIXEDV" "$DOLD" > "$T/values.yaml"; : > "$W/calls.log"
+o="$(UPDATE_ALLOW_STALE_PINS=yes ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
+expect "UPDATE_ALLOW_STALE_PINS=yes but the pin fixed by hand (old digest left in a comment): not KEPT, 09 re-applies" \
+  '[[ $rc == 0 ]] && [[ "$(grep -c "^09 2026.12.6" "$W/calls.log")" == 1 ]] && ! grep -q "KEPT" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+# --fix-pins never edits the fence qualification list, and 09 not finishing puts VALUES back
+QV="$KEPTV
+global:
+  operatorSessionErase:
+    fenceCapableWorkerDigests:
+      - 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@$DOLD"
+reset; printf '%s\n' "$QV" > "$T/values.yaml"; cp "$T/values.yaml" "$T/values-before"
+o="$(STUB_09_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins, then 09 does not finish (declined/failed): VALUES restored byte for byte, says so and names the original for 09's rollback" \
+  '[[ $rc == 1 ]] && grep -q "^09 2026.12.6" "$W/calls.log" && cmp -s "$T/values.yaml" "$T/values-before" && grep -q "the --fix-pins change is undone" <<<"$o" && grep -qF "use $SD/values.yaml.before-fix-pins as VALUES" <<<"$o"'
+if ! { [[ $rc == 1 ]] && cmp -s "$T/values.yaml" "$T/values-before"; }; then echo "   rc=$rc"; grep -E "WARN|STOPPED|ERROR" <<<"$o" | tail -8; diff "$T/values.yaml" "$T/values-before" | head; fi
+expect "the fence qualification list is not a stale pin (2 lines reported, not 3)" '[[ "$(grep -c "WARN  VALUES line .* pins .*@111111111111, but" <<<"$o")" == 2 ]] && ! grep -q "VALUES line 18 " <<<"$o"'
+o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins: the workload pins change, the fenceCapableWorkerDigests entry keeps its qualified digest" \
+  '[[ $rc == 0 ]] && [[ "$(cat "$T/values.yaml")" == "$(sed "9s/$DOLD/$DCTL/;11s/$DOLD/$DWEB/" <<<"$QV")" ]]'
 reset
 o="$(STUB_DEPLOY_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "Deployments unreadable: said once, the upgrade is not looped, verify still compares the pods" \

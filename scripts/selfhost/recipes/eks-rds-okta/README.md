@@ -40,8 +40,11 @@ later). `bash update.sh --help` lists every option.
   you: it copies `VALUES` into the update's state folder, then replaces exactly
   the stale digests with the release's on the same lines (the repository is
   kept; for a mirror it warns that the mirror must hold the new digest first),
-  and carries on; with `--dry-run` it prints each change. Postgres images are
-  never compared or changed. `UPDATE_ALLOW_STALE_PINS=yes` keeps the old pins on
+  and carries on; with `--dry-run` it prints each change. If `09` then does not
+  finish (declined, refused or failed), `VALUES` is put back as it was. Postgres
+  images, comments and the fence qualification list
+  (`global.operatorSessionErase.fenceCapableWorkerDigests`) are never compared
+  or changed. `UPDATE_ALLOW_STALE_PINS=yes` keeps the old pins on
   purpose, but those workloads then lack the release's features: verify lists
   them as KEPT (never "pods on the release's digests"), and the run ends
   `RESULT: NOT A PASS: KEPT OLD IMAGES` with exit 4 and the command that moves
