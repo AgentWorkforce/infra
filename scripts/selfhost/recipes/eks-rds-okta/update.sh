@@ -101,14 +101,18 @@ usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}/
 
 # The recipe scripts this file runs: public repo, one commit, and the SHA-256
 # of each file there.
-# KIT_COMMIT is b2153740 on #728 (infra main 1ba7ca19 + additive OpenSearch role repair in
-# 02/09; reachable at refs/pull/728/head). To move it, recompute the pins from the new commit:
+# KIT_COMMIT is 10e80d9f, a PR commit (main 1ba7ca19 + #728's additive OpenSearch role repair in
+# 02/09 + 6442d185's eraser-probe read and the 0.5.48/5ba740e8 receipt readers in 08). It is
+# fetchable from the public repository while its PR ref exists. AFTER MERGE: point it at the
+# merged main commit and recompute the pins (the file contents do not change, so the pins stay
+# the same); scripts/package-customer-handoff.sh build --mode release refuses a KIT_COMMIT
+# that is not an ancestor of the packaged revision. To move it, recompute the pins:
 #   for f in $(sed -n "/^kit_pins() { cat <<'PINS'$/,/^PINS$/p" update.sh | sed '1d;$d' | awk '{print $2}'); do
 #     printf '%s  %s\n' "$(git show <commit>:scripts/selfhost/recipes/eks-rds-okta/$f | shasum -a 256 | cut -d' ' -f1)" "$f"; done
 # tests/update.sh checks every pin against that commit. The SHA-256 values
 # below stay valid if those eight files land unchanged.
 KIT_REPO_RAW="${UPDATE_KIT_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
-KIT_COMMIT="b21537409f53e82db0b54e384259ed8419097655"
+KIT_COMMIT="10e80d9fa8dc09527e740edd9f18872d0efe9c4a"
 KIT_PATH="scripts/selfhost/recipes/eks-rds-okta"
 kit_pins() { cat <<'PINS'
 ec0febeb1b0e3dec2ccc16b13a2e7f035f87bc9173e4ff332a3490cebfea6c4f  lib.sh
@@ -117,7 +121,7 @@ dc7f52068c8cb17b56cab76c1795488b7e873708faa7ee0a37a810e94a331ff7  vendor/SHA256S
 e0fa567c97f79c3c9e08c7ab270d69a2cd5d26313b7dec2abbed0f4e922fd83e  02-opensearch-roles.sh
 9d7e86dacbd8e0bf82d72be946d58dc71825a1519fede9de98f77541ed545115  03-install.sh
 536765492b6319d1866c8e3231b77761d27a341757f75a5b8559ed16a95353e7  07-verify.sh
-ad2d6f7213607ff8561a88af2902d4f61d439fdf1655a0e9be1d15f5d58e8756  08-session-erase.sh
+f0add78b3a182b5f60381691995f8f1093a4ba7ef2a430338f940655d83874be  08-session-erase.sh
 914162997824732f5c9f731ee17e0fbf959887793a0ad31e7acf828211795780  09-upgrade.sh
 PINS
 }
