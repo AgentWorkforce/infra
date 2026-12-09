@@ -101,6 +101,13 @@ asks anything, it runs two more checks:
   `UPGRADE_SKIP_ROLES_CHECK=yes`. With `OS_AUTH=basic`, the check asks for the
   OpenSearch admin password before 09's own questions, and `UPGRADE_CONFIRM=yes`
   does not answer it: a non-interactive run also sets `OS_ADMIN_PASSWORD_CMD`.
+  With `UPGRADE_REPAIR_ROLES=yes` (`update.sh` sets it), a role or mapping that
+  is only *missing* something does not stop 09: after both questions, and
+  before anything else changes, 09 runs `02-opensearch-roles.sh --no-eraser`,
+  which adds the missing permissions and mappings and keeps every other grant.
+  02 refuses (and 09 stops) on a role with a document or field filter on
+  `relayhistory-*`, a reserved role, or a role it could not read; a check that
+  could not sign in is never treated as drift.
 - **relaygate hosted rule.** relay-control 0.5.36+ enrols hosted MCP clients
   (ChatGPT, Grok Bot, Muse, Cursor cloud, plain MCP) at relaygate as kind
   `hosted`, and relaygate refuses them unless a `controlPrincipals` rule's

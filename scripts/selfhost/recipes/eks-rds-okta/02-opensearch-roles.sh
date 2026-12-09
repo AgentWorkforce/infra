@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # 02  CHANGES OPENSEARCH SECURITY (two roles + two mappings). Only when FGAC is on.
-# Creates/updates relayhistory_indexer (write, incl. the _mget permission that
-# releases before 2026.11.24 lacked) and relayhistory_reader (read-only), ADDS the two IAM
-# roles to their mappings (existing backend roles, users and hosts are kept),
-# then reads everything back and fails unless both roles and both mappings
-# are exactly right.
+# Creates relayhistory_indexer (write, incl. the _mget permission that releases
+# before 2026.11.24 lacked) and relayhistory_reader (read-only), or, when they
+# exist, ADDS the permissions the release needs to them (every other grant, the
+# description and tenant permissions are kept). A role with a document or field
+# filter (dls, fls, masked_fields) on these indices, or a reserved/static role, is
+# refused before any write: widening it is the OpenSearch admin's call. ADDS the
+# two IAM roles to their mappings (existing backend roles, and_backend_roles,
+# users, hosts and description are kept), then reads everything back and fails
+# unless both roles and both mappings are right.
 #
 # Who signs in to OpenSearch (their FGAC admin):
 #   OS_AUTH=sigv4 (default)  the AWS credentials on this laptop are the FGAC master role
@@ -15,6 +19,9 @@
 # copy if Docker Hub is blocked). The pod is deleted on exit.
 #   bash 02-opensearch-roles.sh            # apply + verify
 #   bash 02-opensearch-roles.sh --check    # verify only (no OpenSearch changes); exit 1 if not right
+#   bash 02-opensearch-roles.sh --no-eraser [--check]
+#                                          # the indexer/reader roles only: ERASER_ROLE_ARN is ignored,
+#                                          # even when env.sh sets it (09-upgrade.sh runs it this way)
 #
 # Optional, for operator session erase in role mode (08-session-erase.sh, EKS Pod
 # Identity): ERASER_ROLE_ARN=<the dedicated eraser IAM role> also creates/updates
@@ -29,7 +36,10 @@
 # It never creates the IAM role itself.
 source "$(dirname "$0")/lib.sh"
 need aws kubectl curl jq
-CHECK=0; [[ "${1:-}" == --check ]] && CHECK=1
+CHECK=0; NO_ERASER=0
+for a in "$@"; do
+  case "$a" in --check) CHECK=1 ;; --no-eraser) NO_ERASER=1 ;; *) die "unknown option $a (--check, --no-eraser)" ;; esac
+done
 OS_AUTH="${OS_AUTH:-sigv4}"
 [[ "$OS_AUTH" == sigv4 || "$OS_AUTH" == basic ]] || die "OS_AUTH must be sigv4 or basic"
 mkdir -p "$EVID"
@@ -90,6 +100,8 @@ RD_ROLE='{"cluster_permissions":["cluster_composite_ops_ro"],"index_permissions"
 # Keep in step with 08-session-erase.sh ERASER_FGAC_ROLE (tests compare them).
 ER_ROLE='{"cluster_permissions":["indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
 ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-}"
+# --no-eraser: after env.sh is loaded (lib.sh), so a saved ARN there can't bring the eraser back.
+(( NO_ERASER == 0 )) || ERASER_ROLE_ARN=""
 [[ -z "$ERASER_ROLE_ARN" || "$ERASER_ROLE_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$ ]] \
   || die "ERASER_ROLE_ARN must be an IAM role ARN"
 # One role identity: account and role name (an IAM role's path does not name another role).
@@ -104,7 +116,6 @@ if [[ -n "$ERASER_ROLE_ARN" && "$(cat "$STATE_DIR/opensearch-eraser-mapping" 2>/
 fi
 
 # Merge the wanted backend roles into an existing mapping (keeps everything else).
-# Merge the wanted backend roles into an existing mapping (keeps everything else).
 # Only a real 404 means "no mapping yet"; any other failed or malformed read
 # aborts, so a transient error can never wipe existing grants.
 merged_mapping() { # role arnsJSON -> prints the merged mapping, or returns 1
@@ -114,9 +125,47 @@ merged_mapping() { # role arnsJSON -> prints the merged mapping, or returns 1
   if [[ "$code" == 404 ]]; then cur='{}'
   elif [[ "$code" == 200 ]] && jq -e --arg r "$1" '.[$r] | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
   else echo "reading mapping $1 failed (HTTP $code); not replacing it" >&2; return 1; fi
+  if jq -e --arg r "$1" '(.[$r] // {}) | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$cur" >/dev/null 2>&1; then
+    echo "mapping $1 is reserved/static/hidden: the OpenSearch admin maps the role" >&2; return 1; fi
+  # Every field the mappings API takes is kept; only backend_roles gains.
   jq -c --arg r "$1" --argjson want "$2" '(.[$r] // {}) as $m
-    | {backend_roles: ((($m.backend_roles // []) + $want) | unique),
-       users: ($m.users // []), hosts: ($m.hosts // [])}' <<<"$cur"
+    | {backend_roles: (($m.backend_roles // []) + ($want - ($m.backend_roles // []))),
+       users: ($m.users // []), hosts: ($m.hosts // [])}
+      + (if ($m.and_backend_roles // []) != [] then {and_backend_roles: $m.and_backend_roles} else {} end)
+      + (if ($m.description // "") != "" then {description: $m.description} else {} end)' <<<"$cur"
+}
+
+# The role to write: the release's role when none exists (a real 404), else the
+# existing role with the release's permissions ADDED (other grants, tenant
+# permissions and description kept). Refuses (returns 1) a role it can't widen
+# safely: reserved/static/hidden, or a relayhistory-* entry with a document or
+# field filter (an unfiltered grant next to it would lift that filter).
+merged_role() { # role wantJSON -> prints the role, or returns 1
+  local cur code
+  cur="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null)" || true
+  code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
+  if [[ "$code" == 404 ]]; then jq -c . <<<"$2"; return 0
+  elif [[ "$code" == 200 ]] && jq -e --arg r "$1" '.[$r] | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
+  else echo "reading role $1 failed (HTTP $code); not replacing it" >&2; return 1; fi
+  if jq -e --arg r "$1" '.[$r] | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$cur" >/dev/null 2>&1; then
+    echo "role $1 is reserved/static/hidden: the OpenSearch admin updates it" >&2; return 1; fi
+  if jq -e --arg r "$1" --argjson w "$2" '
+      ([$w.index_permissions[].index_patterns[]] + ["*"]) as $pats
+      | any((.[$r].index_permissions // [])[]; any((.index_patterns // [])[]; . as $p | $pats | index($p))
+          and (((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != [])))' <<<"$cur" >/dev/null 2>&1; then
+    echo "role $1 has a document or field filter (dls/fls/masked_fields) on these indices: 02 does not widen a filtered role; the OpenSearch admin adds the missing permissions (02 --check lists them)" >&2
+    return 1
+  fi
+  jq -c --arg r "$1" --argjson w "$2" '
+    def plus($a; $b): $a + ($b - $a);
+    .[$r] as $h
+    | (reduce $w.index_permissions[] as $wp (($h.index_permissions // []);
+        (map(.index_patterns == $wp.index_patterns) | index(true)) as $i
+        | if $i == null then . + [$wp]
+          else .[$i].allowed_actions = plus(.[$i].allowed_actions // []; $wp.allowed_actions) end)) as $ip
+    | {cluster_permissions: plus($h.cluster_permissions // []; $w.cluster_permissions),
+       index_permissions: $ip, tenant_permissions: ($h.tenant_permissions // [])}
+      + (if ($h.description // "") != "" then {description: $h.description} else {} end)' <<<"$cur"
 }
 
 # The eraser mapping: exactly the eraser role. Refuses (returns 1) when the mapping
@@ -139,14 +188,16 @@ eraser_mapping() { # arnsJSON -> prints the mapping, or returns 1
 
 if (( CHECK == 0 )); then
   log "Writing roles and mappings"
-  # Read both existing mappings first: any unsafe read stops before ANY write.
+  # Read both existing roles and mappings first: any unsafe read stops before ANY write.
+  RI="$(merged_role relayhistory_indexer "$IDX_ROLE")" || die "role relayhistory_indexer is not safe to update; nothing written"
+  RR="$(merged_role relayhistory_reader "$RD_ROLE")" || die "role relayhistory_reader is not safe to update; nothing written"
   MI="$(merged_mapping relayhistory_indexer "$(arns "$INDEXER_ROLE_ARN")")" || die "could not read mapping relayhistory_indexer safely; nothing written"
   MR="$(merged_mapping relayhistory_reader "$(arns "$READER_ROLE_ARN")")" || die "could not read mapping relayhistory_reader safely; nothing written"
   ME=""
   [[ -z "$ERASER_ROLE_ARN" ]] || ME="$(eraser_mapping "$(arns "$ERASER_ROLE_ARN")")" || die "mapping relayhistory_eraser is not safe to write; nothing written"
-  os PUT /_plugins/_security/api/roles/relayhistory_indexer "$IDX_ROLE" >/dev/null || die "PUT role relayhistory_indexer failed"
+  os PUT /_plugins/_security/api/roles/relayhistory_indexer "$RI" >/dev/null || die "PUT role relayhistory_indexer failed"
   ok "role relayhistory_indexer"
-  os PUT /_plugins/_security/api/roles/relayhistory_reader "$RD_ROLE" >/dev/null || die "PUT role relayhistory_reader failed"
+  os PUT /_plugins/_security/api/roles/relayhistory_reader "$RR" >/dev/null || die "PUT role relayhistory_reader failed"
   ok "role relayhistory_reader"
   os PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "$MI" >/dev/null \
     || die "PUT mapping relayhistory_indexer failed"
@@ -163,9 +214,17 @@ if (( CHECK == 0 )); then
 fi
 
 log "Reading back"
+# A role or mapping that could not be read says UNREADABLE, not drift (09 repairs drift only).
+# read_ok kind name: after an os GET in $(...), 0 when it read (200); else reports why.
+read_ok() {
+  local code; code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
+  [[ "$code" == 200 ]] && return 0
+  if [[ "$code" == 404 ]]; then bad "$1 $2 missing"; else bad "$1 $2 UNREADABLE (HTTP $code)"; fi
+  return 1
+}
 check_role() { # role wantJSON
-  local r; r="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null || true)"
-  [[ -n "$r" ]] || { bad "role $1 missing or unreadable"; return; }
+  local r; r="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null)" || true
+  read_ok role "$1" || return 0
   if jq -e --arg n "$1" --argjson w "$2" '
       .[$n] as $h
       | (($w.cluster_permissions - ($h.cluster_permissions // [])) | length == 0)
@@ -178,9 +237,9 @@ check_role() { # role wantJSON
   else bad "role $1 lacks required permissions: $(jq -c --arg n "$1" '.[$n] | {cluster_permissions, index_permissions}' <<<"$r" 2>/dev/null)"; fi
 }
 check_map() { # role arn
-  local m want; m="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null || true)"
+  local m want; m="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null)" || true
+  read_ok mapping "$1" || return 0
   want="$(arns "$2")"
-  [[ -n "$m" ]] || { bad "mapping $1 missing or unreadable"; return; }
   if jq -e --arg n "$1" --argjson w "$want" '(.[$n].backend_roles // []) as $b | any($w[]; . as $x | $b | index($x))' <<<"$m" >/dev/null 2>&1
   then ok "mapping $1 includes $2"
   else bad "mapping $1 does not include $2 (has $(jq -c --arg n "$1" '.[$n].backend_roles' <<<"$m" 2>/dev/null))"; fi

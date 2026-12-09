@@ -16,7 +16,7 @@ expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 B="${UPDATE_TEST_BASH:-bash}"
 unset ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN ERASER_ROLE_NAME ERASE_INGEST_ROLE_ARN ERASE_OPENSEARCH_ROLE_MAPPED \
   INDEXER_ROLE_ARN READER_ROLE_ARN RDS_SNAPSHOT_ID RDS_SNAPSHOT_CONFIRMED RDS_INSTANCE_ID RDS_ADMIN_SECRET_ARN \
-  TARGET_VERSION UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
+  TARGET_VERSION UPGRADE_REPAIR_ROLES UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
   UPDATE_KIT_SUMS STATE_DIR SNAPSHOT_POLL SNAPSHOT_WAIT_LOOPS KUBE_CONTEXT EKS_CLUSTER NAMESPACE RELEASE
 export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
 
@@ -143,6 +143,7 @@ export PATH="$T/bin:$PATH" W IR ER NO_TOKEN_CACHE=1
 cat > "$RK/09-upgrade.sh" <<'X'
 . "$(dirname "$0")/env.sh"
 echo "09 $* RDS=${RDS_ADMIN_SECRET_ARN:-}" >> "$W/calls.log"
+echo "${UPGRADE_REPAIR_ROLES:-unset}" > "$W/09.repair"
 [[ "${STUB_09_RC:-0}" == 1 ]] && exit 1
 e="$(dirname "$0")/env.sh"
 # edited through the env.sh link in place, as the real 09 does (python open/write)
@@ -187,7 +188,6 @@ cat > "$RK/02-opensearch-roles.sh" <<'X'
 # the pinned 02's own ARN check (84136a3c), locale and all: update.sh must run it where it passes
 [[ -z "${ERASER_ROLE_ARN:-}" || "$ERASER_ROLE_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$ ]] \
   || { echo "02: ERASER_ROLE_ARN is not an IAM role ARN (LC_ALL=${LC_ALL:-})" >&2; exit 2; }
-if [[ "${1:-}" == --check ]]; then echo "02 --check" >> "$W/calls.log"; exit "${STUB_02_CHECK_RC:-0}"; fi
 echo "02 role=${ERASER_ROLE_ARN:-}" >> "$W/calls.log"
 [[ "${STUB_02_RC:-0}" == 0 ]] || exit "$STUB_02_RC"
 printf '%s %s\n' "$OPENSEARCH_DOMAIN" "$ERASER_ROLE_ARN" > "$STATE_DIR/opensearch-eraser-mapping"
@@ -247,7 +247,7 @@ EN="agent-relay-eraser-$H"; ERD="arn:aws:iam::111122223333:role/$EN"   # --creat
 # 1 the whole update, in order --------------------------------------------------
 reset
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=snap-before RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 </dev/null)"; rc=$?
-want="02 --check|09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:x|08 --print-iam-policy role=|08 --print-iam-policy role=$ER|02 role=$ER|08 --check|08 --check|08 --stage fence role=$ER|08 --check|08 --stage bytes role=$ER|08 --check|08 --stage api role=$ER|08 --check|07 |"
+want="09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:x|08 --print-iam-policy role=|08 --print-iam-policy role=$ER|02 role=$ER|08 --check|08 --check|08 --stage fence role=$ER|08 --check|08 --stage bytes role=$ER|08 --check|08 --stage api role=$ER|08 --check|07 |"
 expect "full run: exit 0" '[[ $rc == 0 ]]'
 expect "full run: 09 (capture policy enforced), writer guard, eraser role check, 02, 08 check + fence/bytes/api one per run, 07, in that order" '[[ "$(calls)" == "$want" ]]'
 [[ "$(calls)" == "$want" ]] || { echo "   got:  $(calls)"; echo "   want: $want"; }
@@ -272,7 +272,7 @@ expect "rerun: each step says why it is skipped" 'grep -q "skipped (recorded)" <
 reset
 o="$(RDS_SNAPSHOT_ID=snap-before run 2026.12.6 </dev/null)"; rc=$?
 expect "no ARN: pauses (exit 3) after the upgrade, policy written for the AWS admin, 02 not run" \
-  '[[ $rc == 3 && "$(calls)" == "02 --check|09 2026.12.6 --enforce-capture-policy RDS=|08 --print-iam-policy role=|" ]] && jq -e .eraserRolePermissions "$SK/eraser-iam-policy.json" >/dev/null'
+  '[[ $rc == 3 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|08 --print-iam-policy role=|" ]] && jq -e .eraserRolePermissions "$SK/eraser-iam-policy.json" >/dev/null'
 expect "no ARN: says what to provide and the exact rerun" 'grep -q "PAUSED: create the eraser role from .*eraser-iam-policy.json (AWS admin), or rerun with --create-eraser-role" <<<"$o" && grep -q "\"eraserRoleTrust\"" <<<"$o" && grep -q "Then rerun: ERASER_ROLE_ARN=<arn> bash update.sh 2026.12.6" <<<"$o"'
 : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
@@ -321,7 +321,7 @@ expect "--snapshot: finds the instance by endpoint, creates the snapshot, waits 
 # 8 the eraser role is checked read-only -----------------------------------------------------------
 reset
 o="$(STUB_TRUST=wrong ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "role trust not the ingest role: stops (exit 1) before 02" '[[ $rc == 1 ]] && grep -q "trust policy does not let $IR" <<<"$o" && ! grep -q "^02 role" "$W/calls.log"'
+expect "role trust not the ingest role: stops (exit 1) before 02" '[[ $rc == 1 ]] && grep -q "trust policy does not let $IR" <<<"$o" && ! grep -q "^02" "$W/calls.log"'
 o="$(STUB_PERMS=missing ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "role lacks a permission: stops and names it" '[[ $rc == 1 ]] && grep -q "lack: s3:DeleteObjectVersion" <<<"$o"'
 o="$(STUB_IAM=missing ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
@@ -335,24 +335,22 @@ expect "an ARN that is not a role ARN is refused" '[[ $rc == 1 ]] && grep -q "is
 # 9 failures propagate -------------------------------------------------------------------------------
 reset
 o="$(STUB_09_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "09 FAIL: exit 1, nothing after it" '[[ $rc == 1 && "$(calls)" == "02 --check|09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "bash update.sh 2026.12.6 --from upgrade" <<<"$o"'
-
-# OpenSearch roles out of date for the target (2026.12.x added indices:admin/analyze): 02 applies them before 09
+expect "09 FAIL: exit 1, nothing after it" '[[ $rc == 1 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "bash update.sh 2026.12.6 --from upgrade" <<<"$o"'
+# OpenSearch roles for the target (2026.12.x added indices:admin/analyze): update.sh asks 09 to
+# repair drift (UPGRADE_REPAIR_ROLES=yes: after its questions, additive, indexer/reader only;
+# tests/upgrade.sh); update.sh itself never runs 02 before 09.
 reset
-o="$(STUB_02_CHECK_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "roles out of date: 02 applies them (no eraser ARN) before 09, then carries on" '[[ $rc == 0 && "$(calls)" == "02 --check|02 role=|09 2026.12.6 --enforce-capture-policy RDS=|"* ]] && grep -q "OpenSearch roles updated and verified" <<<"$o"'
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "09 runs with UPGRADE_REPAIR_ROLES=yes, and no 02 call comes before it" '[[ $rc == 0 && "$(cat "$W/09.repair")" == yes && "$(calls)" == "09 "* ]]'
 reset
-o="$(STUB_02_CHECK_RC=1 STUB_02_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "roles out of date and 02 fails: exit 1 before 09, the Dev Tools PATCH is printed" '[[ $rc == 1 && "$(calls)" == "02 --check|02 role=|" ]] && grep -q "PATCH _plugins/_security/api/roles/relayhistory_indexer" <<<"$o" && grep -q -- "--from upgrade" <<<"$o"'
-reset
-o="$(STUB_02_CHECK_RC=1 UPGRADE_SKIP_ROLES_CHECK=yes ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "UPGRADE_SKIP_ROLES_CHECK=yes: no roles check or update before 09" '[[ "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS="* ]]'
+o="$(UPGRADE_REPAIR_ROLES=no ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "UPGRADE_REPAIR_ROLES=no reaches 09 (its stop-and-explain)" '[[ "$(cat "$W/09.repair")" == no ]]'
 reset
 o="$(STUB_02_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "02 fails: exit 1, says it needs the OpenSearch FGAC admin, no stage" '[[ $rc == 1 ]] && grep -q "OpenSearch FGAC admin" <<<"$o" && ! grep -q "^08 --stage" "$W/calls.log"'
 reset
 o="$(STUB_FGAC=False ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "no FGAC on the domain: 02 skipped, the domain access policy named" '[[ $rc == 0 ]] && ! grep -q "^02 role" "$W/calls.log" && grep -q "no fine-grained access control" <<<"$o"'
+expect "no FGAC on the domain: 02 skipped, the domain access policy named" '[[ $rc == 0 ]] && ! grep -q "^02" "$W/calls.log" && grep -q "no fine-grained access control" <<<"$o"'
 reset
 o="$(STUB_CHECK_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "08 --check FAIL: stop, no stage" '[[ $rc == 1 ]] && ! grep -q "^08 --stage" "$W/calls.log" && grep -q "08 --check reports FAIL" <<<"$o"'
@@ -481,10 +479,10 @@ expect "two installs sharing STATE_DIR do not share the snapshot record" '[[ $rc
 reset
 o="$(STUB_09_RC=2 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "09 CHECK, no terminal: pauses for UPDATE_ACCEPT_CHECK=yes, nothing after 09" \
-  '[[ $rc == 3 && "$(calls)" == "02 --check|09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "UPDATE_ACCEPT_CHECK=yes bash update.sh 2026.12.6" <<<"$o" && [[ -f "$SD/upgrade.check" ]]'
+  '[[ $rc == 3 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "UPDATE_ACCEPT_CHECK=yes bash update.sh 2026.12.6" <<<"$o" && [[ -f "$SD/upgrade.check" ]]'
 : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
-expect "09 CHECK: a rerun without the acceptance pauses again (Helm already on the version is not enough)" '[[ $rc == 3 ]] && ! grep -q "^02 role" "$W/calls.log"'
+expect "09 CHECK: a rerun without the acceptance pauses again (Helm already on the version is not enough)" '[[ $rc == 3 ]] && ! grep -q "^02" "$W/calls.log"'
 o="$(UPDATE_ACCEPT_CHECK=yes ERASER_ROLE_ARN=$ER run 2026.12.6 --dry-run </dev/null)"; rc=$?
 expect "09 CHECK pending, --dry-run (even with UPDATE_ACCEPT_CHECK=yes): reports it, keeps the marker" \
   '[[ $rc == 0 ]] && grep -q "WOULD ask to accept the pending 09 CHECK" <<<"$o" && ! grep -q "09 CHECK accepted" <<<"$o" && [[ -f "$SD/upgrade.check" ]]'
@@ -500,7 +498,7 @@ o="$( cd "$T" && RDS_SNAPSHOT_ID=s1 "$B" "$SK/update.sh" 2026.12.6 --env "$T/my 
 expect "the rerun command keeps --env (quoted) and --no-edge" '[[ $rc == 3 ]] && grep -qF "Then rerun: ERASER_ROLE_ARN=<arn> bash $SK/update.sh 2026.12.6 --env $(printf %q "$T/my kit/env.sh") --no-edge" <<<"$o"'
 reset
 o="$(ERASE_OPENSEARCH_ROLE_MAPPED=yes ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
-expect "ERASE_OPENSEARCH_ROLE_MAPPED=yes: 02 not run, the stages carry on" '[[ $rc == 0 ]] && ! grep -q "^02 role" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log"'
+expect "ERASE_OPENSEARCH_ROLE_MAPPED=yes: 02 not run, the stages carry on" '[[ $rc == 0 ]] && ! grep -q "^02" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log"'
 
 # --stop-legacy-indexer: hoopdb-indexer alone ------------------------------------------------------------
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"

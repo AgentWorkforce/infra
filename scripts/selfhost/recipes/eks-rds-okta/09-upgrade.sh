@@ -17,10 +17,18 @@
 #     the OpenSearch roles with 02-opensearch-roles.sh --check (when FGAC is on
 #     or its state can't be read): a role missing a permission the chart's
 #     pre-upgrade search preflight needs stops here, before Helm (the check
-#     changes nothing in OpenSearch; it runs a short-lived relay pod)
+#     changes nothing in OpenSearch; it runs a short-lived relay pod). With
+#     UPGRADE_REPAIR_ROLES=yes a role or mapping that is only missing something
+#     (no unreadable read, no sign-in failure) does not stop here: it is
+#     repaired in step 4b, after both questions are answered
 #   4 shows current -> target (Helm revision, chart, image digests) and asks two
 #     questions: an RDS snapshot exists (migrations are forward-only; this script
 #     asks and records nothing about it, as 08 does), and go ahead
+#   4b (UPGRADE_REPAIR_ROLES=yes, roles missing something) runs
+#     02-opensearch-roles.sh --no-eraser: it ADDS the missing permissions and
+#     mappings (keeps every other grant; refuses a filtered or reserved role) and
+#     reads them back. The first change; a stop here leaves Helm, env.sh and
+#     VALUES untouched
 #   5 records the Helm revision, chart and image digests plus copies of env.sh
 #     and VALUES under $STATE_DIR/upgrades/ (private, as 08), then writes
 #     RELEASE_VERSION and CHART_VERSION into env.sh and, if asked, the two
@@ -39,7 +47,9 @@
 # RDS_ADMIN_SECRET_ARN is passed to 03 (no password prompt); OS_AUTH /
 # OS_ADMIN_PASSWORD_CMD are passed to 02 --check (as for 02 itself);
 # UPGRADE_SKIP_ROLES_CHECK=yes skips the roles check when your OpenSearch admin
-# manages the roles and has checked them for this release; UPGRADE_NO_HOSTED_RULE=yes
+# manages the roles and has checked them for this release; UPGRADE_REPAIR_ROLES=yes
+# repairs roles that are only missing something, after the questions (step 4b;
+# update.sh sets it); UPGRADE_NO_HOSTED_RULE=yes
 # accepts a relaygate policy with no rule for hosted MCP clients (they are then
 # refused: relay-control 0.5.36+ enrols them at relaygate as kind hosted);
 # UPGRADE_HOSTED_RULE_CHECKED=yes when relaygate's policy is not in the render
@@ -52,6 +62,7 @@
 # that stops on the migrate Job do they delete it, and that re-runs the OLD
 # migrator against the newer schema (forward-only migrations), so it is last.
 source "$(dirname "$0")/lib.sh"
+REPAIR_ROLES=0
 usage() { awk 'NR > 1 && /^source / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'; }
 
 TO=""; CAP=""; EDGE=()
@@ -307,9 +318,18 @@ else
     ok "fine-grained access control is off on $OPENSEARCH_DOMAIN: no OpenSearch roles to check (IAM only)"
   else
     [[ "$FGAC" == unknown ]] && info "can't read the domain's fine-grained access control state with this login: checking the roles anyway"
-    set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --check; rc2=$?; set -e
+    # Shown as it runs (02's password prompt, on stderr, stays on the terminal) and kept to
+    # tell drift (FAIL lines and RESULT: FAIL, nothing UNREADABLE) from a check that could not run.
+    ROLES_OUT="$(private_tmp)"
+    set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --no-eraser --check | tee "$ROLES_OUT"; rc2="${PIPESTATUS[0]}"; set -e
+    if (( rc2 == 1 )) && [[ "${UPGRADE_REPAIR_ROLES:-}" == yes ]] && grep -q 'RESULT: FAIL' "$ROLES_OUT" \
+       && grep -qE '^ *FAIL +(role|mapping) relayhistory_(indexer|reader) ' "$ROLES_OUT" && ! grep -q 'UNREADABLE' "$ROLES_OUT"; then
+      REPAIR_ROLES=1
+      warn "the OpenSearch roles are missing something for $TO (FAIL above): 02 adds it after the questions, before anything else changes (UPGRADE_REPAIR_ROLES=yes)"
+    else
     (( rc2 == 0 )) || die "the OpenSearch roles are not right (02 --check above, exit $rc2): chart $TCHART's pre-upgrade search preflight would fail inside Helm. With the OpenSearch admin, run  bash 02-opensearch-roles.sh  (applies and verifies), then rerun 09; if 02 could not sign in, see its OS_AUTH notes. If your OpenSearch admin manages the roles and has checked them, rerun with UPGRADE_SKIP_ROLES_CHECK=yes; nothing changed"
     ok "OpenSearch roles and mappings are right (02 --check)"
+    fi
   fi
 fi
 
@@ -325,6 +345,7 @@ else warn "could not read the running pods' image IDs"; fi
 info "images in $TO (release manifest):"
 jq -r '.images[]? | "      \(.name) \(.ref)"' "$MAN"
 [[ -n "$CAP" ]] && info "VALUES    : + sessions-pipeline.ingestEdge.capturePolicyUploads: $CAP, relay-control.capturePolicyUploads: $CAP"
+(( REPAIR_ROLES )) && info "first     : 02-opensearch-roles.sh --no-eraser (adds the missing OpenSearch role permissions/mappings; keeps other grants)"
 info "then      : 03-install.sh (backup, logins, Secrets, helm upgrade, migrations), 07-verify.sh ${EDGE[*]:-}"
 
 confirm() { # question
@@ -334,6 +355,14 @@ confirm() { # question
 }
 confirm "The RDS instance has a fresh manual snapshot (its identifier written down; this script does not record it)? Migrations are forward-only: going back to $FROM after them means restoring it."
 confirm "Upgrade $RELEASE in $NAMESPACE ($KUBE_CONTEXT) from $FROM to $TO now?"
+
+# --- 4b OpenSearch roles repair (UPGRADE_REPAIR_ROLES=yes, drift only) ------
+if (( REPAIR_ROLES )); then
+  log "OpenSearch roles: 02-opensearch-roles.sh --no-eraser (adds what $TO needs; keeps every other grant)"
+  set +e; OPENSEARCH_DOMAIN="${OPENSEARCH_DOMAIN:-}" bash "$KIT/02-opensearch-roles.sh" --no-eraser; rc2=$?; set -e
+  (( rc2 == 0 )) || die "02-opensearch-roles.sh exited $rc2 (above): the OpenSearch roles are not right for $TO, so the upgrade did not start (Helm, env.sh and VALUES unchanged). If this login is not the OpenSearch FGAC admin, rerun with OS_AUTH=basic (internal master user); or the OpenSearch admin adds what 02 --check lists, e.g. in Dashboards > Dev Tools: PATCH _plugins/_security/api/roles/relayhistory_indexer [{\"op\":\"add\",\"path\":\"/index_permissions/0/allowed_actions/-\",\"value\":\"indices:admin/analyze\"}]. Then rerun"
+  ok "OpenSearch roles and mappings updated and read back (02)"
+fi
 
 # --- 5 Record, then write env.sh and VALUES --------------------------------
 REC="$STATE_DIR/upgrades/$RUN_TS-$TO-$$"
