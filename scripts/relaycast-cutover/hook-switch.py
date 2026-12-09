@@ -122,10 +122,12 @@ SITE_PROFILE_ARGUMENTS = re.compile(r"[A-Za-z0-9_./=' -]+")
 
 
 def site_profile_hook(entry, home=None, linux_desktop=False, event=None, client=None):
-    """A macOS hook of another site-profile build (its own bundle and --profile id), never switched.
+    """A verified site-profile hook listed in SITE_PROFILE_EXEMPTIONS, left untouched by the switch.
 
     Accepted only in the exact shape `'<Applications>/<Bundle>.app/Contents/Helpers/Agent Relay Helper'
-    <hook-command> --profile <id> [--socket <path>]`, with no shell syntax anywhere in the command.
+    <hook-command> --profile <id> --socket <home>/Library/Application Support/<socket id>/run/relay.sock`,
+    with no shell syntax, where (bundle, profile) is listed, (client, event, hook-command) is one of its
+    pairs and <socket id> is its pinned id. The --socket argument is required.
     """
     if sys.platform.startswith("linux") or flavor(entry, home, linux_desktop) is not None:
         return False
