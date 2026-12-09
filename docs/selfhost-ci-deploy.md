@@ -114,7 +114,17 @@ complete), standalone Pods (Ready), PersistentVolumeClaims (Bound) and LoadBalan
 `externalIPs` (an ingress address). Everything shares one deadline, the release `timeout`; any item not ready by
 then fails the apply, as does any failed Job. Each excluded workload is skipped and logged with its ready count
 (`readyReplicas/replicas`, or `numberReady/desiredNumberScheduled` for a DaemonSet). A name that matches no
-workload of the release is logged and ignored. The tradeoff: an excluded workload can roll out broken without
+workload of the release is logged and ignored. Because Helm already recorded the upgrade as `deployed` before
+these checks, a gated workload that does not become ready makes the apply rewrite Helm's history to what
+`helm --wait` records on the same failure: the new revision `failed` (with the reason), the previous one `deployed`
+again (only those release Secrets change, each replaced at the resourceVersion it was read with), then fail with
+that rollback revision. "Previous" is the newest revision that was `deployed` before the upgrade, not the newest
+revision of any status, so an earlier failed revision is never promoted. On a first install, or when no revision
+was deployed before, only the new revision is marked `failed` and the apply says there is nothing to roll back to. For
+an existing release the apply reads the Helm history before changing anything (before orphan Jobs are replaced): a
+release whose status cannot be read (other than "not found"), or whose history cannot be read, stops the apply
+with nothing changed, rather than guessing that nothing was deployed.
+If the rewrite itself fails, the apply says Helm still reports the revision deployed and still fails. The tradeoff: an excluded workload can roll out broken without
 failing the apply, so list only a workload whose state is tracked elsewhere, and remove the entry once it is
 healthy again. Unset or empty keeps the release-wide `--wait`.
 
@@ -125,7 +135,8 @@ job runs even though the plan shows no changes, and `ci-deploy.sh` upgrades exac
 (`FORCE_UPGRADE_RELEASE`), with the same snapshot, revision check, Job checks, `waitExclude` and health checks as
 any apply, and it also waits for that release's existing Helm-rendered Jobs (a hash-named migration Job left failed
 or running by an earlier attempt is not recreated by the re-upgrade): one still running is waited for, and one that
-failed makes the forced apply fail instead of being skipped. Jobs created by a CronJob are not counted. The plan job refuses a name that is not in
+failed makes the forced apply fail instead of being skipped. Pre-existing Jobs created by a CronJob are not counted
+(a CronJob Job created after the upgrade starts is waited on, as in any apply). The plan job refuses a name that is not in
 `deploy.json`, before the approval gate. Other unchanged releases are skipped.
 
 **Orphan Jobs.** `helm upgrade` refuses to adopt an object it renders when a same-named live object has no Helm

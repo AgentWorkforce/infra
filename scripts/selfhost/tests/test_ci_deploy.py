@@ -1,4 +1,6 @@
 """scripts/selfhost/ci-deploy.sh and ci_deploy_plan.py, offline: helm, kubectl, aws and curl are fakes."""
+import base64
+import gzip
 import json
 import os
 import re
@@ -107,6 +109,10 @@ case "$1" in
   repo|dependency) exit 0 ;;
   status)
     [ -n "${FAKE_STATUS_ERROR:-}" ] && { echo "Error: $FAKE_STATUS_ERROR" >&2; exit 1; }
+    if [ -n "${FAKE_STATUS_ERROR_FROM:-}" ]; then  # fail from the Nth status call (0-based) on, e.g. only after the plan
+      n=$(cat "$FAKE/status-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/status-calls"
+      [ "$n" -ge "$FAKE_STATUS_ERROR_FROM" ] && { echo "Error: Kubernetes cluster unreachable" >&2; exit 1; }
+    fi
     [ -f "$st" ] || { echo "Error: release: not found" >&2; exit 1; }
     jq '{name: "agent-relay", version: .revision, info: {status: "deployed"}, chart: {metadata: {name: "agent-relay", version: "1.0.0", appVersion: "1"}}}' "$st" ;;
   get)
@@ -116,7 +122,8 @@ case "$1" in
     [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"; exit 1; }
     jq --slurpfile r "$FAKE/render.json" '.revision += 1 | .values = $r[0].values | .manifest = $r[0].manifest' "$st" > "$st.new" && mv "$st.new" "$st" ;;
   rollback) jq --arg v "$3" '.revision += 1' "$st" > "$st.new" && mv "$st.new" "$st" ;;
-  history) if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
+  history) [ -n "${FAKE_HISTORY_FAIL:-}" ] && { echo "Error: history unavailable" >&2; exit 1; }
+    if [ -f "$FAKE/history.json" ]; then cat "$FAKE/history.json"; else jq '[{revision: .revision, status: "deployed", description: "Upgrade complete"}]' "$st"; fi ;;
 esac
 """
 
@@ -133,6 +140,9 @@ case "$*" in
   *"logs job/"*) [ -f "$FAKE/logs-fail" ] && { echo "error: logs unavailable" >&2; exit 1; }
     printf 'applied 0049_x\n{"applied":["0074_exchange_tokens.sql"]}\nconnecting postgresql://u:JOBSECRET@h/db\nDB_PASSWORD=JOBPW2\nDB_PASSWORD = JOBPW3\ntoken : JOBPW4\n"secret": "JOBPW5"\nmigrations done, exit 0\n' ;;
   *"get pods"*) echo '{"items": [{"metadata": {"name": "web-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}], "containerStatuses": [{"restartCount": 2, "imageID": "img@sha256:abc"}]}}]}' ;;
+  *"get secrets -l owner=helm"*)
+    [ -f "$FAKE/helm-secrets.json" ] && cat "$FAKE/helm-secrets.json" || echo '{"items": []}' ;;
+  *" replace -f -"*) [ -n "${FAKE_REPLACE_FAIL:-}" ] && { echo "error: replace refused" >&2; exit 1; }; cat > "$FAKE/replaced.json" ;;
   *"rollout status"*|*" wait --for="*)
     for o in ${FAKE_NOT_READY:-}; do [[ " $* " == *" $o "* ]] && { echo "error: timed out waiting for $o"; exit 1; }; done ;;
   *"loadBalancer.ingress"*)
@@ -401,6 +411,128 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("waitExclude: sum.ary is not a workload of agent-relay", p.stderr)
         self.assertIn("rollout status deployment/summary", self.log())
+
+    @staticmethod
+    def helm_secret(rev, status):
+        rel = base64.b64encode(gzip.compress(json.dumps({"name": "agent-relay", "version": rev,
+                                                          "info": {"status": status}}).encode())).decode()
+        return {"apiVersion": "v1", "kind": "Secret", "type": "helm.sh/release.v1",
+                "metadata": {"name": f"sh.helm.release.v1.agent-relay.v{rev}", "resourceVersion": "1",
+                             "labels": {"owner": "helm", "name": "agent-relay", "version": str(rev), "status": status}},
+                "data": {"release": base64.b64encode(rel.encode()).decode()}}
+
+    @staticmethod
+    def decoded(sec):
+        return json.loads(gzip.decompress(base64.b64decode(base64.b64decode(sec["data"]["release"]))))
+
+    def test_gated_failure_is_recorded_as_a_failed_helm_revision(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        (self.fake / "helm-secrets.json").write_text(json.dumps({"items": [
+            self.helm_secret(7, "superseded"), self.helm_secret(8, "deployed"), self.helm_secret(6, "superseded")]}))
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_NOT_READY="deployment/web")
+        self.assertNotEqual(p.returncode, 0)
+        out = {s["metadata"]["labels"]["version"]: s for s in json.loads((self.fake / "replaced.json").read_text())["items"]}
+        self.assertEqual(sorted(out), ["7", "8"])  # only the new and the previous revision are rewritten
+        self.assertEqual((out["8"]["metadata"]["labels"]["status"], self.decoded(out["8"])["info"]["status"]), ("failed", "failed"))
+        self.assertIn("workloads not ready", self.decoded(out["8"])["info"]["description"])
+        self.assertEqual((out["7"]["metadata"]["labels"]["status"], self.decoded(out["7"])["info"]["status"]), ("deployed", "deployed"))
+        self.assertEqual(out["8"]["metadata"]["resourceVersion"], "1")  # optimistic: a concurrent change fails the replace
+        self.assertIn("recorded agent-relay revision 8 as failed and revision 7 as deployed", p.stderr)
+        self.assertIn("mode=rollback release=agent-relay revision=7", p.stderr)
+        self.assertIn("helm history agent-relay -n ns --max 3", self.log())
+
+    def test_gated_failure_still_fails_when_helm_status_cannot_be_rewritten(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_NOT_READY="deployment/web")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("could not record agent-relay revision 8 as failed", p.stderr)
+        self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def history_revs(self, *revs):
+        (self.fake / "history.json").write_text(json.dumps(
+            [{"revision": r, "status": st, "description": "x"} for r, st in revs]))
+
+    def test_gated_failure_restores_the_last_deployed_revision_not_a_failed_one(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        self.history_revs((6, "deployed"), (7, "failed"))
+        (self.fake / "helm-secrets.json").write_text(json.dumps({"items": [
+            self.helm_secret(6, "superseded"), self.helm_secret(7, "failed"), self.helm_secret(8, "deployed")]}))
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_NOT_READY="deployment/web")
+        self.assertNotEqual(p.returncode, 0)
+        out = {s["metadata"]["labels"]["version"]: s for s in json.loads((self.fake / "replaced.json").read_text())["items"]}
+        self.assertEqual(sorted(out), ["6", "8"])  # the failed revision 7 is never promoted
+        self.assertEqual(self.decoded(out["6"])["info"]["status"], "deployed")
+        self.assertEqual(self.decoded(out["8"])["info"]["status"], "failed")
+        self.assertIn("mode=rollback release=agent-relay revision=6", p.stderr)
+
+    def test_gated_failure_with_no_deployed_revision_marks_only_the_new_one(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        self.history_revs((7, "failed"))
+        (self.fake / "helm-secrets.json").write_text(json.dumps({"items": [
+            self.helm_secret(7, "failed"), self.helm_secret(8, "deployed")]}))
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_NOT_READY="deployment/web")
+        self.assertNotEqual(p.returncode, 0)
+        out = json.loads((self.fake / "replaced.json").read_text())["items"]
+        self.assertEqual([s["metadata"]["labels"]["version"] for s in out], ["8"])
+        self.assertIn("no revision was deployed before it", p.stderr)
+        self.assertIn("nothing to roll back to", p.stderr)
+
+    def test_gated_failure_when_the_replace_is_refused(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        (self.fake / "helm-secrets.json").write_text(json.dumps({"items": [
+            self.helm_secret(7, "superseded"), self.helm_secret(8, "deployed")]}))
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"),
+                                  FAKE_NOT_READY="deployment/web", FAKE_REPLACE_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse((self.fake / "replaced.json").exists())
+        self.assertIn("could not record agent-relay revision 8 as failed", p.stderr)
+        self.assertIn("workloads of agent-relay did not become ready", p.stderr)
+
+    def test_wait_exclude_stops_before_the_upgrade_when_history_is_unreadable(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cannot read the Helm history of agent-relay before the upgrade", p.stderr)
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def test_wait_exclude_history_preflight_runs_before_orphan_jobs_are_replaced(self):
+        self.orphan_setup()
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_HISTORY_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("delete job", self.log())  # nothing deleted when the preflight stops the apply
+        self.assertTrue((self.fake / "objects/job-boot-1.json").exists())
+
+    def test_wait_exclude_stops_when_the_release_status_cannot_be_read(self):
+        self.config({"type": "none"}, waitExclude=["summary"], timeout="2s")
+        # The plan and the apply's revision read succeed; the apply's existence check (the 4th status call) fails.
+        p, _ = self.changed_apply(("Deployment", "web"), ("Deployment", "summary"), FAKE_STATUS_ERROR_FROM="3")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("helm status agent-relay failed", p.stderr)
+        self.assertNotIn("helm history", self.log())  # not taken for a first install
+        self.assertFalse([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l])
+
+    def test_default_wait_does_not_read_history(self):
+        p, _ = self.changed_apply(FAKE_HISTORY_FAIL="1")
+        self.assertEqual(p.returncode, 0, p.stderr)  # the default path never needed the history
+        self.assertNotIn("helm history", self.log())
+
+    def test_first_install_reaches_helm_upgrade(self):
+        (self.fake / "state.json").unlink()  # the release does not exist yet
+        for wait_exclude in ([], ["summary"]):
+            with self.subTest(waitExclude=wait_exclude):
+                self.config({"type": "none"}, **({"waitExclude": wait_exclude} if wait_exclude else {}))
+                if (self.fake / "log").exists():
+                    (self.fake / "log").unlink()
+                self.run_script("apply", EXPECT_REVISIONS="agent-relay=none")
+                self.assertTrue([l for l in self.log().splitlines()
+                                 if l.startswith("helm upgrade --install agent-relay") and "--dry-run" not in l], self.log())
+
+    def test_default_wait_never_rewrites_helm_status(self):
+        p, _ = self.changed_apply(FAKE_UPGRADE_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("owner=helm", self.log())
+        self.assertNotIn(" replace -f -", self.log())
 
     def test_force_upgrade_release_upgrades_an_unchanged_release(self):
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FORCE_UPGRADE_RELEASE="agent-relay")
