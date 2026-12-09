@@ -102,11 +102,22 @@ def require_executable_helpers(data, label, home=None, linux_desktop=False):
                         raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
+# Verified stale site-profile hooks this switch leaves alone, by (bundle, profile): the exact
+# (event, hook command) pairs observed on sf-mac-mini for the Apricot POC build.
+SITE_PROFILE_EXEMPTIONS = {
+    ("Agent Relay 2.app", "_408c5b034ff1"): {
+        ("SessionStart", "claude-session-hook"),
+        ("PostToolUse", "codex-stop-hook"),
+        ("SessionStart", "codex-stop-hook"),
+        ("Stop", "codex-stop-hook"),
+    },
+}
 SITE_PROFILE_ID = re.compile(r"[A-Za-z0-9_]+")
+SITE_SOCKET = re.compile(r"Library/Application Support/([A-Za-z0-9_.-]+)/run/relay\.sock")
 SITE_PROFILE_ARGUMENTS = re.compile(r"[A-Za-z0-9_./=' -]+")
 
 
-def site_profile_hook(entry, home=None, linux_desktop=False):
+def site_profile_hook(entry, home=None, linux_desktop=False, event=None):
     """A macOS hook of another site-profile build (its own bundle and --profile id), never switched.
 
     Accepted only in the exact shape `'<Applications>/<Bundle>.app/Contents/Helpers/Agent Relay Helper'
@@ -154,16 +165,21 @@ def site_profile_hook(entry, home=None, linux_desktop=False):
         index += 1
     profile = options.get("--profile", "")
     socket_path = options.get("--socket", "")
-    return (bool(SITE_PROFILE_ID.fullmatch(profile)) and profile.lower() != "alpha" and
-            "alpha" not in socket_path.lower() and
-            "/com.agentrelay.desktop/" not in socket_path.lower())
+    if ((event, hook_command) not in SITE_PROFILE_EXEMPTIONS.get((bundle, profile), set()) or
+            not SITE_PROFILE_ID.fullmatch(profile)):
+        return False
+    socket_prefix = str(home) + "/"
+    if not socket_path.startswith(socket_prefix):
+        return False
+    match = SITE_SOCKET.fullmatch(socket_path[len(socket_prefix):])
+    return bool(match) and "alpha" not in match.group(1).lower() and match.group(1).lower() != "com.agentrelay.desktop"
 
 
 def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
     """Refuse Relay-looking commands that the switch cannot safely classify."""
     helper_names = (("agent-relay-probe", "desktop.alpha") if sys.platform.startswith("linux")
                     else ("Agent Relay Helper", "Agent Relay Alpha Helper"))
-    for groups in data["hooks"].values():
+    for event, groups in data["hooks"].items():
         for group in groups:
             for hook in group.get("hooks", []):
                 command = hook.get("command", "")
@@ -172,7 +188,7 @@ def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):
                         any(helper in normalized for helper in helper_names) and
                         any(name in command for name in HOOK_COMMANDS) and
                         flavor(hook, home, linux_desktop) is None and
-                        not site_profile_hook(hook, home, linux_desktop)):
+                        not site_profile_hook(hook, home, linux_desktop, event)):
                     raise ValueError("unrecognized Relay hook command syntax; refusing switch")
 
 
