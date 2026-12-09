@@ -152,9 +152,22 @@ case "${STUB_03:-ok}" in
   table) sed -i.x 's/ deployed / superseded /' "$W/rel"; echo "$((rev + 1)) deployed $CHART_VERSION" >> "$W/rel"; echo "INCOMPLETE: IAM"; exit 1 ;;
 esac
 X
-# 02 stub: records the call; STUB_02_RC is its exit (1 = a role is not right).
+# 02 stub: records the call. --check: STUB_02_RC is its exit (1 = a role is not right) and
+# STUB_02_OUT what it prints; STUB_02_DRIFT=1 prints 02's real drift lines (exit 1) until an
+# apply ran. Apply (no --check): STUB_02_APPLY_RC is its exit.
 cat > "$SK/02-opensearch-roles.sh" <<'X'
-echo "STUB02 $*" | tee -a "$W/02.log"; exit "${STUB_02_RC:-0}"
+echo "STUB02 $*" | tee -a "$W/02.log"
+if [[ " $* " == *" --check "* ]]; then
+  if [[ -n "${STUB_02_DRIFT:-}" && ! -e "$W/02.fixed" ]]; then
+    echo "    PASS  role relayhistory_reader has every required permission"
+    echo "    FAIL  role relayhistory_indexer lacks required permissions: {}"
+    echo "    RESULT: FAIL (1 FAIL, 0 TODO). Evidence: x"; exit 1
+  fi
+  [[ -z "${STUB_02_OUT:-}" ]] || printf '%s\n' "$STUB_02_OUT"
+  exit "${STUB_02_RC:-0}"
+fi
+[[ "${STUB_02_APPLY_RC:-0}" != 0 ]] || touch "$W/02.fixed"
+exit "${STUB_02_APPLY_RC:-0}"
 X
 cat > "$SK/07-verify.sh" <<'X'
 echo "STUB07 $*" | tee -a "$W/07.log"; exit "${STUB_07_RC:-0}"
@@ -275,18 +288,54 @@ expect "no relaygate policy in the render: no hosted-rule message" '[[ $rc == 0 
 # --- OpenSearch roles (02 --check before Helm) ------------------------------------
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 run09 2026.12.5)"; rc=$?
-expect "roles not right (02 --check exit 1): refused before Helm, nothing changed" '[[ $rc != 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "the OpenSearch roles are not right" <<<"$o" && unchanged'
+expect "roles not right (02 --check exit 1): refused before Helm, nothing changed" '[[ $rc != 0 ]] && grep -q "STUB02 --no-eraser --check" "$W/02.log" && grep -q "the OpenSearch roles are not right" <<<"$o" && unchanged'
 expect "the refusal says to run 02 (apply) and names the skip knob" 'grep -q "run  bash 02-opensearch-roles.sh" <<<"$o" && grep -q "UPGRADE_SKIP_ROLES_CHECK=yes" <<<"$o"'
-expect "02 ran in check mode only (never apply)" '! grep -qv "^STUB02 --check$" "$W/02.log"'
+expect "02 ran in check mode only (never apply), indexer/reader only" '! grep -qv "^STUB02 --no-eraser --check$" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes STUB_02_DRIFT=1 run09 2026.12.5)"; rc=$?
+expect "drift without UPGRADE_REPAIR_ROLES=yes: refused as before, no apply" '[[ $rc != 0 ]] && grep -q "the OpenSearch roles are not right" <<<"$o" && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
+
+# --- UPGRADE_REPAIR_ROLES=yes (update.sh): drift repaired after the questions -----
+ESC="$(printf '%s\n' "$ENV0" | sed 's/^export ERASER_ROLE_ARN=.*//'; echo "export ERASER_ROLE_ARN='arn:aws:iam::111122223333:role/saved-eraser'")"
+reset "$ESC"; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_DRIFT=1 run09 2026.12.5)"; rc=$?
+expect "repair: drift is repaired, then the upgrade runs (PASS)" '[[ $rc == 0 ]] && [[ "$(tr "\n" "|" < "$W/02.log")" == "STUB02 --no-eraser --check|STUB02 --no-eraser|" ]] && grep -q "updated and read back" <<<"$o" && [[ -e "$W/03.log" ]]'
+expect "repair: the operator sees which check failed (indented FAIL/PASS lines)" 'grep -q "^    FAIL  role relayhistory_indexer lacks" <<<"$o" && grep -q "^    PASS  role relayhistory_reader" <<<"$o"'
+expect "repair: 02 writes only after both questions, and before env.sh/VALUES/Helm change" 'awk "/Upgrade agent-relay in/{a=NR} /OpenSearch roles: 02-opensearch-roles.sh --no-eraser \\(adds/{b=NR} /recorded /{c=NR} END{exit !(a && b && c && a<b && b<c)}" <<<"$o"'
+expect "repair: the plan names the roles step before 03" 'grep -q "first     : 02-opensearch-roles.sh --no-eraser" <<<"$o"'
+expect "repair: an eraser ARN saved in env.sh is not passed on (--no-eraser on the check and the repair)" '! grep -qv -- "--no-eraser" "$W/02.log"'
+reset; snap
+o="$(UPGRADE_REPAIR_ROLES=yes STUB_02_DRIFT=1 run09 2026.12.5 </dev/null)"; rc=$?
+expect "repair: questions not answered (no terminal, no UPGRADE_CONFIRM): no role write, nothing changed" '[[ $rc != 0 ]] && grep -q "not a terminal" <<<"$o" && [[ "$(tr "\n" "|" < "$W/02.log")" == "STUB02 --no-eraser --check|" ]] && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_DRIFT=1 run09 2026.99.1)"; rc=$?
+expect "repair: an unpublished target is refused before any 02 call" '[[ $rc != 0 ]] && [[ ! -e "$W/02.log" ]] && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="$(printf '    FAIL  role relayhistory_indexer UNREADABLE (HTTP 403)\n    RESULT: FAIL (1 FAIL, 0 TODO).')" run09 2026.12.5)"; rc=$?
+expect "repair: an UNREADABLE role is not drift: refused, no apply" '[[ $rc != 0 ]] && grep -q "the OpenSearch roles are not right" <<<"$o" && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="$(printf '    INFO  NOREPAIR role relayhistory_indexer is reserved or has a document/field filter\n    FAIL  role relayhistory_indexer is missing: ["indices:admin/analyze"]\n    RESULT: FAIL (1 FAIL, 0 TODO).')" run09 2026.12.5)"; rc=$?
+expect "repair: a role 02 cannot repair (NOREPAIR) is refused at the check, before the questions, no apply" '[[ $rc != 0 ]] && grep -q "the OpenSearch roles are not right" <<<"$o" && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="ERROR: OpenSearch refused this login" run09 2026.12.5)"; rc=$?
+expect "repair: a check that could not sign in (no RESULT line) is not drift: refused, no apply" '[[ $rc != 0 ]] && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_DRIFT=1 STUB_02_APPLY_RC=1 run09 2026.12.5)"; rc=$?
+expect "repair: 02 fails: stops before env.sh/VALUES/Helm, says how the admin adds it" '[[ $rc != 0 ]] && grep -q "the upgrade did not start" <<<"$o" && grep -q "PATCH _plugins/_security/api/roles/relayhistory_indexer" <<<"$o" && grep -q "OS_AUTH=basic" <<<"$o" && unchanged'
+reset "$(grep -v OPENSEARCH_DOMAIN <<<"$ENV0"; echo "export OPENSEARCH_ENDPOINT=vpc-x.us-west-2.es.amazonaws.com")"; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_DRIFT=1 run09 2026.12.5)"; rc=$?
+expect "repair: endpoint-only OpenSearch (no OPENSEARCH_DOMAIN) is checked and repaired too" '[[ $rc == 0 ]] && [[ "$(tr "\n" "|" < "$W/02.log")" == "STUB02 --no-eraser --check|STUB02 --no-eraser|" ]]'
+reset; snap
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_FGAC=False STUB_02_DRIFT=1 run09 2026.12.5)"; rc=$?
+expect "repair: FGAC off: no 02 call at all" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]]'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_FGAC=False run09 2026.12.5)"; rc=$?
 expect "FGAC off: 02 not run, upgrade PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "fine-grained access control is off" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_FGAC=True run09 2026.12.5)"; rc=$?
-expect "FGAC on and roles right: 02 --check ran, PASS" '[[ $rc == 0 ]] && grep -q "STUB02 --check" "$W/02.log" && grep -q "roles and mappings are right" <<<"$o"'
+expect "FGAC on and roles right: 02 --check ran, PASS" '[[ $rc == 0 ]] && grep -q "STUB02 --no-eraser --check" "$W/02.log" && grep -q "roles and mappings are right" <<<"$o"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
-expect "FGAC state unreadable: checks the roles anyway" '[[ $rc == 0 ]] && grep -q "checking the roles anyway" <<<"$o" && grep -q "STUB02 --check" "$W/02.log"'
+expect "FGAC state unreadable: checks the roles anyway" '[[ $rc == 0 ]] && grep -q "checking the roles anyway" <<<"$o" && grep -q "STUB02 --no-eraser --check" "$W/02.log"'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_02_RC=1 UPGRADE_SKIP_ROLES_CHECK=yes run09 2026.12.5)"; rc=$?
 expect "UPGRADE_SKIP_ROLES_CHECK=yes: 02 not run, warns, PASS" '[[ $rc == 0 ]] && [[ ! -e "$W/02.log" ]] && grep -q "skipped (UPGRADE_SKIP_ROLES_CHECK=yes)" <<<"$o"'

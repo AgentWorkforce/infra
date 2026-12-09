@@ -16,7 +16,7 @@ expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
 B="${UPDATE_TEST_BASH:-bash}"
 unset ERASER_ROLE_ARN ERASE_AWS_ROLE_ARN ERASER_ROLE_NAME ERASE_INGEST_ROLE_ARN ERASE_OPENSEARCH_ROLE_MAPPED \
   INDEXER_ROLE_ARN READER_ROLE_ARN RDS_SNAPSHOT_ID RDS_SNAPSHOT_CONFIRMED RDS_INSTANCE_ID RDS_ADMIN_SECRET_ARN \
-  TARGET_VERSION UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
+  TARGET_VERSION UPGRADE_REPAIR_ROLES UPDATE_ACCEPT_CHECK UPGRADE_CONFIRM ERASE_CONFIRM UPDATE_KIT_RAW UPDATE_KIT_COMMIT \
   UPDATE_KIT_SUMS STATE_DIR SNAPSHOT_POLL SNAPSHOT_WAIT_LOOPS KUBE_CONTEXT EKS_CLUSTER NAMESPACE RELEASE
 export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
 
@@ -143,6 +143,7 @@ export PATH="$T/bin:$PATH" W IR ER NO_TOKEN_CACHE=1
 cat > "$RK/09-upgrade.sh" <<'X'
 . "$(dirname "$0")/env.sh"
 echo "09 $* RDS=${RDS_ADMIN_SECRET_ARN:-}" >> "$W/calls.log"
+echo "${UPGRADE_REPAIR_ROLES:-unset}" > "$W/09.repair"
 [[ "${STUB_09_RC:-0}" == 1 ]] && exit 1
 e="$(dirname "$0")/env.sh"
 # edited through the env.sh link in place, as the real 09 does (python open/write)
@@ -335,6 +336,15 @@ expect "an ARN that is not a role ARN is refused" '[[ $rc == 1 ]] && grep -q "is
 reset
 o="$(STUB_09_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "09 FAIL: exit 1, nothing after it" '[[ $rc == 1 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|" ]] && grep -q "bash update.sh 2026.12.6 --from upgrade" <<<"$o"'
+# OpenSearch roles for the target (2026.12.x added indices:admin/analyze): update.sh asks 09 to
+# repair drift (UPGRADE_REPAIR_ROLES=yes: after its questions, additive, indexer/reader only;
+# tests/upgrade.sh); update.sh itself never runs 02 before 09.
+reset
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "09 runs with UPGRADE_REPAIR_ROLES=yes, and no 02 call comes before it" '[[ $rc == 0 && "$(cat "$W/09.repair")" == yes && "$(calls)" == "09 "* ]]'
+reset
+o="$(UPGRADE_REPAIR_ROLES=no ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "UPGRADE_REPAIR_ROLES=no reaches 09 (its stop-and-explain)" '[[ "$(cat "$W/09.repair")" == no ]]'
 reset
 o="$(STUB_02_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "02 fails: exit 1, says it needs the OpenSearch FGAC admin, no stage" '[[ $rc == 1 ]] && grep -q "OpenSearch FGAC admin" <<<"$o" && ! grep -q "^08 --stage" "$W/calls.log"'

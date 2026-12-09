@@ -200,9 +200,11 @@ SPLIT_ROLE="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
   | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
   | .index_permissions += [{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:admin/analyze"]}])}')"
 role_check() ( # role JSON -> check_role output, using the recipe's actual function
-  eval "$(sed -n '/^check_role() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  eval "$(sed -n '/^check_role() {/,/^}/p; /^read_ok() {/,/^}/p; /^not_found() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
   ok() { echo "OK $*"; }
   bad() { echo "BAD $*"; }
+  info() { echo "INFO $*"; }
+  OSOUT="$T/osout"; echo "${ROLE_CODE:-200}" > "$OSOUT.code"
   os() { printf '%s' "$ROLE_BODY"; }
   ROLE_BODY="$1"
   check_role relayhistory_indexer "$IDX_ROLE"
@@ -212,6 +214,76 @@ expect "02 readback accepts analyze grant in a separate unrestricted entry" '[[ 
 MISSING_ANALYZE="$(jq -c '.relayhistory_indexer.index_permissions |= .[:1]' <<<"$SPLIT_ROLE")"
 o="$(role_check "$MISSING_ANALYZE")"
 expect "02 readback still refuses a missing analyze grant" '[[ "$o" == BAD* ]]'
+o="$(ROLE_CODE=404 role_check '{"status":"NOT_FOUND","message":"Resource relayhistory_indexer not found."}')"
+expect "02 readback: a Security API NOT_FOUND role is missing (drift)" '[[ "$o" == "BAD role relayhistory_indexer missing" ]]'
+o="$(ROLE_CODE=404 role_check '<html>404 Not Found</html>')"
+expect "02 readback: a proxy 404 is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 404, not a Security API answer)" ]]'
+o="$(role_check '{"error":"something else"}')"
+expect "02 readback: a 200 without the named role is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 200, not a Security API answer)" ]]'
+o="$(ROLE_CODE=403 role_check '{}')"
+expect "02 readback: a 403 role is UNREADABLE, not drift" '[[ "$o" == "BAD role relayhistory_indexer UNREADABLE (HTTP 403)" ]]'
+# 02 apply ADDS to existing roles and mappings (review #728): other grants, tenant
+# permissions, description and and_backend_roles survive; filtered or reserved roles are refused.
+merge_fn() ( # fn name body code want -> the recipe function's stdout and exit
+  eval "$(sed -n '/^merged_role() {/,/^}/p; /^merged_mapping() {/,/^}/p; /^not_found() {/,/^}/p; /^remember() {/,/^}/p; /^FILTERED=/p' "$KIT/02-opensearch-roles.sh")"
+  OSOUT="$T/osout"; echo "$4" > "$OSOUT.code"
+  BODY="$3"; os() { printf '%s' "$BODY"; [[ "$(cat "$OSOUT.code")" == 2* ]]; }
+  "$1" "$2" "$5"
+)
+eval "$(sed -n '/^RD_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
+OLD_IDX="$(jq -cn --argjson r "$IDX_ROLE" '{relayhistory_indexer: ($r
+  | .index_permissions[0].allowed_actions -= ["indices:admin/analyze"]
+  | .index_permissions[0].allowed_actions += ["indices:custom/extra"]
+  | .cluster_permissions += ["cluster:custom/extra"]
+  | .index_permissions += [{"index_patterns":["other-*"],"allowed_actions":["read"]}]
+  | .tenant_permissions = [{"tenant_patterns":["t"],"allowed_actions":["kibana_all_read"]}]
+  | .description = "kept" | .reserved = false | .hidden = false | .static = false)}')"
+o="$(merge_fn merged_role relayhistory_indexer "$OLD_IDX" 200 "$IDX_ROLE")"; rc=$?
+expect "02 merged role: adds the missing action, keeps every custom grant, tenant permissions and description" \
+  '[[ $rc == 0 ]] && jq -e "(.index_permissions[0].allowed_actions | index(\"indices:admin/analyze\") and index(\"indices:custom/extra\")) and (.cluster_permissions | index(\"cluster:custom/extra\")) and (.index_permissions[1].index_patterns == [\"other-*\"]) and (.tenant_permissions[0].tenant_patterns == [\"t\"]) and .description == \"kept\" and (has(\"reserved\") | not)" <<<"$o" >/dev/null'
+expect "02 merged role passes 02's own readback" '[[ "$(role_check "$(jq -c "{relayhistory_indexer: .}" <<<"$o")")" == OK* ]]'
+o="$(merge_fn merged_role relayhistory_indexer '{"status":"NOT_FOUND","message":"Resource relayhistory_indexer not found."}' 404 "$IDX_ROLE")"; rc=$?
+expect "02 merged role: no role yet (Security API NOT_FOUND) writes the release's role" '[[ $rc == 0 && "$(jq -cS . <<<"$o")" == "$(jq -cS . <<<"$IDX_ROLE")" ]]'
+o="$(merge_fn merged_role relayhistory_indexer '<html>Not Found</html>' 404 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a proxy/wrong-route 404 (no NOT_FOUND body) is a failed read, never a replacement" '[[ $rc != 0 ]] && grep -q "not replacing" <<<"$o"'
+o="$(merge_fn merged_mapping relayhistory_indexer '{}' 404 '["arn:aws:iam::1:role/idx"]' 2>&1)"; rc=$?
+expect "02 merged mapping: a 404 without NOT_FOUND is a failed read" '[[ $rc != 0 ]]'
+o="$(merge_fn merged_role relayhistory_indexer "$(jq -c '.relayhistory_indexer.index_permissions[1].index_patterns = ["relay*-private"] | .relayhistory_indexer.index_permissions[1].dls = "{}"' <<<"$OLD_IDX")" 200 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a filter on ANY pattern (relay*-private overlaps relayhistory-*) is refused" '[[ $rc != 0 ]] && grep -q "document or field filter" <<<"$o"'
+o="$(role_check "$(jq -c '.relayhistory_indexer.index_permissions[0].fls = ["x"]' <<<"$MISSING_ANALYZE")")"
+expect "02 --check marks a filtered role NOREPAIR (09 refuses before its questions)" 'grep -q "INFO NOREPAIR role relayhistory_indexer" <<<"$o"'
+# Each write re-reads its object first and stops when an admin changed it since 02 read it.
+unchanged_fn() ( # kind name readBody readCode nowBody nowCode -> exit of unchanged
+  eval "$(sed -n '/^not_found() {/,/^}/p; /^remember() {/,/^}/p; /^unchanged() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
+  die() { echo "DIE $*"; exit 1; }
+  OSOUT="$T/osout-u"; remember "$1" "$2" "$4" "$3"
+  echo "$6" > "$OSOUT.code"; NOW="$5"; os() { printf '%s' "$NOW"; }
+  unchanged "$1" "$2"
+)
+o="$(unchanged_fn roles relayhistory_indexer "$OLD_IDX" 200 "$(jq -c . <<<"$OLD_IDX")" 200)"; rc=$?
+expect "02 write: an unchanged role (same JSON) is written" '[[ $rc == 0 ]]'
+o="$(unchanged_fn roles relayhistory_indexer "$OLD_IDX" 200 "$(jq -c '.relayhistory_indexer.cluster_permissions += ["admin:added"]' <<<"$OLD_IDX")" 200)"; rc=$?
+expect "02 write: a role an admin changed since the read is not overwritten" '[[ $rc != 0 ]] && grep -q "changed while 02 ran" <<<"$o"'
+o="$(unchanged_fn roles relayhistory_indexer '{"status":"NOT_FOUND"}' 404 "$OLD_IDX" 200)"; rc=$?
+expect "02 write: a role created by someone else since the read is not overwritten" '[[ $rc != 0 ]]'
+o="$(unchanged_fn rolesmapping relayhistory_indexer '{"relayhistory_indexer":{"backend_roles":["a"]}}' 200 '' 503)"; rc=$?
+expect "02 write: a failed re-read stops the write" '[[ $rc != 0 ]] && grep -q "re-reading" <<<"$o"'
+for f in dls fls masked_fields; do
+  case $f in dls) v='"{\"term\":{\"org\":\"x\"}}"' ;; *) v='["secret"]' ;; esac
+  o="$(merge_fn merged_role relayhistory_indexer "$(jq -c --argjson v "$v" ".relayhistory_indexer.index_permissions[0].$f = \$v" <<<"$OLD_IDX")" 200 "$IDX_ROLE" 2>&1)"; rc=$?
+  expect "02 merged role: a $f filter on relayhistory-* is refused (never widened)" '[[ $rc != 0 ]] && grep -q "document or field filter" <<<"$o"'
+done
+o="$(merge_fn merged_role relayhistory_reader "$(jq -cn --argjson r "$RD_ROLE" '{relayhistory_reader: ($r | .index_permissions[0].index_patterns = ["*"] | .index_permissions[0].dls = "{}")}')" 200 "$RD_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a filtered * entry is refused too" '[[ $rc != 0 ]]'
+o="$(merge_fn merged_role relayhistory_indexer "$(jq -c '.relayhistory_indexer.reserved = true' <<<"$OLD_IDX")" 200 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a reserved role is refused" '[[ $rc != 0 ]] && grep -q reserved <<<"$o"'
+o="$(merge_fn merged_role relayhistory_indexer '' 500 "$IDX_ROLE" 2>&1)"; rc=$?
+expect "02 merged role: a failed read (500) is refused, never replaced" '[[ $rc != 0 ]] && grep -q "not replacing" <<<"$o"'
+o="$(merge_fn merged_mapping relayhistory_indexer '{"relayhistory_indexer":{"backend_roles":["arn:aws:iam::1:role/other"],"and_backend_roles":["team-a"],"users":["u1"],"hosts":["h1"],"description":"kept","reserved":false}}' 200 '["arn:aws:iam::1:role/idx"]')"; rc=$?
+expect "02 merged mapping: only backend_roles gains; and_backend_roles, users, hosts, description kept" \
+  '[[ $rc == 0 ]] && jq -e ".backend_roles == [\"arn:aws:iam::1:role/other\",\"arn:aws:iam::1:role/idx\"] and .and_backend_roles == [\"team-a\"] and .users == [\"u1\"] and .hosts == [\"h1\"] and .description == \"kept\" and (has(\"reserved\") | not)" <<<"$o" >/dev/null'
+o="$(merge_fn merged_mapping relayhistory_indexer '{"relayhistory_indexer":{"backend_roles":[],"reserved":true}}' 200 '["arn:aws:iam::1:role/idx"]' 2>&1)"; rc=$?
+expect "02 merged mapping: a reserved mapping is refused" '[[ $rc != 0 ]]'
 # The eraser's FGAC role (role mode of 08): exact, delete-only, identical in 02 and 08.
 eval "$(sed -n '/^ER_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
 eval "$(sed -n '/^ERASER_FGAC_ROLE=/p' "$KIT/08-session-erase.sh")"
@@ -354,8 +426,8 @@ w(){ if (( W )); then [[ -n "$out" && "$out" != /dev/null ]] && printf '%s' "$2"
 case "$url" in
   *127.0.0.1*) exit 0 ;;
   *authinfo*) w 200 '{"user_name":"admin","backend_roles":[]}' ;;
-  *rolesmapping/*) if [[ $m == GET ]]; then w "${STUB_MAP_GET:-200}" "${STUB_MAP_BODY:-}"; else w 200 '{}'; fi ;;
-  *roles/*) if [[ $m == GET ]]; then w 404 '{}'; else w 200 '{}'; fi ;;
+  *rolesmapping/*) if [[ $m == GET ]]; then c="${STUB_MAP_GET:-200}"; body="${STUB_MAP_BODY:-}"; [[ "$c" != 404 || -n "$body" ]] || body='{"status":"NOT_FOUND","message":"Resource not found"}'; w "$c" "$body"; else w 200 '{}'; fi ;;
+  *roles/*) if [[ $m == GET ]]; then w 404 '{"status":"NOT_FOUND","message":"Resource not found"}'; else w 200 '{}'; fi ;;
   *okta.example/.well-known*) w 200 '{"issuer":"https://org.okta.example"}' ;;
   *okta.example/api/v1/users/me*) w 200 '{"id":"admin"}' ;;
   *okta.example/api/v1/groups*) w 200 '[{"id":"g1","profile":{"name":"g"}}]' ;;
@@ -570,6 +642,16 @@ expect "02 without ERASER_ROLE_ARN writes no eraser role or mapping" '! grep -q 
 rm -f "$T/curl.log"
 o="$(STUB_MAP_GET=200 STUB_MAP_BODY='{"relayhistory_indexer":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_reader":{"backend_roles":[],"users":[],"hosts":[]},"relayhistory_eraser":{"backend_roles":["arn:aws:iam::123456789012:role/someone"],"users":[],"hosts":[]}}' OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:role/session-eraser fk bash 02-opensearch-roles.sh 2>&1)"; rc=$?
 expect "02 ERASER_ROLE_ARN: an eraser mapping naming another principal is refused before any PUT" '[[ $rc != 0 ]] && grep -q "already names other principals" <<<"$o" && ! grep -q "^PUT" "$T/curl.log"'
+cp "$FK/env.sh" "$FK/env.sh.keep"; printf '%s\n' "export ERASER_ROLE_ARN='arn:aws:iam::123456789012:role/saved-eraser'" >> "$FK/env.sh"
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh --no-eraser)"
+expect "02 --no-eraser: an eraser ARN saved in env.sh is ignored (no eraser read or write)" '[[ -s "$T/curl.log" ]] && ! grep -q "relayhistory_eraser" "$T/curl.log" && grep -q "^PUT .*/roles/relayhistory_indexer" "$T/curl.log"'
+rm -f "$T/curl.log"
+o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' fk bash 02-opensearch-roles.sh --no-eraser --check)"
+expect "02 --no-eraser --check: reads no eraser role or mapping, writes nothing" '[[ -s "$T/curl.log" ]] && ! grep -q "relayhistory_eraser" "$T/curl.log" && ! grep -q "^PUT" "$T/curl.log"'
+mv "$FK/env.sh.keep" "$FK/env.sh"
+o="$(fk bash 02-opensearch-roles.sh --bogus 2>&1)"; rc=$?
+expect "02 refuses an unknown option" '[[ $rc != 0 ]] && grep -q "unknown option --bogus" <<<"$o"'
 o="$(STUB_MAP_GET=404 OS_AUTH=basic OS_ADMIN_PASSWORD_CMD='echo pw' ERASER_ROLE_ARN=arn:aws:iam::123456789012:user/x fk bash 02-opensearch-roles.sh)"; rc=$?
 expect "02 refuses an ERASER_ROLE_ARN that is not a role" '[[ $rc != 0 ]] && grep -q "ERASER_ROLE_ARN must be an IAM role ARN" <<<"$o"'
 cp "$FK/env.sh" "$FK/env.sh.keep"; printf '%s\n' 'export INDEXER_ROLE_ARN=arn:aws:iam::123456789012:role/a' >> "$FK/env.sh"
