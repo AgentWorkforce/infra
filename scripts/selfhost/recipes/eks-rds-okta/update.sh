@@ -487,25 +487,64 @@ stale_pins() { # VALUES pins against the target release (read-only)
   fi
   out="$(REL="$rel" REWRITE="$rw" python3 -I -c "$IMG_PY"'
 import sys
-rewrite = set(os.environ["REWRITE"].split())
 lines = open(sys.argv[1]).read().split("\n")
-def emit(repo, dig, n):
+# The digests 03 rewrites itself: configure-rds.sh'"'"'s own rule, byte for byte (an UNQUOTED
+# "repository: <pin repo>" line, then the first sha256 on it or the next two lines).
+rewritten = set()
+for repo in os.environ["REWRITE"].split():
+    for i, line in enumerate(lines):
+        if re.search(r"repository:\s*" + re.escape(repo) + r"\b", line):
+            for j in range(i, min(i + 3, len(lines))):
+                if re.search(r"sha256:[0-9a-f]{64}", lines[j]):
+                    rewritten.add(j)
+                    break
+def emit(repo, dig, j):
     b = base(repo)
     if b not in rel or dig in rel[b]:
         return
-    kind = "REWRITE" if repo in rewrite else "STALE"
-    print(kind, repo, dig, sorted(rel[b])[0], n)
+    print("REWRITE" if j in rewritten else "STALE", repo, dig, sorted(rel[b])[0], j + 1)
 code = [re.split(r"(^|\s)#", l, maxsplit=1)[0] for l in lines]
+def indent(c):
+    m = re.match(r"^(\s*(?:-\s+)*)\S", c)
+    return len(m.group(1)) if m else None
 for i, c in enumerate(code):
     for m in re.finditer(r"([A-Za-z0-9][A-Za-z0-9._/:-]*)@(sha256:[0-9a-f]{64})", c):
-        emit(m.group(1), m.group(2), i + 1)
-    m = re.search(r"repository:\s*[\"\x27]?([^\s,\"\x27}]+)", c)
-    if m:
-        for j in range(i, min(i + 3, len(code))):
-            d = re.search(r"digest:\s*[\"\x27]?(sha256:[0-9a-f]{64})", code[j])
-            if d:
-                emit(m.group(1), d.group(1), j + 1)
+        emit(m.group(1), m.group(2), i)
+    m = re.search(r"(?:^|[\s{,])repository:\s*[\"\x27]?([^\s,\"\x27}]+)", c)
+    if not m:
+        continue
+    d = re.search(r"digest:\s*[\"\x27]?(sha256:[0-9a-f]{64})", c)   # flow style: same line
+    if d:
+        emit(m.group(1), d.group(1), i); continue
+    # block style: the digest key of the same mapping, before or after, comments and
+    # blank lines skipped (a sibling key has the same indent; a parent key ends the mapping)
+    ind = indent(c)
+    found = None
+    dre = r"\s*(?:-\s+)?digest:\s*[\"\x27]?(sha256:[0-9a-f]{64})"
+    j = i + 1
+    while j < len(code) and found is None:
+        k = indent(code[j])
+        if k is not None:
+            if k < ind or (k == ind and code[j].lstrip().startswith("- ")):
                 break
+            d = re.match(dre, code[j]) if k == ind else None
+            if d:
+                found = (d.group(1), j)
+        j += 1
+    j = i - 1
+    while j >= 0 and found is None and not c.lstrip().startswith("- "):
+        k = indent(code[j])
+        if k is not None:
+            if k < ind:
+                break
+            d = re.match(dre, code[j]) if k == ind else None
+            if d:
+                found = (d.group(1), j)
+            if k == ind and code[j].lstrip().startswith("- "):
+                break
+        j -= 1
+    if found:
+        emit(m.group(1), found[0], found[1])
 ' "$VALUES")" || { warn "could not read the image pins in VALUES ($VALUES): not compared"; return 0; }
   while read -r _ r d w n; do
     [[ -n "${r:-}" ]] && info "VALUES line $n pins $r@${d:7:12}; 03 sets $TO's ${w:7:12} there itself"
@@ -523,29 +562,49 @@ for i, c in enumerate(code):
 }
 # The running pods of the release against the target release's digests. Prints what differs
 # ("" = all match); 1 when it can't tell.
+# A container matches when the digest its pod spec pins (what the kubelet pulled; the chart
+# pins every image by digest) or the runtime's imageID is the release's. A runtime may report
+# the platform manifest or the config digest as imageID, so the spec pin is read first.
+# With UPDATE_ALLOW_STALE_PINS=yes, a digest VALUES pins is accepted too (printed as KEPT).
 running_mismatch() {
-  local rel pods
+  local rel pods keep=""
   rel="$(release_images)" || { echo "can't read $TO's release-manifest.json"; return 1; }
   pods="$(k get pods -l "app.kubernetes.io/instance=$RELEASE" -o json 2>/dev/null)" || { echo "can't list the release's pods (kubectl get pods)"; return 1; }
-  REL="$rel" python3 -I -c "$IMG_PY"'
+  [[ "${UPDATE_ALLOW_STALE_PINS:-}" != yes ]] || keep="$(grep -oE 'sha256:[0-9a-f]{64}' "$VALUES" 2>/dev/null | sort -u || true)"
+  REL="$rel" KEEP="$keep" python3 -I -c "$IMG_PY"'
 import json, sys
+keep = set(os.environ["KEEP"].split())
 try:
     items = json.load(sys.stdin)["items"]
 except Exception:
     print("can not read the pod list"); sys.exit(1)
+def dig(ref):
+    m = re.search(r"@(sha256:[0-9a-f]{64})$", ref or "")
+    return m.group(1) if m else ""
 seen = 0
 for p in items:
     if (p.get("status") or {}).get("phase") != "Running":
         continue
-    for cs in (p.get("status") or {}).get("containerStatuses") or []:
-        b = base(cs.get("image", ""))
+    spec = {}
+    for c in ((p.get("spec") or {}).get("containers") or []) + ((p.get("spec") or {}).get("initContainers") or []):
+        spec[c.get("name")] = c.get("image", "")
+    st = p.get("status") or {}
+    for cs in (st.get("containerStatuses") or []) + (st.get("initContainerStatuses") or []):
+        ref = spec.get(cs.get("name")) or cs.get("image", "")
+        b = base(ref)
         if b not in rel:
             continue
         seen += 1
         m = re.search(r"sha256:[0-9a-f]{64}$", cs.get("imageID", ""))
-        got = m.group(0) if m else ""
-        if got not in rel[b]:
-            print("%s/%s runs %s@%s, not %s" % (p["metadata"]["name"], cs.get("name"), b, got[7:19] or "<no digest>", sorted(rel[b])[0][7:19]))
+        got = [d for d in (dig(ref), m.group(0) if m else "") if d]
+        if any(d in rel[b] for d in got):
+            continue
+        name = "%s/%s" % (p["metadata"]["name"], cs.get("name"))
+        shown = got[0][7:19] if got else "<no digest>"
+        if any(d in keep for d in got):
+            print("KEPT %s runs %s@%s (kept: UPDATE_ALLOW_STALE_PINS=yes), not %s" % (name, b, shown, sorted(rel[b])[0][7:19]))
+        else:
+            print("%s runs %s@%s, not %s" % (name, b, shown, sorted(rel[b])[0][7:19]))
 if not seen:
     print("no running pod of the release runs a release image"); sys.exit(1)
 ' <<<"$pods"
@@ -575,7 +634,12 @@ step_upgrade() {
   local args=("$TO")
   if [[ "$CAP" == enforce ]]; then args+=(--enforce-capture-policy); else args+=(--capture-policy "$CAP"); fi
   args+=(${EDGE[@]+"${EDGE[@]}"})
-  if (( DRY )); then info "WOULD run: bash 09-upgrade.sh ${args[*]}"; result upgrade "would run"; return 0; fi
+  if (( DRY )); then
+    info "WOULD run: bash 09-upgrade.sh ${args[*]}"
+    [[ "${UPGRADE_REPAIR_ROLES:-yes}" != yes ]] \
+      || info "  (with UPGRADE_REPAIR_ROLES=yes: if 02 --check finds the indexer/reader OpenSearch roles missing something $TO needs, 09 ADDS it with 02 --no-eraser after its questions)"
+    result upgrade "would run"; return 0
+  fi
   # UPGRADE_REPAIR_ROLES=yes: when 02 --check finds the indexer/reader roles only MISSING
   # something the target needs (2026.12.x added indices:admin/analyze), 09 adds it with
   # 02 --no-eraser after its questions, before anything else changes (additive: other
@@ -1122,7 +1186,9 @@ step_verify() {
   set +e; child 07-verify.sh ${EDGE[@]+"${EDGE[@]}"}; VERIFY_RC=$?; set -e
   if (( VERIFY_RC != 0 )); then result verify "07 exited $VERIFY_RC"; return 0; fi
   # The pods run what the release ships (07 checks health, not which build answers).
-  local diff rc; set +e; diff="$(running_mismatch)"; rc=$?; set -e
+  local diff rc kept; set +e; diff="$(running_mismatch)"; rc=$?; set -e
+  kept="$(grep '^KEPT ' <<<"$diff" || true)"; diff="$(grep -v '^KEPT ' <<<"$diff" || true)"
+  while IFS= read -r l; do [[ -z "$l" ]] || warn "${l#KEPT }"; done <<<"$kept"
   if (( rc != 0 )) || [[ -n "$diff" ]]; then
     while IFS= read -r l; do [[ -z "$l" ]] || printf '    FAIL  %s\n' "$l"; done <<<"$diff"
     VERIFY_RC=1; VERIFY_WHY="the running pods are not on $TO's image digests (above)"

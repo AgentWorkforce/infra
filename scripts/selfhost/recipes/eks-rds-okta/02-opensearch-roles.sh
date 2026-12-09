@@ -115,6 +115,31 @@ if [[ -n "$ERASER_ROLE_ARN" && "$(cat "$STATE_DIR/opensearch-eraser-mapping" 2>/
   rm -f "$STATE_DIR/opensearch-eraser-mapping"
 fi
 
+# Only the Security API's own 404 ({"status":"NOT_FOUND"}) means "none yet": a proxy or
+# wrong-route 404 is a failed read, never a reason to write over existing grants.
+not_found() { # code body
+  [[ "$1" == 404 ]] && jq -e '.status == "NOT_FOUND"' <<<"$2" >/dev/null 2>&1
+}
+# What a role or mapping read as, kept (a file: the readers run in $(...)) so each write
+# can first check nothing changed since: an admin's concurrent edit is never overwritten.
+remember() { # kind name code body
+  if not_found "$3" "$4"; then echo NOT_FOUND; else jq -cS --arg n "$2" '.[$n]' <<<"$4"; fi > "$OSOUT.read-$1-$2"
+}
+unchanged() { # kind(roles|rolesmapping) name -> dies when the object changed since it was read
+  local cur code now
+  cur="$(os GET "/_plugins/_security/api/$1/$2" 2>/dev/null)" || true
+  code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
+  if not_found "$code" "$cur"; then now=NOT_FOUND
+  elif [[ "$code" == 200 ]]; then now="$(jq -cS --arg n "$2" '.[$n]' <<<"$cur" 2>/dev/null)"
+  else die "re-reading $1/$2 before writing it failed (HTTP $code); stopped, earlier writes above stay"; fi
+  [[ "$now" == "$(cat "$OSOUT.read-$1-$2" 2>/dev/null)" ]] \
+    || die "$1/$2 changed while 02 ran (someone else edited it): stopped without writing it; rerun 02"
+}
+
+# jq: true when role $r has an index entry with a document or field filter.
+# shellcheck disable=SC2016  # a jq program: $r is jq's variable
+FILTERED='any((.[$r].index_permissions // [])[]; ((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != []))'
+
 # Merge the wanted backend roles into an existing mapping (keeps everything else).
 # Only a real 404 means "no mapping yet"; any other failed or malformed read
 # aborts, so a transient error can never wipe existing grants.
@@ -122,7 +147,8 @@ merged_mapping() { # role arnsJSON -> prints the merged mapping, or returns 1
   local cur code
   cur="$(os GET "/_plugins/_security/api/rolesmapping/$1" 2>/dev/null)" || true
   code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
-  if [[ "$code" == 404 ]]; then cur='{}'
+  remember rolesmapping "$1" "$code" "$cur"
+  if not_found "$code" "$cur"; then cur='{}'
   elif [[ "$code" == 200 ]] && jq -e --arg r "$1" '.[$r] | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
   else echo "reading mapping $1 failed (HTTP $code); not replacing it" >&2; return 1; fi
   if jq -e --arg r "$1" '(.[$r] // {}) | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$cur" >/dev/null 2>&1; then
@@ -138,22 +164,21 @@ merged_mapping() { # role arnsJSON -> prints the merged mapping, or returns 1
 # The role to write: the release's role when none exists (a real 404), else the
 # existing role with the release's permissions ADDED (other grants, tenant
 # permissions and description kept). Refuses (returns 1) a role it can't widen
-# safely: reserved/static/hidden, or a relayhistory-* entry with a document or
-# field filter (an unfiltered grant next to it would lift that filter).
+# safely: reserved/static/hidden, or ANY entry with a document or field filter
+# (patterns can overlap in ways a string compare can't rule out, and an
+# unfiltered grant next to a filtered one would lift the filter).
 merged_role() { # role wantJSON -> prints the role, or returns 1
   local cur code
   cur="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null)" || true
   code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
-  if [[ "$code" == 404 ]]; then jq -c . <<<"$2"; return 0
+  remember roles "$1" "$code" "$cur"
+  if not_found "$code" "$cur"; then jq -c . <<<"$2"; return 0
   elif [[ "$code" == 200 ]] && jq -e --arg r "$1" '.[$r] | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
   else echo "reading role $1 failed (HTTP $code); not replacing it" >&2; return 1; fi
   if jq -e --arg r "$1" '.[$r] | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$cur" >/dev/null 2>&1; then
     echo "role $1 is reserved/static/hidden: the OpenSearch admin updates it" >&2; return 1; fi
-  if jq -e --arg r "$1" --argjson w "$2" '
-      ([$w.index_permissions[].index_patterns[]] + ["*"]) as $pats
-      | any((.[$r].index_permissions // [])[]; any((.index_patterns // [])[]; . as $p | $pats | index($p))
-          and (((.dls // "") != "") or ((.fls // []) != []) or ((.masked_fields // []) != [])))' <<<"$cur" >/dev/null 2>&1; then
-    echo "role $1 has a document or field filter (dls/fls/masked_fields) on these indices: 02 does not widen a filtered role; the OpenSearch admin adds the missing permissions (02 --check lists them)" >&2
+  if jq -e --arg r "$1" "$FILTERED" <<<"$cur" >/dev/null 2>&1; then
+    echo "role $1 has a document or field filter (dls/fls/masked_fields): 02 does not widen a filtered role; the OpenSearch admin adds the missing permissions (02 --check lists them)" >&2
     return 1
   fi
   jq -c --arg r "$1" --argjson w "$2" '
@@ -174,7 +199,8 @@ eraser_mapping() { # arnsJSON -> prints the mapping, or returns 1
   local cur code
   cur="$(os GET "/_plugins/_security/api/rolesmapping/relayhistory_eraser" 2>/dev/null)" || true
   code="$(cat "$OSOUT.code" 2>/dev/null || echo ERR)"
-  if [[ "$code" == 404 ]]; then cur='{}'
+  remember rolesmapping relayhistory_eraser "$code" "$cur"
+  if not_found "$code" "$cur"; then cur='{}'
   elif [[ "$code" == 200 ]] && jq -e '.relayhistory_eraser | type == "object"' <<<"$cur" >/dev/null 2>&1; then :
   else echo "reading mapping relayhistory_eraser failed (HTTP $code); not replacing it" >&2; return 1; fi
   if ! jq -e --argjson want "$1" '(.relayhistory_eraser // {}) as $m
@@ -195,19 +221,24 @@ if (( CHECK == 0 )); then
   MR="$(merged_mapping relayhistory_reader "$(arns "$READER_ROLE_ARN")")" || die "could not read mapping relayhistory_reader safely; nothing written"
   ME=""
   [[ -z "$ERASER_ROLE_ARN" ]] || ME="$(eraser_mapping "$(arns "$ERASER_ROLE_ARN")")" || die "mapping relayhistory_eraser is not safe to write; nothing written"
+  unchanged roles relayhistory_indexer
   os PUT /_plugins/_security/api/roles/relayhistory_indexer "$RI" >/dev/null || die "PUT role relayhistory_indexer failed"
   ok "role relayhistory_indexer"
+  unchanged roles relayhistory_reader
   os PUT /_plugins/_security/api/roles/relayhistory_reader "$RR" >/dev/null || die "PUT role relayhistory_reader failed"
   ok "role relayhistory_reader"
+  unchanged rolesmapping relayhistory_indexer
   os PUT /_plugins/_security/api/rolesmapping/relayhistory_indexer "$MI" >/dev/null \
     || die "PUT mapping relayhistory_indexer failed"
   ok "mapping relayhistory_indexer"
+  unchanged rolesmapping relayhistory_reader
   os PUT /_plugins/_security/api/rolesmapping/relayhistory_reader "$MR" >/dev/null \
     || die "PUT mapping relayhistory_reader failed"
   ok "mapping relayhistory_reader"
   if [[ -n "$ERASER_ROLE_ARN" ]]; then
     os PUT /_plugins/_security/api/roles/relayhistory_eraser "$ER_ROLE" >/dev/null || die "PUT role relayhistory_eraser failed"
     ok "role relayhistory_eraser"
+    unchanged rolesmapping relayhistory_eraser
     os PUT /_plugins/_security/api/rolesmapping/relayhistory_eraser "$ME" >/dev/null || die "PUT mapping relayhistory_eraser failed"
     ok "mapping relayhistory_eraser"
   fi
@@ -225,6 +256,10 @@ read_ok() {
 check_role() { # role wantJSON
   local r; r="$(os GET "/_plugins/_security/api/roles/$1" 2>/dev/null)" || true
   read_ok role "$1" || return 0
+  if jq -e --arg r "$1" '.[$r] | (.reserved == true) or (.static == true) or (.hidden == true)' <<<"$r" >/dev/null 2>&1 \
+     || jq -e --arg r "$1" "$FILTERED" <<<"$r" >/dev/null 2>&1; then
+    info "NOREPAIR role $1 is reserved or has a document/field filter: 02 does not update it (the OpenSearch admin does)"
+  fi
   if jq -e --arg n "$1" --argjson w "$2" '
       .[$n] as $h
       | (($w.cluster_permissions - ($h.cluster_permissions // [])) | length == 0)

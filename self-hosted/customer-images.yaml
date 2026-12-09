@@ -536,7 +536,9 @@ images:
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        relay-web main 5ba740e8 (the repository was renamed from relay-webapp)
+        AgentWorkforce/relay-webapp main 5ba740e8 (GitHub now serves the
+        repository as AgentWorkforce/relay-web and redirects every URL below; the
+        attestation signer and PR numbers are under that name)
         carries everything in a13b4c6b plus, with relay-control 0.5.48,
         password self-service without email: Settings lets a signed-in person
         change their own password (#204), an invite link lets a new person set

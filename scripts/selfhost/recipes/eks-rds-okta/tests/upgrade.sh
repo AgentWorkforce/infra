@@ -313,6 +313,8 @@ expect "repair: an unpublished target is refused before any 02 call" '[[ $rc != 
 reset; snap
 o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="$(printf '    FAIL  role relayhistory_indexer UNREADABLE (HTTP 403)\n    RESULT: FAIL (1 FAIL, 0 TODO).')" run09 2026.12.5)"; rc=$?
 expect "repair: an UNREADABLE role is not drift: refused, no apply" '[[ $rc != 0 ]] && grep -q "the OpenSearch roles are not right" <<<"$o" && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
+o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="$(printf '    INFO  NOREPAIR role relayhistory_indexer is reserved or has a document/field filter\n    FAIL  role relayhistory_indexer is missing: ["indices:admin/analyze"]\n    RESULT: FAIL (1 FAIL, 0 TODO).')" run09 2026.12.5)"; rc=$?
+expect "repair: a role 02 cannot repair (NOREPAIR) is refused at the check, before the questions, no apply" '[[ $rc != 0 ]] && grep -q "the OpenSearch roles are not right" <<<"$o" && ! grep -qv -- "--check$" "$W/02.log" && unchanged'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes UPGRADE_REPAIR_ROLES=yes STUB_02_RC=1 STUB_02_OUT="ERROR: OpenSearch refused this login" run09 2026.12.5)"; rc=$?
 expect "repair: a check that could not sign in (no RESULT line) is not drift: refused, no apply" '[[ $rc != 0 ]] && ! grep -qv -- "--check$" "$W/02.log" && unchanged'

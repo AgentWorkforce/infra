@@ -72,16 +72,28 @@ case "$a" in
 esac
 X
 # kubectl get pods: the release's running pods, on the stub release's digests unless
-# STUB_POD_CTL=<digest> (relay-control's imageID) or STUB_PODS_FAIL=1.
+# STUB_POD_CTL=<digest> (relay-control's pinned image), STUB_POD_CTL_ID=<digest> (its runtime
+# imageID, e.g. a platform/config digest), STUB_POD_INIT=<digest> (its init container) or STUB_PODS_FAIL=1.
 cat > "$T/bin/kubectl" <<'X'
 #!/usr/bin/env bash
 case "$*" in
   *"config get-contexts -o name"*) echo other; echo stub ;;
   *" get pods "*"-o json"*)
     [[ -z "${STUB_PODS_FAIL:-}" ]] || { echo "error: the server has asked for the client to provide credentials" >&2; exit 1; }
-    c="${STUB_POD_CTL:-$DCTL}"
-    printf '{"items":[{"metadata":{"name":"relay-control-7d9"},"status":{"phase":"Running","containerStatuses":[{"name":"relay-control","image":"123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s","imageID":"123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s"}]}},{"metadata":{"name":"relay-webapp-5c1"},"status":{"phase":"Running","containerStatuses":[{"name":"relay-webapp","image":"ghcr.io/agentworkforce/relay-webapp@%s","imageID":"docker-pullable://ghcr.io/agentworkforce/relay-webapp@%s"},{"name":"otel","image":"otel/opentelemetry-collector:0.1","imageID":"otel@sha256:%s"}]}},{"metadata":{"name":"relay-control-old"},"status":{"phase":"Succeeded","containerStatuses":[{"name":"relay-control","image":"ghcr.io/agentworkforce/relay-control@sha256:%s","imageID":"x@sha256:%s"}]}}]}\n' \
-      "$c" "$c" "$DWEB" "$DWEB" "$(printf 'e%.0s' {1..64})" "$(printf 'a%.0s' {1..64})" "$(printf 'a%.0s' {1..64})" ;;
+    c="${STUB_POD_CTL:-$DCTL}"; cid="${STUB_POD_CTL_ID:-$c}"; ini="${STUB_POD_INIT:-$c}"
+    E="123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control"; e="sha256:$(printf 'e%.0s' {1..64})"; a="sha256:$(printf 'a%.0s' {1..64})"
+    cat <<J
+{"items":[
+ {"metadata":{"name":"relay-control-7d9"},
+  "spec":{"containers":[{"name":"relay-control","image":"$E@$c"}],"initContainers":[{"name":"migrate","image":"$E@$ini"}]},
+  "status":{"phase":"Running","containerStatuses":[{"name":"relay-control","image":"$E@$c","imageID":"$E@$cid"}],
+            "initContainerStatuses":[{"name":"migrate","image":"$E@$ini","imageID":"$E@$ini"}]}},
+ {"metadata":{"name":"relay-webapp-5c1"},"status":{"phase":"Running","containerStatuses":[
+   {"name":"relay-webapp","image":"ghcr.io/agentworkforce/relay-webapp@$DWEB","imageID":"docker-pullable://ghcr.io/agentworkforce/relay-webapp@$DWEB"},
+   {"name":"otel","image":"otel/opentelemetry-collector:0.1","imageID":"otel@$e"}]}},
+ {"metadata":{"name":"relay-control-old"},"status":{"phase":"Succeeded","containerStatuses":[{"name":"relay-control","image":"ghcr.io/agentworkforce/relay-control@$a","imageID":"x@$a"}]}}]}
+J
+    ;;
   *) exit 0 ;;
 esac
 X
@@ -390,6 +402,16 @@ o="$(STUB_PODS_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev
 expect "verify: pods that can't be listed fail verify (never a silent pass)" '[[ $rc == 1 ]] && grep -q "can.t list the release.s pods" <<<"$o"'
 o="$(STUB_POD_CTL=$DOLD ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
 expect "verify: --from verify checks the digests again" '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9" <<<"$o"'
+o="$(STUB_POD_CTL_ID=sha256:$(printf 'd%.0s' {1..64}) ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
+expect "verify: a runtime imageID that is the platform/config digest passes when the pod spec pins the release digest" '[[ $rc == 0 ]] && grep -q "every running pod" <<<"$o"'
+o="$(STUB_POD_INIT=$DOLD ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
+expect "verify: an init container on an old release image fails verify" '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9/migrate runs relay-control@111111111111" <<<"$o"'
+printf '%s\nrelay-control:\n  image:\n    repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control\n    digest: %s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
+expect "verify: with UPDATE_ALLOW_STALE_PINS=yes a digest VALUES keeps is a warning, not a failure (resume too)" '[[ $rc == 0 ]] && grep -q "kept: UPDATE_ALLOW_STALE_PINS=yes" <<<"$o" && ! grep -q "FAIL  relay-control" <<<"$o"'
+o="$(STUB_POD_CTL=$DOLD ERASER_ROLE_ARN=$ER run 2026.12.6 --from verify </dev/null)"; rc=$?
+expect "verify: without UPDATE_ALLOW_STALE_PINS the same pod fails" '[[ $rc == 1 ]]'
+printf '%s\n' "$VALUES0" > "$T/values.yaml"
 
 # stale image pins in VALUES, before 09 --------------------------------------------------------
 STALE_VALUES="$VALUES0
@@ -415,6 +437,15 @@ expect "stale pins: an old GHCR pin that 03 rewrites (pins.json) is reported, no
 reset; printf '%s\nx:\n  image: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-webapp:v1@%s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "stale pins: an image string (repo:tag@digest) is compared too" '[[ $rc == 1 ]] && grep -q "VALUES line 7 pins 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-webapp:v1@111111111111" <<<"$o"'
+reset; printf '%s\nrelay-control:\n  image:\n    repository: "ghcr.io/agentworkforce/relay-control"\n    digest: %s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: a QUOTED GHCR repository is not rewritten by 03, so its old pin stops" '[[ $rc == 1 && "$(calls)" != *"09 "* ]] && grep -q "VALUES line 9 pins ghcr.io/agentworkforce/relay-control@111111111111" <<<"$o"'
+reset; printf '%s\nrelay-control:\n  image:\n    digest: %s\n    # mirrored\n\n    pullPolicy: IfNotPresent\n    repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: digest before repository, comments and blank lines between, is still found" '[[ $rc == 1 ]] && grep -q "VALUES line 8 pins 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@111111111111" <<<"$o"'
+reset; printf '%s\nimages:\n  - repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-webapp\n    tag: x\n  - repository: other.example/relay-control\n    digest: %s\n' "$VALUES0" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "stale pins: a digest in the NEXT list item is not attributed to this one" '[[ $rc == 1 ]] && grep -q "other.example/relay-control@111111111111" <<<"$o" && ! grep -q "relay-webapp@" <<<"$o"'
 reset
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "stale pins: VALUES with no image pins passes the check" '[[ $rc == 0 ]] && grep -q "VALUES pins no image older than 2026.12.6.s" <<<"$o"'

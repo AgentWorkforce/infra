@@ -33,7 +33,8 @@ ARTIFACT_NAME = "agent-relay-customer-handoff"
 # written next to the archives as update-MM-DD-YY.sh, named from its UPDATE_SCRIPT_DATE:
 # the file an install is sent. It is byte-identical to the archived update.sh.
 UPDATE_SCRIPT = "scripts/selfhost/recipes/eks-rds-okta/update.sh"
-UPDATE_COPY = re.compile(r"^update-(\d\d)-(\d\d)-(\d\d)\.sh$")
+UPDATE_COPY = re.compile(r"^update-(\d\d)-(\d\d)-(\d\d)(-DEVELOPMENT-PREVIEW)?\.sh$")
+PREVIEW_MARK = "-DEVELOPMENT-PREVIEW"
 MANIFEST_NAME = "RELEASE-MANIFEST.json"
 CHECKSUMS_NAME = "SHA256SUMS"
 
@@ -937,6 +938,14 @@ def build(repo: Path, args: argparse.Namespace) -> None:
         suffix += "-INCOMPLETE"
     base_name = f"{ARTIFACT_NAME}-{revision[:12]}{suffix}"
     formats = ("tar.gz", "zip") if args.format == "both" else (args.format,)
+    # The dated update script's name and its KIT_COMMIT gate come first: a refused
+    # KIT_COMMIT leaves no archive behind under its final name.
+    copy_name = kit = None
+    if UPDATE_SCRIPT in source_files:
+        copy_name, kit = update_script_copy(source_files[UPDATE_SCRIPT][1])
+        check_kit_commit(repo, kit, revision, preview)
+        if preview:
+            copy_name = copy_name[: -len(".sh")] + PREVIEW_MARK + ".sh"
     completed: list[Path] = []
     for format_name in formats:
         final_path = output_dir / f"{base_name}.{format_name}"
@@ -964,10 +973,8 @@ def build(repo: Path, args: argparse.Namespace) -> None:
         completed.append(final_path)
 
     outer_files = list(completed)
-    if UPDATE_SCRIPT in source_files:
+    if copy_name and kit:
         update_data = source_files[UPDATE_SCRIPT][1]
-        copy_name, kit = update_script_copy(update_data)
-        check_kit_commit(repo, kit, revision, preview)
         copy_path = output_dir / copy_name
         fd, temporary_name = tempfile.mkstemp(prefix=f".{copy_name}.", dir=output_dir)
         os.close(fd)
@@ -1066,6 +1073,12 @@ def verify(repo: Path, args: argparse.Namespace) -> None:
     copies = [path for path in outer if UPDATE_COPY.match(path.name)]
     if len(copies) > 1:
         raise HandoffError("more than one update-MM-DD-YY.sh in the output directory")
+    if copies and not archives:
+        raise HandoffError(
+            f"{copies[0].name} is verified only next to the handoff archives (and their "
+            f"{CHECKSUMS_NAME}); give the output directory"
+        )
+    modes = set()
     for archive in archives:
         result = verify_archive(
             archive,
@@ -1073,6 +1086,7 @@ def verify(repo: Path, args: argparse.Namespace) -> None:
             allow_incomplete=args.dev_allow_incomplete,
             allow_preview=args.dev_allow_preview,
         )
+        modes.add(result["releaseMode"])
         qualifier = " INCOMPLETE-DEVELOPMENT" if result["incomplete"] else ""
         if result["releaseMode"] == "preview":
             qualifier += " DEVELOPMENT-PREVIEW-NOT-FOR-PRODUCTION"
@@ -1084,8 +1098,18 @@ def verify(repo: Path, args: argparse.Namespace) -> None:
     for copy in copies:
         data = copy.read_bytes()
         name, _ = update_script_copy(data)
+        marked = bool(UPDATE_COPY.match(copy.name).group(4))
+        if marked:
+            name = name[: -len(".sh")] + PREVIEW_MARK + ".sh"
+            if not args.dev_allow_preview:
+                raise HandoffError(
+                    f"development preview update script rejected: {copy.name}; pass "
+                    "--dev-allow-preview only for development verification"
+                )
         if name != copy.name:
-            raise HandoffError(f"{copy.name} says UPDATE_SCRIPT_DATE for {name}")
+            raise HandoffError(f"{copy.name} should be named {name} (UPDATE_SCRIPT_DATE)")
+        if marked != ("preview" in modes) or len(modes) != 1:
+            raise HandoffError(f"{copy.name} and the archives disagree on release or preview")
         for archive in archives:
             if archive.name.endswith(".tar.gz"):
                 entries, _ = load_tar(archive)

@@ -938,9 +938,9 @@ reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\"
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "role bytes: already on but the assume failed -> refused, not 'already on'" '[[ $rc != 0 ]] && ! grep -q "byte deletion is already on" <<<"$o" && grep -q "could not assume the eraser role (session_erase_aws_sts_http_403)" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 o="$(STUB_ROLE_PROBE=assumed-filtered run08 --check)"; rc=$?
-expect "role: the released image's filtered probe line (message session erase, outcome assumed) counts as assumed" 'grep -q "assumed the eraser role at startup" <<<"$o"'
+expect "role: the released image's filtered probe line (message session erase, outcome assumed) counts as assumed (no role FAIL; this state's only FAIL is the VALUES keys, so rc 1)" '[[ $rc == 1 ]] && grep -q "assumed the eraser role at startup" <<<"$o" && ! grep -qE "FAIL .*(assume|eraser role)" <<<"$o" && [[ "$(grep -c "^ *FAIL " <<<"$o")" == 1 ]] && grep -q "FAIL  VALUES lacks erase keys" <<<"$o"'
 o="$(STUB_ROLE_PROBE=failed-filtered run08 --check)"; rc=$?
-expect "role: a filtered failed probe line refuses (fail closed)" 'grep -q "could not assume the eraser role" <<<"$o" && ! grep -q "assumed the eraser role at startup" <<<"$o"'
+expect "role: a filtered failed probe line refuses (fail closed)" '[[ $rc != 0 ]] && grep -q "could not assume the eraser role" <<<"$o" && ! grep -q "assumed the eraser role at startup" <<<"$o"'
 o="$(STUB_ROLE_PROBE=none ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
 expect "role api: no assume evidence in the ingest logs -> refused" '[[ $rc != 0 ]] && grep -q "no session_erase_aws_role line in the ingest logs" <<<"$o" && ! grep -q " upgrade " "$W/helm.log" 2>/dev/null'
 o="$(STUB_ROLE_PROBE=failed ERASE_CONFIRM=yes run08 --stage api </dev/null)"; rc=$?
