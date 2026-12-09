@@ -101,7 +101,7 @@ usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}/
 
 # The recipe scripts this file runs: public repo, one commit, and the SHA-256
 # of each file there.
-# KIT_COMMIT is b8914006, a PR commit (main 1ba7ca19 + #728's additive OpenSearch role repair in
+# KIT_COMMIT is 413e68a3, a PR commit (main 1ba7ca19 + #728's additive OpenSearch role repair in
 # 02/09 + 6442d185's eraser-probe read and the 0.5.48/5ba740e8 receipt readers in 08). It is
 # fetchable from the public repository while its PR ref exists. AFTER MERGE: point it at the
 # merged main commit and recompute the pins (the file contents do not change, so the pins stay
@@ -112,13 +112,13 @@ usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}/
 # tests/update.sh checks every pin against that commit. The SHA-256 values
 # below stay valid if those eight files land unchanged.
 KIT_REPO_RAW="${UPDATE_KIT_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
-KIT_COMMIT="b89140060a7d5096acafceea7a2598093197e8a6"
+KIT_COMMIT="413e68a3b282854ea53f568bc6ff84bdf54df906"
 KIT_PATH="scripts/selfhost/recipes/eks-rds-okta"
 kit_pins() { cat <<'PINS'
 ec0febeb1b0e3dec2ccc16b13a2e7f035f87bc9173e4ff332a3490cebfea6c4f  lib.sh
 096ceb64a1f6311c7744ee26d55854b9c40a62a667788be2da57a4f8dbe85113  redact.py
 dc7f52068c8cb17b56cab76c1795488b7e873708faa7ee0a37a810e94a331ff7  vendor/SHA256SUMS
-b173fc9ae4484978f9dc74c203f499ebdeaa859377eaf83590c2e9c23f4834c7  02-opensearch-roles.sh
+a1228979d4fae343f462c61a6eb81d800a3bd4d68bb521e391cf44088428606a  02-opensearch-roles.sh
 9d7e86dacbd8e0bf82d72be946d58dc71825a1519fede9de98f77541ed545115  03-install.sh
 536765492b6319d1866c8e3231b77761d27a341757f75a5b8559ed16a95353e7  07-verify.sh
 f0add78b3a182b5f60381691995f8f1093a4ba7ef2a430338f940655d83874be  08-session-erase.sh
