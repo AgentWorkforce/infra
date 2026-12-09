@@ -10,6 +10,7 @@ does not copy settings or credentials into another file.
 import argparse
 import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import pwd
@@ -101,22 +102,55 @@ def require_executable_helpers(data, label, home=None, linux_desktop=False):
                         raise ValueError(f"{label} helper is missing or not executable: {helper}")
 
 
+SITE_PROFILE_ID = re.compile(r"[A-Za-z0-9_]+")
+
+
 def site_profile_hook(entry, home=None, linux_desktop=False):
-    """A macOS hook of another site-profile build (its own bundle and --profile id), never switched."""
+    """A macOS hook of another site-profile build (its own bundle and --profile id), never switched.
+
+    Accepted only in the exact shape `'<Applications>/<Bundle>.app/Contents/Helpers/Agent Relay Helper'
+    <hook-command> --profile <id> [--socket <path>]`, with no shell syntax anywhere in the command.
+    """
     if sys.platform.startswith("linux") or flavor(entry, home, linux_desktop) is not None:
+        return False
+    command = entry.get("command")
+    if not isinstance(command, str) or any(c in command for c in ";|&<>`$\n\r\\"):
         return False
     parts = command_parts(entry)
     if parts is None:
         return False
-    executable, _ = parts
-    bundle = executable.split("/Contents/Helpers/", 1)[0].rsplit("/", 1)[-1]
-    if (not executable.endswith("/Contents/Helpers/Agent Relay Helper") or not bundle.endswith(".app") or
-            bundle in ("Agent Relay.app", "Agent Relay Alpha.app")):
+    executable, hook_command = parts
+    home = home or Path.home()
+    suffix = "/Contents/Helpers/Agent Relay Helper"
+    if ".." in executable.split("/") or not executable.endswith(suffix):
         return False
-    words = entry["command"][entry["command"].find(executable) + len(executable) + 1:].split()
-    profiles = [word.split("=", 1)[1] for word in words if word.startswith("--profile=")]
-    profiles += [words[index + 1] for index in range(len(words) - 1) if words[index] == "--profile"]
-    return len(profiles) == 1 and bool(profiles[0]) and profiles[0] != "alpha"
+    bundle_path = executable[:-len(suffix)]
+    parent, _, bundle = bundle_path.rpartition("/")
+    if (parent not in ("/Applications", str(home / "Applications")) or not bundle.endswith(".app") or
+            "alpha" in bundle.lower() or bundle == "Agent Relay.app"):
+        return False
+    try:
+        words = shlex.split(command[len(executable) + 2:])
+    except ValueError:
+        return False
+    if not words or words[0] != hook_command:
+        return False
+    options, index = {}, 1
+    while index < len(words):
+        word = words[index]
+        name, equals, value = word.partition("=")
+        if name not in ("--profile", "--socket") or name in options:
+            return False
+        if not equals:
+            if index + 1 >= len(words):
+                return False
+            value, index = words[index + 1], index + 1
+        options[name] = value
+        index += 1
+    profile = options.get("--profile", "")
+    socket_path = options.get("--socket", "")
+    return (bool(SITE_PROFILE_ID.fullmatch(profile)) and profile.lower() != "alpha" and
+            "alpha" not in socket_path.lower())
 
 
 def reject_unrecognized_relay_hooks(data, home=None, linux_desktop=False):

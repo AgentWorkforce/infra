@@ -128,14 +128,35 @@ class HookSwitchTests(unittest.TestCase):
         self.assertIsNone(hook_switch.flavor(site, self.home))
         self.assertEqual(hook_switch.unrelated_hooks_sha256(data, self.home),
                          hook_switch.unrelated_hooks_sha256({"hooks": {"SessionStart": [{"hooks": [site]}]}}, self.home))
+        prod_helper = "/Applications/Agent Relay.app/Contents/Helpers/Agent Relay Helper"
+        alpha_socket = "/Users/u/Library/Application Support/com.agentrelay.desktop.alpha/run/relay.sock"
         for refused in (
                 f"'{profile_helper}' claude-session-hook",
                 f"'{profile_helper}' claude-session-hook --profile=alpha",
+                f"'{profile_helper}' claude-session-hook --profile=ALPHA",
+                f"'{profile_helper}' claude-session-hook --profile 'alpha'",
+                f"'{profile_helper}' claude-session-hook --profile=\"alpha\"",
                 f"'{profile_helper}' claude-session-hook --profile=a --profile=b",
-                "'/Applications/Agent Relay.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
+                f"'{profile_helper}' claude-session-hook --profile=x --verbose",
+                f"'{profile_helper}' claude-session-hook --profile=x; '{prod_helper}' claude-stop-hook",
+                f"'{profile_helper}' claude-session-hook --profile=x | sh",
+                f"'{profile_helper}' claude-session-hook --profile=x && true",
+                f"'{profile_helper}' claude-session-hook --profile=x `true`",
+                "\"/Applications/$(touch /tmp/p).app/Contents/Helpers/Agent Relay Helper\" claude-session-hook --profile=x",
+                "\"/Applications/Agent Relay${EMPTY}.app/Contents/Helpers/Agent Relay Helper\" claude-session-hook --profile=x",
+                "'/Applications/X.app/Contents/Helpers/../../../Agent Relay.app/Contents/Helpers/Agent Relay Helper' "
+                "claude-session-hook --profile=x",
+                f"'{profile_helper}' claude-session-hook --profile=x --socket '{alpha_socket}'",
+                f"'{profile_helper}' claude-session-hook --socket '/tmp/a --profile=x/relay.sock'",
+                "'/Applications/Agent Relay Alpha 2.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
+                f"'{prod_helper}' claude-session-hook --profile=x",
+                "'/opt/X.app/Contents/Helpers/Agent Relay Helper' claude-session-hook --profile=x",
                 "'/opt/Agent Relay Helper' claude-session-hook --profile=x"):
             entry = {"command": refused, "type": "command"}
             self.assertFalse(hook_switch.site_profile_hook(entry, self.home), refused)
+        home_helper = self.home / "Applications/Other.app/Contents/Helpers/Agent Relay Helper"
+        self.assertTrue(hook_switch.site_profile_hook(
+            {"command": f"'{home_helper}' claude-stop-hook --profile x_1", "type": "command"}, self.home))
         unquoted = {"command": profile_helper + " claude-session-hook --profile=x"}
         with self.assertRaisesRegex(ValueError, "unrecognized Relay hook"):
             hook_switch.reject_unrecognized_relay_hooks({"hooks": {"Stop": [{"hooks": [unquoted]}]}}, self.home)
