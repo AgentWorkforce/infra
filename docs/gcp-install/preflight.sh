@@ -22,6 +22,12 @@
 #   NAMESPACE (agent-relay), HELM_RELEASE (agent-relay),
 #   STATE_BUCKET (<project>-tfstate), MIRROR_REPO (agent-relay-mirror)
 #
+# Limits: without the optional names above, the sessions bucket, its grants,
+# the admin secret and the Pub/Sub queue are reported as CHECK, not verified.
+# A read that Google Cloud refuses (permission denied) is reported as CHECK,
+# never as MISSING: verify it with someone who can read it before creating
+# anything.
+#
 # Exit code: 0 when nothing is MISSING, 1 otherwise. Needs gcloud and jq;
 # kubectl for the cluster-access and Kubernetes Secret checks.
 set -uo pipefail
@@ -39,17 +45,35 @@ missing=0
 kube_ok=0
 network=""
 
+ERRF="$(mktemp)"; DENIED="$(mktemp)"
+trap 'rm -f "$ERRF" "$DENIED"' EXIT
 pass() { printf '  PASS     %s\n' "$*"; }
-miss() { printf '  MISSING  %s\n' "$*"; missing=$((missing + 1)); }
+# A MISSING after a refused read is downgraded to CHECK: the resource may exist.
+miss() {
+  if [[ -s "$DENIED" ]]; then
+    printf '  CHECK    %s (could not read: permission denied)\n' "$*"
+  else
+    printf '  MISSING  %s\n' "$*"; missing=$((missing + 1))
+  fi
+}
 warn() { printf '  CHECK    %s\n' "$*"; }
 head_() { printf '\n%s\n' "$*"; }
-g() { gcloud --project "$PROJECT" --quiet "$@" 2>/dev/null; }
+# gcloud read; records whether this check's reads were refused.
+g() {
+  gcloud --project "$PROJECT" --quiet "$@" 2>"$ERRF"
+  local rc=$?
+  grep -qiE 'PERMISSION_DENIED|HTTPError 403|does not have .*permission|forbidden' "$ERRF" && echo denied >>"$DENIED"
+  return $rc
+}
+# Each check starts with a clean permission record.
+check() { : >"$DENIED"; }
 # projects/<p>/global/networks/<n> from a network name, path or URL.
 netpath() { sed -E 's#^.*(projects/[^/]+/global/networks/[^/]+)$#\1#' <<<"$1"; }
 
 echo "Agent Relay preflight: project $PROJECT, region $REGION, cluster $CLUSTER, profile $PROFILE"
 
 head_ "Cluster"
+check
 cl="$(g container clusters describe "$CLUSTER" --location "$REGION" --format=json || true)"
 if [[ -z "$cl" ]]; then
   miss "GKE cluster $CLUSTER in $REGION (or no permission to describe it)"
@@ -58,8 +82,13 @@ else
   network="$(netpath "$(jq -r '.networkConfig.network // empty' <<<"$cl")")"
   pool="$(jq -r '.workloadIdentityConfig.workloadPool // empty' <<<"$cl")"
   [[ "$pool" == "$PROJECT.svc.id.goog" ]] && pass "Workload Identity pool $pool" || miss "Workload Identity on the cluster (workloadPool $PROJECT.svc.id.goog)"
-  bad_pools="$(jq -r '[.nodePools[]? | select((.config.workloadMetadataConfig.mode // "") != "GKE_METADATA") | .name] | join(" ")' <<<"$cl")"
-  [[ -z "$bad_pools" ]] && pass "every node pool uses the GKE metadata server" || miss "node pools without workloadMetadataConfig GKE_METADATA: $bad_pools"
+  if [[ "$(jq -r '.autopilot.enabled // false' <<<"$cl")" == true ]]; then
+    pass "Autopilot: node pools always use the GKE metadata server"
+  else
+    bad_pools="$(jq -r '[.nodePools[]? | select((.config.workloadMetadataConfig.mode // "") != "GKE_METADATA") | .name] | join(" ")' <<<"$cl")"
+    [[ -z "$bad_pools" ]] && pass "every node pool uses the GKE metadata server" || miss "node pools without workloadMetadataConfig GKE_METADATA: $bad_pools"
+  fi
+  [[ "$(jq -r '.addonsConfig.httpLoadBalancing.disabled // false' <<<"$cl")" != true ]] && pass "HTTP load balancing add-on on" || miss "HTTP load balancing add-on (it creates the Ingress load balancer)"
   dp="$(jq -r '.networkConfig.datapathProvider // empty' <<<"$cl")"
   np="$(jq -r '.networkPolicy.enabled // false' <<<"$cl")"
   [[ "$dp" == ADVANCED_DATAPATH || "$np" == true ]] && pass "NetworkPolicy enforcement (${dp:-legacy}, add-on $np)" || miss "NetworkPolicy enforcement (Dataplane V2 or the NetworkPolicy add-on, step 2)"
@@ -92,6 +121,7 @@ fi
 on_network() { [[ -z "$network" ]] || [[ "$(netpath "$1")" == "$network" ]]; }
 
 head_ "Edge ($PROFILE)"
+check
 if [[ "$PROFILE" == internal ]]; then
   pos=""
   while IFS='|' read -r n cidr net; do
@@ -132,12 +162,14 @@ else
 fi
 
 head_ "Data services"
+check
 psa=""
 while IFS='|' read -r n net; do
   on_network "$net" && psa="$n"
 done < <(g compute addresses list --global --filter='purpose=VPC_PEERING' --format='value[separator="|"](name,network)')
 [[ -n "$psa" ]] && pass "Private Services Access range on the cluster VPC: $psa" || miss "Private Services Access range on the cluster VPC"
 
+check
 if [[ -n "${CLOUD_SQL_INSTANCE:-}" ]]; then
   sql="$(g sql instances describe "$CLOUD_SQL_INSTANCE" --format=json | jq -s . || true)"
 else
@@ -167,6 +199,7 @@ else
   miss "Cloud SQL for PostgreSQL 17, GOOGLE_MANAGED_CAS_CA, private IP on the cluster VPC${sql_bad:+ (not suitable:$sql_bad)}"
 fi
 
+check
 if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
   bj="$(g storage buckets describe "gs://$SESSIONS_BUCKET" --format=json || true)"
   if [[ -z "$bj" ]]; then
@@ -174,14 +207,17 @@ if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
   else
     loc="$(jq -r '.location // ""' <<<"$bj" | tr '[:upper:]' '[:lower:]')"
     ubla="$(jq -r '.uniform_bucket_level_access // .iamConfiguration.uniformBucketLevelAccess.enabled // false' <<<"$bj")"
+    pap="$(jq -r '.public_access_prevention // .iamConfiguration.publicAccessPrevention // ""' <<<"$bj")"
     [[ "$loc" =~ ^[a-z]+-[a-z]+[0-9]+$ && "$ubla" == true ]] && pass "sessions bucket $SESSIONS_BUCKET ($loc, uniform access)" \
       || miss "sessions bucket $SESSIONS_BUCKET must be single-region with uniform access (is $loc, ubla=$ubla)"
+    [[ "$pap" == enforced ]] || warn "sessions bucket $SESSIONS_BUCKET public access prevention is ${pap:-unset}; 1-BRING-YOUR-OWN.md asks for enforced"
   fi
 else
   b="$(g storage buckets list --format='value(name)' | grep -v -x -e "$STATE_BUCKET" | tr '\n' ' ' || true)"
   [[ -n "$b" ]] && warn "buckets present ($b): set SESSIONS_BUCKET to check the sessions bucket and its grants" || miss "sessions bucket"
 fi
 
+check
 if [[ -n "${REDIS_INSTANCE:-}" ]]; then
   r="$(g redis instances describe "$REDIS_INSTANCE" --region "$REGION" --format=json | jq -s . || true)"
 else
@@ -190,10 +226,11 @@ fi
 redis_ok=""; redis_bad=""
 while IFS='|' read -r rname tier te auth anet; do
   [[ -n "$rname" ]] || continue
-  if [[ "$te" == SERVER_AUTHENTICATION && "$auth" == false ]] && on_network "$anet"; then redis_ok="$rname ($tier)"; else redis_bad="$redis_bad $rname($te,auth=$auth)"; fi
+  if [[ "$tier" == STANDARD_HA && "$te" == SERVER_AUTHENTICATION && "$auth" == false ]] && on_network "$anet"; then redis_ok="$rname ($tier)"; else redis_bad="$redis_bad $rname($tier,${te:-none},auth=$auth)"; fi
 done < <(jq -r '.[] | [(.name | split("/") | last), .tier, (.transitEncryptionMode // ""), (.authEnabled // false), (.authorizedNetwork // "")] | map(tostring) | join("|")' <<<"${r:-[]}" 2>/dev/null)
-[[ -n "$redis_ok" ]] && pass "Memorystore $redis_ok, TLS, AUTH off, on the cluster VPC" || miss "Memorystore in $REGION with transit encryption SERVER_AUTHENTICATION, AUTH off, on the cluster VPC${redis_bad:+ (not suitable:$redis_bad)}"
+[[ -n "$redis_ok" ]] && pass "Memorystore $redis_ok, TLS, AUTH off, on the cluster VPC" || miss "Memorystore in $REGION, STANDARD_HA, transit encryption SERVER_AUTHENTICATION, AUTH off, on the cluster VPC${redis_bad:+ (not suitable:$redis_bad)}"
 
+check
 if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
   t="$(g pubsub topics describe "${PUBSUB_TOPIC##*/}" --format='value(name)' || true)"
   [[ -n "$t" ]] && pass "Pub/Sub topic ${PUBSUB_TOPIC##*/}" || miss "Pub/Sub topic ${PUBSUB_TOPIC##*/}"
@@ -203,7 +240,13 @@ if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
   else
     st="$(jq -r '.topic // ""' <<<"$sj")"; dl="$(jq -r '.deadLetterPolicy.deadLetterTopic // ""' <<<"$sj")"
     [[ "${st##*/}" == "${PUBSUB_TOPIC##*/}" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${PUBSUB_TOPIC##*/}" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${st##*/}, not ${PUBSUB_TOPIC##*/}"
-    if [[ -n "$dl" ]] && g pubsub topics describe "${dl##*/}" --format='value(name)' >/dev/null; then pass "dead-letter topic ${dl##*/}"; else miss "dead-letter policy and topic on ${PUBSUB_SUBSCRIPTION##*/}"; fi
+    if [[ -n "$dl" ]] && g pubsub topics describe "${dl##*/}" --format='value(name)' >/dev/null; then
+      pass "dead-letter topic ${dl##*/}"
+      dls="$(g pubsub topics list-subscriptions "${dl##*/}" --format='value(name)' | head -n1 || true)"
+      [[ -n "$dls" ]] && pass "dead-letter subscription ${dls##*/}" || miss "a pull subscription on dead-letter topic ${dl##*/}"
+    else
+      miss "dead-letter policy and topic on ${PUBSUB_SUBSCRIPTION##*/}"
+    fi
   fi
 else
   topics="$(g pubsub topics list --format='value(name.basename())' | tr '\n' ' ' || true)"
@@ -211,8 +254,24 @@ else
 fi
 
 head_ "Images and identity"
+check
 ar="$(g artifacts repositories describe "$MIRROR_REPO" --location "$REGION" --format='value(name)' || true)"
-[[ -n "$ar" ]] && pass "Artifact Registry mirror $MIRROR_REPO" || miss "Artifact Registry repository $MIRROR_REPO in $REGION (step 5)"
+if [[ -n "$ar" ]]; then
+  pass "Artifact Registry mirror $MIRROR_REPO"
+  cljson="${cl:-}"; [[ -n "$cljson" ]] || cljson='{}'
+  node_sa="$(jq -r '[.nodePools[]?.config.serviceAccount // empty][0] // "default"' <<<"$cljson")"
+  if [[ "$node_sa" == default ]]; then
+    node_sa="$(g projects describe "$PROJECT" --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
+  fi
+  readers="$(g artifacts repositories get-iam-policy "$MIRROR_REPO" --location "$REGION" --format=json | jq -r '.bindings[]? | select(.role=="roles/artifactregistry.reader" or .role=="roles/artifactregistry.admin" or .role=="roles/artifactregistry.repoAdmin") | .members[]?' || true)"
+  if grep -qxF -- "serviceAccount:$node_sa" <<<"$readers"; then
+    pass "node service account $node_sa can pull from $MIRROR_REPO"
+  else
+    warn "node service account $node_sa has no reader grant on $MIRROR_REPO itself (a project-level roles/artifactregistry.reader also works; check image pulls)"
+  fi
+else
+  miss "Artifact Registry repository $MIRROR_REPO in $REGION (step 5)"
+fi
 if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
   number="$(g projects describe "$PROJECT" --format='value(projectNumber)' || true)"
   members="$(g storage buckets get-iam-policy "gs://$SESSIONS_BUCKET" --format=json | jq -r '.bindings[]? | select(.role=="roles/storage.objectUser") | .members[]?' || true)"
@@ -227,6 +286,7 @@ else
 fi
 
 head_ "Secrets (names only)"
+check
 if [[ -n "${ADMIN_SECRET:-}" ]]; then
   adm="$(g secrets describe "${ADMIN_SECRET##*/}" --format='value(name)' || true)"
   [[ -n "$adm" ]] && pass "Cloud SQL admin password secret ${ADMIN_SECRET##*/}" || miss "Cloud SQL admin password secret ${ADMIN_SECRET##*/}"
@@ -242,6 +302,7 @@ else
 fi
 
 head_ "Terraform state"
+check
 st="$(g storage buckets describe "gs://$STATE_BUCKET" --format=json || true)"
 if [[ -n "$st" ]]; then
   ver="$(jq -r '.versioning_enabled // .versioning.enabled // false' <<<"$st")"

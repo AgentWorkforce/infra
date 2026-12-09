@@ -197,7 +197,8 @@ Three cases:
   platform root never manages the cluster or network (it takes them as inputs,
   as for every install) and adopts Cloud SQL and the bucket with the
   `existing_*` inputs below. Those inputs need the platform root from a
-  release after agent-relay-2026.12.10. If your Terraform also created
+  release after agent-relay-2026.12.10. Then continue with step 4 itself, adding
+  those inputs to its `terraform.tfvars`. If your Terraform also created
   Memorystore, Pub/Sub or the mirror repository, step 4 would create second
   copies of them: use 1-BRING-YOUR-OWN.md for the whole data layer instead.
 - **Your team creates every resource by hand:** follow **1-BRING-YOUR-OWN.md**
@@ -215,7 +216,7 @@ your edge profile and the application secrets from step 10:
 | Cloud SQL for PostgreSQL 17 | Private IP through Private Services Access, server CA mode `GOOGLE_MANAGED_CAS_CA`, a private DNS zone resolving its `*.sql-psa.goog.` name, admin password in Secret Manager |
 | Sessions bucket | Single region, uniform access, `roles/storage.objectUser` for the five pipeline Kubernetes service accounts (Workload Identity) |
 | Memorystore for Redis | Standard HA, transit encryption `SERVER_AUTHENTICATION`, AUTH **off** |
-| Pub/Sub | Pipeline topic, subscription and dead-letter topic, with the publisher/subscriber grants |
+| Pub/Sub | Pipeline topic and subscription, dead-letter topic and its subscription, with the publisher/subscriber grants |
 | Artifact Registry | The image mirror repository (step 5), readable by the node service account |
 | Workload Identity grants | Every grant in 2-SERVICE-ACCOUNTS.md |
 | Edge resources | Those of your edge profile (see "Before step 1") |
@@ -274,8 +275,10 @@ terraform plan   # must show no changes
 ```
 
 If the state file is lost, write `import` blocks for every resource your code
-declares, apply them into a new state in the bucket, and confirm `terraform
-plan` shows no changes before making any other change. Never let two states,
+declares and run `terraform plan` against a new state in the bucket. Apply only
+when the plan shows those imports and nothing to add, change or destroy (fix
+the code until it does), then confirm a second `terraform plan` shows no
+changes before making any other change. Never let two states,
 or a state and a person in the console, manage the same resource.
 
 ## 4. Create the Google Cloud resources (Terraform, ~5 min)
@@ -869,6 +872,13 @@ Compare `kubectl -n $NAMESPACE get cm cloud-sql-ca -o jsonpath='{.data.ca\.crt}'
 with `echo $CLOUD_SQL_CA_SHA256`.
 
 ## 14. Wait for the certificate and check (≤ 60 min)
+
+**Public profile.** For **Public + Cloudflare** and **Internal (VPN)** there is
+no Google-managed certificate: skip the `managedcertificate` command and use
+the **Done when** check of [3-EDGE-HARDENING.md](3-EDGE-HARDENING.md) §3
+(Cloudflare: through Cloudflare works, direct to the address is refused) or §4
+(Internal: `gce-internal` with a private address, `api ok` from the VPN, no
+connection from outside), then the endpoint checks below.
 
 ```sh
 kubectl -n $NAMESPACE get managedcertificate agent-relay -o jsonpath='{.status.certificateStatus}{"\n"}'
