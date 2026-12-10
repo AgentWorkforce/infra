@@ -128,6 +128,7 @@ case "$*" in
     # MOCK_VERIFY_PARTIAL=1: the Job stopped after three logins.
     n=0; while read -r r; do n=$((n + 1)); [[ "${MOCK_VERIFY_PARTIAL:-0}" == 1 && $n -gt 3 ]] && break
       if [[ "$r" == "${MOCK_UNKNOWN:-}" ]]; then echo "AUTH_UNKNOWN $r: sign-in inconclusive"
+      elif [[ "$r" == "${MOCK_NOLOGIN:-}" ]]; then echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"
       elif [[ " ${MOCK_STALE:-} " == *" $r "* ]]; then echo "AUTH_FAIL $r: password authentication failed"; else echo "AUTH_OK $r"; fi; done <"$MOCK_LOG.verify/roles" ;;
   *"create secret generic agent-relay-rekey-logins --from-file="*)
     d="$(sed "s/.*--from-file=//" <<<"$*")"; n=$(ls -d "$MOCK_LOG".rekey-* 2>/dev/null | wc -l | tr -d ' '); cp -R "$d" "$MOCK_LOG.rekey-$n" ;;
@@ -196,7 +197,7 @@ if [[ "$1" == pre ]]; then
   echo "pre ran" >>"$MOCK_LOG"
   if [[ "${MOCK_PRE_MISSING:-0}" == 1 ]]; then
     missing=""
-    for p in control_owner hoopdb_owner ${MOCK_MISSING_ERASER:+bulls96_session_erase_search}; do [[ -s "$STATE_DIR/passwords/$p" ]] || missing+=" $p"; done
+    for p in control_owner hoopdb_owner ${MOCK_MISSING_ERASER:+bulls96_session_erase_search} ${MOCK_MISSING_DIGEST:+bulls96_digest_narrative}; do [[ -s "$STATE_DIR/passwords/$p" ]] || missing+=" $p"; done
     if [[ -n "$missing" ]]; then
       echo "00:00:00Z ERROR: dedicated-owner HoopDb exists but STATE_DIR lacked saved passwords for:${missing}; database and Secrets were left unchanged" >&2; exit 1
     fi
@@ -804,8 +805,9 @@ rm -rf "$tmp/state" "$log".rekey-*
 if guard_run MOCK_LAYOUT=dedicated MOCK_STALE="control_owner relaycast_runtime"; then fail "stale passwords: went on"; fi
 expect_out "the saved passwords of these logins no longer sign in: control_owner relaycast_runtime" "stale passwords"
 ! grep -qE 'patch secret|create secret generic agent-relay-secrets|^helm .*upgrade' "$log" || fail "stale passwords: a Secret or helm changed"
-[[ "$(wc -l <"$log.verify/roles" | tr -d ' ')" == 16 && ! -e "$log.verify/PGPASSWORD" ]] || fail "stale passwords: the sign-in Job did not check the 16 password logins, or got the master login"
+[[ "$(wc -l <"$log.verify/roles" | tr -d ' ')" == 15 && ! -e "$log.verify/PGPASSWORD" ]] || fail "stale passwords: the sign-in Job did not check the 15 password logins, or got the master login"
 ! grep -qx bulls96_session_erase_search "$log.verify/roles" || fail "stale passwords: checked the passwordless NOLOGIN eraser"
+! grep -qx bulls96_digest_narrative "$log.verify/roles" || fail "stale passwords: signed in as the NOLOGIN-by-default digest narrative role"
 SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_LAYOUT=dedicated MOCK_STALE="control_owner relaycast_runtime" MOCK_REKEY_OK=1 || true
 last="$(ls -d "$log".rekey-* | sort -t- -k2 -n | tail -n1)"
 [[ "$(cat "$last/roles")" == $'control_owner\nrelaycast_runtime' ]] || fail "stale passwords + flag: re-keyed other logins than the stale ones"
@@ -838,3 +840,26 @@ SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_PRE_MISSING=1 MOCK_MISSING_ERA
 [[ -s "$log.rekey-0/roles" ]] && ! grep -qx bulls96_session_erase_search "$log.rekey-0/roles" || fail "NOLOGIN eraser sent to ALTER"
 expect_out "2 login(s) re-keyed" "missing eraser"
 pass "the pinned helper receives its required local eraser file while only login roles are re-keyed"
+
+# The digest narrative role: NOLOGIN by default (operator erase refuses every
+# delete while it can log in), so it is neither signed in with nor re-keyed;
+# PROVISION_DIGEST_NARRATIVE_LOGIN=1 (the narrative writer) checks it like any login.
+rm -rf "$tmp/state" "$log".rekey-* "$log.verify"
+SCRIPT_ARGS=--rekey-missing-logins guard_run MOCK_PRE_MISSING=1 MOCK_MISSING_DIGEST=1 MOCK_REKEY_OK=1 || true
+[[ -s "$tmp/state/passwords/bulls96_digest_narrative" ]] || fail "missing digest narrative placeholder"
+[[ -s "$log.rekey-0/roles" ]] && ! grep -qx bulls96_digest_narrative "$log.rekey-0/roles" || fail "NOLOGIN digest narrative role sent to ALTER"
+expect_out "2 login(s) re-keyed" "missing digest narrative"
+rm -rf "$tmp/state" "$log".rekey-* "$log.verify"
+guard_run MOCK_LAYOUT=dedicated PROVISION_DIGEST_NARRATIVE_LOGIN=1 || true
+[[ "$(wc -l <"$log.verify/roles" | tr -d ' ')" == 16 ]] && grep -qx bulls96_digest_narrative "$log.verify/roles" \
+  || fail "PROVISION_DIGEST_NARRATIVE_LOGIN=1: the digest narrative login was not signed in with"
+rm -rf "$tmp/state" "$log".rekey-* "$log.verify"
+if guard_run MOCK_LAYOUT=dedicated PROVISION_DIGEST_NARRATIVE_LOGIN=1 MOCK_NOLOGIN=bulls96_digest_narrative; then
+  fail "PROVISION_DIGEST_NARRATIVE_LOGIN=1 with a NOLOGIN role: went on"
+fi
+expect_out "bulls96_digest_narrative is NOLOGIN in the database (its saved password is accepted)" "digest narrative NOLOGIN"
+expect_out "ALTER ROLE bulls96_digest_narrative LOGIN;" "digest narrative NOLOGIN remedy"
+! grep -qE 'patch secret|create secret generic agent-relay-secrets|^helm .*upgrade' "$log" || fail "digest narrative NOLOGIN: wrote a Secret or ran helm"
+if guard_run PROVISION_DIGEST_NARRATIVE_LOGIN=yes; then fail "PROVISION_DIGEST_NARRATIVE_LOGIN=yes: went on"; fi
+expect_out "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1" "digest narrative flag"
+pass "the digest narrative role is left out of the sign-in check and re-key unless PROVISION_DIGEST_NARRATIVE_LOGIN=1"

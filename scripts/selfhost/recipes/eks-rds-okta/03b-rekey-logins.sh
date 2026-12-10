@@ -21,11 +21,18 @@
 #     $STATE_DIR/passwords, read back, and only then is the journal deleted.
 #     Any failure or doubt: the journal stays; rerun 03b until it says DONE
 #
+#   - bulls96_digest_narrative is NOLOGIN by default (operator session erase refuses
+#     every delete while it can log in): it gets a local password file, never a re-key,
+#     unless PROVISION_DIGEST_NARRATIVE_LOGIN=1
+#
 #   RDS_ADMIN_SECRET_ARN=<arn> bash 03b-rekey-logins.sh            # logins from the last 03 log
 #   RDS_ADMIN_SECRET_ARN=<arn> bash 03b-rekey-logins.sh role1 role2 # explicit list
 source "$(dirname "$0")/lib.sh"
 need kubectl aws jq openssl
 [[ -n "${RDS_ADMIN_SECRET_ARN:-}" ]] || die "set RDS_ADMIN_SECRET_ARN (03 stored the master login as agent-relay/rds-admin)"
+PROVISION_DIGEST_NARRATIVE_LOGIN="${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}"
+[[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 0 || "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 1 ]] \
+  || die "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1 (got '$PROVISION_DIGEST_NARRATIVE_LOGIN'); nothing was changed"
 
 # The dedicated logins rds-setup.sh (pinned 3c54ec79, password_roles) creates.
 ALLOWED=(control_owner control_api_runtime hoopdb_owner sessions_pipeline_runtime relaycast_owner
@@ -51,6 +58,27 @@ for r in "${ROLES[@]}"; do
   [[ "$r" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "not a login name: $r"
   printf '%s\n' "${ALLOWED[@]}" | grep -qx "$r" || die "$r is not one of the release's dedicated logins: refusing (allowed: ${ALLOWED[*]})"
 done
+# bulls96_digest_narrative is NOLOGIN by default (operator session erase refuses every
+# delete while it can log in; rds-setup.sh PROVISION_DIGEST_NARRATIVE_LOGIN). It can't
+# prove a new password by signing in and no Secret uses it, so it gets a local password
+# file instead of a re-key, unless PROVISION_DIGEST_NARRATIVE_LOGIN=1 (the narrative writer).
+# A pending journal is resumed exactly as it was started.
+if [[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" != 1 && ! -s "$PEND/journal" ]]; then
+  KEEP=()
+  for r in "${ROLES[@]}"; do
+    if [[ "$r" == bulls96_digest_narrative ]]; then
+      mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR" "$STATE_DIR/passwords"
+      [[ -s "$STATE_DIR/passwords/$r" ]] || { openssl rand -hex 24 | tr -d '\n' > "$STATE_DIR/passwords/$r"; chmod 600 "$STATE_DIR/passwords/$r"; }
+      info "$r: NOLOGIN by default, so not re-keyed; a local password file is enough for 03. To re-key it for the narrative writer, first, as the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN; then rerun with PROVISION_DIGEST_NARRATIVE_LOGIN=1 (a NOLOGIN role can't prove a new password)"
+    else KEEP+=("$r"); fi
+  done
+  ROLES=(${KEEP[@]+"${KEEP[@]}"})
+  if (( ${#ROLES[@]} == 0 )); then
+    ok "nothing to re-key"
+    info "DONE. Next: RDS_ADMIN_SECRET_ARN=$RDS_ADMIN_SECRET_ARN bash 03-install.sh"
+    finish
+  fi
+fi
 SD="$(mktemp -d)"; on_exit "rm -rf '$SD'"; chmod 700 "$SD"
 ADMIN="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$RDS_ADMIN_SECRET_ARN" --query SecretString --output text)" \
   || die "can't read the master login from $RDS_ADMIN_SECRET_ARN"
@@ -94,7 +122,8 @@ cat <<'SH' > "$EVID/rekey.sh"
 # 2. A strict sign-in as every login with its journal password, whatever step 1
 #    reported (an earlier run may already have applied it):
 #      AUTH_OK <role>    SELECT 1 returned 1, or the exact post-auth CONNECT denial
-#      AUTH_FAIL <role>  anything else: wrong password, DNS, TLS, timeout, NOLOGIN (fail closed)
+#      AUTH_NOLOGIN bulls96_digest_narrative  its password was accepted, but it is NOLOGIN
+#      AUTH_FAIL <role>  anything else: wrong password, DNS, TLS, timeout, another login's NOLOGIN (fail closed)
 # Exit 0 only if every login is AUTH_OK.
 set -u
 S="${SECRET_DIR:-/secret}"; W="${WORK_DIR:-/tmp}"
@@ -113,6 +142,9 @@ while read -r r; do
   out="$(PGPASSWORD="$(cat "$S/pw-$r")" psql -X -A -t -U "$r" -d postgres -c 'select 1' 2>&1)"; arc=$?
   if (( arc == 0 )) && [[ "$(printf '%s' "$out" | tr -d '[:space:]')" == 1 ]]; then echo "AUTH_OK $r"
   elif [[ "$out" == *'FATAL:  permission denied for database "postgres"'* ]]; then echo "AUTH_OK $r (authenticated; CONNECT on postgres denied)"
+  elif [[ "$r" == bulls96_digest_narrative && "$out" == *"FATAL:  role \"$r\" is not permitted to log in"* ]]; then
+    # matched before the error is shortened below; only this role has a named fix (ALTER ROLE ... LOGIN)
+    echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"; fail=1
   else echo "AUTH_FAIL $r: $(printf '%s' "$out" | tr '\n' ' ' | head -c 120)"; fail=1; fi
 done < "$S/roles"
 exit $fail
@@ -162,6 +194,9 @@ if [[ "$s" == 1/* ]] && (( ok_all )); then
   fi
 else
   bad "not every login proved its new password (job '$s'; log above)"
+  if grep -q '^AUTH_NOLOGIN bulls96_digest_narrative' "$LOGF"; then
+    info "bulls96_digest_narrative is NOLOGIN (its new password was accepted), so it can't sign in. As the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN; then rerun 03b to finish this journal. Without the narrative writer, run ALTER ROLE bulls96_digest_narrative NOLOGIN; again afterwards: operator session erase refuses every delete while it can log in"
+  fi
   info "the pending passwords stay in $PEND and 03 stays blocked: rerun 03b (it reuses them and converges) until it says DONE"
 fi
 finish

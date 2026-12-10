@@ -212,6 +212,11 @@ for server in $PG_SERVER_IMAGES; do
     [[ -z "$(su -d postgres -c "select rolname from pg_authid where rolcanlogin and rolname <> 'rdsadmin' and rolpassword not like 'SCRAM-SHA-256\$%'")" ]] \
       || fail "$label: a login has a non-SCRAM password"
     pass "$label: hoopdb_owner owns HoopDb, creator dropped, every password SCRAM"
+    # NOLOGIN by default (operator erase refuses deletes while it can log in), with
+    # its password already set so enabling the narrative writer is one ALTER ROLE.
+    [[ "$(su -d postgres -c "select rolcanlogin::text || ':' || (rolpassword like 'SCRAM-SHA-256\$%')::text from pg_authid where rolname='bulls96_digest_narrative'")" == false:true ]] \
+      || fail "$label: bulls96_digest_narrative is not NOLOGIN with a SCRAM password"
+    pass "$label: bulls96_digest_narrative is NOLOGIN by default, password kept"
 
     for pair in relaycast_owner:relaycast control_owner:relaycontrol control_api_runtime:relaycontrol hoopdb_owner:hoopdb \
                 sessions_pipeline_runtime:hoopdb bulls96_read_api:hoopdb bulls96_session_ingest:hoopdb; do

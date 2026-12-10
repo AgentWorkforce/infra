@@ -351,7 +351,7 @@ MOCK
 chmod +x "$J/bin/psql"
 lib 'rekey_job_sh' >"$J/run.sh"
 printf 'postgres' >"$J/secret/PGUSER"; printf 'MASTER-PW-xyz' >"$J/secret/PGPASSWORD"
-roles=(control_owner bulls96_session_erase_search hoopdb_owner bulls96_read_api relaycast_runtime search_consumer_runtime)
+roles=(control_owner bulls96_session_erase_search hoopdb_owner bulls96_read_api relaycast_runtime search_consumer_runtime bulls96_digest_narrative)
 printf '%s\n' "${roles[@]}" >"$J/secret/roles"
 for r in "${roles[@]}"; do printf 'pw-%s-0123456789abcdef0123456789abcdef0123' "$r" | cut -c1-48 | tr -d '\n' >"$J/secret/pw-$r"; done
 ans() { printf '%s\n%s\n' "$2" "$3" >"$J/answer-$1"; }
@@ -361,6 +361,7 @@ ans hoopdb_owner 2 'psql: error: connection to server at "db" (10.0.0.5), port 5
 ans bulls96_read_api 2 'psql: error: could not translate host name "db" to address: Name or service not known'
 ans relaycast_runtime 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user "relaycast_runtime"'
 ans search_consumer_runtime 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  role "search_consumer_runtime" is not permitted to log in'
+ans bulls96_digest_narrative 2 'psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  role "bulls96_digest_narrative" is not permitted to log in'
 rm -f "$J/sessions"
 set +e; out="$(env PATH="$J/bin:$PATH" J="$J" SECRET_DIR="$J/secret" WORK_DIR="$J/work" sh "$J/run.sh" 2>&1)"; rc=$?; set -e
 [[ "$rc" != 0 ]] || fail "rekey job: exit 0 with failed sign-ins"
@@ -370,6 +371,7 @@ grep -q '^AUTH_OK hoopdb_owner (signed in; CONNECT on database postgres refused 
 grep -q '^AUTH_UNKNOWN bulls96_read_api: sign-in inconclusive' <<<"$out" || fail "rekey job: DNS failure not AUTH_FAIL: $out"
 grep -q '^AUTH_FAIL relaycast_runtime: .*password authentication failed' <<<"$out" || fail "rekey job: wrong password not AUTH_FAIL: $out"
 grep -qx 'AUTH_UNKNOWN search_consumer_runtime: sign-in inconclusive' <<<"$out" || fail "rekey job: NOLOGIN accepted for a login that must log in: $out"
+grep -qx 'AUTH_NOLOGIN bulls96_digest_narrative: the password was accepted, but the role is NOLOGIN' <<<"$out" || fail "rekey job: the digest narrative NOLOGIN is not named: $out"
 grep -qx 'ALTER_EXIT 0' <<<"$out" || fail "rekey job: no ALTER_EXIT line"
 sql="$(cat "$J/alter.sql")"
 [[ "$(head -n2 <<<"$sql")" == $'\\set ON_ERROR_STOP on\nBEGIN;' && "$(tail -n1 <<<"$sql")" == 'COMMIT;' ]] || fail "rekey job: not one transaction: $sql"

@@ -28,7 +28,7 @@
 import { randomBytes } from "node:crypto";
 import { targets, parse, connect, connectProblem, pgTooOldMessage, MIN_SERVER_VERSION_NUM } from "./lib.mjs";
 import { config, run, log, kube, nsPath, restartReaders, deleteFailedJobs } from "./common.mjs";
-import { refuse, readValue, urlParts, buildUrl, newValue, loadSql } from "./shape.mjs";
+import { refuse, readValue, urlParts, buildUrl, newValue, loadSql, hoopDbSql, digestNarrativeFinding, DIGEST_NARRATIVE_ROLE } from "./shape.mjs";
 import { ownershipDecision, reownMasterObjects, RELAYCAST_RUNTIME_GRANTS, FOREIGN_OWNED_RELATIONS_SQL, MASTER_OTHER_OBJECTS_SQL } from "./reown.mjs";
 
 const MASTERS = new Set(JSON.parse(process.env.DB_GUARD_MASTER_LOGINS || "[]").map((m) => String(m).toLowerCase()));
@@ -288,6 +288,12 @@ async function main() {
     if (!r.ok) refuse(`login ${login} does not work after setup: ${connectProblem(r.err, { ...server, user: login, database: dbs[L.group] }, L.items[0].t)}`);
   }
 
+  // 9b. The digest narrative writer's role: reported, never changed here.
+  if (groups.includes("hoopdb")) {
+    const [login, p] = [...plan].find(([l]) => logins.get(l)?.group === "hoopdb") ?? [];
+    if (login) await reportDigestNarrative(logins.get(login).items[0].t, { ...server, user: login, password: p.password, database: dbs.hoopdb });
+  }
+
   // 10. Merge-patch only the URL keys that change; the plan's own Secret last,
   // where the same patch removes the plan.
   const want = new Map(); // secret -> [{it, url}]
@@ -518,7 +524,7 @@ GRANT CONNECT ON DATABASE ${db} TO relaycast_owner, relaycast_runtime;`);
         await c.query("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public; CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public; CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA public;");
         await c.query(loadSql(config.sqlDir, "rds_owner_function_default_revoke.sql"));
         await c.query("ALTER DEFAULT PRIVILEGES FOR ROLE rds_superuser REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC");
-        await c.query(hoopDbSql(lit, hdb, pw));
+        await c.query(hoopDbSql(lit, hdb, pw, { digestNarrativeLogin: config.digestNarrativeLogin === true }));
         const edges = Number((await c.query(`WITH protected(name) AS (SELECT unnest($1::text[]))
           SELECT count(*) AS n FROM pg_catalog.pg_auth_members m
           JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid JOIN pg_catalog.pg_roles member ON member.oid = m.member
@@ -549,6 +555,24 @@ GRANT CONNECT ON DATABASE ${db} TO relaycast_owner, relaycast_runtime;`);
   }
 }
 
+async function reportDigestNarrative(t, c) {
+  let state;
+  try {
+    const client = await connect(t, c, "agent-relay-db-repair");
+    try {
+      const row = (await client.query("SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = $1", [DIGEST_NARRATIVE_ROLE])).rows[0];
+      state = row === undefined ? "absent" : row.rolcanlogin ? "login" : "nologin";
+    } finally {
+      await client.end().catch(() => {});
+    }
+  } catch (err) {
+    log(`  WARNING: could not read whether ${DIGEST_NARRATIVE_ROLE} can log in (${err.code ?? ""} ${err.message}); operator session erase refuses every delete while it can`);
+    return;
+  }
+  const [level, message] = digestNarrativeFinding(state, config.digestNarrativeLogin === true);
+  log(level === "warning" ? `  WARNING: ${message}` : `  ${message}`);
+}
+
 async function versionCheck(t, c) {
   const client = await connect(t, c, "agent-relay-db-repair");
   try {
@@ -557,72 +581,6 @@ async function versionCheck(t, c) {
   } finally {
     await client.end().catch(() => {});
   }
-}
-
-/** rds-setup.sh pre's PostgreSQL 16+ fresh HoopDb transaction: a disposable
- * role creator makes every role, hands the database to hoopdb_owner, and is
- * dropped. */
-export function hoopDbSql(lit, hdb, pw) {
-  const login = (r) => `CREATE ROLE ${r} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${lit(pw[r])};`;
-  const nologin = (r) => `CREATE ROLE ${r} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;`;
-  const timeouts = (r, idle, lock, stmt) => `ALTER ROLE ${r} SET idle_in_transaction_session_timeout = '${idle}';
-ALTER ROLE ${r} SET lock_timeout = '${lock}';
-ALTER ROLE ${r} SET statement_timeout = '${stmt}';`;
-  return `BEGIN;
-CREATE ROLE agent_relay_hoopdb_role_creator NOLOGIN NOINHERIT CREATEROLE NOSUPERUSER NOCREATEDB NOREPLICATION NOBYPASSRLS;
-GRANT agent_relay_hoopdb_role_creator TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
-SET LOCAL ROLE agent_relay_hoopdb_role_creator;
-${nologin("anon")}
-${nologin("authenticated")}
-${nologin("service_role")}
-${nologin("session_directory_search_worker")}
-ALTER ROLE session_directory_search_worker SET statement_timeout = '2s';
-${nologin("session_token_verifier")}
-${nologin("bulls96_session_ingest_seeder")}
-${nologin("bulls96_canonical_feature_producer")}
-${nologin("bulls96_babysitter_retention")}
-${timeouts("bulls96_babysitter_retention", "10s", "2s", "5s")}
-${nologin("bulls96_session_erase_search")}
-${timeouts("bulls96_session_erase_search", "10s", "2s", "5s")}
-${login("hoopdb_owner")}
-${login("sessions_pipeline_runtime")}
-${login("search_consumer_runtime")}
-ALTER ROLE search_consumer_runtime SET statement_timeout = '60s';
-${login("bulls96_read_api")}
-ALTER ROLE bulls96_read_api SET default_transaction_read_only = 'on';
-ALTER ROLE bulls96_read_api SET statement_timeout = '2s';
-${login("bulls96_session_ingest")}
-${timeouts("bulls96_session_ingest", "10s", "2s", "5s")}
-${login("buffered_search_feed_runtime")}
-${timeouts("buffered_search_feed_runtime", "10s", "2s", "5s")}
-${login("bulls96_acquisition_installer")}
-${timeouts("bulls96_acquisition_installer", "10s", "2s", "5s")}
-${login("bulls96_analysis_admit")}
-ALTER ROLE bulls96_analysis_admit SET default_transaction_read_only = 'off';
-ALTER ROLE bulls96_analysis_admit SET statement_timeout = '2s';
-${login("bulls96_digest_narrative")}
-${timeouts("bulls96_digest_narrative", "10s", "2s", "5s")}
-${login("bulls96_legacy_export_privacy")}
-${timeouts("bulls96_legacy_export_privacy", "30s", "5s", "20s")}
-${login("bulls96_privacy_eraser")}
-${timeouts("bulls96_privacy_eraser", "10s", "2s", "5s")}
-${login("bulls96_project_events")}
-${timeouts("bulls96_project_events", "10s", "2s", "5s")}
-GRANT hoopdb_owner TO agent_relay_hoopdb_role_creator WITH INHERIT FALSE, SET TRUE;
-RESET ROLE;
-ALTER DATABASE ${hdb} OWNER TO hoopdb_owner;
-SET LOCAL ROLE hoopdb_owner;
-REVOKE CREATE, TEMPORARY ON DATABASE ${hdb} FROM PUBLIC;
-GRANT CONNECT ON DATABASE ${hdb} TO sessions_pipeline_runtime,
-  bulls96_read_api, bulls96_session_ingest, buffered_search_feed_runtime,
-  bulls96_acquisition_installer, bulls96_analysis_admit, bulls96_digest_narrative,
-  bulls96_legacy_export_privacy, bulls96_privacy_eraser, bulls96_project_events;
-CREATE SCHEMA sessions;
-CREATE SCHEMA search_index;
-ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
-RESET ROLE;
-DROP ROLE agent_relay_hoopdb_role_creator;
-COMMIT;`;
 }
 
 if (process.argv[1]?.endsWith("repair.mjs")) await run(main, "AR_DB_REPAIR");

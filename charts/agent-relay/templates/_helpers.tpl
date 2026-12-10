@@ -183,6 +183,9 @@ not with existingConfigMap, and not when it pulls its policy from relay-control.
 {{- if not (dig "control" true $components) }}{{ fail "operator session erase API requires components.control=true" }}{{ end -}}
 {{- if ne $apiOn $handoffOn }}{{ fail "sessions-pipeline.operatorSessionErase.api.enabled and relay-control.sessionErasureApi.enabled must be enabled together" }}{{ end -}}
 {{- if not $fence }}{{ fail "operator session erase API requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
+{{- $narrativeModel := toString (dig "sessionReadApi" "digest" "narrative" "model" "" $pipeline) -}}
+{{- $narrativeLogin := eq (toString (dig "repair" "digestNarrativeLogin" false (.Values.databaseGuard | default dict))) "true" -}}
+{{- if or $narrativeModel $narrativeLogin }}{{ fail (printf "operator session erase API cannot run with the session-read-api digest narrative writer (%s): the narrative writer has no erase drain protocol yet, so the session-erase runtime refuses every delete while its bulls96_digest_narrative login can sign in. Leave sessions-pipeline.sessionReadApi.digest.narrative.model empty and databaseGuard.repair.digestNarrativeLogin false (and run ALTER ROLE bulls96_digest_narrative NOLOGIN; as the RDS master), or keep the erase API off" (ternary (printf "sessions-pipeline.sessionReadApi.digest.narrative.model=%s" $narrativeModel) "databaseGuard.repair.digestNarrativeLogin=true" (ne $narrativeModel ""))) }}{{ end -}}
 {{- if or (ne (dig "existingSecret" "" $api) (dig "existingSecret" "" $handoff)) (ne (dig "secretKey" "" $api) (dig "secretKey" "" $handoff)) }}{{ fail "Control and ingest must reference the same operator session erase API Secret and key" }}{{ end -}}
 {{- $ingest := dig "ingestEdge" dict $pipeline | default dict -}}
 {{- $service := default (printf "%s-ingest-edge" .Release.Name) (dig "fullnameOverride" "" $ingest) -}}

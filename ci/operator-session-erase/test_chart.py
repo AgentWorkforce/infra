@@ -746,6 +746,34 @@ class OperatorSessionErase(unittest.TestCase):
         values["relay-control"]["sessionErasureApi"]["secretKey"] = "other"
         self.render("agent-relay", values, fail="same operator session erase API Secret and key")
 
+    def test_umbrella_refuses_erase_api_with_digest_narrative_writer(self):
+        # The session-erase runtime refuses every delete while bulls96_digest_narrative
+        # can log in: the narrative writer has no erase drain protocol yet.
+        pipeline = self.pipeline_values()
+        self.enable_pipeline(pipeline, bytes_=False)
+        control = self.control_values()
+        control.setdefault("services", {}).setdefault("relayhistoryBackend", "legacy")
+        control["sessionErasureApi"] = {"enabled": True, "url": "http://test-ingest-edge.ci.svc.cluster.local", "existingSecret": "erase-api", "secretKey": "current"}
+        components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components.update(sessionsPipeline=True, control=True)
+        values = {"components": components, "global": {"operatorSessionErase": {"fenceEnforced": True}}, "sessions-pipeline": pipeline, "relay-control": control}
+        narrative = {"model": "gpt-test", "apiKey": {"existingSecret": "digest-model", "key": "OPENAI_API_KEY"},
+                     "writerDatabaseUrl": {"existingSecret": "digest-writer", "key": "READ_API_DIGEST_NARRATIVE_DB_URL"}}
+        pipeline["sessionReadApi"]["digest"] = {"enabled": True, "narrative": narrative}
+        self.render("agent-relay", values, fail="the narrative writer has no erase drain protocol yet")
+        self.render("agent-relay", values, fail="sessions-pipeline.sessionReadApi.digest.narrative.model=gpt-test")
+        # The digest statistics alone (no model) are fine.
+        pipeline["sessionReadApi"]["digest"] = {"enabled": True}
+        self.render("agent-relay", values)
+        values["databaseGuard"] = {"repair": {"digestNarrativeLogin": True}}
+        self.render("agent-relay", values, fail="databaseGuard.repair.digestNarrativeLogin=true")
+        # Without the erase API the narrative writer renders as before.
+        values.pop("databaseGuard")
+        pipeline["sessionReadApi"]["digest"] = {"enabled": True, "narrative": narrative}
+        pipeline["operatorSessionErase"]["api"] = {"enabled": False}
+        control["sessionErasureApi"] = {"enabled": False}
+        self.render("agent-relay", values)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,6 +86,12 @@
 #   KUBE_CONTEXT       default: the current kubectl context
 #   STATE_DIR          default $HOME/.agent-relay-install (private credential files)
 #   ADMIN_EMAIL        first admin's real address (default: bootstrap.adminEmail in VALUES)
+#   PROVISION_DIGEST_NARRATIVE_LOGIN  default 0, passed to rds-setup.sh pre: a fresh
+#                      install creates bulls96_digest_narrative NOLOGIN (operator session
+#                      erase refuses every delete while it can log in). 1 only for the
+#                      optional digest narrative writer (session-read-api
+#                      digest.narrative.model), which cannot run with operator erase.
+#                      With 0 its saved password is never signed in with or re-keyed.
 #
 # Options:
 #   --reset-databases  drop and recreate the three databases (no data only)
@@ -151,6 +157,9 @@ RELEASE_VERSION="${RELEASE_VERSION:-2026.11.18}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECKOUT=0; [[ "$RELEASE_VERSION" == checkout ]] && CHECKOUT=1
 STATUS_RBAC="${STATUS_RBAC:-1}"
+PROVISION_DIGEST_NARRATIVE_LOGIN="${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}"
+[[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 0 || "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 1 ]] || die "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1"
+export PROVISION_DIGEST_NARRATIVE_LOGIN
 for tool in aws kubectl jq openssl curl python3; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
@@ -176,6 +185,18 @@ DEDICATED_LOGINS=(control_owner control_api_runtime hoopdb_owner sessions_pipeli
   relaycast_runtime bulls96_read_api bulls96_session_ingest search_consumer_runtime
   buffered_search_feed_runtime bulls96_acquisition_installer bulls96_analysis_admit
   bulls96_digest_narrative bulls96_legacy_export_privacy bulls96_privacy_eraser bulls96_project_events)
+# The digest narrative writer's login is NOLOGIN unless the operator opts in
+# (PROVISION_DIGEST_NARRATIVE_LOGIN=1): a NOLOGIN role can't prove a password by
+# signing in, and no Secret this script writes uses it, so it is left out of the
+# sign-in check and its missing password file is replaced locally, never re-keyed.
+DIGEST_NARRATIVE_ROLE=bulls96_digest_narrative
+digest_narrative_login_optional() { [[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" != 1 ]]; }
+# digest_nologin_remedy <job log>: when PROVISION_DIGEST_NARRATIVE_LOGIN=1 met a NOLOGIN
+# role, the one thing to do (no new password fixes it).
+digest_nologin_remedy() {
+  grep -qE "^AUTH_NOLOGIN $DIGEST_NARRATIVE_ROLE( |:|$)" "$1" 2>/dev/null || return 0
+  printf '%s' " $DIGEST_NARRATIVE_ROLE is NOLOGIN in the database (its saved password is accepted), but PROVISION_DIGEST_NARRATIVE_LOGIN=1 asks for the narrative writer: as the RDS master, ALTER ROLE $DIGEST_NARRATIVE_ROLE LOGIN; (operator session erase then refuses every delete), or unset PROVISION_DIGEST_NARRATIVE_LOGIN."
+}
 # Database -> its dedicated owner (--reown-master-objects; HoopDb is never re-owned).
 REOWN_TARGETS="relaycontrol:control_owner relaycast:relaycast_owner"
 JOB_POLL_SECONDS="${JOB_POLL_SECONDS:-5}"
@@ -694,7 +715,10 @@ rekey_pending() { [[ -s "$(rekey_dir)/journal" ]]; }
 #                           gives only after the password was accepted (no CONNECT
 #                           on database postgres)
 #        AUTH_FAIL <role>   password authentication explicitly failed for this user
-#        AUTH_UNKNOWN        another error, including DNS, TLS or NOLOGIN
+#        AUTH_NOLOGIN <role> bulls96_digest_narrative only: the password was accepted,
+#                           but the role is NOLOGIN (PostgreSQL checks LOGIN after
+#                           authentication)
+#        AUTH_UNKNOWN        another error, including DNS, TLS or another login's NOLOGIN
 # Exit 0 only when every login is AUTH_OK.
 rekey_job_sh() { cat <<'SH'
 set -u
@@ -730,6 +754,12 @@ while read -r r; do
         echo "AUTH_OK $r (signed in; CONNECT on database postgres refused after authentication)" ;;
       *"FATAL:  password authentication failed for user \"$r\""*)
         echo "AUTH_FAIL $r: password authentication failed"; fail=1 ;;
+      *"FATAL:  role \"$r\" is not permitted to log in"*)
+        # Named only for the digest narrative role (its fix is ALTER ROLE ... LOGIN); any
+        # other login must log in, so its NOLOGIN stays inconclusive (fail closed).
+        if [ "$r" = bulls96_digest_narrative ]; then echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"
+        else echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fi
+        fail=1 ;;
       *) echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fail=1 ;;
     esac
   fi
@@ -790,14 +820,22 @@ run_login_job() {
 # Another machine may have re-keyed them since this one saved its passwords.
 # bulls96_session_erase_search is left out: on the dedicated layout rds-setup.sh
 # pre creates it NOLOGIN with no password (no Secret uses its file).
+# bulls96_digest_narrative is left out too unless PROVISION_DIGEST_NARRATIVE_LOGIN=1
+# (NOLOGIN by default; no Secret this script writes uses it).
 verify_saved_logins() {
   local job=agent-relay-verify-logins sd="$WORK/verify-secret" r bad="" roles=()
-  roles=("${DEDICATED_LOGINS[@]}")
+  for r in "${DEDICATED_LOGINS[@]}"; do
+    if [[ "$r" == "$DIGEST_NARRATIVE_ROLE" ]] && digest_narrative_login_optional; then continue; fi
+    roles+=("$r")
+  done
   rm -rf "$sd"; mkdir -p "$sd"
   printf '%s\n' "${roles[@]}" >"$sd/roles"
   for r in "${roles[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
   run_login_job "$job" "$sd" 1 >&2 || true
   [[ -z "${REKEY_SECRET_LIVE:-}" ]] || return 1
+  if [[ -n "$(digest_nologin_remedy "$WORK/$job.log")" ]]; then
+    die "the saved-login check stopped:$(digest_nologin_remedy "$WORK/$job.log") No Secret was written; nothing after step 3 ran"
+  fi
   # Every login needs an explicit result; a Job that stopped part way checked nothing.
   for r in "${roles[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
   for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
@@ -928,7 +966,7 @@ rekey_logins() {
   if run_login_job "$job" "$sd" 0; then state=Complete; fi
   for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || ok_all=0; done
   if [[ "$state" != Complete || "$ok_all" != 1 ]]; then
-    die "not every login proved its new password (Job: $state; log above). The pending passwords stay in $pend and nothing was saved: fix the cause, then rerun with --rekey-missing-logins (it reuses them and converges)"
+    die "not every login proved its new password (Job: $state; log above).$(digest_nologin_remedy "$WORK/$job.log") The pending passwords stay in $pend and nothing was saved: fix the cause, then rerun with --rekey-missing-logins (it reuses them and converges)"
   fi
   # Publish: copy, read back, and only then drop the journal.
   mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
@@ -1519,6 +1557,10 @@ if ! run_pre; then
       mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
       # The pinned pre helper requires a local file even for this NOLOGIN role.
       eraser_placeholder "$STATE_DIR/passwords/$r" || die "could not prepare the unused eraser password file"
+    elif [[ "$r" == "$DIGEST_NARRATIVE_ROLE" ]] && digest_narrative_login_optional; then
+      mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
+      # NOLOGIN by default and read by no Secret: a local file satisfies pre, no re-key.
+      eraser_placeholder "$STATE_DIR/passwords/$r" || die "could not prepare the unused digest narrative password file"
     else rekey_roles+=("$r"); fi
   done
   (( ${#rekey_roles[@]} == 0 )) || rekey_logins "${rekey_roles[@]}"

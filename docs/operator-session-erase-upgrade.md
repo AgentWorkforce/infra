@@ -115,6 +115,27 @@ each worker's `eraseFence.enforced`.
    with `backend_roles: ["<eraser role ARN>"]` in its role mapping.
 5. Complete the image's migrations before rolling runtime replicas. Ensure
    `ingestEdge.postgres.poolMax` is at least 2.
+6. Clear the database conditions under which the erase runtime refuses every
+   delete with 503 `unsupported_storage` (RH013 from
+   `sessions.ingest_operator_runtime_begin`). On EKS,
+   `08-session-erase.sh --stage api` checks them read-only and refuses the API
+   stage while any holds, each with its fix:
+   - `bulls96_digest_narrative` can log in. It is the optional digest narrative
+     writer's login, and that writer has no erase drain protocol yet, so the
+     two cannot run together (the chart refuses the erase API with a
+     `sessions-pipeline.sessionReadApi.digest.narrative.model` or
+     `databaseGuard.repair.digestNarrativeLogin=true`). Current provisioning
+     creates it NOLOGIN; an install set up before that has it LOGIN. Fix, as the
+     RDS master: `ALTER ROLE bulls96_digest_narrative NOLOGIN;`
+   - a live session brief document writer
+     (`sessions.session_brief_document_control`). Fix, as the HoopDb migration
+     owner: `SELECT sessions.set_session_brief_documents_live(false);`
+   - cached narratives in `sessions.daily_digest_narratives` (any row blocks
+     its workspace). With the narrative writer off, as the HoopDb migration
+     owner: `DELETE FROM sessions.daily_digest_narratives;`
+   - a session id used by more than one harness in a workspace: only those
+     sessions are refused, until the pipeline ships scoped analysis support.
+     `ERASE_ACCEPT_SOURCE_COLLISIONS=yes` lets 08 enable the API for the rest.
 
 ## Roll out
 
