@@ -715,9 +715,10 @@ rekey_pending() { [[ -s "$(rekey_dir)/journal" ]]; }
 #                           gives only after the password was accepted (no CONNECT
 #                           on database postgres)
 #        AUTH_FAIL <role>   password authentication explicitly failed for this user
-#        AUTH_NOLOGIN <role> the password was accepted, but the role is NOLOGIN
-#                           (PostgreSQL checks LOGIN only after authentication)
-#        AUTH_UNKNOWN        another error, including DNS or TLS
+#        AUTH_NOLOGIN <role> bulls96_digest_narrative only: the password was accepted,
+#                           but the role is NOLOGIN (PostgreSQL checks LOGIN after
+#                           authentication)
+#        AUTH_UNKNOWN        another error, including DNS, TLS or another login's NOLOGIN
 # Exit 0 only when every login is AUTH_OK.
 rekey_job_sh() { cat <<'SH'
 set -u
@@ -754,7 +755,11 @@ while read -r r; do
       *"FATAL:  password authentication failed for user \"$r\""*)
         echo "AUTH_FAIL $r: password authentication failed"; fail=1 ;;
       *"FATAL:  role \"$r\" is not permitted to log in"*)
-        echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"; fail=1 ;;
+        # Named only for the digest narrative role (its fix is ALTER ROLE ... LOGIN); any
+        # other login must log in, so its NOLOGIN stays inconclusive (fail closed).
+        if [ "$r" = bulls96_digest_narrative ]; then echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"
+        else echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fi
+        fail=1 ;;
       *) echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fail=1 ;;
     esac
   fi

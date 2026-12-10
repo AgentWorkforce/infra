@@ -574,7 +574,7 @@ expect "R1 only the digest narrative role listed: nothing to re-key, no Job" '[[
 o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_FAIL bulls96_digest_narrative: password authentication failed\n' 'bulls96_digest_narrative')"; rc=$?
 expect "R1 PROVISION_DIGEST_NARRATIVE_LOGIN=1 re-keys the digest narrative login like any other" '[[ $rc != 0 && -n "$(JR)" ]] && ! grep -q "nothing to re-key" <<<"$o"'
 rm -rf "$T"/fstate/rekey-pending
-o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_FAIL bulls96_digest_narrative: psql: error: FATAL:  role "bulls96_digest_narrative" is not permitted to log in\n' 'bulls96_digest_narrative')"; rc=$?
+o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_NOLOGIN bulls96_digest_narrative: the password was accepted, but the role is NOLOGIN\n' 'bulls96_digest_narrative')"; rc=$?
 expect "R1 the opt-in re-key of a NOLOGIN digest role names its fix (ALTER ROLE ... LOGIN) and keeps the journal" \
   '[[ $rc != 0 && -n "$(JR)" ]] && grep -q "bulls96_digest_narrative is NOLOGIN (its new password was accepted)" <<<"$o" && grep -q "ALTER ROLE bulls96_digest_narrative LOGIN; then rerun 03b" <<<"$o"'
 rm -rf "$T"/fstate/rekey-pending
@@ -604,6 +604,8 @@ if [[ "$a" == *"select 1"* ]]; then
   case "${PSQL_LOGIN:-real}" in
     dns) echo 'psql: error: could not translate host name "db" to address' >&2; exit 2 ;;
     connect_denied) echo 'psql: error: connection to server failed: FATAL:  permission denied for database "postgres"' >&2; exit 2 ;;
+    # a real remote error: host, address and port come before FATAL (well past 120 characters)
+    nologin) echo "psql: error: connection to server at \"agent-relay-db.cluster-abcdefghijkl.us-west-2.rds.amazonaws.com\" (10.0.12.34), port 5432 failed: FATAL:  role \"$user\" is not permitted to log in" >&2; exit 2 ;;
   esac
   [[ "$PGPASSWORD" == "$(cat "$JD_DB/pw-$user" 2>/dev/null)" ]] && { echo 1; exit 0; }
   echo "psql: error: FATAL:  password authentication failed for user \"$user\"" >&2; exit 2
@@ -618,6 +620,11 @@ o="$(job env PSQL_TX=partial)"; rc=$?
 expect "R1 job: partial ALTER then a dropped connection: one AUTH_OK, one AUTH_FAIL, exit != 0" '[[ $rc != 0 ]] && grep -q "^AUTH_OK control_owner" <<<"$o" && grep -q "^AUTH_FAIL hoopdb_owner" <<<"$o"'
 o="$(KEEPDB=1 job env)"; rc=$?
 expect "R1 job: rerun after the partial ALTER converges (both AUTH_OK)" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]]'
+printf 'bulls96_digest_narrative\ncontrol_owner\n' > "$JD/s/roles"; echo pw3 > "$JD/s/pw-bulls96_digest_narrative"
+o="$(job env PSQL_LOGIN=nologin)"; rc=$?
+expect "R1 job: a NOLOGIN refusal after a long remote error prefix is AUTH_NOLOGIN for the digest role only (others fail closed)" \
+  '[[ $rc != 0 ]] && grep -qx "AUTH_NOLOGIN bulls96_digest_narrative: the password was accepted, but the role is NOLOGIN" <<<"$o" && grep -q "^AUTH_FAIL control_owner" <<<"$o"'
+printf 'control_owner\nhoopdb_owner\n' > "$JD/s/roles"; rm -f "$JD/s/pw-bulls96_digest_narrative"
 o="$(job env PSQL_TX=drop)"; rc=$?
 expect "R1 job: committed then the connection dropped: proven by sign-in (exit 0)" '[[ $rc == 0 && $(grep -c "^AUTH_OK" <<<"$o") == 2 ]]'
 o="$(job env PSQL_TX=fail)"; rc=$?

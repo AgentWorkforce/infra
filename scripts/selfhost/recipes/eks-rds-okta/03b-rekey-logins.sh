@@ -122,7 +122,8 @@ cat <<'SH' > "$EVID/rekey.sh"
 # 2. A strict sign-in as every login with its journal password, whatever step 1
 #    reported (an earlier run may already have applied it):
 #      AUTH_OK <role>    SELECT 1 returned 1, or the exact post-auth CONNECT denial
-#      AUTH_FAIL <role>  anything else: wrong password, DNS, TLS, timeout, NOLOGIN (fail closed)
+#      AUTH_NOLOGIN bulls96_digest_narrative  its password was accepted, but it is NOLOGIN
+#      AUTH_FAIL <role>  anything else: wrong password, DNS, TLS, timeout, another login's NOLOGIN (fail closed)
 # Exit 0 only if every login is AUTH_OK.
 set -u
 S="${SECRET_DIR:-/secret}"; W="${WORK_DIR:-/tmp}"
@@ -141,6 +142,9 @@ while read -r r; do
   out="$(PGPASSWORD="$(cat "$S/pw-$r")" psql -X -A -t -U "$r" -d postgres -c 'select 1' 2>&1)"; arc=$?
   if (( arc == 0 )) && [[ "$(printf '%s' "$out" | tr -d '[:space:]')" == 1 ]]; then echo "AUTH_OK $r"
   elif [[ "$out" == *'FATAL:  permission denied for database "postgres"'* ]]; then echo "AUTH_OK $r (authenticated; CONNECT on postgres denied)"
+  elif [[ "$r" == bulls96_digest_narrative && "$out" == *"FATAL:  role \"$r\" is not permitted to log in"* ]]; then
+    # matched before the error is shortened below; only this role has a named fix (ALTER ROLE ... LOGIN)
+    echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"; fail=1
   else echo "AUTH_FAIL $r: $(printf '%s' "$out" | tr '\n' ' ' | head -c 120)"; fail=1; fi
 done < "$S/roles"
 exit $fail
@@ -190,7 +194,7 @@ if [[ "$s" == 1/* ]] && (( ok_all )); then
   fi
 else
   bad "not every login proved its new password (job '$s'; log above)"
-  if grep -q 'role "bulls96_digest_narrative" is not permitted to log in' "$LOGF"; then
+  if grep -q '^AUTH_NOLOGIN bulls96_digest_narrative' "$LOGF"; then
     info "bulls96_digest_narrative is NOLOGIN (its new password was accepted), so it can't sign in. As the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN; then rerun 03b to finish this journal. Without the narrative writer, run ALTER ROLE bulls96_digest_narrative NOLOGIN; again afterwards: operator session erase refuses every delete while it can log in"
   fi
   info "the pending passwords stay in $PEND and 03 stays blocked: rerun 03b (it reuses them and converges) until it says DONE"
