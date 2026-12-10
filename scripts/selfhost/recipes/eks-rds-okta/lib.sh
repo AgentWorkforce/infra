@@ -523,7 +523,10 @@ sessions_values_files() {
 # sets it), "unset" (bucket) or "unknown: <reason>". An explicit empty string overrides an
 # earlier file, as in helm; the merged result then counts as absent (site.sessionsBucket ""
 # falls back to the Locker bucket, as 08 does), and an empty keyRoot is unknown (the chart
-# rejects it), so the value printed is never empty. A file is read with PyYAML when it is
+# rejects it), so the value printed is never empty. An explicit null (null, ~ or no value)
+# on a key or on a mapping above it removes it, as in helm: earlier files no longer count and
+# the chart default applies (site and Locker bucket "", keyRoot 96bulls), labelled with the
+# file that nulled it. A file is read with PyYAML when it is
 # installed, else with a block-mapping scanner that refuses (unknown, never a guess) flow
 # maps/lists, anchors, aliases, merge keys, tags, tabs and multi-document files anywhere
 # under site: or sessions-pipeline:. A missing or unreadable file makes every key it could
@@ -535,6 +538,8 @@ KEYS = {"site": ("site", "sessionsBucket"), "locker": ("sessions-pipeline", "ing
         "keyroot": ("sessions-pipeline", "ingestEdge", "keyRoot")}
 ROOTS = ("site", "sessions-pipeline")
 class Unreliable(Exception): pass
+NULL = object()  # an explicit null: helm removes the key, so the chart default applies
+NULLS = ("null", "Null", "NULL", "~")
 
 def by_yaml(text):
     if os.environ.get("SESSIONS_VALUES_SCANNER") == "1": raise ImportError  # tests: the no-PyYAML path
@@ -546,18 +551,23 @@ def by_yaml(text):
     out = {}
     for name, path in KEYS.items():
         cur, ok = doc, True
-        for k in path:
-            if isinstance(cur, dict) and k in cur: cur = cur[k]
-            elif cur is None or isinstance(cur, dict): ok = False; break
-            else: raise Unreliable(".".join(path[:path.index(k)]) + " is not a mapping")
-        if ok and cur is not None and not isinstance(cur, (dict, list)):  # "" is kept: it overrides
+        for i, k in enumerate(path):
+            if not isinstance(cur, dict): raise Unreliable(".".join(path[:i]) + " is not a mapping")
+            if k not in cur: ok = False; break
+            cur = cur[k]
+            if cur is None: out[name] = NULL; ok = False; break  # null here or above: removed
+        if ok and isinstance(cur, (dict, list)): raise Unreliable(".".join(path) + " is a mapping or list")
+        if ok:  # "" is kept: it overrides
             if isinstance(cur, bool): cur = "true" if cur else "false"
             out[name] = str(cur)
     return out
 
 def by_scan(text):
     if "\t" in text: raise Unreliable("tab characters")
-    out, stack, content = {}, [], False
+    out, stack, content, pending = {}, [], False, None
+    def nulled(path):  # an explicit null at path removes every key read at or under it
+        for name, p in KEYS.items():
+            if p[:len(path)] == path: out[name] = NULL
     for n, line in enumerate(text.split("\n"), 1):
         st = line.lstrip(" ")
         if not st or st.startswith("#"): continue
@@ -567,6 +577,12 @@ def by_scan(text):
         if not content and re.match(r"(\{\s*\}|~|null)\s*(#.*)?$", line): continue  # an empty document
         content = True
         ind = len(line) - len(st)
+        if pending is not None:
+            # "key:" with no value: a mapping or list follows (deeper, or "- " at the same
+            # indent), else it is null
+            if not (ind > pending[0] or (ind == pending[0] and (st.startswith("- ") or st == "-"))): nulled(pending[1])
+            elif pending[1] in KEYS.values(): raise Unreliable("line %d: %s is a mapping or list" % (n, ".".join(pending[1])))
+            pending = None
         if st.startswith("- ") or st == "-": continue  # list items: no path read here is inside a list
         m = re.match(r"""("[^"]*"|'[^']*'|[^\s:#'"{\[][^:#]*?)\s*:(?:\s+(.*))?$""", st)
         if not m:
@@ -591,10 +607,15 @@ def by_scan(text):
             if key == "<<" or (any(path == p[:len(path)] for p in KEYS.values())
                                and (val[:1] in ("{", "[", "&", "*", "!", "|", ">") or raw[:1] in ("&", "*", "!"))):
                 raise Unreliable("line %d: flow map/list, anchor, alias, merge key, tag or block scalar at %s" % (n, ".".join(path)))
-            for name, p in KEYS.items():
-                if path == p and (val or raw[:1] in ("\"", "'")): out[name] = val  # a quoted "" overrides
-                elif path == p[:len(path)] and val and len(path) < len(p): raise Unreliable("line %d: %s has a scalar value" % (n, ".".join(path)))
+            quoted = raw[:1] in ("\"", "'")
+            if any(path == p[:len(path)] for p in KEYS.values()) and not quoted and val in NULLS: nulled(path)
+            elif any(path == p[:len(path)] for p in KEYS.values()) and not quoted and not val: pending = (ind, path)
+            else:
+                for name, p in KEYS.items():
+                    if path == p and (val or quoted): out[name] = val  # a quoted "" overrides
+                    elif path == p[:len(path)] and (val or quoted) and len(path) < len(p): raise Unreliable("line %d: %s has a scalar value" % (n, ".".join(path)))
         stack.append((ind, key))
+    if pending is not None: nulled(pending[1])
     return out
 
 files = []
@@ -612,6 +633,7 @@ for f in sys.argv[1:]:
 def resolve(name):
     for f, vals, why in reversed(files):
         if vals is None: return None, "unknown: %s: %s" % (f, why)
+        if name in vals and vals[name] is NULL: return None, "null in " + f
         if name in vals: return vals[name], "from " + f
     return None, "unset"
 
@@ -622,11 +644,13 @@ if site: print("bucket", site, site_how)
 elif site_how.startswith("unknown"): print("bucket -", site_how)
 elif locker is not None: print("bucket", locker, locker_how)
 elif locker_how.startswith("unknown"): print("bucket -", locker_how)
+elif locker_how.startswith("null in"): print("bucket - unset (%s)" % locker_how)
 else: print("bucket - unset")
 kr, kr_how = resolve("keyroot")
 if kr == "": print("keyroot - unknown: %s sets sessions-pipeline.ingestEdge.keyRoot empty (the chart rejects it)" % kr_how[5:])
 elif kr is not None: print("keyroot", kr, kr_how)
 elif kr_how.startswith("unknown"): print("keyroot -", kr_how)
+elif kr_how.startswith("null in"): print("keyroot 96bulls chart default (%s)" % kr_how)
 else: print("keyroot 96bulls chart default")
 PY
 }

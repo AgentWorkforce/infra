@@ -973,6 +973,11 @@ printf 'base: &b\n  keyRoot: anchored\nsessions-pipeline:\n  ingestEdge:\n    <<
 printf '# empty overlay\n{}\n' > "$SBD/empty.yaml"
 printf 'site:\n  sessionsBucket: ""\nsessions-pipeline:\n  ingestEdge:\n    locker:\n      bucket: locker-bkt\n' > "$SBD/site-empty.yaml"
 printf "sessions-pipeline:\n  ingestEdge:\n    keyRoot: ''\n" > "$SBD/kr-empty.yaml"
+printf 'site:\n  sessionsBucket: null  # cleared\n' > "$SBD/site-null.yaml"
+printf 'site:\n  sessionsBucket:\nother: 1\n' > "$SBD/site-noval.yaml"
+printf 'sessions-pipeline:\n  ingestEdge:\n    keyRoot: ~\n' > "$SBD/kr-null.yaml"
+printf 'sessions-pipeline:\n' > "$SBD/sp-null.yaml"
+printf 'site:\n  sessionsBucket:\n  - a\n' > "$SBD/site-list.yaml"
 for eng in yaml scanner; do
   [[ "$eng" == scanner ]] && export SESSIONS_VALUES_SCANNER=1
   if [[ "$eng" == yaml ]] && ! python3 -c 'import yaml' 2>/dev/null; then t_ok "values_sessions_bucket [$eng]: PyYAML not installed, covered by the scanner run"; continue; fi
@@ -992,6 +997,18 @@ for eng in yaml scanner; do
   expect "values_sessions_bucket [$eng]: a later empty site.sessionsBucket clears an earlier one" 'grep -qx "bucket locker-bkt from $SBD/site-empty.yaml" <<<"$o"'
   o="$(vsb "$SBD/both.yaml" "$SBD/kr-empty.yaml")"
   expect "values_sessions_bucket [$eng]: a later empty keyRoot is unknown, never the earlier one or 96bulls" 'grep -qx "keyroot - unknown: $SBD/kr-empty.yaml sets sessions-pipeline.ingestEdge.keyRoot empty (the chart rejects it)" <<<"$o" && grep -qx "bucket site-bkt from $SBD/both.yaml" <<<"$o"'
+  o="$(vsb "$SBD/site.yaml" "$SBD/locker.yaml" "$SBD/site-null.yaml")"
+  expect "values_sessions_bucket [$eng]: a later null site.sessionsBucket removes an earlier one (Locker bucket used)" 'grep -qx "bucket locker-bkt from $SBD/locker.yaml" <<<"$o"'
+  o="$(vsb "$SBD/site.yaml" "$SBD/site-noval.yaml")"
+  expect "values_sessions_bucket [$eng]: a later valueless site.sessionsBucket is null, never the earlier bucket or the string null" 'grep -qx "bucket - unset" <<<"$o"'
+  o="$(vsb "$SBD/both.yaml" "$SBD/kr-null.yaml")"
+  expect "values_sessions_bucket [$eng]: a later keyRoot ~ removes an earlier one -> labelled chart default" 'grep -qx "keyroot 96bulls chart default (null in $SBD/kr-null.yaml)" <<<"$o" && grep -qx "bucket site-bkt from $SBD/both.yaml" <<<"$o"'
+  o="$(vsb "$SBD/both.yaml" "$SBD/sp-null.yaml")"
+  expect "values_sessions_bucket [$eng]: a null sessions-pipeline removes keyRoot and the Locker bucket under it" 'grep -qx "keyroot 96bulls chart default (null in $SBD/sp-null.yaml)" <<<"$o" && grep -qx "bucket site-bkt from $SBD/both.yaml" <<<"$o"'
+  o="$(vsb "$SBD/locker.yaml" "$SBD/sp-null.yaml")"
+  expect "values_sessions_bucket [$eng]: a nulled Locker bucket is unset, labelled with the file" 'grep -qx "bucket - unset (null in $SBD/sp-null.yaml)" <<<"$o"'
+  o="$(vsb "$SBD/site.yaml" "$SBD/site-list.yaml")"
+  expect "values_sessions_bucket [$eng]: a list on site.sessionsBucket is unknown, never the earlier bucket" 'grep -q "^bucket - unknown: $SBD/site-list.yaml: .*site.sessionsBucket is a mapping or list" <<<"$o"'
   o="$(vsb "$T/no-such-values.yaml")"
   expect "values_sessions_bucket [$eng]: an unreadable file is unknown" 'grep -q "^bucket - unknown: " <<<"$o" && grep -q "^keyroot - unknown: " <<<"$o"'
 done
