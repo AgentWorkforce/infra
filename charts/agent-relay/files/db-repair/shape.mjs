@@ -139,6 +139,9 @@ export function digestNarrativeFinding(state, enabled) {
   if (state === "nologin" && enabled) {
     return ["warning", `${role} is NOLOGIN, but the digest narrative writer is enabled (databaseGuard.repair.digestNarrativeLogin or sessions-pipeline.sessionReadApi.digest.narrative.model): the writer cannot sign in. Fix, as the RDS master: ALTER ROLE ${role} LOGIN; (operator session erase must stay off while it can)`];
   }
+  if (state === "absent" && enabled) {
+    return ["warning", `${role} does not exist, but the digest narrative writer is enabled (databaseGuard.repair.digestNarrativeLogin or sessions-pipeline.sessionReadApi.digest.narrative.model): the writer cannot sign in. Create it as the RDS master the way scripts/selfhost/rds-setup.sh pre does (PROVISION_DIGEST_NARRATIVE_LOGIN=1), or turn the writer off`];
+  }
   if (state === "absent") return ["ok", `${role}: not created yet`];
   return ["ok", `${role}: ${state === "login" ? "LOGIN (digest narrative writer enabled)" : "NOLOGIN (operator session erase is not blocked by it)"}`];
 }

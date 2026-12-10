@@ -30,6 +30,9 @@
 source "$(dirname "$0")/lib.sh"
 need kubectl aws jq openssl
 [[ -n "${RDS_ADMIN_SECRET_ARN:-}" ]] || die "set RDS_ADMIN_SECRET_ARN (03 stored the master login as agent-relay/rds-admin)"
+PROVISION_DIGEST_NARRATIVE_LOGIN="${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}"
+[[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 0 || "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 1 ]] \
+  || die "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1 (got '$PROVISION_DIGEST_NARRATIVE_LOGIN'); nothing was changed"
 
 # The dedicated logins rds-setup.sh (pinned 3c54ec79, password_roles) creates.
 ALLOWED=(control_owner control_api_runtime hoopdb_owner sessions_pipeline_runtime relaycast_owner
@@ -60,13 +63,13 @@ done
 # prove a new password by signing in and no Secret uses it, so it gets a local password
 # file instead of a re-key, unless PROVISION_DIGEST_NARRATIVE_LOGIN=1 (the narrative writer).
 # A pending journal is resumed exactly as it was started.
-if [[ "${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}" != 1 && ! -s "$PEND/journal" ]]; then
+if [[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" != 1 && ! -s "$PEND/journal" ]]; then
   KEEP=()
   for r in "${ROLES[@]}"; do
     if [[ "$r" == bulls96_digest_narrative ]]; then
       mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR" "$STATE_DIR/passwords"
       [[ -s "$STATE_DIR/passwords/$r" ]] || { openssl rand -hex 24 | tr -d '\n' > "$STATE_DIR/passwords/$r"; chmod 600 "$STATE_DIR/passwords/$r"; }
-      info "$r: NOLOGIN by default, so not re-keyed; a local password file is enough for 03 (PROVISION_DIGEST_NARRATIVE_LOGIN=1 re-keys it)"
+      info "$r: NOLOGIN by default, so not re-keyed; a local password file is enough for 03. To re-key it for the narrative writer, first, as the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN; then rerun with PROVISION_DIGEST_NARRATIVE_LOGIN=1 (a NOLOGIN role can't prove a new password)"
     else KEEP+=("$r"); fi
   done
   ROLES=(${KEEP[@]+"${KEEP[@]}"})
@@ -187,6 +190,9 @@ if [[ "$s" == 1/* ]] && (( ok_all )); then
   fi
 else
   bad "not every login proved its new password (job '$s'; log above)"
+  if grep -q 'role "bulls96_digest_narrative" is not permitted to log in' "$LOGF"; then
+    info "bulls96_digest_narrative is NOLOGIN (its new password was accepted), so it can't sign in. As the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN; then rerun 03b to finish this journal. Without the narrative writer, run ALTER ROLE bulls96_digest_narrative NOLOGIN; again afterwards: operator session erase refuses every delete while it can log in"
+  fi
   info "the pending passwords stay in $PEND and 03 stays blocked: rerun 03b (it reuses them and converges) until it says DONE"
 fi
 finish

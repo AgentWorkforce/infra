@@ -223,6 +223,22 @@ class On(unittest.TestCase):
         self.assertEqual(sorted((d['kind'], d['metadata']['name']) for d in docs),
                          sorted((d['kind'], d['metadata']['name']) for d in self.docs))
 
+    def test_digest_narrative_login(self):
+        # bulls96_digest_narrative is NOLOGIN on a fresh HoopDb unless the narrative writer
+        # is on: the opt-in, or a model on a running session-read-api (a leftover model
+        # with the read API off deploys no writer).
+        cfg = lambda *extra: json.loads(find(render(*ON, *extra), 'ConfigMap', 'agent-relay-db-repair')['data']['config.json'])
+        self.assertIs(cfg()['digestNarrativeLogin'], False)
+        self.assertIs(cfg('--set', 'databaseGuard.repair.digestNarrativeLogin=true')['digestNarrativeLogin'], True)
+        model = ('--set', 'sessions-pipeline.sessionReadApi.digest.enabled=true',
+                 '--set', 'sessions-pipeline.sessionReadApi.digest.narrative.model=gpt-test',
+                 '--set', 'sessions-pipeline.sessionReadApi.digest.narrative.apiKey.existingSecret=digest-model',
+                 '--set', 'sessions-pipeline.sessionReadApi.digest.narrative.apiKey.key=OPENAI_API_KEY',
+                 '--set', 'sessions-pipeline.sessionReadApi.digest.narrative.writerDatabaseUrl.existingSecret=digest-writer',
+                 '--set', 'sessions-pipeline.sessionReadApi.digest.narrative.writerDatabaseUrl.key=READ_API_DIGEST_NARRATIVE_DB_URL')
+        self.assertIs(cfg(*model, '--set', 'sessions-pipeline.sessionReadApi.enabled=false')['digestNarrativeLogin'], False)
+        self.assertIs(cfg(*model, '--set', 'sessions-pipeline.sessionReadApi.enabled=true')['digestNarrativeLogin'], True)
+
     def test_reown_not_a_bool(self):
         # Checked whether or not the repair is on.
         for extra in (ON, []):

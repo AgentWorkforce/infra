@@ -441,7 +441,7 @@ worker_transition_prereqs() {
     || echo "NO $n lacks $WT_INGEST_ENV=1 :: the fence-aware fence keys (global.operatorSessionErase.workerTransition.enabled) are not deployed; rerun --stage fence once they are"
   # Migrations: no cheap read of the applied migration list here (96bulls and upstream keep their
   # own ledgers). The function exists only once the release's migrations ran: the Job checks pg_proc.
-  owner="$(v "$SP.worker.migrations.hoopdb.existingSecret // \"agent-relay-secrets\"")"; key="$(v "$SP.worker.migrations.hoopdb.key // \"HOOPDB_MIGRATION_URL\"")"
+  read -r owner key <<<"$(migration_owner_ref)"
   WT_SECRET="$owner"; WT_KEY="$key"
   # TLS to RDS verified (PGSSLMODE=verify-full against the rds-ca ConfigMap), as 03b's owner Jobs do
   k get cm rds-ca >/dev/null 2>&1 && echo "OK ConfigMap rds-ca present (the owner connection verifies the RDS certificate)" \
@@ -511,6 +511,17 @@ SH
   else grep -E '^(FUNC|MODE|SELECTED|ERROR) ' <<<"$out" || true; echo "ERROR the Job $name did not complete (status '$s'; kubectl -n $NAMESPACE logs job/$name)"; fi
   k delete job "$name" --ignore-not-found --wait=false >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
 }
+# migration_owner_ref: "<Secret> <key>" of the HoopDb migration owner URL, as the migrate Job
+# reads it. helm get values --all keeps the chart's empty defaults (worker.migrations.hoopdb is
+# "" / ""), while databaseGuard.repair fills them only at render time (_db-repair.tpl
+# dbRepair.layout): an empty value takes that same fill (worker.hoopdb.existingSecret, then
+# worker.existingSecret, then agent-relay-secrets; key HOOPDB_MIGRATION_URL). An explicit
+# value is kept as it is.
+migration_owner_ref() {
+  v "([$SP.worker.migrations.hoopdb.existingSecret, $SP.worker.hoopdb.existingSecret, $SP.worker.existingSecret]
+      | map(select(type == \"string\" and . != \"\")) | first // \"agent-relay-secrets\") + \" \" +
+     ($SP.worker.migrations.hoopdb.key | if type == \"string\" and . != \"\" then . else \"HOOPDB_MIGRATION_URL\" end)"
+}
 # Select the worker transition: once per install, before the first erase (the fence stage, after
 # its rollout: only then does the ingest edge carry SESSION_ERASE_WORKER_TRANSITION=1, so that is
 # the earliest point where every attested fact holds; no erase is possible before bytes and api).
@@ -576,7 +587,7 @@ worker_transition_select() {
 # ERASE_ACCEPT_SOURCE_COLLISIONS=yes: only those sessions are refused; enable the API for the rest.
 : "${ERASE_ACCEPT_SOURCE_COLLISIONS:=}"
 erase_db_job() { # owner-secret key
-  local name img script s="" _ out
+  local name img script s="" _ out uid
   name="kit-erase-db-$WT_HASH-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
   script="$(private_tmp)"
@@ -600,7 +611,7 @@ DBSH
   k create cm "$name" --from-file=db.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
   jq -n --arg n "$name" --arg img "$img" --arg s "$1" --arg key "$2" '
    { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n },
-     spec: { backoffLimit: 0, ttlSecondsAfterFinished: 300, template: { spec: {
+     spec: { backoffLimit: 0, activeDeadlineSeconds: 600, ttlSecondsAfterFinished: 300, template: { spec: {
        restartPolicy: "Never", automountServiceAccountToken: false,
        securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
        volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca" } } ],
@@ -611,6 +622,12 @@ DBSH
          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
          volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
     | k apply -f - >/dev/null || { echo "ERROR can't create the Job $name"; k delete cm "$name" --ignore-not-found >/dev/null 2>&1; return 0; }
+  # The Job owns the ConfigMap, so a Ctrl-C or TERM below (this runs in a subshell; the exit trap
+  # can't see it) still removes both: the deadline fails a stuck Job, its TTL deletes it, and
+  # Kubernetes then deletes the ConfigMap. The normal path below deletes both at once.
+  uid="$(k get job "$name" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+  [[ -z "$uid" ]] || k patch cm "$name" --type merge -p "$(jq -cn --arg n "$name" --arg u "$uid" \
+    '{metadata: {ownerReferences: [{apiVersion: "batch/v1", kind: "Job", name: $n, uid: $u}]}}')" >/dev/null 2>&1 || true
   for _ in $(seq "${DBCHECK_WAIT_LOOPS:-60}"); do
     s="$(k get job "$name" -o jsonpath='{.status.succeeded}{"/"}{.status.failed}' 2>/dev/null || true)"
     [[ "$s" == 1/* || "$s" == */1 ]] && break; sleep "${DBCHECK_POLL:-3}"
@@ -624,7 +641,7 @@ DBSH
 # OK/NO lines for report(): each blocker with its fix. Nothing here changes the database.
 erase_db_prereqs() {
   local owner key out val n
-  owner="$(v "$SP.worker.migrations.hoopdb.existingSecret // \"agent-relay-secrets\"")"; key="$(v "$SP.worker.migrations.hoopdb.key // \"HOOPDB_MIGRATION_URL\"")"
+  read -r owner key <<<"$(migration_owner_ref)"
   if ! k get cm rds-ca >/dev/null 2>&1; then
     echo "NO ConfigMap rds-ca missing, so the erase database check can't run :: 03-install.sh writes it; the check verifies TLS to RDS (verify-full) and never falls back to plaintext"; return 0
   fi

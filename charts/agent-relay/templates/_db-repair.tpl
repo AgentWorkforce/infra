@@ -193,7 +193,7 @@ release names in one namespace never share these objects. */ -}}
   "masterSecret" (dict "name" (toString ($ms.name | default "")) "usernameKey" (toString ($ms.usernameKey | default "username")) "passwordKey" (toString ($ms.passwordKey | default "password")) "hostKey" (toString ($ms.hostKey | default "host")))
   "host" (toString ($r.host | default ""))
   "reownMasterObjects" (eq (toString (dig "reownMasterObjects" false $r)) "true")
-  "digestNarrativeLogin" (or (eq (toString (dig "digestNarrativeLogin" false $r)) "true") (ne (toString (dig "sessionReadApi" "digest" "narrative" "model" "" $sp)) ""))
+  "digestNarrativeLogin" (or (eq (toString (dig "digestNarrativeLogin" false $r)) "true") (and (dig "sessionReadApi" "enabled" false $sp) (ne (toString (dig "sessionReadApi" "digest" "narrative" "model" "" $sp)) "")))
   "sqlDir" "/sql"
   "repairDeployments" ($live.deployments | default list)
   "repairJobs" ($live.jobs | default list)

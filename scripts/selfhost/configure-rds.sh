@@ -191,6 +191,12 @@ DEDICATED_LOGINS=(control_owner control_api_runtime hoopdb_owner sessions_pipeli
 # sign-in check and its missing password file is replaced locally, never re-keyed.
 DIGEST_NARRATIVE_ROLE=bulls96_digest_narrative
 digest_narrative_login_optional() { [[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" != 1 ]]; }
+# digest_nologin_remedy <job log>: when PROVISION_DIGEST_NARRATIVE_LOGIN=1 met a NOLOGIN
+# role, the one thing to do (no new password fixes it).
+digest_nologin_remedy() {
+  grep -qE "^AUTH_NOLOGIN $DIGEST_NARRATIVE_ROLE( |:|$)" "$1" 2>/dev/null || return 0
+  printf '%s' " $DIGEST_NARRATIVE_ROLE is NOLOGIN in the database (its saved password is accepted), but PROVISION_DIGEST_NARRATIVE_LOGIN=1 asks for the narrative writer: as the RDS master, ALTER ROLE $DIGEST_NARRATIVE_ROLE LOGIN; (operator session erase then refuses every delete), or unset PROVISION_DIGEST_NARRATIVE_LOGIN."
+}
 # Database -> its dedicated owner (--reown-master-objects; HoopDb is never re-owned).
 REOWN_TARGETS="relaycontrol:control_owner relaycast:relaycast_owner"
 JOB_POLL_SECONDS="${JOB_POLL_SECONDS:-5}"
@@ -709,7 +715,9 @@ rekey_pending() { [[ -s "$(rekey_dir)/journal" ]]; }
 #                           gives only after the password was accepted (no CONNECT
 #                           on database postgres)
 #        AUTH_FAIL <role>   password authentication explicitly failed for this user
-#        AUTH_UNKNOWN        another error, including DNS, TLS or NOLOGIN
+#        AUTH_NOLOGIN <role> the password was accepted, but the role is NOLOGIN
+#                           (PostgreSQL checks LOGIN only after authentication)
+#        AUTH_UNKNOWN        another error, including DNS or TLS
 # Exit 0 only when every login is AUTH_OK.
 rekey_job_sh() { cat <<'SH'
 set -u
@@ -745,6 +753,8 @@ while read -r r; do
         echo "AUTH_OK $r (signed in; CONNECT on database postgres refused after authentication)" ;;
       *"FATAL:  password authentication failed for user \"$r\""*)
         echo "AUTH_FAIL $r: password authentication failed"; fail=1 ;;
+      *"FATAL:  role \"$r\" is not permitted to log in"*)
+        echo "AUTH_NOLOGIN $r: the password was accepted, but the role is NOLOGIN"; fail=1 ;;
       *) echo "AUTH_UNKNOWN $r: sign-in inconclusive"; fail=1 ;;
     esac
   fi
@@ -818,6 +828,9 @@ verify_saved_logins() {
   for r in "${roles[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
   run_login_job "$job" "$sd" 1 >&2 || true
   [[ -z "${REKEY_SECRET_LIVE:-}" ]] || return 1
+  if [[ -n "$(digest_nologin_remedy "$WORK/$job.log")" ]]; then
+    die "the saved-login check stopped:$(digest_nologin_remedy "$WORK/$job.log") No Secret was written; nothing after step 3 ran"
+  fi
   # Every login needs an explicit result; a Job that stopped part way checked nothing.
   for r in "${roles[@]}"; do grep -qE "^AUTH_(OK|FAIL) $r( |:|$)" "$WORK/$job.log" || return 1; done
   for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || bad="$bad $r"; done
@@ -948,7 +961,7 @@ rekey_logins() {
   if run_login_job "$job" "$sd" 0; then state=Complete; fi
   for r in "${roles[@]}"; do grep -qE "^AUTH_OK $r( |$)" "$WORK/$job.log" || ok_all=0; done
   if [[ "$state" != Complete || "$ok_all" != 1 ]]; then
-    die "not every login proved its new password (Job: $state; log above). The pending passwords stay in $pend and nothing was saved: fix the cause, then rerun with --rekey-missing-logins (it reuses them and converges)"
+    die "not every login proved its new password (Job: $state; log above).$(digest_nologin_remedy "$WORK/$job.log") The pending passwords stay in $pend and nothing was saved: fix the cause, then rerun with --rekey-missing-logins (it reuses them and converges)"
   fi
   # Publish: copy, read back, and only then drop the journal.
   mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"

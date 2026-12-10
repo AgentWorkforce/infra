@@ -42,6 +42,11 @@
 #                         (session-read-api digest.narrative.model), which cannot
 #                         run together with operator session erase. Fresh
 #                         installs only; an existing install is left unchanged.
+#                         Set it on every install that runs the narrative
+#                         writer: the chart values (digest.narrative.model,
+#                         databaseGuard.repair.digestNarrativeLogin) never change
+#                         a role this script created. For an existing role, as
+#                         the RDS master: ALTER ROLE bulls96_digest_narrative LOGIN;
 #
 # It is safe to run again: existing roles, databases and generated passwords are
 # reused. It prints no passwords or connection strings. Credentials are written

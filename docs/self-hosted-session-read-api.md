@@ -137,17 +137,26 @@ operator erase API together with a `digest.narrative.model`:
 
 | Path | Default | Narrative writer opt-in (fresh install) |
 | --- | --- | --- |
-| `scripts/selfhost/configure-rds.sh`, `rds-setup.sh pre` | NOLOGIN | `PROVISION_DIGEST_NARRATIVE_LOGIN=1` |
+| `rds-setup.sh pre` from this checkout, or `configure-rds.sh` with `RELEASE_VERSION=checkout` | NOLOGIN | `PROVISION_DIGEST_NARRATIVE_LOGIN=1` |
+| `configure-rds.sh` with a published `RELEASE_VERSION` (the default), and the EKS recipe's vendored copy | **LOGIN**: it downloads `rds-setup.sh` pinned at `RDS_SETUP_COMMIT` (2026.11.18), which predates this change | run `ALTER ROLE bulls96_digest_narrative NOLOGIN;` as the RDS master after the install, until a release moves the pin |
 | `scripts/selfhost/rds-hoopdb-activate.sql` (manual RDS setup) | NOLOGIN | `-v digest_login=1` |
-| `databaseGuard.repair` (db-repair hook) | NOLOGIN | `databaseGuard.repair.digestNarrativeLogin=true`, or a `digest.narrative.model` |
+| `databaseGuard.repair` (db-repair hook) | NOLOGIN | `databaseGuard.repair.digestNarrativeLogin=true`, or a `digest.narrative.model` with `sessionReadApi.enabled` |
 
-On an existing install, enable the writer as the RDS master with
-`ALTER ROLE bulls96_digest_narrative LOGIN;` (its password is the saved
-`bulls96_digest_narrative` file under `~/.agent-relay-install/passwords`, or
-`hoopdb-login-url-bulls96_digest_narrative` when db-repair built the install).
+`08-session-erase.sh --stage api` checks the role whichever path built the
+install, and refuses to turn the erase API on while it can log in.
+
+To enable the writer on an existing install, set its login and a password you
+know in one statement, as the RDS master:
+`ALTER ROLE bulls96_digest_narrative LOGIN PASSWORD '<password>';`, and use
+that password in `writerDatabaseUrl`. Use the saved
+`bulls96_digest_narrative` file under `~/.agent-relay-install/passwords` (or
+`hoopdb-login-url-bulls96_digest_narrative` when db-repair built the install)
+only if that install created the role: when `configure-rds.sh` or `03b` wrote
+the file because it was missing, the file is a local placeholder that does not
+match the database, so set a new password as above.
 If you are not running the writer and the role can log in (every install
-built before this change), make it NOLOGIN, as the RDS master:
-`ALTER ROLE bulls96_digest_narrative NOLOGIN;`
+built before this change, and the published installer above), make it
+NOLOGIN, as the RDS master: `ALTER ROLE bulls96_digest_narrative NOLOGIN;`
 
 ## Self-issued tokens
 

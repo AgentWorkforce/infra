@@ -27,7 +27,7 @@ test("digestNarrativeLogin creates it LOGIN; nothing else in the transaction cha
   assert.equal(on.replace("bulls96_digest_narrative LOGIN", "bulls96_digest_narrative NOLOGIN"), off);
 });
 
-test("an existing role is reported with its fix, never changed", () => {
+test("an existing role is reported with its fix", () => {
   const [level, msg] = digestNarrativeFinding("login", false);
   assert.equal(level, "warning");
   assert.match(msg, /operator session erase refuses every delete/);
@@ -37,4 +37,6 @@ test("an existing role is reported with its fix, never changed", () => {
   assert.equal(digestNarrativeFinding("nologin", false)[0], "ok");
   assert.equal(digestNarrativeFinding("login", true)[0], "ok");
   assert.equal(digestNarrativeFinding("absent", false)[0], "ok");
+  assert.equal(digestNarrativeFinding("absent", true)[0], "warning");
+  assert.match(digestNarrativeFinding("absent", true)[1], /does not exist, but the digest narrative writer is enabled/);
 });

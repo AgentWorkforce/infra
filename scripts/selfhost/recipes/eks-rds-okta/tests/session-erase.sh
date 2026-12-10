@@ -74,8 +74,11 @@ def values(s):
         "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": dict({"region": os.environ.get("STUB_OS_REGION", "" if env("STUB_SITE_OS") else "us-west-2"), "indexPrefix": "relayhistory"}, **({"url": env("STUB_OS_URL")} if env("STUB_OS_URL") else {}))}},
         "nativeConsumer": {"enabled": backend == "postgres"},
         "alleyoop": {"deployment": {"enabled": False}, "ingest": {"replicas": 1}},
-        "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
-                   "sessionAnalysis": {"enabled": False}},
+        "worker": dict({"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
+                   "sessionAnalysis": {"enabled": False},
+                   # the chart's own defaults, as helm get values --all shows them: empty, filled only at render time
+                   "migrations": {"hoopdb": {"existingSecret": "", "key": ""}}},
+                   **({"hoopdb": {"existingSecret": env("STUB_WORKER_HOOPDB_SECRET")}} if env("STUB_WORKER_HOOPDB_SECRET") else {})),
         "operatorSessionErase": {
           "api": {"enabled": s["api"], "existingSecret": s["apiSecret"], "secretKey": "SESSION_ERASE_API_SECRET", "previousSecretKey": ""},
           "bytes": {"enabled": s["bytes"], "aws": {"roleArn": s["roleArn"]},
@@ -328,6 +331,10 @@ if "apply" in a and "-" in a and "--dry-run=client" not in a:
     open(os.path.join(W, "job-kit-erase-wt-%s.json" % n.split("-")[3]), "w").write(json.dumps(job)); sys.exit(0)
 if "get" in a and "job" in a and "jsonpath" in j:
     n = a[a.index("job") + 1]
+    if "{.metadata.uid}" in j: print("uid-" + n, end=""); sys.exit(0)
+    if n.startswith("kit-erase-db-"):
+        # STUB_DB_HANG: the Job never finishes (neither succeeded nor failed)
+        print("/" if os.environ.get("STUB_DB_HANG") else "1/", end=""); sys.exit(0)
     print("" if os.environ.get("STUB_WT_HANG") and n.split("-")[3] == os.environ["STUB_WT_HANG"] else "1/", end=""); sys.exit(0)
 # the erase database check: STUB_DB_* are its findings (defaults: nothing blocks)
 if "logs" in a and "job/kit-erase-db-" in j:
@@ -640,15 +647,20 @@ expect "api: a bulls96_digest_narrative that can log in refuses the stage with t
 expect "api: the erase database check is one read-only Job as the HoopDb migration owner (URL from the Secret, TLS verified)" \
   'jq -e "(.spec.template.spec.containers[0].env | (map(select(.name == \"OWNER_URL\"))[0].valueFrom.secretKeyRef == {name: \"agent-relay-secrets\", key: \"HOOPDB_MIGRATION_URL\"}) and (map(select(.name == \"PGOPTIONS\"))[0].value == \"-c default_transaction_read_only=on\") and (map(select(.name == \"PGSSLMODE\"))[0].value == \"verify-full\")) and (.spec.template.spec.volumes | map(select(.name == \"ca\"))[0].configMap == {name: \"rds-ca\"})" "$W/job-kit-erase-db.json" >/dev/null && grep -qE "^kit-erase-db-[0-9a-f]{8}-[0-9a-f]{6}$" "$W/db-jobs.log" && grep -q "delete job kit-erase-db-" "$W/k.log" && grep -q "delete cm kit-erase-db-" "$W/k.log"'
 expect "api: the erase database check never puts the owner URL in argv, evidence or output" 'noleak SYNTH_OWNER_PW "$o"'
+expect "api: the erase database check Job owns its ConfigMap (removed with it after a Ctrl-C) and has a deadline" \
+  'grep -qE "patch cm kit-erase-db-[0-9a-f]{8}-[0-9a-f]{6} --type merge -p .*\"ownerReferences\":\[\{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"name\":\"kit-erase-db-[0-9a-f]{8}-[0-9a-f]{6}\",\"uid\":\"uid-kit-erase-db-" "$W/k.log" && jq -e ".spec.activeDeadlineSeconds == 600" "$W/job-kit-erase-db.json" >/dev/null'
 o="$(STUB_DB_BRIEF=1 STUB_DB_NARRATIVES=3 STUB_DB_COLLISIONS=2 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: a live brief writer, cached narratives and colliding ids each refuse the stage with their fix" \
   '[[ $rc != 0 ]] && grep -q "FAIL  the session brief document writer is live" <<<"$o" && grep -q "SELECT sessions.set_session_brief_documents_live(false);" <<<"$o" && grep -q "FAIL  sessions.daily_digest_narratives holds 3 cached narrative(s)" <<<"$o" && grep -q "DELETE FROM sessions.daily_digest_narratives;" <<<"$o" && grep -q "FAIL  2 session id(s) are used by more than one harness" <<<"$o" && grep -q "ERASE_ACCEPT_SOURCE_COLLISIONS=yes" <<<"$o" && grep -qF "stage api refused: 3 unmet requirement(s)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
 o="$(STUB_DB_ERROR=1 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: an erase database check that could not run refuses the stage (never assumed clean)" \
   '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish (psql: could not connect to server)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
-o="$(STUB_DB_HANG=1 DBCHECK_WAIT_LOOPS=1 DBCHECK_POLL=0 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
-expect "api: an erase database check Job that never finishes refuses the stage" \
-  '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_DB_HANG=1 DBCHECK_WAIT_LOOPS=2 DBCHECK_POLL=0 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: an erase database check Job that never finishes refuses the stage (polled to the limit)" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish (the Job kit-erase-db-[0-9a-f]*-[0-9a-f]* did not complete (status ./.;" <<<"$o" && [[ $(grep -c "get job kit-erase-db-.* -o jsonpath={.status.succeeded}" "$W/k.log") -ge 2 ]] && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_WORKER_HOOPDB_SECRET=worker-hoopdb ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: empty worker.migrations.hoopdb values take the render-time fill (worker.hoopdb.existingSecret, key HOOPDB_MIGRATION_URL)" \
+  '[[ $rc != 0 ]] && grep -q "no HoopDb migration owner URL in Secret worker-hoopdb (HOOPDB_MIGRATION_URL)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: applies, Control probe gets 401 (exit 0)" '[[ $rc == 0 ]] && grep -q "refused (401)" <<<"$o" && grep -q "relay-control calls http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" <<<"$o"'
 APIV="$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET" 2>/dev/null)"

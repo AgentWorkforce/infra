@@ -574,6 +574,14 @@ expect "R1 only the digest narrative role listed: nothing to re-key, no Job" '[[
 o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_FAIL bulls96_digest_narrative: password authentication failed\n' 'bulls96_digest_narrative')"; rc=$?
 expect "R1 PROVISION_DIGEST_NARRATIVE_LOGIN=1 re-keys the digest narrative login like any other" '[[ $rc != 0 && -n "$(JR)" ]] && ! grep -q "nothing to re-key" <<<"$o"'
 rm -rf "$T"/fstate/rekey-pending
+o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_FAIL bulls96_digest_narrative: psql: error: FATAL:  role "bulls96_digest_narrative" is not permitted to log in\n' 'bulls96_digest_narrative')"; rc=$?
+expect "R1 the opt-in re-key of a NOLOGIN digest role names its fix (ALTER ROLE ... LOGIN) and keeps the journal" \
+  '[[ $rc != 0 && -n "$(JR)" ]] && grep -q "bulls96_digest_narrative is NOLOGIN (its new password was accepted)" <<<"$o" && grep -q "ALTER ROLE bulls96_digest_narrative LOGIN; then rerun 03b" <<<"$o"'
+rm -rf "$T"/fstate/rekey-pending
+: > "$T/k.log"
+o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=yes W03b 1/ '' 'control_owner bulls96_digest_narrative')"; rc=$?
+expect "R1 PROVISION_DIGEST_NARRATIVE_LOGIN other than 0 or 1 refuses before anything is written" \
+  '[[ $rc != 0 ]] && grep -q "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1 (got .yes.)" <<<"$o" && [[ ! -s "$T/k.log" && -z "$(JR)" ]]'
 
 # R1: the embedded Job script against a stateful psql "server"
 RJ="$(ls -t "$FK"/evidence/*03b-rekey-logins*/rekey.sh | head -1)"; JD="$T/job"; rm -rf "$JD"; mkdir -p "$JD/s" "$JD/w" "$JD/bin" "$JD/db"
