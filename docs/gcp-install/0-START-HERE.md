@@ -277,20 +277,21 @@ state into it before anyone else plans against the project. In your root, add
 a backend and migrate, with its own prefix:
 
 ```sh
+P=foundation   # this root's own prefix: never one another root uses
 # Writes the GCS backend override; stops if one exists without a gcs backend.
 if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
 else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
-P=foundation   # one prefix per root, never shared
-[ -z "$(gcloud storage ls "gs://<project id>-tfstate/$P/" 2>/dev/null)" ] &&   # stops if that prefix already holds a state
 terraform init -migrate-state -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=$P" &&
 terraform plan   # must show no changes
 ```
 
-If the snippet stops at the first line, the root already has a
-`backend_override.tf` for other settings: add `backend "gcs" {}` inside its
-`terraform` block yourself, keep the rest, and run it again. If it stops at
-the prefix check, choose another prefix: migrating two roots into one prefix
-replaces the first root's state.
+If it stops before `init`, the root already has a `backend_override.tf`
+without a GCS backend: in that file, replace its `backend` block with
+`backend "gcs" {}` (or add one inside its `terraform` block if it has none),
+keep the rest, and run the snippet again. If `init` asks whether to overwrite
+an existing state in the bucket, answer `no` and choose another prefix unless
+that state is this root's own from an earlier migration: copying over it
+replaces another root's state.
 
 If the state file is lost, write `import` blocks for every resource your code
 declares and run `terraform plan` against a new state in the bucket. Apply only
