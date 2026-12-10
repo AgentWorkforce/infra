@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check functions are called by name from the check table, which shellcheck cannot follow.
+# shellcheck disable=SC2317
 # shellcheck disable=SC2016,SC2329  # go-templates are literal; trap handlers run via trap
 # =============================================================================
 # agent-relay-doctor.sh: one READ-ONLY diagnostic of a self-hosted Agent Relay
