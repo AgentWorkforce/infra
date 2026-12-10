@@ -372,3 +372,15 @@ run "adopting_cloud_sql_requires_the_admin_login" {
 
   expect_failures = [var.existing_cloud_sql_instance]
 }
+
+run "adopting_cloud_sql_rejects_an_empty_admin_username" {
+  command = plan
+
+  variables {
+    existing_cloud_sql_instance              = "customer-pg"
+    existing_cloud_sql_admin_username        = ""
+    existing_cloud_sql_admin_password_secret = "customer-pg-admin"
+  }
+
+  expect_failures = [var.existing_cloud_sql_instance]
+}

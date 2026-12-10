@@ -71,6 +71,8 @@ g() {
   rm -f "$err"
   return $rc
 }
+# Was the last g() call refused?
+denied() { [[ -s "$DENIED" ]]; }
 # Each check starts with a clean permission record.
 check() { : >"$DENIED"; }
 # projects/<p>/global/networks/<n> from a network name, path or URL.
@@ -97,7 +99,13 @@ else
   [[ "$(jq -r '.addonsConfig.httpLoadBalancing.disabled // false' <<<"$cl")" != true ]] && pass "HTTP load balancing add-on on" || miss "HTTP load balancing add-on (it creates the Ingress load balancer)"
   dp="$(jq -r '.networkConfig.datapathProvider // empty' <<<"$cl")"
   np="$(jq -r '.networkPolicy.enabled // false' <<<"$cl")"
-  [[ "$dp" == ADVANCED_DATAPATH || "$np" == true ]] && pass "NetworkPolicy enforcement (${dp:-legacy}, add-on $np)" || miss "NetworkPolicy enforcement (Dataplane V2 or the NetworkPolicy add-on, step 2)"
+  if [[ "$dp" == ADVANCED_DATAPATH ]]; then
+    pass "NetworkPolicy enforcement (Dataplane V2)"
+  elif [[ "$np" == true ]]; then
+    warn "NetworkPolicy add-on enabled: confirm calico-node runs on every node (step 2) before relying on it"
+  else
+    miss "NetworkPolicy enforcement (Dataplane V2 or the NetworkPolicy add-on, step 2)"
+  fi
   private_ep="$(jq -r '.privateClusterConfig.enablePrivateEndpoint // false' <<<"$cl")"
   enforced="$(jq -r '.masterAuthorizedNetworksConfig.privateEndpointEnforcementEnabled // false' <<<"$cl")"
   nets="$(jq -r '[.masterAuthorizedNetworksConfig.cidrBlocks[]?.cidrBlock] | join(",")' <<<"$cl")"
@@ -111,11 +119,14 @@ else
   if ! command -v kubectl >/dev/null; then
     warn "kubectl not installed: cluster access and Kubernetes Secret checks skipped"
   else
-    server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
+    # Pin one context for every kubectl call below, so a context switch while
+    # this runs cannot make another cluster answer.
+    kctx="$(kubectl config current-context 2>/dev/null || true)"
+    server="$(kubectl config view --minify --context "$kctx" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
     host="$(sed -E 's#^https?://##; s#[:/].*$##' <<<"$server")"
     if [[ -z "$host" ]] || ! grep -qw -- "$host" <<<"$endpoints"; then
       miss "current kubectl context (${server:-none}) is not $CLUSTER: run gcloud container clusters get-credentials $CLUSTER --location $REGION"
-    elif kubectl version --request-timeout=8s >/dev/null 2>&1; then
+    elif kubectl --context "$kctx" version --request-timeout=8s >/dev/null 2>&1; then
       kube_ok=1
       pass "kubectl reaches $CLUSTER ($host) from here"
     else
@@ -163,18 +174,25 @@ else
       for pol in $sp; do
         if grep -qw -- "$pol" <<<"$attached"; then
           pass "Cloud Armor policy $pol is attached to a backend service"
-          g compute security-policies describe "$pol" --format=json | jq -e '[.rules[]?.match.expr.expression // ""] | any(test("request\\.headers"))' >/dev/null \
-            && pass "Cloud Armor policy $pol has a request-header rule (origin header)" \
-            || warn "Cloud Armor policy $pol has no request-header rule: check it admits only requests with the origin header"
+          # Heuristic only: a header deny rule is necessary, not proof of the
+          # origin-header rule, so this never prints PASS.
+          g compute security-policies describe "$pol" --format=json | jq -e '[.rules[]? | select((.action // "") | startswith("deny")) | .match.expr.expression // "" | select(test("request\\.headers") and (test("request\\.headers\\[.host.\\]") | not))] | length > 0' >/dev/null \
+            && warn "Cloud Armor policy $pol has a deny rule on a request header: confirm it rejects requests without the correct origin header" \
+            || warn "Cloud Armor policy $pol has no deny rule on a request header: check it admits only requests with the origin header"
         else
           warn "Cloud Armor policy $pol is not attached to any backend service yet (the chart attaches it at install)"
         fi
       done
     fi
     if (( kube_ok )); then
-      kubectl -n "$NAMESPACE" get secret agent-relay-origin-tls -o name >/dev/null 2>&1 \
-        && pass "origin certificate Secret $NAMESPACE/agent-relay-origin-tls" \
-        || miss "origin certificate Secret $NAMESPACE/agent-relay-origin-tls (Cloudflare Origin CA, 3-EDGE-HARDENING.md §3)"
+      kerr="$(kubectl --context "$kctx" -n "$NAMESPACE" get secret agent-relay-origin-tls -o name 2>&1 >/dev/null)"
+      if [[ -z "$kerr" ]]; then
+        pass "origin certificate Secret $NAMESPACE/agent-relay-origin-tls"
+      elif grep -q NotFound <<<"$kerr"; then
+        : >"$DENIED"; miss "origin certificate Secret $NAMESPACE/agent-relay-origin-tls (Cloudflare Origin CA, 3-EDGE-HARDENING.md §3)"
+      else
+        warn "origin certificate Secret $NAMESPACE/agent-relay-origin-tls not checked (could not read: $(head -1 <<<"$kerr"))"
+      fi
     else
       warn "origin certificate Secret $NAMESPACE/agent-relay-origin-tls not checked (no cluster access)"
     fi
@@ -207,14 +225,26 @@ done < <(jq -r '.[] | [.name, .databaseVersion, (.settings.ipConfiguration.serve
 if [[ -n "$sql_ok" ]]; then
   pass "Cloud SQL $sql_ok (POSTGRES_17, GOOGLE_MANAGED_CAS_CA, $REGION, private IP on the cluster VPC)"
   zone_ok=""
+  dns_denied=0
   if [[ -n "$sql_dns" ]]; then
-    while IFS='|' read -r z nets_; do
+    zones="$(g dns managed-zones list --filter='visibility=private' --format='value[separator="|"](name,dnsName,privateVisibilityConfig.networks[].networkUrl.list(separator=";"))' || true)"
+    denied && dns_denied=1
+    # The instance's own zone, or an enclosing one such as sql-psa.goog.
+    while IFS='|' read -r z zdns nets_; do
+      [[ -n "$z" ]] || continue
+      [[ "$sql_dns" == "$zdns" || "$sql_dns" == *".$zdns" ]] || continue
+      if [[ -n "$network" ]] && ! tr ';' '\n' <<<"$nets_" | while read -r u; do [[ "$(netpath "$u")" == "$network" ]] && echo y; done | grep -q y; then continue; fi
       rr="$(g dns record-sets list --zone "$z" --name "$sql_dns" --type A --format='value(rrdatas[0])' || true)"
-      [[ -n "$rr" && "$rr" == "$sql_ip" ]] || continue
-      if [[ -z "$network" ]] || tr ';' '\n' <<<"$nets_" | while read -r u; do [[ "$(netpath "$u")" == "$network" ]] && echo y; done | grep -q y; then zone_ok="$z"; fi
-    done < <(g dns managed-zones list --filter="visibility=private AND dnsName=$sql_dns" --format='value[separator="|"](name,privateVisibilityConfig.networks[].networkUrl.list(separator=";"))')
+      denied && dns_denied=1
+      [[ -n "$rr" && "$rr" == "$sql_ip" ]] && zone_ok="$z"
+    done <<<"$zones"
   fi
-  [[ -n "$zone_ok" ]] && pass "private DNS zone $zone_ok resolves $sql_dns to $sql_ip on the cluster VPC" || miss "private DNS zone on the cluster VPC with an A record ${sql_dns:-<instance>.sql-psa.goog.} -> ${sql_ip:-private IP}"
+  if [[ -n "$zone_ok" ]]; then
+    pass "private DNS zone $zone_ok resolves $sql_dns to $sql_ip on the cluster VPC"
+  else
+    (( dns_denied )) && echo denied >"$DENIED" || : >"$DENIED"
+    miss "private DNS zone on the cluster VPC with an A record ${sql_dns:-<instance>.sql-psa.goog.} -> ${sql_ip:-private IP}"
+  fi
 else
   miss "Cloud SQL for PostgreSQL 17, GOOGLE_MANAGED_CAS_CA, in $REGION, private IP on the cluster VPC${sql_bad:+ (not suitable:$sql_bad)}"
 fi
@@ -250,6 +280,8 @@ done < <(jq -r '.[] | [(.name | split("/") | last), .tier, (.transitEncryptionMo
 [[ -n "$redis_ok" ]] && pass "Memorystore $redis_ok, TLS, AUTH off, on the cluster VPC" || miss "Memorystore in $REGION, STANDARD_HA, transit encryption SERVER_AUTHENTICATION, AUTH off, on the cluster VPC${redis_bad:+ (not suitable:$redis_bad)}"
 
 check
+# Pull delivery: no push endpoint and no BigQuery or Cloud Storage export.
+PULL='(.pushConfig.pushEndpoint // "") == "" and .bigqueryConfig == null and .cloudStorageConfig == null'
 if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
   t="$(g pubsub topics describe "${PUBSUB_TOPIC##*/}" --format='value(name)' || true)"
   [[ -n "$t" ]] && pass "Pub/Sub topic ${PUBSUB_TOPIC##*/}" || miss "Pub/Sub topic ${PUBSUB_TOPIC##*/}"
@@ -258,17 +290,29 @@ if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
     miss "Pub/Sub subscription ${PUBSUB_SUBSCRIPTION##*/}"
   else
     st="$(jq -r '.topic // ""' <<<"$sj")"; dl="$(jq -r '.deadLetterPolicy.deadLetterTopic // ""' <<<"$sj")"
-    [[ "$(jq -r '.pushConfig.pushEndpoint // ""' <<<"$sj")" == "" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} is a pull subscription" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} must be a pull subscription (it has a push endpoint)"
-    [[ "${st##*/}" == "${PUBSUB_TOPIC##*/}" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${PUBSUB_TOPIC##*/}" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${st##*/}, not ${PUBSUB_TOPIC##*/}"
+    want_topic="${t:-projects/$PROJECT/topics/${PUBSUB_TOPIC##*/}}"
+    jq -e "$PULL" <<<"$sj" >/dev/null && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} is a pull subscription" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} must be a pull subscription (it has a push endpoint or a BigQuery/Cloud Storage export)"
+    [[ "$st" == "$want_topic" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} reads $want_topic" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} reads $st, not $want_topic"
     if [[ -n "$dl" ]] && g pubsub topics describe "${dl##*/}" --format='value(name)' >/dev/null; then
       pass "dead-letter topic ${dl##*/}"
-      dls=""
+      dls=""; dl_denied=0
+      cands="$(g pubsub topics list-subscriptions "${dl##*/}" --format='value(name)' || true)"
+      denied && dl_denied=1
       while read -r cand; do
         [[ -n "$cand" ]] || continue
-        push="$(g pubsub subscriptions describe "${cand##*/}" --format='value(pushConfig.pushEndpoint)' || true)"
-        [[ -z "$push" ]] && dls="${cand##*/}"
-      done < <(g pubsub topics list-subscriptions "${dl##*/}" --format='value(name)')
-      [[ -n "$dls" ]] && pass "dead-letter pull subscription $dls" || miss "a pull subscription on dead-letter topic ${dl##*/}"
+        # Accept only a subscription whose read succeeded and shows pull delivery.
+        if cj="$(g pubsub subscriptions describe "${cand##*/}" --format=json)"; then
+          jq -e "$PULL" <<<"$cj" >/dev/null && dls="${cand##*/}"
+        else
+          dl_denied=1
+        fi
+      done <<<"$cands"
+      if [[ -n "$dls" ]]; then
+        pass "dead-letter pull subscription $dls"
+      else
+        (( dl_denied )) && echo denied >"$DENIED" || : >"$DENIED"
+        miss "a pull subscription on dead-letter topic ${dl##*/}"
+      fi
     else
       miss "dead-letter policy and topic on ${PUBSUB_SUBSCRIPTION##*/}"
     fi
@@ -301,14 +345,35 @@ else
   miss "Artifact Registry repository $MIRROR_REPO in $REGION (step 5)"
 fi
 if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
+  check
   [[ -n "${number:-}" ]] || number="$(g projects describe "$PROJECT" --format='value(projectNumber)' || true)"
-  members="$(g storage buckets get-iam-policy "gs://$SESSIONS_BUCKET" --format=json | jq -r '.bindings[]? | select(.role=="roles/storage.objectUser") | .members[]?' || true)"
-  absent=""
-  for sa in "$HELM_RELEASE-worker" "$HELM_RELEASE-alleyoop" "$HELM_RELEASE-session-ingest-api" agent-relay-read-api agent-relay-search-indexer; do
-    want="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/$NAMESPACE/sa/$sa"
-    grep -qxF -- "$want" <<<"$members" || absent="$absent $sa"
-  done
-  [[ -z "$absent" ]] && pass "roles/storage.objectUser on $SESSIONS_BUCKET for all 5 pipeline service accounts" || miss "roles/storage.objectUser on $SESSIONS_BUCKET for:$absent"
+  if [[ -z "$number" ]]; then
+    warn "roles/storage.objectUser on $SESSIONS_BUCKET not checked (project number unreadable)"
+  else
+    policy="$(g storage buckets get-iam-policy "gs://$SESSIONS_BUCKET" --format=json || true)"
+    [[ -n "$policy" ]] || policy='{}'
+    # Unconditional grants verify access; a conditional one may cover only part of the bucket.
+    members="$(jq -r '.bindings[]? | select(.role=="roles/storage.objectUser" and .condition == null) | .members[]?' <<<"$policy" 2>/dev/null)"
+    cmembers="$(jq -r '.bindings[]? | select(.role=="roles/storage.objectUser" and .condition != null) | .members[]?' <<<"$policy" 2>/dev/null)"
+    absent=""; conditional=""
+    for sa in "$HELM_RELEASE-worker" "$HELM_RELEASE-alleyoop" "$HELM_RELEASE-session-ingest-api" agent-relay-read-api agent-relay-search-indexer; do
+      want="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/$NAMESPACE/sa/$sa"
+      if grep -qxF -- "$want" <<<"$members"; then
+        :
+      elif grep -qxF -- "$want" <<<"$cmembers"; then
+        conditional="$conditional $sa"
+      else
+        absent="$absent $sa"
+      fi
+    done
+    if [[ -n "$absent" ]]; then
+      miss "roles/storage.objectUser on $SESSIONS_BUCKET for:$absent"
+    elif [[ -n "$conditional" ]]; then
+      warn "roles/storage.objectUser on $SESSIONS_BUCKET is conditional for:$conditional (check the condition covers every object)"
+    else
+      pass "roles/storage.objectUser on $SESSIONS_BUCKET for all 5 pipeline service accounts"
+    fi
+  fi
 else
   warn "set SESSIONS_BUCKET to check its Workload Identity grants"
 fi
@@ -320,7 +385,7 @@ if [[ -n "${ADMIN_SECRET:-}" ]]; then
   [[ -n "$adm" ]] && pass "Cloud SQL admin password secret ${ADMIN_SECRET##*/}" || miss "Cloud SQL admin password secret ${ADMIN_SECRET##*/}"
 else
   adm="$(g secrets list --filter='name~admin' --format='value(name.basename())' | tr '\n' ' ' || true)"
-  warn "set ADMIN_SECRET to check the Cloud SQL admin password secret${adm:+ (admin-like names: $adm)}"
+  [[ -n "$adm" ]] && warn "set ADMIN_SECRET to check the Cloud SQL admin password secret (admin-like names: $adm)" || miss "Cloud SQL admin password secret (no secret with admin in its name; set ADMIN_SECRET if it has another name)"
 fi
 gen="$(g secrets list --filter='name~/agent-relay--' --format='value(name)' | wc -l | tr -d ' ')"
 if [[ "$gen" -ge 19 ]]; then
@@ -347,5 +412,5 @@ if [[ "$missing" -eq 0 ]]; then
   echo "RESULT: nothing missing for the $PROFILE profile. Review CHECK lines."
   exit 0
 fi
-echo "RESULT: $missing MISSING. Create them (step 4 adopts an existing Cloud SQL instance and bucket with the existing_* inputs) and run again."
+echo "RESULT: $missing MISSING. Create them and run again. To reuse an existing Cloud SQL instance or bucket, follow the install guide's bring-your-own section for the release you install."
 exit 1

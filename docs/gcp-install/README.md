@@ -55,10 +55,12 @@ Keep `name = "agent-relay"` in both Terraform roots for this prepared profile:
 the preparer uses `agent-relay-ingress`. The final `gkeIngress.staticIpName`
 must match `vpn_network.ingress.name` (or the manually reserved name).
 
-In each selected root:
+In each selected root, with its own prefix in the state bucket (`vpn-network`
+for the VPN root, `agent-relay` for the platform root, as in step 4):
 
 ```sh
-terraform init
+printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf
+terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=<prefix>"
 terraform plan -out=install.tfplan
 # Review target, changes and costs; apply only the approved saved plan.
 terraform apply install.tfplan

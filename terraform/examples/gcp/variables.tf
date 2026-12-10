@@ -117,8 +117,8 @@ variable "existing_cloud_sql_instance" {
   default     = null
 
   validation {
-    condition     = var.existing_cloud_sql_instance == null || (var.existing_cloud_sql_admin_username != null && var.existing_cloud_sql_admin_password_secret != null)
-    error_message = "With existing_cloud_sql_instance, also set existing_cloud_sql_admin_username and existing_cloud_sql_admin_password_secret: cloud-sql-setup.sh needs the administrator login."
+    condition     = var.existing_cloud_sql_instance == null || (try(trimspace(var.existing_cloud_sql_admin_username), "") != "" && try(trimspace(var.existing_cloud_sql_admin_password_secret), "") != "")
+    error_message = "With existing_cloud_sql_instance, also set a non-empty existing_cloud_sql_admin_username and existing_cloud_sql_admin_password_secret: cloud-sql-setup.sh needs the administrator login."
   }
 }
 

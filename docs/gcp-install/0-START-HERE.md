@@ -255,8 +255,14 @@ import {
 }
 ```
 
-Repeat for `relaycast`, `hoopdb` and `relayhistory` as they exist. If another
-Terraform state lists those databases, `terraform state rm` them there first.
+Repeat for `relaycast`, `hoopdb` and `relayhistory` as they exist
+(`relayhistory` exists only on legacy installs; leave out any that don't).
+
+**Another Terraform root already declares those databases?** Hand them over
+without deleting them: in the former root, delete the `google_sql_database`
+blocks (or their entries), run `terraform state rm` on their addresses, and
+check that its `terraform plan` now shows no database changes. Only then add
+the `import` blocks here. Both roots must never declare the same database.
 
 **Switching an existing install to adoption is not supported.** On a state
 that already created `module.postgres` or `module.sessions_bucket`, setting the
@@ -420,8 +426,10 @@ In a new project nothing else grants that read, and every pull fails with
 **Done when:** `MIRROR_ROOT` is not empty, eight `ok` lines, and the `grep -c`
 line prints a number above 10.
 
-**Skipped step 4, or using a registry Terraform doesn't manage?** Skip the `terraform output` line (there is no state to read), leave `image_mirror_repository`
-out of step 4, create the repository yourself, set
+**Skipped step 4, or using a registry Terraform doesn't manage?** Skip the
+`terraform output` line: without step 4 there is no state, and with an
+unmanaged mirror `image_mirror_root` is `null` even though step 4 created the
+rest. Leave `image_mirror_repository` out of step 4, create the repository yourself, set
 `MIRROR_ROOT=$REGION-docker.pkg.dev/<project id>/<repository>`, and grant the
 node service account `roles/artifactregistry.reader` on it (2-SERVICE-ACCOUNTS.md).
 
@@ -431,6 +439,9 @@ node service account `roles/artifactregistry.reader` on it (2-SERVICE-ACCOUNTS.m
 skip this step and follow [3-EDGE-HARDENING.md §4](3-EDGE-HARDENING.md#4-internal-only-behind-your-vpn)
 items 1–3 instead: a private address, DNS your VPN clients resolve, and your
 own certificate. Do not reserve a global address for an internal install.
+Complete item 4 (merge `values-gcp-internal.yaml` into `values.yaml`) right
+after step 9 and before step 11; set `STATIC_IP_NAME` in step 7 to the private
+address's name.
 
 **Public + Cloudflare:** reserve the address below, then make the four records
 **proxied** in Cloudflare and use a Cloudflare Origin CA certificate, as in
@@ -893,8 +904,9 @@ curl -fsS -o /dev/null -w "dashboard %{http_code}\n" "https://$DOMAIN/"
 curl -s -o /dev/null -w "history %{http_code}\n" "https://history.$DOMAIN/v1/sessions"
 ```
 
-**Done when:** `Active`, then `api ok`, `cast ok`, `dashboard 200` and
-`history 401`.
+**Done when:** Public: `Active`, then `api ok`, `cast ok`, `dashboard 200`
+and `history 401`. Cloudflare and Internal: the 3-EDGE-HARDENING.md check
+above, then the same four endpoint results.
 
 **The Ingress can take 15 to 20 minutes to get its address** after step 11.
 The certificate cannot leave `Provisioning` before that. To look:
@@ -1460,9 +1472,11 @@ cd infra/terraform/examples/gcp
 sed -i.orig 's/^deletion_protection *= *true/deletion_protection  = false/' terraform.tfvars
 grep -n '^deletion_protection' terraform.tfvars
 terraform apply
-if terraform state list | grep -qE '^module\.sessions_bucket(\[0\])?\.google_storage_bucket\.this$'; then
-  gcloud storage rm -r -a "gs://$SESSIONS_BUCKET/**"   # only a bucket this state created
-fi
+# Purge only the bucket this state created, using the name in state.
+OWNED_BUCKET="$( { terraform state show -no-color 'module.sessions_bucket[0].google_storage_bucket.this' ||
+  terraform state show -no-color 'module.sessions_bucket.google_storage_bucket.this'; } 2>/dev/null |
+  sed -n 's/^    name *= *"\(.*\)"$/\1/p' | head -1)"
+[ -z "$OWNED_BUCKET" ] || gcloud storage rm -r -a "gs://$OWNED_BUCKET/**"
 FEED="$(sed -n 's/^desktop_feed_bucket_name *= *"\(.*\)"/\1/p' terraform.tfvars)"
 [ -z "$FEED" ] || gcloud storage rm -r -a "gs://$FEED/**"
 terraform state list | grep -E '^module\.postgres(\[0\])?\.google_sql_(database|user)\.' |
