@@ -2,19 +2,23 @@
 # replica is enforced; this chart does not claim HA.
 replicaCount: 1
 image:
-  # relay-control 0.5.48, a5024a4 (migrations through 0112, forward only;
-  # gate-only installs upgrading from before 0.5.36 first add a relaygate
-  # hosted rule, see docs/self-hosted-relaygate.md; optional env only).
-  # Published at ghcr.io/agentworkforce/relay-control:0.5.48 by publish run
-  # 48249226667 with a GitHub build-provenance attestation. Reads the cut-1
-  # session erasure receipts: erased_unverified is never shown as completed.
+  # relay-control 0.5.49-include-stale, 0de8e2c (migrations through 0113,
+  # forward only; gate-only installs upgrading from before 0.5.36 first add a
+  # relaygate hosted rule, see docs/self-hosted-relaygate.md; optional env
+  # only). Published at ghcr.io/agentworkforce/relay-control:0.5.49-include-stale
+  # (not the plain 0.5.49 tag, which predates the fix) by publish run
+  # 48621347226 with a GitHub build-provenance attestation. Sends
+  # include_stale=1 on agent roster reads, which relaycast otherwise refuses
+  # (400 "Invalid agent list query"), breaking agent-to-agent messaging.
+  # Reads the cut-1 session erasure receipts: erased_unverified is never
+  # shown as completed.
   # People change their own password and set or reset one from an invite or
   # an owner's reset link without email (no SMTP needed).
   # License FSL-1.1-ALv2 from 0.5.28 on. Never pin a digest that is not
   # published under this name. Mirror by digest to your registry and override
   # repository if needed.
   repository: ghcr.io/agentworkforce/relay-control
-  digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
+  digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 nameOverride: ""
@@ -382,7 +386,7 @@ services:
   # global.relaygate.gateOnly.enabled (either scope) so SESSION_READ_API_URL is
   # relaygate's Sessions listener: the read API refuses mints carrying the
   # field. Needs relay-control 0.5.38 or later (older images ignore it); the
-  # chart's default image (0.5.48) includes it.
+  # chart's default image (0.5.49-include-stale) includes it.
   # When set, extraEnv may not also set it.
   sessionReadMintIncludeReaderKind: null
 
@@ -424,7 +428,7 @@ capturePolicyUploads: null
 # routines do not need these: they use /cloud/api/v1/mcp/shared-sessions.
 # Needs a relay-control image built from source 35bb2bf (relay-control #420)
 # or later, which mounts the relay-events resource and carries migration
-# 0108_chatgpt_events; the chart's default image (0.5.48) includes it. With the
+# 0108_chatgpt_events; the chart's default image (0.5.49-include-stale) includes it. With the
 # provider key and ingress.enabled, the chart Ingress denies /internal (deny it
 # on your own ingress otherwise): run the publisher in-cluster.
 mcpEvents:

@@ -456,51 +456,49 @@ images:
       - Deployment/relay-control:relay-control
     current:
       repository: ghcr.io/agentworkforce/relay-control
-      digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
+      digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-control
-      revision: a5024a48229a80628a70b175d989783ea68ba299
+      revision: 0de8e2c87c551992c2411516ec3cb9e6eb155a6f
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        Relay Control 0.5.48 (a5024a4), three commits over 0.5.47. People set
-        and reset passwords without email (#437): an open invite link offers
-        "Set password and join", and an owner or admin can create a copyable
-        single-use password-reset link for a member. A signed-in person can
-        change their own password (#438, POST /api/v1/me/password), which
-        revokes their personal enrollment keys, other sessions, MCP grants
-        and pending authorizations. All of it works on an install without
-        SMTP. #436 adds Antigravity native MCP chat identity. It also puts the
-        identity paths on one lock order (keys and parent rows before
-        sessions), fixing several deadlocks the new Postgres race tests
-        reproduced. One
-        migration, 0112_password_reset_link_organization: two columns
-        (nullable organization_id on password_reset_tokens; address_proven
-        boolean NOT NULL DEFAULT true and nullable confined_organization_id on
-        password_credentials), a CHECK every existing row satisfies, and an
-        AFTER INSERT trigger on organization_memberships. Forward only; no
-        backfill; no preflight can refuse a 0.5.47 database. No new required
-        env or Secrets. Still reads the cut-1 session erasure receipts (#433,
-        #434 are ancestors). Gate-only installs still need the relaygate
-        controlPrincipals [hosted] rule from 0.5.45. The image Cmd is
-        unchanged (node node_modules/relay-control/dist/server.js), so the
-        chart's server.js and migrate-cli.js args still apply.
+        Relay Control 0.5.49-include-stale (0de8e2c), four commits over 0.5.48
+        (a5024a4). Fixes agent-to-agent messaging on self-hosted installs
+        (#460): relay-control now sends include_stale=1 on stale-inclusive
+        agent roster reads, which relaycast validates as 0 or 1 and refused
+        with 400 "Invalid agent list query" when sent true. Also #457 (Devin
+        v3 PAT connections are validated without fabricated session writes),
+        #458 (flows: scoped repository grants and Slack authority) and #459
+        (docs). One migration, 0113_flow_provider_grants, additive: an
+        authorization_revision bigint NOT NULL DEFAULT 0 column on
+        integration_connections and three new tables
+        (flow_repository_allowlists, flow_repository_tokens,
+        flow_repository_run_revocations). Forward only; no backfill; no
+        preflight can refuse a 0.5.48 database. No new required env or
+        Secrets. Pin the 0.5.49-include-stale tag's digest, not the plain
+        0.5.49 tag, which was built from 99f6b18 without the fix. Still reads
+        the cut-1 session erasure receipts (#433, #434 are ancestors).
+        Gate-only installs still need the relaygate controlPrincipals [hosted]
+        rule from 0.5.45. The image Cmd is unchanged (node
+        node_modules/relay-control/dist/server.js), so the chart's server.js
+        and migrate-cli.js args still apply.
     license:
       status: approved
       spdx: FSL-1.1-ALv2
-      evidence: https://github.com/AgentWorkforce/relay-control/blob/a5024a48229a80628a70b175d989783ea68ba299/LICENSE
+      evidence: https://github.com/AgentWorkforce/relay-control/blob/0de8e2c87c551992c2411516ec3cb9e6eb155a6f/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relay-control/blob/a5024a48229a80628a70b175d989783ea68ba299/.github/workflows/release-relay-control-image.yml
-      run: https://github.com/AgentWorkforce/relay-control/actions/runs/48249226667
+      workflow: https://github.com/AgentWorkforce/relay-control/blob/0de8e2c87c551992c2411516ec3cb9e6eb155a6f/.github/workflows/release-relay-control-image.yml
+      run: https://github.com/AgentWorkforce/relay-control/actions/runs/48621347226
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: ["0.5.48", sha-a5024a48229a80628a70b175d989783ea68ba299]
+      publishedTags: ["0.5.49-include-stale", sha-0de8e2c87c551992c2411516ec3cb9e6eb155a6f]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -510,15 +508,15 @@ images:
     approval:
       status: approved
       basis: >-
-        Public digest from the successful reviewed 0.5.48 release workflow
-        run 48249226667 at the recorded main revision (validate and
-        build/publish jobs green), with SBOM, max-mode provenance and a GitHub
-        build-provenance attestation verified with gh attestation verify
-        (source a5024a4, signer release-relay-control-image.yml@refs/heads/main),
-        and amd64+arm64 (OCI revision a5024a4, version 0.5.48) verified
-        anonymously on 2026-12-09. LICENSE is unchanged since 0.5.47. License
-        FSL-1.1-ALv2 (from 0.5.28) approved by Khaliq on 2026-11-19 for
-        self-hosted distribution.
+        Public digest from the successful reviewed 0.5.49-include-stale
+        release workflow run 48621347226 at the recorded main revision
+        (validate and build/publish jobs green), with SBOM, max-mode
+        provenance and a GitHub build-provenance attestation verified with gh
+        attestation verify (source ref refs/heads/main, source 0de8e2c, run
+        48621347226), and amd64+arm64 (OCI revision 0de8e2c, version
+        0.5.49-include-stale) verified anonymously on 2026-12-10. LICENSE is
+        unchanged since 0.5.48. License FSL-1.1-ALv2 (from 0.5.28) approved by
+        Khaliq on 2026-11-19 for self-hosted distribution.
 
   - id: relay-webapp
     active: true

@@ -400,9 +400,10 @@ sessions-pipeline:
 relay-control:
   fullnameOverride: relay-control
   image:
-    # Release image (public GHCR, relay-control 0.5.48, a5024a4; publish run
-    # 48249226667, GitHub build-provenance attestation; FSL-1.1-ALv2). Control
-    # migrations through 0112 and optional env only. The
+    # Release image (public GHCR, relay-control 0.5.49-include-stale, 0de8e2c;
+    # publish run 48621347226, GitHub build-provenance attestation;
+    # FSL-1.1-ALv2; not the plain 0.5.49 tag). Control migrations through 0113
+    # (additive) and optional env only. The
     # migrations are forward only: back up the Control database before
     # upgrading. On a gate-only relaygate, add a hosted rule first
     # (docs/self-hosted-relaygate.md, "Hosted MCP participants").
@@ -410,8 +411,11 @@ relay-control:
     # Reads the cut-1 session erasure receipts: erased_unverified is never
     # shown as completed. People change their own password and set or reset
     # one from an invite or an owner's reset link without email (no SMTP).
+    # Sends include_stale=1 on agent roster reads, which relaycast otherwise
+    # refuses (400 "Invalid agent list query"), breaking agent-to-agent
+    # messaging.
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
+    digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da
   database:
     runtimeRole: control_api_runtime
   # Non-secret id of the encryption key (SELFHOST_ENCRYPTION_KEY_ID), stored
