@@ -775,3 +775,25 @@ run "address_group_path_instead_of_name_refused" {
   }
   expect_failures = [var.security_policy]
 }
+
+run "inline_connector_without_enterprise_groups" {
+  command = apply
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [
+        { name = "connector", hosts = ["api.example.com"], path_prefixes = ["/mcp"], cidrs = ["192.0.2.0/24", "203.0.113.1/32"], rate_limit = { count = 60, interval_sec = 60 } },
+        { name = "vpn", path_prefixes = ["/"], cidrs = ["203.0.113.1/32"], unthrottled = true }
+      ]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+    max_advanced_rules   = 8
+  }
+  assert {
+    condition     = output.rule_counts.advanced == 8 && google_compute_security_policy_rule.client_ip["connector-allow-0"].action == "throttle" && google_compute_security_policy_rule.client_ip["connector-allow-0"].rate_limit_options[0].rate_limit_threshold[0].count == 60 && !strcontains(google_compute_security_policy_rule.client_ip["connector-allow-0"].match[0].expr[0].expression, "evaluateAddressGroup")
+    error_message = "Inline connector ranges must fit the eight-rule budget and retain the per-client rate limit without address groups."
+  }
+}
