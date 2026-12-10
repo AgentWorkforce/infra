@@ -11,6 +11,15 @@ sessions_bucket_name = "example-agent-relay-sessions"
 deletion_protection   = true
 # kms_key_name       = "projects/my-project/locations/us-central1/keyRings/r/cryptoKeys/k"
 
+# Cloud SQL or the sessions bucket already created by another state (your own
+# Terraform or the console)? Adopt them instead; remove sessions_bucket_name
+# above when you set existing_sessions_bucket. Only one state owns a resource.
+# existing_cloud_sql_instance              = "my-pg"     # PG17, private IP, GOOGLE_MANAGED_CAS_CA
+# existing_cloud_sql_dns_zone              = true        # its private sql-psa.goog zone already exists
+# existing_cloud_sql_admin_username        = "agent_relay_admin"   # required with the instance
+# existing_cloud_sql_admin_password_secret = "projects/my-project/secrets/my-pg-admin-password"
+# existing_sessions_bucket                 = "my-sessions-bucket"
+
 # Optional add-ons (off by default):
 # enable_search        = true
 # gke_cluster_name     = "my-gke"

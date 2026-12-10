@@ -26,6 +26,7 @@ from the foundation's Serverless VPC Access connector.
 | `helm-secrets-prepare.sh` | Secrets for helm-secrets with SOPS, or vals with Google Secret Manager (step 10) |
 | `create-workload-identity.sh` | Optional: the Workload Identity grants with gcloud |
 | `managed-values-byo.sh` | Bring-your-own: builds `managed-values.json` from your resources |
+| `preflight.sh` | Read-only check of the main prerequisites for your edge profile (cluster and node pools, edge, data services on the cluster VPC, mirror, bucket grants, secrets by name, Terraform state bucket). It is a checklist aid, not a substitute for each step's **Done when** |
 | `add-user.sh` | Add users with temporary passwords, without SMTP (step 15) |
 | `workspace-ids.sh` | List workspace IDs and names, for titles and summaries (step 16) |
 

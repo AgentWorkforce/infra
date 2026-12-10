@@ -1,8 +1,15 @@
 # Bringing your own Google Cloud resources (instead of Terraform)
 
-Use this page instead of step 4 of 0-START-HERE.md if your team creates every
-resource itself. Create the items below, all in the **same project and region
-as the GKE cluster**, on the **cluster's VPC**, then continue at step 5.
+Use this page instead of step 4 of 0-START-HERE.md if your team creates the
+data layer itself. Reuse any resource you already have that meets the specs
+below, and create only what is missing. If your own Terraform created only Cloud SQL and/or the
+sessions bucket, you can use step 4 with its `existing_*` inputs instead
+(0-START-HERE.md, step 3, "Bringing your own Terraform"): it adopts those two
+and creates the rest. Step 4 cannot adopt Memorystore, Pub/Sub or the mirror
+repository; if your Terraform already created any of them, use this page for
+the whole data layer, keeping the resources you have. Check the result with
+`preflight.sh`. Every item below must be in the **same project and region as
+the GKE cluster**, on the **cluster's VPC**; then continue at step 5.
 
 **Workload Identity grants on their own:** see 2-SERVICE-ACCOUNTS.md (what's
 needed, plus an optional `gcloud` script that creates it).

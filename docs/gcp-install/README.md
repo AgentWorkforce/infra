@@ -6,6 +6,14 @@ customer-operated install, use the [operator reference](0-START-HERE.md).
 
 ## 1. Confirm the inputs
 
+**First, choose the edge profile** (Public, Public + Cloudflare, or Internal
+behind your VPN) using the table in
+[0-START-HERE.md](0-START-HERE.md#before-step-1-choose-your-edge-profile-required).
+It decides the address type, DNS target, certificate and Helm values, and
+everyone who touches the project must build the same one. Mixing profiles
+(for example a global public IP plus an internal load balancer) leaves an
+install that does not serve.
+
 Confirm the GCP project ID/number, region, GKE cluster/VPC, non-overlapping
 network/VPN ranges, four hostnames (website, API, Relaycast, History), DNS owner,
 TLS choice, first administrator and required labels. Agent Relay prepares the
@@ -24,7 +32,16 @@ is manual. This guide does not claim a complete one-command installer.
 
 ## 2. Review and apply Terraform
 
-Use the completed inputs and customer-approved state/backend. First apply
+Use the completed inputs. Every root keeps its state in a versioned,
+uniform-access GCS bucket in the project (`<project id>-tfstate`, one prefix per
+root), never only on a laptop; see
+[step 4](0-START-HERE.md#4-create-the-google-cloud-resources-terraform-5-min).
+Already created the cluster, Cloud SQL or bucket with your own Terraform?
+Keep owning them there: the platform root takes the cluster and network as
+inputs and adopts Cloud SQL and the bucket with its `existing_*` inputs
+([step 3](0-START-HERE.md#bringing-your-own-terraform)). It cannot adopt
+Memorystore, Pub/Sub or the mirror repository.
+Run [`preflight.sh`](preflight.sh) to see what is still missing. First apply
 [gcp-vpn-network](../../terraform/examples/gcp-vpn-network/README.md) if a VPN
 connector is needed, then pass its egress address into the
 [gcp platform root](../../terraform/examples/gcp/README.md). Keep separate state.
@@ -38,10 +55,15 @@ Keep `name = "agent-relay"` in both Terraform roots for this prepared profile:
 the preparer uses `agent-relay-ingress`. The final `gkeIngress.staticIpName`
 must match `vpn_network.ingress.name` (or the manually reserved name).
 
-In each selected root:
+In each selected root, with its own prefix in the state bucket (`vpn-network`
+for the VPN root, `agent-relay` for the platform root, as in step 4):
 
 ```sh
-terraform init
+# Writes the GCS backend override; stops if one exists without a gcs backend.
+if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
+else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+rm -f install.tfplan &&   # a failed run leaves no saved plan to apply
+terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=<prefix>" &&
 terraform plan -out=install.tfplan
 # Review target, changes and costs; apply only the approved saved plan.
 terraform apply install.tfplan
