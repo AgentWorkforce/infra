@@ -24,9 +24,9 @@ global:
 relay-control:
   fullnameOverride: relay-control
   image:
-    # relay-control 0.5.48, a5024a4 (publish run 48249226667).
+    # relay-control 0.5.49-include-stale, 0de8e2c (publish run 48621347226).
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03
+    digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da
   existingSecret: kind-control
   publicUrl: https://relay.kind.agentrelay.com:8443
   dashboardUrl: https://relay.kind.agentrelay.com:8443

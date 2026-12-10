@@ -124,7 +124,7 @@ class McpEvents(Base):
         self.ok(v)
 
     def test_default_image_serves_the_route(self):
-        # The chart default (0.5.48, built after 35bb2bf) renders the flag with no image override.
+        # The chart default (0.5.49-include-stale, built after 35bb2bf) renders the flag with no image override.
         default_digest = yaml.safe_load((ROOT / "charts/relay-control/values.yaml").read_text())["image"]["digest"]
         self.assertNotEqual(default_digest, "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9")
         v = self.values(True)

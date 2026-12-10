@@ -973,12 +973,14 @@ changes above land, a Gateway API variant can strip `/cast`, `/history`,
 All application credentials come from existing Secrets. The deployment values
 contain no credentials and no imagePullSecret reference. Rendering fails until
 all required immutable digests are present. The live proof
-(`values-gcp-proof-live.yaml`) pins these proof-registry builds:
+(`values-gcp-proof-live.yaml`) pins these builds:
 
 - dashboard: `sha256:23361e08b899f272ed5debcbd4e7d6c6555591029357d6fba6c54236063bca62`
   (relay-webapp `53d484b`, the self-host build served at `/`)
-- selfhost API: `sha256:99670d253b88c27499f6c4cca6ac1265ed97978ed7a9d5eaaeecd65de9e052dc`
-  (relaycontrol `17bdc78`)
+- selfhost API: the public relay-control image, the same digest as the chart
+  default (`sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da`,
+  relay-control 0.5.49-include-stale, `0de8e2c`). The earlier `17bdc78` build
+  was only in the private proof registry.
 
 `values-gcp-proof-durable-actors.yaml` pins the relaycast actors gateway
 `sha256:026e8c1b1e78b2946c53871e8e5701e0cac9b6121c2b4124cd376ceece33cb45` and

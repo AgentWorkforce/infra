@@ -921,7 +921,7 @@ expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refus
 # relay-control and relay-webapp image digests, never a local version string.
 CTL_OK="registry.example/mirror/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"
 WEB_OK="ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"
-grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03"' "$T/08-final.sh" \
+grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da"' "$T/08-final.sh" \
   && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1"' "$T/08-final.sh" \
   && ! grep -q 'RELEASE_VERSION' <(grep -n 'receipt_readers' "$T/08-final.sh") \
   && t_ok "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4, not a version floor" \

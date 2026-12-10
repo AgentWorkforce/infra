@@ -87,9 +87,10 @@ WT_FINAL=1
 # asks (ERASE_RECEIPT_READERS_CONFIRMED=yes, or a typed yes at a terminal).
 RECEIPT_READERS_RELAY_CONTROL_COMMIT="956c37ac"   # relay-control #434
 RECEIPT_READERS_RELAY_WEB_COMMIT="a13b4c6b"       # relay-web #199
-# relay-control 0.5.47 (956c37ac, run 48013495030) and 0.5.48 (a5024a48, run 48249226667; 956c37ac
-# is its ancestor). Space-separated.
-RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03"
+# relay-control 0.5.47 (956c37ac, run 48013495030), 0.5.48 (a5024a48, run 48249226667; 956c37ac
+# is its ancestor) and 0.5.49-include-stale (0de8e2c, run 48621347226; a5024a48 is its ancestor).
+# Space-separated.
+RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da"
 # relay-webapp a13b4c6b (run 48013534215) and 5ba740e8 (run 48249230733; a13b4c6b is its ancestor)
 RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1"
 

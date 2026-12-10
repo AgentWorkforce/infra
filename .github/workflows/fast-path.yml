@@ -738,6 +738,8 @@ jobs:
       run: scripts/selfhost/tests/run-tests.sh
     - name: EKS RDS Okta recipe tests
       run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
+    - name: Agent Relay doctor tests
+      run: bash scripts/selfhost/doctor/tests/doctor.sh
     - name: Support diagnostics tests
       run: python3 -m unittest discover -s scripts/support/tests -p 'test_*.py' -v
     - name: CI deploy script tests
