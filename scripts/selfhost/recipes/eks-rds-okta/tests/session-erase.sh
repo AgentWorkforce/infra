@@ -62,6 +62,7 @@ def values(s):
     return {
       "site": dict({"sessionsBucket": "site-bucket", "region": "eu-west-1"}, **({"opensearchUrl": "https://search.example.test"} if env("STUB_SITE_OS") else {})) if site else {"sessionsBucket": "", "region": ""},
       "components": {"sessionsPipeline": True, "control": True},
+      "databaseGuard": {"enabled": True, "repair": {"enabled": env("STUB_REPAIR") == "1"}},
       "global": {"operatorSessionErase": dict({"fenceEnforced": s["fence"]}, **({"fenceCapableWorkerDigests": [] if env("STUB_FAW_NODIGEST") else ["ghcr.io/example/img@sha256:" + "0" * 64]} if env("STUB_FAW") else {}))},
       "sessions-pipeline": {
         "ingestEdge": {"enabled": True, "admission": {"mode": "sync"}, "uploadDirect": {"mode": "off"},
@@ -74,11 +75,17 @@ def values(s):
         "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": dict({"region": os.environ.get("STUB_OS_REGION", "" if env("STUB_SITE_OS") else "us-west-2"), "indexPrefix": "relayhistory"}, **({"url": env("STUB_OS_URL")} if env("STUB_OS_URL") else {}))}},
         "nativeConsumer": {"enabled": backend == "postgres"},
         "alleyoop": {"deployment": {"enabled": False}, "ingest": {"replicas": 1}},
-        "worker": dict({"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
+        "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
                    "sessionAnalysis": {"enabled": False},
-                   # the chart's own defaults, as helm get values --all shows them: empty, filled only at render time
-                   "migrations": {"hoopdb": {"existingSecret": "", "key": ""}}},
-                   **({"hoopdb": {"existingSecret": env("STUB_WORKER_HOOPDB_SECRET")}} if env("STUB_WORKER_HOOPDB_SECRET") else {})),
+                   # the migrate Job's connection, as helm get values --all shows it (chart defaults
+                   # included): examples/aws sets migrations.hoopdb explicitly; STUB_MIG_EMPTY keeps
+                   # the chart's empty defaults; STUB_NO_WORKER_SECRET drops worker.existingSecret
+                   "existingSecret": "" if env("STUB_NO_WORKER_SECRET") else "agent-relay-secrets",
+                   "secretKeys": {"hoopdbUrl": "HOOPDB_URL"},
+                   "hoopdb": {"existingSecret": env("STUB_WORKER_HOOPDB_SECRET") or "", "key": ""},
+                   "migrations": {"enabled": True, "hoopdb": {"existingSecret": "", "key": ""} if env("STUB_MIG_EMPTY")
+                                  else {"existingSecret": "agent-relay-secrets", "key": "HOOPDB_MIGRATION_URL"}}},
+        "hoopdb": {"enabled": False},
         "operatorSessionErase": {
           "api": {"enabled": s["api"], "existingSecret": s["apiSecret"], "secretKey": "SESSION_ERASE_API_SECRET", "previousSecretKey": ""},
           "bytes": {"enabled": s["bytes"], "aws": {"roleArn": s["roleArn"]},
@@ -658,9 +665,19 @@ expect "api: an erase database check that could not run refuses the stage (never
 o="$(STUB_DB_HANG=1 DBCHECK_WAIT_LOOPS=2 DBCHECK_POLL=0 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: an erase database check Job that never finishes refuses the stage (polled to the limit)" \
   '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish (the Job kit-erase-db-[0-9a-f]*-[0-9a-f]* did not complete (status ./.;" <<<"$o" && [[ $(grep -c "get job kit-erase-db-.* -o jsonpath={.status.succeeded}" "$W/k.log") -ge 2 ]] && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
-o="$(STUB_WORKER_HOOPDB_SECRET=worker-hoopdb ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
-expect "api: empty worker.migrations.hoopdb values take the render-time fill (worker.hoopdb.existingSecret, key HOOPDB_MIGRATION_URL)" \
+o="$(STUB_MIG_EMPTY=1 STUB_REPAIR=1 STUB_WORKER_HOOPDB_SECRET=worker-hoopdb ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: databaseGuard.repair on, empty worker.migrations.hoopdb: its render-time fill (worker.hoopdb.existingSecret, key HOOPDB_MIGRATION_URL)" \
   '[[ $rc != 0 ]] && grep -q "no HoopDb migration owner URL in Secret worker-hoopdb (HOOPDB_MIGRATION_URL)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_MIG_EMPTY=1 STUB_REPAIR=1 STUB_DB_DIGEST=login ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: databaseGuard.repair on, empty values, no worker.hoopdb Secret: worker.existingSecret with HOOPDB_MIGRATION_URL (the check runs; refused on its finding)" \
+  'jq -e "(.spec.template.spec.containers[0].env | map(select(.name == \"OWNER_URL\"))[0].valueFrom.secretKeyRef) == {name: \"agent-relay-secrets\", key: \"HOOPDB_MIGRATION_URL\"}" "$W/job-kit-erase-db.json" >/dev/null'
+rm -f "$W/job-kit-erase-db.json"
+o="$(STUB_MIG_EMPTY=1 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: databaseGuard.repair off, empty values: the migrate Job's own chain (worker.existingSecret, secretKeys.hoopdbUrl HOOPDB_URL), never HOOPDB_MIGRATION_URL" \
+  '[[ $rc != 0 ]] && grep -q "no HoopDb migration owner URL in Secret agent-relay-secrets (HOOPDB_URL)" <<<"$o" && [[ ! -e "$W/job-kit-erase-db.json" && $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_MIG_EMPTY=1 STUB_NO_WORKER_SECRET=1 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: repair off and no Secret anywhere: unknown, refused with the explicit-settings fix (never guessed)" \
+  '[[ $rc != 0 ]] && grep -q "can.t tell from the release.s values which Secret and key hold the HoopDb migration owner URL" <<<"$o" && grep -q "set sessions-pipeline.worker.migrations.hoopdb.existingSecret and .key explicitly" <<<"$o" && [[ ! -e "$W/job-kit-erase-db.json" && $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: applies, Control probe gets 401 (exit 0)" '[[ $rc == 0 ]] && grep -q "refused (401)" <<<"$o" && grep -q "relay-control calls http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" <<<"$o"'
 APIV="$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET" 2>/dev/null)"
@@ -843,6 +860,14 @@ expect "FAW fence: the ingest edge without SESSION_ERASE_WORKER_TRANSITION=1 is 
 # pg_get_function_identity_arguments includes those names, so the lookup must compare types only.
 expect "FAW: the worker-transition lookup compares argument types (oidvectortypes), never names" \
   'grep -q "oidvectortypes(p.proargtypes) = .\$WT_FUNCTION_ARGS." "$SK/08-session-erase.sh" && ! grep -q "pg_get_function_identity_arguments(p.oid) = " "$SK/08-session-erase.sh"'
+reset
+o="$(STUB_MIG_EMPTY=1 STUB_NO_WORKER_SECRET=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW fence: the migration owner Secret can't be settled: refused with the explicit-settings fix, no worker-transition Job" \
+  '[[ $rc != 0 ]] && grep -q "can.t tell from the release.s values which Secret and key hold the HoopDb migration owner URL" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log" && [[ ! -e "$WTD/selected" ]]'
+reset
+o="$(STUB_MIG_EMPTY=1 ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
+expect "FAW fence: repair off, empty values: the worker transition uses the migrate Job's chain (agent-relay-secrets HOOPDB_URL)" \
+  '[[ $rc != 0 ]] && grep -q "no HoopDb migration owner URL in Secret agent-relay-secrets (HOOPDB_URL)" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
 reset
 o="$(STUB_WT_FUNC=missing ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: the function missing from pg_proc: the release's migrations have not run; nothing selected" \

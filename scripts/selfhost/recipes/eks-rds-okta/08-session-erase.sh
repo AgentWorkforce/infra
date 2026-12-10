@@ -441,13 +441,14 @@ worker_transition_prereqs() {
     || echo "NO $n lacks $WT_INGEST_ENV=1 :: the fence-aware fence keys (global.operatorSessionErase.workerTransition.enabled) are not deployed; rerun --stage fence once they are"
   # Migrations: no cheap read of the applied migration list here (96bulls and upstream keep their
   # own ledgers). The function exists only once the release's migrations ran: the Job checks pg_proc.
-  read -r owner key <<<"$(migration_owner_ref)"
+  owner=""; key=""; read -r owner key <<<"$(migration_owner_ref)"
   WT_SECRET="$owner"; WT_KEY="$key"
   # TLS to RDS verified (PGSSLMODE=verify-full against the rds-ca ConfigMap), as 03b's owner Jobs do
   k get cm rds-ca >/dev/null 2>&1 && echo "OK ConfigMap rds-ca present (the owner connection verifies the RDS certificate)" \
     || echo "NO ConfigMap rds-ca missing :: 03-install.sh writes it; the owner connection verifies TLS to RDS (verify-full) and never falls back to plaintext"
-  [[ "$(secret_state "$owner" "$key")" == present ]] && echo "OK HoopDb migration owner URL in Secret $owner ($key)" \
-    || echo "NO no HoopDb migration owner URL in Secret $owner ($key) :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret), then rerun --stage fence"
+  if [[ -z "$owner" || -z "$key" ]]; then echo "NO $MIGRATION_OWNER_UNKNOWN, then rerun --stage fence"
+  elif [[ "$(secret_state "$owner" "$key")" == present ]]; then echo "OK HoopDb migration owner URL in Secret $owner ($key)"
+  else echo "NO no HoopDb migration owner URL in Secret $owner ($key) :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret), then rerun --stage fence"; fi
   [[ -n "$ROLE_ARN" ]] || ROLE_ARN="$ERASE_AWS_ROLE_ARN"
   if [[ -n "$ROLE_ARN" ]]; then WT_ROLE="$ROLE_ARN"; echo "OK eraser role $ROLE_ARN (its SHA-256 is attested)"
   else echo "NO no eraser role ARN :: set ERASE_AWS_ROLE_ARN (the eraser role) in env.sh"; fi
@@ -511,17 +512,30 @@ SH
   else grep -E '^(FUNC|MODE|SELECTED|ERROR) ' <<<"$out" || true; echo "ERROR the Job $name did not complete (status '$s'; kubectl -n $NAMESPACE logs job/$name)"; fi
   k delete job "$name" --ignore-not-found --wait=false >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
 }
-# migration_owner_ref: "<Secret> <key>" of the HoopDb migration owner URL, as the migrate Job
-# reads it. helm get values --all keeps the chart's empty defaults (worker.migrations.hoopdb is
-# "" / ""), while databaseGuard.repair fills them only at render time (_db-repair.tpl
-# dbRepair.layout): an empty value takes that same fill (worker.hoopdb.existingSecret, then
-# worker.existingSecret, then agent-relay-secrets; key HOOPDB_MIGRATION_URL). An explicit
-# value is kept as it is.
-migration_owner_ref() {
-  v "([$SP.worker.migrations.hoopdb.existingSecret, $SP.worker.hoopdb.existingSecret, $SP.worker.existingSecret]
-      | map(select(type == \"string\" and . != \"\")) | first // \"agent-relay-secrets\") + \" \" +
-     ($SP.worker.migrations.hoopdb.key | if type == \"string\" and . != \"\" then . else \"HOOPDB_MIGRATION_URL\" end)"
-}
+# migration_owner_ref: "<Secret> <key>" of the HoopDb migration owner URL, as the release's
+# migrate Job reads it; empty when that can't be settled from helm get values --all (callers
+# then report it with the explicit-settings fix, never guess). Two cases, matching the charts:
+#   - databaseGuard.repair on, with the layout it fills (components.sessionsPipeline, the bundled
+#     hoopdb off, worker.migrations enabled): _db-repair.tpl dbRepair.layout fills an empty
+#     worker.migrations.hoopdb at render time (Secret: worker.hoopdb.existingSecret, then
+#     worker.existingSecret, then agent-relay-secrets; key: HOOPDB_MIGRATION_URL). helm get values
+#     --all keeps the empty stored values, so the same fill is applied here.
+#   - otherwise sessions-pipeline-worker's hoopdbUrlEnv (migrate=true): Secret
+#     migrations.hoopdb.existingSecret, then hoopdb.existingSecret, then existingSecret; key
+#     migrations.hoopdb.key, then hoopdb.key, then secretKeys.hoopdbUrl (default HOOPDB_URL).
+# Explicit values are kept as they are in both cases.
+# shellcheck disable=SC2016  # jq variables
+MIGRATION_OWNER_JQ='def nz: map(select(type == "string" and . != "")) | first;
+  .["sessions-pipeline"] as $sp | ($sp.worker // {}) as $w | ($w.migrations // {}) as $m |
+  ((.databaseGuard.repair.enabled == true) and (.components.sessionsPipeline != false)
+    and ($sp.hoopdb.enabled == false) and ($m.enabled != false)) as $repair |
+  ([$m.hoopdb.existingSecret, $w.hoopdb.existingSecret, $w.existingSecret] | nz) as $s |
+  if $repair then ($s // "agent-relay-secrets") + " " + ([$m.hoopdb.key] | nz // "HOOPDB_MIGRATION_URL")
+  else ([$m.hoopdb.key, $w.hoopdb.key, $w.secretKeys.hoopdbUrl] | nz) as $k |
+    if $s and $k then $s + " " + $k else "" end
+  end'
+migration_owner_ref() { v "$MIGRATION_OWNER_JQ"; }
+MIGRATION_OWNER_UNKNOWN="can't tell from the release's values which Secret and key hold the HoopDb migration owner URL (sessions-pipeline.worker.migrations.hoopdb, worker.hoopdb and worker.existingSecret are empty, and databaseGuard.repair does not fill them) :: set sessions-pipeline.worker.migrations.hoopdb.existingSecret and .key explicitly (examples/aws/values.yaml: agent-relay-secrets / HOOPDB_MIGRATION_URL), helm upgrade"
 # Select the worker transition: once per install, before the first erase (the fence stage, after
 # its rollout: only then does the ingest edge carry SESSION_ERASE_WORKER_TRANSITION=1, so that is
 # the earliest point where every attested fact holds; no erase is possible before bytes and api).
@@ -641,7 +655,10 @@ DBSH
 # OK/NO lines for report(): each blocker with its fix. Nothing here changes the database.
 erase_db_prereqs() {
   local owner key out val n
-  read -r owner key <<<"$(migration_owner_ref)"
+  owner=""; key=""; read -r owner key <<<"$(migration_owner_ref)"
+  if [[ -z "$owner" || -z "$key" ]]; then
+    echo "NO $MIGRATION_OWNER_UNKNOWN, so the erase database check can't run; then rerun --stage api"; return 0
+  fi
   if ! k get cm rds-ca >/dev/null 2>&1; then
     echo "NO ConfigMap rds-ca missing, so the erase database check can't run :: 03-install.sh writes it; the check verifies TLS to RDS (verify-full) and never falls back to plaintext"; return 0
   fi
