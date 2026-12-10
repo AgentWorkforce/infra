@@ -775,3 +775,50 @@ run "address_group_path_instead_of_name_refused" {
   }
   expect_failures = [var.security_policy]
 }
+
+# Staff gated by the fronting proxy's identity layer (Cloudflare Access): the
+# rule admits requests carrying the header Access sets, and vendors keep their
+# address allowlist on their own paths, decided first.
+run "client_rule_admits_by_request_header" {
+  command = apply
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [
+        { name = "vendors", hosts = ["api.relay.example.com"], path_prefixes = ["/mcp"], cidrs = ["192.0.2.0/24"], rate_limit = { count = 600, interval_sec = 60 } },
+        { name = "staff", path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
+      ]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-allow-0"].match[0].expr[0].expression == "request.path.matches('^/') && (has(request.headers['cf-access-jwt-assertion']))"
+    error_message = "A header-only client rule admits on the header's presence."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-allow-0"].description == "staff: listed client headers on /" && google_compute_security_policy_rule.client_ip["vendors-allow-0"].description == "vendors: listed client addresses on api.relay.example.com, /mcp"
+    error_message = "Descriptions name what the rule admits; address-only rules keep their description."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["vendors-allow-0"].priority < google_compute_security_policy_rule.client_ip["staff-allow-0"].priority && google_compute_security_policy_rule.client_ip["staff-deny"].action == "deny(403)"
+    error_message = "Vendor paths are decided before the header rule, and everyone else is denied."
+  }
+}
+
+run "client_rule_refuses_a_client_address_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["cf-connecting-ip"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [var.security_policy]
+}

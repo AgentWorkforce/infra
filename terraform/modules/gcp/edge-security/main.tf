@@ -49,6 +49,7 @@ locals {
   client_terms = { for r in local.sp.client_ip_rules : r.name => concat(
     [for g in r.address_groups : "evaluateAddressGroup('${g}', origin.user_ip)"],
     [for c in r.cidrs : "inIpRange(origin.user_ip, '${c}')"],
+    [for h in r.request_headers : "has(request.headers['${h}'])"],
   ) }
   client_groups = { for r in local.sp.client_ip_rules : r.name => chunklist(local.client_terms[r.name], var.max_subexpressions - (length(r.hosts) > 0 ? 2 : 1)) }
   client_rules = merge([for i, r in local.sp.client_ip_rules : merge({
@@ -56,7 +57,7 @@ locals {
       priority    = 10000 + i * 1000 + j
       action      = r.rate_limit == null ? "allow" : "throttle"
       rate        = { count = try(r.rate_limit.count, 0), interval_sec = try(r.rate_limit.interval_sec, 0) }
-      description = "${r.name}: listed client addresses on ${join(", ", concat(r.hosts, r.path_prefixes))}"
+      description = "${r.name}: listed ${length(r.request_headers) == 0 ? "client addresses" : length(r.cidrs) + length(r.address_groups) == 0 ? "client headers" : "client addresses or headers"} on ${join(", ", concat(r.hosts, r.path_prefixes))}"
       expression  = "${local.path_match[r.name]} && (${join(" || ", group)})"
     }
     }, { "${r.name}-deny" = {
