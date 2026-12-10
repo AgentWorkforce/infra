@@ -443,7 +443,18 @@ identity. Pick one:
   its permissions (`eraserRolePermissions`), its trust policy
   (`eraserRoleTrust`: `sts:AssumeRole` and `sts:TagSession` for the ingest
   Pod Identity role) and the statement the ingest role needs
-  (`ingestRoleStatement`: `sts:AssumeRole` on the eraser role). Set
+  (`ingestRoleStatement`: `sts:AssumeRole` on the eraser role). On a bucket
+  whose default encryption is SSE-KMS with a customer managed key, both
+  policies (role and static key) also carry `UseSessionBucketKmsKey`
+  (`kms:GenerateDataKey` and `kms:Decrypt` on that key through S3 only); the
+  key policy must allow the eraser too unless it delegates to IAM. That
+  grant serves erase **without** the fence-aware workers: with them,
+  `--stage fence` and `--stage bytes` still refuse an `aws:kms` bucket (see
+  the fence row above) until it is SSE-S3 or none, whatever the policy says.
+  If 08 can't read the encryption or resolve the key, it says so on stderr
+  with the statement to add by hand (`update.sh --create-eraser-role` stops
+  instead of replacing the role's policy without it)
+  ([upgrade doc](../../../../docs/operator-session-erase-upgrade.md#prepare)). Set
   `ERASE_INGEST_ROLE_ARN` if this login cannot read the Pod Identity
   association. No S3 Secret is created. IRSA is not supported. To move an
   install from a static key to a role: `--stage api-off` (if the API is on),

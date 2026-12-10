@@ -703,17 +703,66 @@ FAW_S3_JQ='def faw_s3: [
     { Sid: "ReadBucketEraseSettings", Effect: "Allow",
       Action: [ "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetEncryptionConfiguration" ], Resource: $b } ];'
 partition() { case "${LREGION:-$AWS_REGION}" in us-gov-*) echo aws-us-gov ;; cn-*) echo aws-cn ;; *) echo aws ;; esac; }
+# An SSE-KMS bucket with a customer managed key: the summary sentinel PutObject every delete
+# makes (above) needs kms:GenerateDataKey and the eraser's reads of encrypted objects (the
+# conditional write's GetObject, summary reads) kms:Decrypt, on that key and through S3 only.
+# Listing and deleting versions need no KMS. Read once, read-only (lib.sh
+# sessions_bucket_kms_key): KMS_STATE cmk | none | unknown.
+# ERASE_KMS_STRICT=1 (update.sh, before it writes or compares an IAM policy): an undecided key
+# fails the print instead of printing a policy without the statement, so a role that already has
+# the grant never loses it to a login that can't read the bucket's encryption.
+KMS_STATE=""; KMS_ARN=""; KMS_WHY=""
+bucket_kms() {
+  [[ -z "$KMS_STATE" ]] || return 0
+  KMS_STATE=none
+  [[ -n "$BUCKET" ]] || return 0
+  command -v aws >/dev/null || { KMS_STATE=unknown; KMS_WHY="no aws CLI to read the default encryption of bucket $BUCKET"; return 0; }
+  local r; r="$(sessions_bucket_kms_key "$BUCKET" "${LREGION:-${AWS_REGION:-}}")"
+  case "$r" in
+    CMK\ *) KMS_STATE=cmk; r="${r#CMK }"; KMS_ARN="${r%% *}"; KMS_WHY="${r#* }" ;;
+    NONE\ *) KMS_WHY="${r#NONE }" ;;
+    *) KMS_STATE=unknown; KMS_WHY="${r#UNKNOWN }" ;;
+  esac
+}
+# kms_statement ARN: the statement, as a JSON list. kms:ViaService names the service with the
+# .amazonaws.com suffix in every partition (aws-cn and aws-us-gov included).
+kms_statement() {
+  local r="${LREGION:-${AWS_REGION:-}}"
+  [[ -n "$r" || "$1" != arn:* ]] || r="$(cut -d: -f4 <<<"$1")"
+  jq -cn --arg k "$1" --arg via "s3.${r:-<region>}.amazonaws.com" '[ { Sid: "UseSessionBucketKmsKey", Effect: "Allow",
+    Action: [ "kms:GenerateDataKey", "kms:Decrypt" ], Resource: $k,
+    Condition: { StringEquals: { "kms:ViaService": $via } } } ]'
+}
+kms_strict() { # fails (and says why on stderr) when ERASE_KMS_STRICT=1 and the key is undecided
+  bucket_kms
+  [[ "${ERASE_KMS_STRICT:-}" == 1 && "$KMS_STATE" == unknown ]] || return 0
+  echo "the KMS statement of the eraser could not be decided: $KMS_WHY. Refusing to print a policy that may drop an existing UseSessionBucketKmsKey grant (ERASE_KMS_STRICT=1): give this login s3:GetEncryptionConfiguration on the bucket (and kms:DescribeKey on an alias), or have the AWS admin apply the policy from 08 --print-iam-policy" >&2
+  return 1
+}
+kms_json() { bucket_kms; if [[ "$KMS_STATE" == cmk ]]; then kms_statement "$KMS_ARN"; else echo '[]'; fi; }
+# kms_notes WHO: to stderr, so the policy on stdout stays one JSON document
+kms_notes() {
+  bucket_kms
+  case "$KMS_STATE" in
+    cmk) { echo "NOTE bucket $BUCKET default encryption is SSE-KMS with customer managed key $KMS_ARN ($KMS_WHY): the eraser permissions include UseSessionBucketKmsKey (kms:GenerateDataKey for the summary sentinels, kms:Decrypt for encrypted reads, through S3 only)."
+           echo "NOTE the key policy of $KMS_ARN must also allow the eraser $1 kms:GenerateDataKey and kms:Decrypt, unless it delegates to IAM (the default key policy statement that allows kms:* to the account root)."; } >&2 ;;
+    unknown) { echo "NOTE the KMS statement could not be decided: $KMS_WHY. The policy above has none."
+               echo "NOTE if the bucket's default encryption is SSE-KMS with a customer managed key, the AWS admin adds this statement to the eraser $1's permissions by hand (key ARN, not alias), and lets the eraser $1 use the key in its key policy unless that delegates to IAM:"
+               kms_statement "arn:$(partition):kms:${LREGION:-${AWS_REGION:-<region>}}:<account>:key/<key id>" | jq '.[0]'; } >&2 ;;
+  esac
+}
 print_s3_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
-  local p; p="$(partition)"
+  local p; p="$(partition)"; kms_strict || return 1   # here, not in the jq argument's subshell: read once
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
-     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" "$FAW_S3_JQ"'
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson kms "$(kms_json)" "$FAW_S3_JQ"'
     { Version: "2012-10-17",
       Statement: ([
         { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
           Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
         { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion",
-          Resource: $o } ] + faw_s3) }'
+          Resource: $o } ] + faw_s3 + $kms) }' || return 1
+  kms_notes "IAM user"
 }
 # --- Role mode (EKS Pod Identity): facts and policies, read-only -------------------------
 # The ingest ServiceAccount's Pod Identity role: ERASE_INGEST_ROLE_ARN, else the EKS association.
@@ -768,7 +817,7 @@ print_iam_policy() {
   [[ "$BACKEND" == opensearch ]] && { (( ! REL_ROLE )) || (( OS_SIGV4 )); } && os=1
   # the role env.sh names counts here even while a static install still has to switch (ROLE_SWITCH)
   [[ -n "$ROLE_ARN" ]] || ROLE_ARN="$ERASE_AWS_ROLE_ARN"
-  p="$(partition)"; ingest_role; acct="$(role_account)"
+  p="$(partition)"; ingest_role; acct="$(role_account)"; (( ! s3 )) || kms_strict || return 1
   eraser="${ROLE_ARN:-arn:$p:iam::$acct:role/<eraser role>}"
   ingest="${INGEST_ROLE:-arn:$p:iam::$acct:role/<ingest Pod Identity role of ServiceAccount ${INGEST_SA:-<ingestEdge.serviceAccountName>}>}"
   osreg="${OS_REGION:-${AWS_REGION:-<region>}}"; dom="${OPENSEARCH_DOMAIN:-<domain>}"
@@ -776,19 +825,21 @@ print_iam_policy() {
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
      --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" \
      --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*/_delete_by_query" --argjson os "$( ((os)) && echo true || echo false)" --argjson s3 "$( ((s3)) && echo true || echo false)" \
-     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" "$FAW_S3_JQ"'
+     --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" \
+     --argjson kms "$( ((s3)) && kms_json || echo '[]')" "$FAW_S3_JQ"'
     { eraserRolePermissions: { Version: "2012-10-17",
         Statement: ((if $s3 then [
           { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
             Resource: $b, Condition: { StringLike: { "s3:prefix": [ $pre ] } } },
-          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] + faw_s3 else [] end)
+          { Sid: "DeleteSessionObjectVersions", Effect: "Allow", Action: "s3:DeleteObjectVersion", Resource: $o } ] + faw_s3 + $kms else [] end)
           + (if $os then [ { Sid: "DeleteSessionSearchDocuments", Effect: "Allow", Action: "es:ESHttpPost", Resource: $es } ] else [] end)) },
       eraserRoleTrust: { Version: "2012-10-17",
         Statement: [ { Sid: "IngestPodIdentityAssumesEraser", Effect: "Allow", Principal: { AWS: $ingest },
                        Action: [ "sts:AssumeRole", "sts:TagSession" ] } ] },
       ingestRoleStatement: { Sid: "AssumeSessionEraser", Effect: "Allow", Action: "sts:AssumeRole", Resource: $eraser } }
     + (if $os then { opensearchFgacRole: { name: "relayhistory_eraser", body: $fgac },
-                     opensearchFgacMapping: { role: "relayhistory_eraser", backend_roles: [ $eraser ] } } else {} end)'
+                     opensearchFgacMapping: { role: "relayhistory_eraser", backend_roles: [ $eraser ] } } else {} end)' || return 1
+  (( ! s3 )) || kms_notes role
 }
 role_instructions() {
   info "Role mode: the AWS admin creates the eraser role (never this script) from"
@@ -1551,6 +1602,16 @@ if [[ "$MODE" == check ]]; then
     if [[ "$FGAC" == false ]] && (( ! OS_SIGV4 )); then warn "IAM/SigV4-only OpenSearch: no basic-auth eraser user is possible; on EKS Pod Identity use role mode (ERASE_AWS_ROLE_ARN, --print-iam-policy), otherwise erase stays off on this install"; fi
   fi
   info "Locker bucket versioning: $VERSIONING"
+  if (( FAW )); then
+    # this check does not read the live eraser IAM policy (update.sh --check compares the role);
+    # outside FAW it reads no bucket settings at all (--print-iam-policy/--print-s3-policy do)
+    bucket_kms
+    case "$KMS_STATE" in
+      cmk) warn "Locker bucket default encryption is SSE-KMS with customer managed key $KMS_ARN: the eraser $( ((S3_ROLE)) && echo role || echo "IAM user") needs kms:GenerateDataKey and kms:Decrypt on it (UseSessionBucketKmsKey in --print-$( ((S3_ROLE)) && echo iam || echo s3)-policy), and the key policy must allow it unless it delegates to IAM. Not compared with the live policy here" ;;
+      unknown) warn "KMS key of the Locker bucket not decided ($KMS_WHY): with SSE-KMS and a customer managed key the eraser needs kms:GenerateDataKey and kms:Decrypt on it (--print-iam-policy or --print-s3-policy shows the statement to add by hand)" ;;
+    esac
+    if [[ "$KMS_STATE" == cmk ]]; then warn "with the fence-aware workers the fence and bytes stages still refuse an aws:kms bucket (infra#730): the KMS grant serves erase without them"; fi
+  fi
   if (( FAW )); then   # from the state record only: --check reads no database
     if [[ -f "$WT_DONE" ]]; then ok "worker transition selected (one-time owner operation; $WT_DONE)"
     else pend "worker transition not selected yet (one-time owner operation; --stage fence runs it once the fence-aware fence is live)"; fi

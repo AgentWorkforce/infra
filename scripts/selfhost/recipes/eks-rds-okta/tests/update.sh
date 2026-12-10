@@ -214,7 +214,13 @@ WT_FINAL=1         # its worker-transition inputs are final
 on() { grep -qx "$1" "$W/erase" 2>/dev/null; }
 case "$1" in
   --print-iam-policy)
-    echo "08 --print-iam-policy role=${ERASE_AWS_ROLE_ARN:-}" >> "$W/calls.log"
+    echo "08 --print-iam-policy role=${ERASE_AWS_ROLE_ARN:-}${ERASE_KMS_STRICT:+ strict=$ERASE_KMS_STRICT}" >> "$W/calls.log"
+    # STUB_08_KMS: cmk (KMS notes on stderr, JSON on stdout) | unknown (strict: refuse; else notes)
+    case "${STUB_08_KMS:-}" in
+      cmk) echo "NOTE bucket bkt default encryption is SSE-KMS with customer managed key arn:aws:kms:us-west-2:111122223333:key/k1 (key ARN): the eraser permissions include UseSessionBucketKmsKey" >&2 ;;
+      unknown) if [[ "${ERASE_KMS_STRICT:-}" == 1 ]]; then echo "the KMS statement of the eraser could not be decided: stub. Refusing to print a policy (ERASE_KMS_STRICT=1)" >&2; exit 1; fi
+               echo "NOTE the KMS statement could not be decided: stub. The policy above has none." >&2 ;;
+    esac
     e="${ERASE_AWS_ROLE_ARN:-arn:aws:iam::111122223333:role/<eraser role>}"
     # fence-aware workers (ERASE_FENCE_AWARE_WORKERS=1): summary sentinel writes and the bucket settings reads
     faw=""; [[ "${ERASE_FENCE_AWARE_WORKERS:-}" == 1 ]] && faw=',{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::bkt/sessions/*/summary/*.json.enc"},{"Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetLifecycleConfiguration","s3:GetEncryptionConfiguration"],"Resource":"arn:aws:s3:::bkt"}'
@@ -337,6 +343,15 @@ o="$(RDS_SNAPSHOT_ID=snap-before run 2026.12.6 </dev/null)"; rc=$?
 expect "no ARN: pauses (exit 3) after the upgrade, policy written for the AWS admin, 02 not run" \
   '[[ $rc == 3 && "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|08 --print-iam-policy role=|" ]] && jq -e .eraserRolePermissions "$SK/eraser-iam-policy.json" >/dev/null'
 expect "no ARN: says what to provide and the exact rerun" 'grep -q "PAUSED: create the eraser role from .*eraser-iam-policy.json (AWS admin), or rerun with --create-eraser-role" <<<"$o" && grep -q "\"eraserRoleTrust\"" <<<"$o" && grep -q "Then rerun: ERASER_ROLE_ARN=<arn> bash update.sh 2026.12.6" <<<"$o"'
+: > "$W/calls.log"
+for k in cmk unknown; do
+  reset
+  o="$(STUB_08_KMS=$k RDS_SNAPSHOT_ID=snap-before run 2026.12.6 </dev/null)"; rc=$?
+  expect "no ARN, 08 KMS notes on stderr ($k): the saved policy is only 08's JSON, the notes are shown to the operator" \
+    '[[ $rc == 3 ]] && jq -e .eraserRolePermissions "$SK/eraser-iam-policy.json" >/dev/null && ! grep -q NOTE "$SK/eraser-iam-policy.json" && grep -q "08 notes for the AWS admin" <<<"$o" && grep -q "NOTE .*\(UseSessionBucketKmsKey\|could not be decided\)" <<<"$o"'
+done
+reset
+o="$(RDS_SNAPSHOT_ID=snap-before run 2026.12.6 </dev/null)"
 : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "resume with the ARN: no second 09, carries on to the end" '[[ $rc == 0 ]] && ! grep -q "^09" "$W/calls.log" && grep -q "^02 role=$ER" "$W/calls.log" && grep -q "^08 --stage api" "$W/calls.log"'
@@ -639,6 +654,14 @@ expect "--create-eraser-role again: idempotent (everything unchanged, no IAM wri
 echo '{"Version":"2012-10-17","Statement":[]}' > "$W/iam/role-$EN"; rm -f "$SD/eraser-role.done"
 o="$(STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role on a drifted role: updates its trust and says so" '[[ $rc == 0 ]] && grep -q "UPDATED its trust policy" <<<"$o"'
+rm -f "$SD/eraser-role.done"; : > "$W/aws.log"
+o="$(STUB_08_KMS=unknown STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role with the bucket's KMS key undecided: 08 runs strict and the step stops before any IAM write (an existing KMS grant is never dropped)" \
+  '[[ $rc == 1 ]] && grep -q "08 --print-iam-policy role=$ERD strict=1" "$W/calls.log" && grep -q "could not be decided" <<<"$o" && grep -q "nothing changed in IAM" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|update-assume-role-policy|tag-role)" "$W/aws.log"'
+rm -f "$SD/eraser-role.done"
+o="$(STUB_08_KMS=cmk STUB_IAM=store run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "--create-eraser-role on a customer managed key: proceeds, and 08's KMS note reaches the operator" \
+  '[[ $rc == 0 ]] && grep -q "NOTE bucket bkt default encryption is SSE-KMS" <<<"$o"'
 reset
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-ingest RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role never makes the ingest writer's role the eraser; env.sh untouched" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|tag-role)" "$W/aws.log" && grep -qxF "export ERASE_AWS_ROLE_ARN=$(printf "\\x27\\x27")" "$SK/env.sh" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'

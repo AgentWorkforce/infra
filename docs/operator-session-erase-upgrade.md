@@ -83,6 +83,48 @@ each worker's `eraseFence.enforced`.
    the ingest role needs `sts:AssumeRole` on the eraser role. The recipe's
    `08-session-erase.sh --print-iam-policy` prints all three for an install.
    IRSA is not supported.
+
+   Every delete (with or without the fence-aware workers) writes the summary
+   sentinels with a conditional PutObject, so the eraser (role or static key)
+   also needs `s3:PutObject` and `s3:GetObject` on
+   `arn:aws:s3:::<bucket>/<keyRoot>/*/summary/*.json.enc` and
+   `s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration` and
+   `s3:GetEncryptionConfiguration` on the bucket. If the bucket's default
+   encryption is SSE-KMS with a customer managed key, the sentinel PutObject
+   needs `kms:GenerateDataKey` and reads of encrypted objects need
+   `kms:Decrypt` on that key (listing and deleting versions need no KMS).
+   `kms:ViaService` uses the `.amazonaws.com` suffix in every partition,
+   China included:
+
+   ```json
+   {"Sid": "UseSessionBucketKmsKey", "Effect": "Allow",
+    "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+    "Resource": "arn:aws:kms:<region>:<account>:key/<key id>",
+    "Condition": {"StringEquals": {"kms:ViaService": "s3.<region>.amazonaws.com"}}}
+   ```
+
+   `--print-iam-policy` and `--print-s3-policy` read the bucket's default
+   encryption (`s3api get-bucket-encryption`, read-only) and add this
+   statement for a customer managed key, resolving an alias to its key ARN
+   with `kms describe-key`. They add nothing for SSE-S3, no default
+   encryption, or the AWS managed `aws/s3` key. When the encryption or the
+   key can't be read with this login, the policy prints without the
+   statement and a note on stderr shows it to add by hand; `update.sh`
+   keeps stdout (the policy file) and those notes apart, and
+   `update.sh --create-eraser-role` stops before any IAM write rather than
+   replace a role's policy while the key is undecided. The key's key
+   policy must also allow the eraser those two actions, unless it delegates
+   to IAM (the default key policy statement allowing `kms:*` to the account
+   root). `08 --check` reports the key and the grant it needs but does not
+   read the live IAM policy; `update.sh --check` compares the eraser role
+   with the printed policy, so it reports a role without the KMS statement.
+   The grant is what erase needs on an SSE-KMS bucket **without** the
+   fence-aware workers. With them, `--stage fence` and `--stage bytes` still
+   refuse an `aws:kms` bucket (the worker transition's sentinel relies on an
+   MD5 ETag, which SSE-KMS objects do not have), and no IAM grant changes
+   that ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+   `scripts/selfhost/support/erase-fix-v2.sh` diagnoses an installed eraser
+   role the same way and offers the same statement.
 4. For PostgreSQL search, provision the dedicated
    `bulls96_session_erase_search` login with the supported RDS setup flow:
 

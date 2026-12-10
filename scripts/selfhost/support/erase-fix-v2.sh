@@ -16,6 +16,13 @@
 # iam:SimulatePrincipalPolicy and iam:PutRolePolicy.
 # The fix is ADDITIVE: one inline policy "agent-relay-session-eraser-fence-v2" on the eraser role with
 # exactly the S3 calls the delete makes. It removes and edits nothing.
+# SSE-KMS bucket with a customer managed key (infra#730): the sentinel PutObject needs kms:GenerateDataKey
+# and the eraser's reads kms:Decrypt on that key. Step 2 reads the bucket's key (s3api get-bucket-encryption,
+# kms describe-key; read-only), simulates both through S3 (kms:ViaService) and the fix adds
+# UseSessionBucketKmsKey, the statement 08-session-erase.sh --print-iam-policy prints. The key's key policy must
+# also allow the eraser role unless it delegates to IAM (this script never edits a key policy). AWS managed
+# keys (aws/s3) need no grant. With the fence-aware erase (SESSION_ERASE_WORKER_TRANSITION=1) an SSE-KMS bucket
+# is still refused by the delete itself: no IAM grant fixes that.
 #   Undo: aws iam delete-role-policy --role-name <eraser role> --policy-name agent-relay-session-eraser-fence-v2
 # Search step (searchDocuments): with OpenSearch + SigV4 the eraser role signs a _delete_by_query. It needs
 # es:ESHttpPost on <domain>/<prefix>-*/_delete_by_query, a domain access policy that admits the role and, with
@@ -54,6 +61,7 @@ REGION=$(envv SESSION_ERASE_S3_REGION); ROOT=$(envv SESSION_ERASE_KEY_ROOT)
 SBACKEND=$(envv SEARCH_INDEX_BACKEND); SAUTH=$(envv SESSION_ERASE_OPENSEARCH_AUTH); SURL=$(envv SEARCH_INDEX_OPENSEARCH_URL)
 SREGION=$(envv SEARCH_INDEX_OPENSEARCH_AWS_REGION); SPREFIX=$(envv SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX); SPREFIX=${SPREFIX:-relayhistory}
 DECISIONS=$(envv SUMMARY_DECISION_RECORDS_ENABLED)
+WORKER_TRANSITION=$(envv SESSION_ERASE_WORKER_TRANSITION)
 ROLE_NAME="${ROLE_ARN##*/}"; ACCT=$(echo "$ROLE_ARN" | cut -d: -f5)
 echo "delete runs in: $DEP (service account $SA)"
 echo "eraser role: $ROLE_NAME   bucket: $BUCKET   key root: $ROOT   region: $REGION"
@@ -89,6 +97,40 @@ s3:GetObject|$SUMKEY|
 s3:DeleteObjectVersion|$B/$ROOT/o/v1/ws=w/m=m/h=claude/d=2026/01/01/s=s/transcript.jsonl|"
 [ -n "$ES_ARN" ] && NEED="$NEED
 es:ESHttpPost|$ES_ARN/$SPREFIX-transcript-events/_delete_by_query|"
+
+# The bucket's default encryption; on SSE-KMS with a customer managed key, KMS_ARN and the two KMS needs.
+# Read-only. Sets ENC, VER, KMS_ARN.
+# kms:ViaService names S3 as s3.<region>.<suffix> with the amazonaws.com suffix in every partition (China included)
+SVC_SUFFIX=amazonaws.com; KMS_ARN=""; KMS_VIA="s3.$REGION.$SVC_SUFFIX"
+bucket_encryption() {
+  local kid kreg meta mgr
+  ENC=$(aws s3api get-bucket-encryption --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text 2>&1)
+  VER=$(aws s3api get-bucket-versioning --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query Status --output text 2>&1)
+  echo "bucket versioning: $VER   default encryption: $ENC"
+  [[ "$ENC" == aws:kms* ]] || return 0
+  [ "$WORKER_TRANSITION" = 1 ] && die "bucket default encryption is SSE-KMS and this install runs the fence-aware erase (SESSION_ERASE_WORKER_TRANSITION=1), which refuses KMS buckets (infra#730); IAM grants will NOT fix it"
+  kid=$(aws s3api get-bucket-encryption --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.KMSMasterKeyID' --output text 2>&1) \
+    || die "cannot read the bucket's KMS key id: $kid"
+  if [ -z "$kid" ] || [ "$kid" = None ] || [[ "$kid" =~ (^|:)alias/aws/s3$ ]]; then
+    echo "KMS key: the AWS managed key aws/s3 (its key policy admits the account through S3): no KMS grant needed"; return 0; fi
+  kreg="$REGION"; [[ "$kid" == arn:* ]] && kreg=$(echo "$kid" | cut -d: -f4)
+  if meta=$(aws kms describe-key --key-id "$kid" ${kreg:+--region "$kreg"} --query 'KeyMetadata.[Arn,KeyManager]' --output text 2>&1); then
+    read -r KMS_ARN mgr <<<"$meta"
+    [ "$mgr" = AWS ] && { echo "KMS key: $KMS_ARN is AWS managed: no KMS grant needed"; KMS_ARN=""; return 0; }
+  elif [[ "$kid" == arn:*:kms:*:key/* ]]; then KMS_ARN="$kid"; echo "NOTE: kms:DescribeKey not allowed for your credentials; using the key ARN the bucket names"
+  else die "the bucket encrypts with KMS key $kid, which your credentials cannot resolve to a key ARN (kms:DescribeKey): $(echo "$meta" | tail -1)"; fi
+  echo "KMS key: customer managed $KMS_ARN (from $kid): the delete needs kms:GenerateDataKey (sentinel write) and kms:Decrypt (reads) on it, through S3"
+  NEED="$NEED
+kms:GenerateDataKey|$KMS_ARN|
+kms:Decrypt|$KMS_ARN|"
+}
+key_policy_note() {
+  [ -n "$KMS_ARN" ] || return 0
+  echo "NOTE: IAM simulation does not read key policies. The key policy of $KMS_ARN must also allow $ROLE_ARN"
+  echo "  kms:GenerateDataKey and kms:Decrypt, unless it delegates to IAM (the default statement allowing kms:* to"
+  echo "  arn:aws:iam::<account>:root). Read it: aws kms get-key-policy --key-id $KMS_ARN --policy-name default"
+  echo "  This script never changes a key policy; the key's administrator does."
+}
 
 # LIVE search probe: from inside the eraser pod, signed by the eraser role, a _delete_by_query whose filter
 # matches nothing (random org/workspace/session ids). Proves IAM, the domain access policy and FGAC mapping.
@@ -229,9 +271,11 @@ simulate() { # one line per need: PASS/FAIL action resource
   while IFS='|' read -r act res pfx; do
     [ -n "$act" ] || continue
     ctx=(); [ -n "$pfx" ] && ctx=(--context-entries "ContextKeyName=s3:prefix,ContextKeyValues=$pfx,ContextKeyType=string")
+    [[ "$act" == kms:* ]] && ctx=(--context-entries "ContextKeyName=kms:ViaService,ContextKeyValues=$KMS_VIA,ContextKeyType=string")
     d=$(aws iam simulate-principal-policy --policy-source-arn "$ROLE_ARN" --action-names "$act" --resource-arns "$res" "${ctx[@]}" \
          --query 'EvaluationResults[0].EvalDecision' --output text 2>&1) || { echo "SIM-ERROR $act :: $(echo "$d" | tail -1)"; SIMFAIL=1; continue; }
     note=""; [ "$act" = s3:GetObject ] && note="  (needed by the conditional sentinel write)"
+    [[ "$act" == kms:* ]] && note="  (via $KMS_VIA; the bucket's SSE-KMS key)"
     if [ "$act" = es:ESHttpPost ]; then # the domain access policy can grant this too: the live probe decides
       ES_SIM=$d; echo "INFO  $act  $res  [$d]  (identity policy only; the live search probe below is authoritative)"; continue; fi
     if [ "$d" = allowed ]; then echo "PASS  $act  ${res#arn:aws:s3:::}${pfx:+ (prefix $pfx)}$note"
@@ -247,13 +291,11 @@ if [ "$MODE" = undo-fgac ]; then [ -n "$ES_ARN" ] || die "no OpenSearch SigV4 er
 if [ "$MODE" = retry-only ]; then RETRY_ONLY=1; MODE=fix; else RETRY_ONLY=0; fi
 [ "$RETRY_ONLY" = 1 ] || {
 step "2. DIAGNOSE: does the eraser role allow every S3 call the delete makes? (IAM simulation; no changes)"
+bucket_encryption
+[ "$VER" = Enabled ] || die "bucket versioning is '$VER', the delete needs Enabled"
 SIMFAIL=0; simulate
 [ "$SIMFAIL" = 1 ] && die "IAM simulation is not allowed for your credentials (needs iam:SimulatePrincipalPolicy)"
-ENC=$(aws s3api get-bucket-encryption --bucket "$BUCKET" --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text 2>&1)
-VER=$(aws s3api get-bucket-versioning --bucket "$BUCKET" --query Status --output text 2>&1)
-echo "bucket versioning: $VER   default encryption: $ENC"
-[[ "$ENC" == aws:kms* ]] && die "bucket default encryption is SSE-KMS; the delete refuses KMS buckets and IAM grants will NOT fix it"
-[ "$VER" = Enabled ] || die "bucket versioning is '$VER', the delete needs Enabled"
+key_policy_note
 if [ -n "$ES_ARN" ]; then step "2b. DIAGNOSE search (live probe, matches nothing)"; search_probe
   echo "indexer, live:"; indexer_probe
   [ "${DBQ_OK:-1}" = 0 ] && [ "${ES_SIM:-}" != allowed ] && MISSING="$MISSING es:ESHttpPost"; fi
@@ -264,7 +306,9 @@ if [ -z "$MISSING" ]; then
   echo; echo "RESULT: the eraser role already allows every delete call."
 else
   echo; echo "DIAGNOSIS: the eraser role is missing:$MISSING"
-  step "3. FIX: add the missing S3 permissions (additive inline policy $FIXNAME)"
+  step "3. FIX: add the missing S3$( [ -n "$KMS_ARN" ] && echo " and KMS") permissions (additive inline policy $FIXNAME)"
+  KMS_STMT=""; [ -n "$KMS_ARN" ] && KMS_STMT=',
+ {"Sid":"UseSessionBucketKmsKey","Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"'"$KMS_ARN"'","Condition":{"StringEquals":{"kms:ViaService":"'"$KMS_VIA"'"}}}'
   ES_STMT=""; [ -n "$ES_ARN" ] && ES_STMT=',
  {"Sid":"DeleteSessionSearchDocuments","Effect":"Allow","Action":"es:ESHttpPost","Resource":"'"$ES_ARN/$SPREFIX-*/_delete_by_query"'"}'
   cat > "$TMPD/policy.json" <<EOF
@@ -272,7 +316,7 @@ else
  {"Sid":"ListSessionObjectVersions","Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"$B","Condition":{"StringLike":{"s3:prefix":["$ROOT/*"]}}},
  {"Sid":"ReadBucketEraseSettings","Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetLifecycleConfiguration","s3:GetEncryptionConfiguration"],"Resource":"$B"},
  {"Sid":"WriteSummaryEraseSentinelsConditional","Effect":"Allow","Action":["s3:PutObject","s3:GetObject"],"Resource":"$B/$ROOT/*/summary/*.json.enc"},
- {"Sid":"DeleteSessionObjectVersions","Effect":"Allow","Action":"s3:DeleteObjectVersion","Resource":"$B/$ROOT/*"}$ES_STMT]}
+ {"Sid":"DeleteSessionObjectVersions","Effect":"Allow","Action":"s3:DeleteObjectVersion","Resource":"$B/$ROOT/*"}$KMS_STMT$ES_STMT]}
 EOF
   echo "Policy to add to role $ROLE_NAME:"; sed 's/^/  /' "$TMPD/policy.json"
   if ask "Add this inline policy to $ROLE_NAME now?"; then
@@ -288,6 +332,7 @@ EOF
   if [ -n "$ES_ARN" ]; then echo "search, live:"; search_probe; fi
   [ "${DBQ_OK:-1}" = 1 ] || die "IAM now allows the search delete but the live probe still fails: see SEARCH DIAGNOSIS (domain access policy, FGAC mapping or boundary)"
   echo "RESULT: delete permissions FIXED and verified."
+  key_policy_note
 fi
 
 if [ "${SCROLL_MISSING:-0}" = 1 ]; then
