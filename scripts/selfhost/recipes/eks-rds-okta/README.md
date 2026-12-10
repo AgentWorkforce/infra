@@ -214,6 +214,35 @@ command to create each missing link. Exit 0 = all linked, 1 = something
 missing, 2 = could not list associations. It does not check the roles' S3 and
 OpenSearch permissions; `03-install.sh` proves those from inside the cluster.
 
+## Check the sessions bucket first (read-only)
+
+Operator session erase needs the sessions (Locker) bucket to have versioning
+**Enabled**, MFA delete off, no lifecycle rule in force that expires objects,
+noncurrent versions or delete markers under the session key root
+(`sessions-pipeline.ingestEdge.keyRoot`, chart default `96bulls`) and, with the
+fence-aware workers, default encryption none or SSE-S3 (not `aws:kms`). Set
+these before the upgrade, not during it. For a bucket you created yourself,
+the AWS admin runs:
+
+```sh
+aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled
+```
+
+`08-session-erase.sh` checks only part of this: versioning at `--stage bytes`
+(and at `--stage fence` with the fence-aware workers), lifecycle rules and
+encryption only with the fence-aware workers, and never MFA delete.
+`bash 01-preflight.sh` checks all four, read-only (`s3api get-bucket-versioning`,
+`get-bucket-encryption`, `get-bucket-lifecycle-configuration`). It takes the
+bucket and key root from the same files the install passes to Helm
+(`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout overlay
+`$STATE_DIR/hoopdb-layout-values.yaml` when there is one), else from the
+deployed release, and says which. It never guesses a key root: one it can't tell is reported, and
+lifecycle rules are then checked over the whole bucket. Each setting that is
+off is a WARN with the fix and what `08` does about it; a WARN does not fail the
+preflight. A bucket from the Terraform examples uses SSE-KMS
+([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). Why each setting matters:
+[Sessions bucket settings](../../../../docs/self-hosted-eks.md#sessions-bucket-settings).
+
 ## People and access
 
 | Who | Why |
@@ -366,8 +395,8 @@ done yet.
 
 | Stage | Changes | Needs first |
 |---|---|---|
-| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer |
-| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket; `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer; with the fence-aware workers, a Locker bucket with versioning Enabled, default encryption none or SSE-S3 (a Terraform-example bucket uses SSE-KMS) and no lifecycle rule expiring objects, versions or delete markers under the key root |
+| `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket (MFA delete must be off too, though 08 does not check it); `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
 | `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
 
 Each stage runs a read-only preflight and refuses on anything unmet, renders

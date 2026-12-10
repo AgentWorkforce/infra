@@ -171,6 +171,9 @@ module "sessions_bucket" {
   kms_key_arn   = var.kms_key_arn
   force_destroy = false
   unmanaged     = var.sessions_bucket_unmanaged
+  # Session erase needs versioning on and no version-expiring lifecycle rule (see the variable).
+  versioning_enabled                 = true
+  noncurrent_version_expiration_days = var.sessions_bucket_noncurrent_version_expiration_days
   access_role = {
     name                     = "${local.name}-sessions"
     path                     = local.role_path

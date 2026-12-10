@@ -486,3 +486,232 @@ cert_uncovered() {
     grep -qixF "$h" <<<"$1" || grep -qixF "*.${h#*.}" <<<"$1" || echo "$h"
   done
 }
+
+# --- Sessions (Locker) bucket settings operator session erase needs ----------------------
+# 08-session-erase.sh enforces part of this (versioning at --stage bytes; with fence-aware
+# workers also default encryption and expiring lifecycle rules at --stage fence and bytes)
+# and never checks MFA delete. 01-preflight.sh runs the complete check below as WARNs.
+
+# sessions_values_files: set SESSIONS_VALUES_FILES to the ordered values files the install
+# passes to helm (helm_args: HELM_EXTRA_VALUES, VALUES, then the layout overlay). An extra
+# file that is not local is taken from the release chart (pulled read-only, at most once);
+# one that can't be found is listed as "MISSING:<name>" so the resolver reports it unknown.
+SESSIONS_VALUES_FILES=()
+sessions_values_files() {
+  local f d=""
+  SESSIONS_VALUES_FILES=()
+  for f in ${HELM_EXTRA_VALUES:-}; do
+    if [[ -f "$f" ]]; then SESSIONS_VALUES_FILES+=("$f"); continue; fi
+    if [[ -z "$d" ]]; then
+      if [[ -n "$CHART_DIR" ]]; then d="$CHART_DIR/.."
+      else d="$(mktemp -d)"; on_exit "rm -rf '$d'"
+        helm pull "$HELM_CHART" --version "$CHART_VERSION" --untar --untardir "$d" >/dev/null 2>&1 || true; fi
+    fi
+    if [[ -f "$d/agent-relay/${f#charts/agent-relay/}" ]]; then SESSIONS_VALUES_FILES+=("$d/agent-relay/${f#charts/agent-relay/}")
+    else SESSIONS_VALUES_FILES+=("MISSING:$f"); fi
+  done
+  SESSIONS_VALUES_FILES+=("${VALUES:-MISSING:VALUES}")
+  if [[ -s "${STATE_DIR:-}/hoopdb-layout-values.yaml" ]]; then SESSIONS_VALUES_FILES+=("$STATE_DIR/hoopdb-layout-values.yaml"); fi
+}
+
+# values_sessions_bucket FILE...: the sessions bucket and key root the merged values files
+# give, later files winning (helm -f order). The bucket is site.sessionsBucket, else
+# sessions-pipeline.ingestEdge.locker.bucket (as 08 reads them); the key root is
+# sessions-pipeline.ingestEdge.keyRoot. Prints two lines:
+#   bucket <value>|- <how>        keyroot <value>|- <how>
+# <how> is "from <file>", "chart default" (keyroot only, when every file was read and none
+# sets it), "unset" (bucket) or "unknown: <reason>". An explicit empty string overrides an
+# earlier file, as in helm; the merged result then counts as absent (site.sessionsBucket ""
+# falls back to the Locker bucket, as 08 does), and an empty keyRoot is unknown (the chart
+# rejects it), so the value printed is never empty. An explicit null (null, ~ or no value)
+# on a key or on a mapping above it removes it, as in helm: earlier files no longer count and
+# the chart default applies (site and Locker bucket "", keyRoot 96bulls), labelled with the
+# file that nulled it. A file is read with PyYAML when it is
+# installed, else with a block-mapping scanner that refuses (unknown, never a guess) flow
+# maps/lists, anchors, aliases, merge keys, tags, tabs and multi-document files anywhere
+# under site: or sessions-pipeline:. A missing or unreadable file makes every key it could
+# set unknown unless a later file sets it.
+values_sessions_bucket() {
+  python3 -I - "$@" <<'PY'
+import os, re, sys
+KEYS = {"site": ("site", "sessionsBucket"), "locker": ("sessions-pipeline", "ingestEdge", "locker", "bucket"),
+        "keyroot": ("sessions-pipeline", "ingestEdge", "keyRoot")}
+ROOTS = ("site", "sessions-pipeline")
+class Unreliable(Exception): pass
+NULL = object()  # an explicit null: helm removes the key, so the chart default applies
+NULLS = ("null", "Null", "NULL", "~")
+
+def by_yaml(text):
+    if os.environ.get("SESSIONS_VALUES_SCANNER") == "1": raise ImportError  # tests: the no-PyYAML path
+    import yaml  # PyYAML, when installed
+    docs = [d for d in yaml.safe_load_all(text) if d is not None]
+    if len(docs) > 1: raise Unreliable("more than one YAML document")
+    doc = docs[0] if docs else {}
+    if not isinstance(doc, dict): raise Unreliable("not a mapping")
+    out = {}
+    for name, path in KEYS.items():
+        cur, ok = doc, True
+        for i, k in enumerate(path):
+            if not isinstance(cur, dict): raise Unreliable(".".join(path[:i]) + " is not a mapping")
+            if k not in cur: ok = False; break
+            cur = cur[k]
+            if cur is None: out[name] = NULL; ok = False; break  # null here or above: removed
+        if ok and isinstance(cur, (dict, list)): raise Unreliable(".".join(path) + " is a mapping or list")
+        if ok:  # "" is kept: it overrides
+            if isinstance(cur, bool): cur = "true" if cur else "false"
+            out[name] = str(cur)
+    return out
+
+def by_scan(text):
+    if "\t" in text: raise Unreliable("tab characters")
+    out, stack, content, pending = {}, [], False, None
+    def nulled(path):  # an explicit null at path removes every key read at or under it
+        for name, p in KEYS.items():
+            if p[:len(path)] == path: out[name] = NULL
+    for n, line in enumerate(text.split("\n"), 1):
+        st = line.lstrip(" ")
+        if not st or st.startswith("#"): continue
+        if re.match(r"(---|\.\.\.)(\s|$)", line):
+            if content: raise Unreliable("more than one YAML document")
+            continue
+        if not content and re.match(r"(\{\s*\}|~|null)\s*(#.*)?$", line): continue  # an empty document
+        content = True
+        ind = len(line) - len(st)
+        if pending is not None:
+            # "key:" with no value: a mapping or list follows (deeper, or "- " at the same
+            # indent), else it is null
+            if not (ind > pending[0] or (ind == pending[0] and (st.startswith("- ") or st == "-"))): nulled(pending[1])
+            elif pending[1] in KEYS.values(): raise Unreliable("line %d: %s is a mapping or list" % (n, ".".join(pending[1])))
+            pending = None
+        if st.startswith("- ") or st == "-": continue  # list items: no path read here is inside a list
+        m = re.match(r"""("[^"]*"|'[^']*'|[^\s:#'"{\[][^:#]*?)\s*:(?:\s+(.*))?$""", st)
+        if not m:
+            if ind == 0 or any(k in ROOTS for _, k in stack[:1]): raise Unreliable("line %d is not a plain key: value" % n)
+            continue
+        while stack and stack[-1][0] >= ind: stack.pop()
+        key = m.group(1).strip("\"'")
+        path = tuple(k for _, k in stack) + (key,)
+        raw = (m.group(2) or "").strip()
+        val = raw
+        if val and val[0] in "\"'":
+            q = val[0]; end = val.find(q, 1)
+            if end < 0: raise Unreliable("line %d: unterminated quote" % n)
+            rest = val[end + 1:].strip()
+            if rest and not rest.startswith("#"): raise Unreliable("line %d: text after a quoted value" % n)
+            val = val[1:end]
+        else:
+            val = re.sub(r"(^|\s+)#.*$", "", val).strip()
+        # Only a path that is (or leads to) one we read must be plain: a flow map, alias, merge
+        # key, tag or block scalar there could hide or change the value. Elsewhere they are fine.
+        if path[0] in ROOTS and any(path[:-1] == p[:len(path) - 1] for p in KEYS.values()):
+            if key == "<<" or (any(path == p[:len(path)] for p in KEYS.values())
+                               and (val[:1] in ("{", "[", "&", "*", "!", "|", ">") or raw[:1] in ("&", "*", "!"))):
+                raise Unreliable("line %d: flow map/list, anchor, alias, merge key, tag or block scalar at %s" % (n, ".".join(path)))
+            quoted = raw[:1] in ("\"", "'")
+            if any(path == p[:len(path)] for p in KEYS.values()) and not quoted and val in NULLS: nulled(path)
+            elif any(path == p[:len(path)] for p in KEYS.values()) and not quoted and not val: pending = (ind, path)
+            else:
+                for name, p in KEYS.items():
+                    if path == p and (val or quoted): out[name] = val  # a quoted "" overrides
+                    elif path == p[:len(path)] and (val or quoted) and len(path) < len(p): raise Unreliable("line %d: %s has a scalar value" % (n, ".".join(path)))
+        stack.append((ind, key))
+    if pending is not None: nulled(pending[1])
+    return out
+
+files = []
+for f in sys.argv[1:]:
+    if f.startswith("MISSING:"): files.append((f[8:], None, "not found")); continue
+    try: text = open(f).read()
+    except OSError as e: files.append((f, None, "can't read it")); continue
+    try:
+        try: vals = by_yaml(text)
+        except ImportError: vals = by_scan(text)
+        files.append((f, vals, None))
+    except Unreliable as e: files.append((f, None, str(e)))
+    except Exception as e: files.append((f, None, "can't parse it (%s)" % type(e).__name__))
+
+def resolve(name):
+    for f, vals, why in reversed(files):
+        if vals is None: return None, "unknown: %s: %s" % (f, why)
+        if name in vals and vals[name] is NULL: return None, "null in " + f
+        if name in vals: return vals[name], "from " + f
+    return None, "unset"
+
+site, site_how = resolve("site")
+locker, locker_how = resolve("locker")
+if locker == "": locker, locker_how = None, "unset"
+if site: print("bucket", site, site_how)
+elif site_how.startswith("unknown"): print("bucket -", site_how)
+elif locker is not None: print("bucket", locker, locker_how)
+elif locker_how.startswith("unknown"): print("bucket -", locker_how)
+elif locker_how.startswith("null in"): print("bucket - unset (%s)" % locker_how)
+else: print("bucket - unset")
+kr, kr_how = resolve("keyroot")
+if kr == "": print("keyroot - unknown: %s sets sessions-pipeline.ingestEdge.keyRoot empty (the chart rejects it)" % kr_how[5:])
+elif kr is not None: print("keyroot", kr, kr_how)
+elif kr_how.startswith("unknown"): print("keyroot -", kr_how)
+elif kr_how.startswith("null in"): print("keyroot 96bulls chart default (%s)" % kr_how)
+else: print("keyroot 96bulls chart default")
+PY
+}
+
+# sessions_bucket_erase_checks BUCKET [KEYROOT]: READ-ONLY (s3api get-* only). Every bucket
+# setting operator session erase needs, with 08-session-erase.sh's checks and fixes plus MFA
+# delete. Prints "OK|NO|UNKNOWN <check> <text>" lines, check = versioning, mfa-delete,
+# encryption or lifecycle; an answer this login can't get is UNKNOWN. An empty KEYROOT (it
+# could not be resolved) checks lifecycle rules over the whole bucket instead of one prefix.
+sessions_bucket_erase_checks() {
+  local b="$1" kr="${2:-}" out err code st mfa hits algs scope
+  err="$(private_tmp)"
+  if out="$(aws s3api get-bucket-versioning --bucket "$b" --output json 2>"$err")"; then
+    # A bucket that was never versioned answers with no body at all.
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    st="$(jq -r '.Status // "Disabled"' <<<"$out" 2>/dev/null || echo unreadable)"
+    mfa="$(jq -r '.MFADelete // "Disabled"' <<<"$out" 2>/dev/null || echo unreadable)"
+    case "$st" in
+      Enabled) echo "OK versioning sessions bucket $b versioning Enabled" ;;
+      unreadable) echo "UNKNOWN versioning the versioning of bucket $b could not be parsed :: confirm with the AWS admin that it is Enabled" ;;
+      *) echo "NO versioning sessions bucket $b versioning is $st :: the eraser supports versioned buckets only; the AWS admin enables it: aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled" ;;
+    esac
+    if [[ "$mfa" == Enabled ]]; then echo "NO mfa-delete sessions bucket $b has MFA delete on: every version delete then needs the root user's MFA code, so the eraser can't delete :: the bucket owner turns it off (root user, with its MFA device): aws s3api put-bucket-versioning --bucket $b --versioning-configuration Status=Enabled,MFADelete=Disabled --mfa '<serial> <code>'"
+    elif [[ "$mfa" != unreadable ]]; then echo "OK mfa-delete sessions bucket $b MFA delete off"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    echo "UNKNOWN versioning can't read versioning of bucket $b with this login (${code:-error}; s3:GetBucketVersioning) :: confirm with the AWS admin that it is Enabled, with MFA delete off"
+  fi
+  if out="$(aws s3api get-bucket-encryption --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    algs="$(jq -r '[.ServerSideEncryptionConfiguration.Rules[]?.ApplyServerSideEncryptionByDefault.SSEAlgorithm // empty] | unique | join(" ")' <<<"$out" 2>/dev/null || echo "unreadable")"
+    if [[ "$algs" == unreadable ]]; then echo "UNKNOWN encryption the default encryption of bucket $b could not be parsed :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"
+    elif [[ "$algs" == *aws:kms* ]]; then echo "NO encryption sessions bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption --bucket $b --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}' (a Terraform-managed bucket: Terraform sets it back on the next apply)"
+    elif [[ -z "$algs" || "$algs" == AES256 ]]; then echo "OK encryption sessions bucket $b default encryption ${algs:-none}${algs:+ (SSE-S3)}"
+    else echo "NO encryption sessions bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 (AES256) only"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "OK encryption sessions bucket $b default encryption none"
+    else echo "UNKNOWN encryption can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration) :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"; fi
+  fi
+  if [[ -n "$kr" ]]; then scope="under $kr/"; else scope="anywhere in the bucket (the key root is unknown)"; fi
+  if out="$(aws s3api get-bucket-lifecycle-configuration --bucket "$b" --output json 2>"$err")"; then
+    [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+    # rules in force whose prefix overlaps the key root (no prefix = the whole bucket);
+    # with no key root, every rule in force
+    hits="$(jq -r --arg k "${kr:+$kr/}" '
+      [.Rules[]? | select(.Status == "Enabled")
+       | (.Filter.Prefix // .Filter.And.Prefix // .Prefix // "") as $p
+       | select($k == "" or ($k | startswith($p)) or ($p | startswith($k)))
+       | { id: (.ID // "<no ID>"),
+           why: [ (if ((.Expiration // {}) | del(.ExpiredObjectDeleteMarker) | length) > 0 then "Expiration" else empty end),
+                  (if .Expiration.ExpiredObjectDeleteMarker == true then "ExpiredObjectDeleteMarker" else empty end),
+                  (if .NoncurrentVersionExpiration != null then "NoncurrentVersionExpiration" else empty end) ] }
+       | select(.why | length > 0) | "\(.id) (\(.why | join(", ")))"]
+      | join("; ")' <<<"$out" 2>/dev/null || echo "unreadable answer")"
+    if [[ "$hits" == "unreadable answer" ]]; then echo "UNKNOWN lifecycle the lifecycle rules of bucket $b could not be parsed :: confirm with the AWS admin that no rule $scope has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"
+    elif [[ -z "$hits" ]]; then echo "OK lifecycle no lifecycle rule expires objects, versions or delete markers $scope of bucket $b"
+    else echo "NO lifecycle lifecycle rules on bucket $b expire objects, versions or delete markers $scope: $hits :: the AWS admin removes Expiration, NoncurrentVersionExpiration and ExpiredObjectDeleteMarker from those rules, or scopes them outside the key root (aws s3api put-bucket-lifecycle-configuration)"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    if [[ "$code" == NoSuchLifecycleConfiguration* ]]; then echo "OK lifecycle no lifecycle rule on bucket $b"
+    else echo "UNKNOWN lifecycle can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule $scope has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
+  fi
+}

@@ -56,7 +56,8 @@ namespace with AWS access, through EKS Pod Identity. Each needs an association:
 | `<release>-session-read` | read API | S3 read, OpenSearch read |
 | `<release>-alleyoop` | only profiles that render the legacy ingest API | S3 read/write |
 
-S3 is the sessions bucket (read/write: `s3:ListBucket` on the bucket and
+S3 is the sessions bucket ([settings it needs](#sessions-bucket-settings);
+read/write: `s3:ListBucket` on the bucket and
 `s3:GetObject`/`PutObject`/`DeleteObject` on its objects; read: `s3:ListBucket`,
 `s3:GetObject`). OpenSearch is `es:ESHttp*` on the domain, plus the
 fine-grained-access role mapping for the indexer and reader roles
@@ -86,6 +87,60 @@ against the ServiceAccounts the release actually renders, prints the exact
 `aws eks create-pod-identity-association` line for each missing one, and asks
 IAM whether each role allows its access
 ([EKS Pod Identity](support/diagnose-install.md#eks-pod-identity)).
+
+## Sessions bucket settings
+
+Set these when you create the sessions (Locker) bucket, not later. The install
+runs without them, but [operator session erase](#deleting-sessions-operator-session-erase)
+needs them. If one is missing, the AWS admin has to change a production bucket
+in the middle of an erase upgrade.
+
+| Setting | Required | Why |
+| --- | --- | --- |
+| Versioning | **Enabled** | The eraser deletes exact object versions (`s3:DeleteObjectVersion`) and then lists versions to prove none is left. It supports versioned buckets only. |
+| MFA delete | **off** (the default) | With MFA delete on, every version delete needs the root user's MFA code, so the eraser cannot delete anything. |
+| Lifecycle rules | **none in force that expire objects (`Expiration`), noncurrent versions (`NoncurrentVersionExpiration`) or delete markers (`ExpiredObjectDeleteMarker`)** under the session key root (`sessions-pipeline.ingestEdge.keyRoot`, chart default `96bulls/`) | A rule that removes versions or markers behind the eraser makes its verification fail. An abort-incomplete-multipart-upload rule is fine. |
+| Default encryption | **none or SSE-S3 (`AES256`)**, not `aws:kms`, when the fence-aware workers are on (`worker.components.<name>.eraseFence.enforced`) | The fence-aware erase supports none or SSE-S3 only. |
+
+**What enforces each one.** `08-session-erase.sh` checks only part of this:
+
+| Setting | `08-session-erase.sh` | `01-preflight.sh` |
+| --- | --- | --- |
+| Versioning | refuses at `--stage bytes` on every install, and at `--stage fence` with the fence-aware workers | WARN |
+| Lifecycle rules, default encryption | refuse at `--stage fence` and `--stage bytes` **only with the fence-aware workers**; a configuration this login can't read is reported UNKNOWN and not refused | WARN |
+| MFA delete | **not checked** (the erase then fails when it deletes) | WARN |
+
+`bash 01-preflight.sh` in the [EKS recipe](../scripts/selfhost/recipes/eks-rds-okta/README.md)
+is the complete read-only check. It reads all four settings with `s3api get-*`
+only. It takes the bucket and key root from the same values files the install
+passes to Helm (`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout
+overlay `$STATE_DIR/hoopdb-layout-values.yaml` when there is one), else from
+the deployed release. When it can't tell the key root, it says so and checks lifecycle
+rules over the whole bucket. `08-session-erase.sh --check` reports versioning
+and the next stage's unmet requirements.
+
+For a bucket you create by hand:
+
+```bash
+aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled
+aws s3api get-bucket-versioning --bucket <bucket>               # "Status": "Enabled", and no "MFADelete": "Enabled"
+aws s3api get-bucket-lifecycle-configuration --bucket <bucket>  # NoSuchLifecycleConfiguration, or no enabled rule over <keyRoot>/ with
+                                                                # Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker
+aws s3api get-bucket-encryption --bucket <bucket>               # fence-aware workers: AES256 or no configuration, never aws:kms
+```
+
+**A bucket from the Terraform examples does not meet all of this.** The
+examples (`aws`, `aws-existing-cluster`, `aws-environments`, through
+`modules/aws/object-storage`) create the bucket versioned, never set MFA
+delete, and add no expiry rule by default. Their
+`sessions_bucket_noncurrent_version_expiration_days` (default `0`) adds a
+noncurrent-version expiry rule only for an install that will never run session
+erase. But the module always sets default encryption to **SSE-KMS
+(`aws:kms`)**, which `08-session-erase.sh` refuses when the fence-aware workers
+are on, and changing it by hand is reverted by the next apply. The fix is
+tracked in [infra#730](https://github.com/AgentWorkforce/infra/issues/730).
+Until then, `08-session-erase.sh` accepts a Terraform-built bucket only on an
+install without the fence-aware workers.
 
 ## OpenSearch roles
 
@@ -505,7 +560,11 @@ needs. What EKS installs specifically need:
   `s3:ListBucketVersions` (bucket, key root prefix) and
   `s3:DeleteObjectVersion` (`<bucket>/<keyRoot>/*`);
   `08-session-erase.sh --print-s3-policy` prints the exact policy. The bucket
-  must be versioned.
+  must be versioned, with MFA delete off, no lifecycle rule expiring objects,
+  versions or delete markers under the key root and, with the fence-aware
+  workers, SSE-S3 or no default encryption; a bucket from the Terraform
+  examples uses SSE-KMS
+  ([Sessions bucket settings](#sessions-bucket-settings)).
 - **Search.** OpenSearch needs fine-grained access control with the internal
   user database and a dedicated basic-auth eraser user. An IAM/SigV4-only
   domain cannot provide one, so byte deletion (and with it the API stage)

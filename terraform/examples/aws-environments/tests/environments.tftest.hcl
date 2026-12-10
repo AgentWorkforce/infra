@@ -782,3 +782,28 @@ run "history_upload_feed_service_account_mismatch_refuses" {
   }
   expect_failures = [aws_iam_role.history_consumer]
 }
+
+# Operator session erase (08-session-erase.sh) needs a versioned sessions bucket
+# with no lifecycle rule expiring objects, noncurrent versions or delete markers.
+run "sessions_bucket_meets_session_erase" {
+  command = plan
+  assert {
+    condition     = module.sessions_bucket.versioning_status == "Enabled"
+    error_message = "The sessions bucket must be versioned (session erase supports versioned buckets only)."
+  }
+  assert {
+    condition     = length(module.sessions_bucket.expiring_lifecycle_rule_ids) == 0
+    error_message = "The sessions bucket must have no lifecycle rule that expires objects or noncurrent versions by default."
+  }
+}
+
+run "sessions_bucket_noncurrent_expiry_is_opt_in" {
+  command = plan
+  variables {
+    sessions_bucket_noncurrent_version_expiration_days = 30
+  }
+  assert {
+    condition     = toset(module.sessions_bucket.expiring_lifecycle_rule_ids) == toset(["expire-noncurrent-versions"])
+    error_message = "A positive sessions_bucket_noncurrent_version_expiration_days adds the noncurrent expiry rule."
+  }
+}

@@ -29,8 +29,19 @@ each worker's `eraseFence.enforced`.
 
 ## Prepare
 
-1. Back up PostgreSQL and confirm the Locker bucket is versioned. Record the
-   current image digests and Helm revision.
+1. Back up PostgreSQL and confirm the Locker bucket settings
+   ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings);
+   on EKS, `01-preflight.sh` checks all of them):
+   - versioning Enabled
+     (`aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`);
+   - MFA delete off;
+   - no lifecycle rule in force that expires objects, noncurrent versions or
+     delete markers under the key root;
+   - with the fence-aware workers, default encryption none or SSE-S3, not
+     `aws:kms`. A bucket from the Terraform examples uses SSE-KMS
+     ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+
+   Record the current image digests and Helm revision.
 2. Create a dedicated API secret of at least 32 random characters. Store it in
    a Kubernetes Secret under the key selected by
    `operatorSessionErase.api.secretKey`; never put the value in values or a

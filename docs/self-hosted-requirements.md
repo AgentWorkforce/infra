@@ -5034,8 +5034,21 @@ Legacy workers stay scaled to zero, except the fence-aware bob-costas
 eraseFence.enforced on a rendered worker image
 (<repository>@sha256:<digest>) listed in
 global.operatorSessionErase.fenceCapableWorkerDigests (empty by default).
-Helm cannot check S3 bucket versioning; the operator preflight checks it
-at runtime. The erased_unverified receipt outcome
+The S3 Locker bucket must have versioning Enabled, MFA delete off and no
+lifecycle rule that expires objects, noncurrent versions or delete markers
+under the key root: the eraser deletes and then verifies exact object
+versions. Set it when the bucket is created (for an existing bucket:
+aws s3api put-bucket-versioning --bucket <bucket>
+--versioning-configuration Status=Enabled); see
+docs/self-hosted-eks.md#sessions-bucket-settings. With the fence-aware
+workers the bucket's default encryption must also be none or SSE-S3; a
+bucket from the Terraform examples uses SSE-KMS (aws:kms), which that
+erase refuses (infra#730). Helm cannot check the bucket. The EKS
+recipe's 01-preflight.sh warns on all of these. 08-session-erase.sh
+refuses on versioning and, with the fence-aware workers, on encryption
+and an expiring lifecycle rule; it does not check MFA delete, and it
+reports a lifecycle or encryption configuration it can't read as
+UNKNOWN without refusing. The erased_unverified receipt outcome
 (global.operatorSessionErase.unverifiedOutcome.enabled) stays off unless
 the operator attests compatibleReceiptReaders. A fenced worker also needs
 workerTransition.enabled (SESSION_ERASE_WORKER_TRANSITION on the ingest
@@ -5051,7 +5064,7 @@ allowlisted services image.
 - Secret: `<dedicated session eraser S3 Secret>` from `sessions-pipeline:operatorSessionErase.bytes.s3Credentials.existingSecret`; keys `SESSION_ERASE_S3_ACCESS_KEY_ID` from `sessions-pipeline:operatorSessionErase.bytes.s3Credentials.accessKeyIdKey`; `SESSION_ERASE_S3_SECRET_ACCESS_KEY` from `sessions-pipeline:operatorSessionErase.bytes.s3Credentials.secretAccessKeyKey`
 - Secret: `<dedicated session erase Postgres search Secret>` from `sessions-pipeline:operatorSessionErase.bytes.postgresSearch.existingSecret`; keys `SESSION_ERASE_SEARCH_POSTGRES_URL` from `sessions-pipeline:operatorSessionErase.bytes.postgresSearch.urlKey`
 - Secret: `<dedicated session erase OpenSearch Secret>` from `sessions-pipeline:operatorSessionErase.bytes.opensearch.existingSecret`; keys `SESSION_ERASE_OPENSEARCH_USERNAME` from `sessions-pipeline:operatorSessionErase.bytes.opensearch.usernameKey`; `SESSION_ERASE_OPENSEARCH_PASSWORD` from `sessions-pipeline:operatorSessionErase.bytes.opensearch.passwordKey`
-- Verify: Render default-off and full-on PostgreSQL/OpenSearch configurations; confirm only runtime replicas receive the fence, every credential is secretKeyRef-backed, and every fail-closed guard rejects unsafe composition.
+- Verify: Render default-off and full-on PostgreSQL/OpenSearch configurations; confirm only runtime replicas receive the fence, every credential is secretKeyRef-backed, and every fail-closed guard rejects unsafe composition. On S3, aws s3api get-bucket-versioning --bucket <bucket> shows Status Enabled and no MFADelete Enabled, and get-bucket-lifecycle-configuration has no enabled Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker rule over the key root; with the fence-aware workers get-bucket-encryption is AES256 or absent.
 - Sources: [`charts/sessions-pipeline/templates/_operator-session-erase.tpl:1`](../charts/sessions-pipeline/templates/_operator-session-erase.tpl#L1), [`charts/relay-control/templates/_runtime-adapters.tpl:1`](../charts/relay-control/templates/_runtime-adapters.tpl#L1), [`docs/operator-session-erase-upgrade.md:1`](../docs/operator-session-erase-upgrade.md#L1)
 
 #### opt.operator-session-erase-aws-role
