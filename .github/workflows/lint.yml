@@ -103,6 +103,9 @@ jobs:
       # Its Okta render tests pull the pinned chart and skip if that fails.
       - name: EKS RDS Okta recipe tests
         run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
+      # agent-relay-doctor.sh (read-only install diagnostic): stubbed kubectl/helm/aws/curl.
+      - name: Agent Relay doctor tests
+        run: bash scripts/selfhost/doctor/tests/doctor.sh
 
       # scripts/selfhost/ci-deploy.sh (environment deploys from CI): drop guard, apply/rollback flow, no secret output.
       - name: Support diagnostics tests
