@@ -205,9 +205,12 @@ resource "google_dns_record_set" "cloud_sql" {
 # through GKE Workload Identity (direct principals; no Google service account).
 locals {
   sessions_workloads = concat([
-    for sa in ["worker", "alleyoop", "session-ingest-api"] :
+    for sa in ["worker", "alleyoop"] :
     { namespace = var.namespace, name = "${var.release_name}-${sa}" }
     ], [
+    # values-gcp.yaml pins the ingest ServiceAccount, whatever the release name;
+    # pipeline.tf grants Pub/Sub to the same name.
+    { namespace = var.namespace, name = "agent-relay-session-ingest-api" },
     { namespace = var.namespace, name = "agent-relay-read-api" },
     { namespace = var.namespace, name = "agent-relay-search-indexer" },
   ])

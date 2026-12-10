@@ -208,8 +208,19 @@ class Names(unittest.TestCase):
         documents = render()
         accounts = {item["metadata"]["name"] for item in documents if item["kind"] == "ServiceAccount"}
         self.assertIn("ci-session-ingest-api", accounts)
-        for path in ("terraform/examples/aws/main.tf", "terraform/examples/aws-environments/main.tf", "terraform/examples/gcp/main.tf"):
+        for path in ("terraform/examples/aws/main.tf", "terraform/examples/aws-environments/main.tf"):
             self.assertIn('["worker", "alleyoop", "session-ingest-api"]', (ROOT / path).read_text(), path)
+
+    def test_gcp_binds_storage_to_the_pinned_ingest_service_account(self):
+        # values-gcp.yaml pins the ingest identity whatever the release name, so
+        # the GCP root grants the bucket (and Pub/Sub) to that fixed name.
+        pinned = re.search(r"serviceAccountName:\s*(agent-relay-session-ingest-api)\b", (ROOT / "charts/agent-relay/values-gcp.yaml").read_text())
+        self.assertIsNotNone(pinned, "values-gcp.yaml no longer pins the ingest ServiceAccount")
+        main = (ROOT / "terraform/examples/gcp/main.tf").read_text()
+        self.assertIn('name = "agent-relay-session-ingest-api"', main)
+        self.assertIn('for sa in ["worker", "alleyoop"]', main)
+        self.assertIn('"agent-relay-session-ingest-api"', (ROOT / "terraform/examples/gcp/pipeline.tf").read_text())
+        self.assertIn("agent-relay-session-ingest-api agent-relay-read-api", (ROOT / "docs/gcp-install/preflight.sh").read_text())
 
     def test_storage_upgrade_refuses_custom_empty_or_incomplete_legacy_pins(self):
         for value in ["", "custom-storage", "locker"]:
