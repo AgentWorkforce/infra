@@ -259,9 +259,10 @@ Repeat for `relaycast`, `hoopdb` and `relayhistory` as they exist
 (`relayhistory` exists only on legacy installs; leave out any that don't).
 
 **Another Terraform root already declares those databases?** Hand them over
-without deleting them: in the former root, delete the `google_sql_database`
-blocks (or their entries), run `terraform state rm` on their addresses, and
-check that its `terraform plan` now shows no database changes. Only then add
+without deleting them: in the former root, first run `terraform state rm` on
+their addresses, then delete the `google_sql_database` blocks (or their
+entries), and check that its `terraform plan` now shows no database changes.
+In the other order, an apply between the two steps would destroy the databases. Only then add
 the `import` blocks here. Both roots must never declare the same database.
 
 **Switching an existing install to adoption is not supported.** On a state
