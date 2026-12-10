@@ -22,6 +22,8 @@ Private keys and origin-header values stay in your approved secret path.
 
 **Using Cloudflare, a corporate VPN and vendor MCP?** Use the
 [VPN + Cloudflare profile](CLOUDFLARE-VPN.md) for the settings and ownership.
+Gating staff with Cloudflare Access (SSO) instead? See
+[Cloudflare Access](CLOUDFLARE-ACCESS.md).
 
 **Cluster prerequisite:** the platform root uses existing GKE with Workload
 Identity and enforced NetworkPolicies, and a VPC with Private Services Access.
