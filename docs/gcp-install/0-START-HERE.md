@@ -276,9 +276,10 @@ state into it before anyone else plans against the project. In your root, add
 a backend and migrate, with its own prefix:
 
 ```sh
-if [ -e backend_override.tf ]; then echo "backend_override.tf exists: inspect it before replacing" >&2; else
-  printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi
-terraform init -migrate-state -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=foundation"
+# Writes the GCS backend override; stops if one exists without a gcs backend.
+if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
+else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+terraform init -migrate-state -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=foundation" &&
 terraform plan   # must show no changes
 ```
 
@@ -312,8 +313,6 @@ gcloud storage buckets update gs://<project id>-tfstate --versioning
 
 ```sh
 cd infra/terraform/examples/gcp
-if [ -e backend_override.tf ]; then echo "backend_override.tf exists: inspect it before replacing" >&2; else
-  printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi
 cat > terraform.tfvars <<'EOF'
 project_id           = "<project id>"
 region               = "<cluster region, e.g. us-central1>"
@@ -330,9 +329,12 @@ image_mirror_repository = "agent-relay-mirror"   # step 5's registry, readable b
 labels = { app = "agent-relay" }
 EOF
 grep -n '<' terraform.tfvars
-terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=agent-relay"
-terraform plan -out tfplan
-terraform apply tfplan
+# Writes the GCS backend override; stops if one exists without a gcs backend.
+if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
+else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=agent-relay" &&
+terraform plan -out tfplan &&
+terraform apply tfplan &&
 terraform output -json chart_values > ../../../../managed-values.json
 cd -
 ```

@@ -59,9 +59,10 @@ In each selected root, with its own prefix in the state bucket (`vpn-network`
 for the VPN root, `agent-relay` for the platform root, as in step 4):
 
 ```sh
-if [ -e backend_override.tf ]; then echo "backend_override.tf exists: inspect it before replacing" >&2; else
-  printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi
-terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=<prefix>"
+# Writes the GCS backend override; stops if one exists without a gcs backend.
+if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
+else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=<prefix>" &&
 terraform plan -out=install.tfplan
 # Review target, changes and costs; apply only the approved saved plan.
 terraform apply install.tfplan

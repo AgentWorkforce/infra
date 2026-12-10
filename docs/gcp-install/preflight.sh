@@ -239,7 +239,11 @@ if [[ -n "$sql_ok" ]]; then
     while IFS='|' read -r z zdns nets_; do
       [[ -n "$z" ]] || continue
       [[ "$sql_dns" == "$zdns" || "$sql_dns" == *".$zdns" ]] || continue
-      if [[ -n "$network" ]] && ! tr ';' '\n' <<<"$nets_" | while read -r u; do [[ "$(netpath "$u")" == "$network" ]] && echo y; done | grep -q y; then continue; fi
+      if [[ -n "$network" ]]; then
+        on_vpc=0; IFS=';' read -ra zone_nets <<<"$nets_"
+        for u in "${zone_nets[@]}"; do [[ "$(netpath "$u")" == "$network" ]] && on_vpc=1; done
+        (( on_vpc )) || continue
+      fi
       (( ${#zdns} > best_len )) && { best="$z"; best_len=${#zdns}; }
     done <<<"$zones"
     if [[ -n "$best" ]]; then
