@@ -122,11 +122,32 @@ served either way; without a model a narrative cache miss is a 200 with
 `narrative.unavailable = provider_not_configured`. Setting a model sends the
 scrubbed digest prompt to `<baseUrl>/chat/completions` (default
 `https://api.openai.com/v1`) and needs both Secret references. The writer URL
-must be the `bulls96_digest_narrative` login created by the pipeline's
-`supabase/bootstrap/digest_narrative_role.sql`, which `rds-setup.sh` does not
-provision; the service refuses any other login. Selecting a model is an
-egress and data-handling decision for the customer, and the namespace egress
-policy must allow the destination.
+must be the `bulls96_digest_narrative` login (the pipeline's
+`supabase/bootstrap/digest_narrative_role.sql`); the service refuses any other
+login. Selecting a model is an egress and data-handling decision for the
+customer, and the namespace egress policy must allow the destination.
+
+The narrative writer and operator session erase cannot run together. The
+writer has no erase drain protocol yet, so the session-erase runtime refuses
+every delete (503 `unsupported_storage`) while `bulls96_digest_narrative` can
+log in, or while `sessions.daily_digest_narratives` holds a narrative for the
+workspace. So the infra provisioning creates the role **NOLOGIN**, with its
+password set and saved, and the agent-relay chart refuses to render the
+operator erase API together with a `digest.narrative.model`:
+
+| Path | Default | Narrative writer opt-in (fresh install) |
+| --- | --- | --- |
+| `scripts/selfhost/configure-rds.sh`, `rds-setup.sh pre` | NOLOGIN | `PROVISION_DIGEST_NARRATIVE_LOGIN=1` |
+| `scripts/selfhost/rds-hoopdb-activate.sql` (manual RDS setup) | NOLOGIN | `-v digest_login=1` |
+| `databaseGuard.repair` (db-repair hook) | NOLOGIN | `databaseGuard.repair.digestNarrativeLogin=true`, or a `digest.narrative.model` |
+
+On an existing install, enable the writer as the RDS master with
+`ALTER ROLE bulls96_digest_narrative LOGIN;` (its password is the saved
+`bulls96_digest_narrative` file under `~/.agent-relay-install/passwords`, or
+`hoopdb-login-url-bulls96_digest_narrative` when db-repair built the install).
+If you are not running the writer and the role can log in (every install
+built before this change), make it NOLOGIN, as the RDS master:
+`ALTER ROLE bulls96_digest_narrative NOLOGIN;`
 
 ## Self-issued tokens
 

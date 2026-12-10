@@ -1,5 +1,6 @@
-// Pure helpers of the databaseGuard.repair hooks: Secret value shapes, URLs
-// and the SQL file loader. No dependencies beyond node:fs, so
+// Pure helpers of the databaseGuard.repair hooks: Secret value shapes, URLs,
+// the SQL file loader, the fresh HoopDb role SQL and the digest narrative role
+// finding. No dependencies beyond node:fs, so
 // ci/agent-relay/db-repair/shape.test.mjs runs them without a cluster.
 import { readFileSync, existsSync } from "node:fs";
 
@@ -124,4 +125,88 @@ export function decodeHelmRelease(secretDataRelease, gunzip) {
   const inner = Buffer.from(Buffer.from(secretDataRelease, "base64").toString("utf8"), "base64");
   const raw = inner[0] === 0x1f && inner[1] === 0x8b ? gunzip(inner) : inner;
   return JSON.parse(raw.toString("utf8"));
+}
+
+export const DIGEST_NARRATIVE_ROLE = "bulls96_digest_narrative";
+/** What the repair says about bulls96_digest_narrative: state is "login",
+ * "nologin" or "absent"; enabled is databaseGuard.repair.digestNarrativeLogin
+ * (or a configured narrative model). Returns [level, message]. */
+export function digestNarrativeFinding(state, enabled) {
+  const role = DIGEST_NARRATIVE_ROLE;
+  if (state === "login" && !enabled) {
+    return ["warning", `${role} can log in, but the digest narrative writer is not enabled (databaseGuard.repair.digestNarrativeLogin=false, no sessions-pipeline.sessionReadApi.digest.narrative.model): operator session erase refuses every delete (503 unsupported_storage) while it can. Fix, as the RDS master: ALTER ROLE ${role} NOLOGIN;`];
+  }
+  if (state === "nologin" && enabled) {
+    return ["warning", `${role} is NOLOGIN, but the digest narrative writer is enabled (databaseGuard.repair.digestNarrativeLogin or sessions-pipeline.sessionReadApi.digest.narrative.model): the writer cannot sign in. Fix, as the RDS master: ALTER ROLE ${role} LOGIN; (operator session erase must stay off while it can)`];
+  }
+  if (state === "absent") return ["ok", `${role}: not created yet`];
+  return ["ok", `${role}: ${state === "login" ? "LOGIN (digest narrative writer enabled)" : "NOLOGIN (operator session erase is not blocked by it)"}`];
+}
+
+/** rds-setup.sh pre's PostgreSQL 16+ fresh HoopDb transaction: a disposable
+ * role creator makes every role, hands the database to hoopdb_owner, and is
+ * dropped. bulls96_digest_narrative is NOLOGIN (password set) unless
+ * digestNarrativeLogin: operator session erase refuses deletes while it can log in. */
+export function hoopDbSql(lit, hdb, pw, { digestNarrativeLogin = false } = {}) {
+  const login = (r) => `CREATE ROLE ${r} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${lit(pw[r])};`;
+  const passwordOnly = (r) => `CREATE ROLE ${r} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${lit(pw[r])};`;
+  const nologin = (r) => `CREATE ROLE ${r} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;`;
+  const timeouts = (r, idle, lock, stmt) => `ALTER ROLE ${r} SET idle_in_transaction_session_timeout = '${idle}';
+ALTER ROLE ${r} SET lock_timeout = '${lock}';
+ALTER ROLE ${r} SET statement_timeout = '${stmt}';`;
+  return `BEGIN;
+CREATE ROLE agent_relay_hoopdb_role_creator NOLOGIN NOINHERIT CREATEROLE NOSUPERUSER NOCREATEDB NOREPLICATION NOBYPASSRLS;
+GRANT agent_relay_hoopdb_role_creator TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+SET LOCAL ROLE agent_relay_hoopdb_role_creator;
+${nologin("anon")}
+${nologin("authenticated")}
+${nologin("service_role")}
+${nologin("session_directory_search_worker")}
+ALTER ROLE session_directory_search_worker SET statement_timeout = '2s';
+${nologin("session_token_verifier")}
+${nologin("bulls96_session_ingest_seeder")}
+${nologin("bulls96_canonical_feature_producer")}
+${nologin("bulls96_babysitter_retention")}
+${timeouts("bulls96_babysitter_retention", "10s", "2s", "5s")}
+${nologin("bulls96_session_erase_search")}
+${timeouts("bulls96_session_erase_search", "10s", "2s", "5s")}
+${login("hoopdb_owner")}
+${login("sessions_pipeline_runtime")}
+${login("search_consumer_runtime")}
+ALTER ROLE search_consumer_runtime SET statement_timeout = '60s';
+${login("bulls96_read_api")}
+ALTER ROLE bulls96_read_api SET default_transaction_read_only = 'on';
+ALTER ROLE bulls96_read_api SET statement_timeout = '2s';
+${login("bulls96_session_ingest")}
+${timeouts("bulls96_session_ingest", "10s", "2s", "5s")}
+${login("buffered_search_feed_runtime")}
+${timeouts("buffered_search_feed_runtime", "10s", "2s", "5s")}
+${login("bulls96_acquisition_installer")}
+${timeouts("bulls96_acquisition_installer", "10s", "2s", "5s")}
+${login("bulls96_analysis_admit")}
+ALTER ROLE bulls96_analysis_admit SET default_transaction_read_only = 'off';
+ALTER ROLE bulls96_analysis_admit SET statement_timeout = '2s';
+${(digestNarrativeLogin ? login : passwordOnly)("bulls96_digest_narrative")}
+${timeouts("bulls96_digest_narrative", "10s", "2s", "5s")}
+${login("bulls96_legacy_export_privacy")}
+${timeouts("bulls96_legacy_export_privacy", "30s", "5s", "20s")}
+${login("bulls96_privacy_eraser")}
+${timeouts("bulls96_privacy_eraser", "10s", "2s", "5s")}
+${login("bulls96_project_events")}
+${timeouts("bulls96_project_events", "10s", "2s", "5s")}
+GRANT hoopdb_owner TO agent_relay_hoopdb_role_creator WITH INHERIT FALSE, SET TRUE;
+RESET ROLE;
+ALTER DATABASE ${hdb} OWNER TO hoopdb_owner;
+SET LOCAL ROLE hoopdb_owner;
+REVOKE CREATE, TEMPORARY ON DATABASE ${hdb} FROM PUBLIC;
+GRANT CONNECT ON DATABASE ${hdb} TO sessions_pipeline_runtime,
+  bulls96_read_api, bulls96_session_ingest, buffered_search_feed_runtime,
+  bulls96_acquisition_installer, bulls96_analysis_admit, bulls96_digest_narrative,
+  bulls96_legacy_export_privacy, bulls96_privacy_eraser, bulls96_project_events;
+CREATE SCHEMA sessions;
+CREATE SCHEMA search_index;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+RESET ROLE;
+DROP ROLE agent_relay_hoopdb_role_creator;
+COMMIT;`;
 }

@@ -202,12 +202,31 @@ grep -q 'CREATE ROLE agent_relay_hoopdb_role_creator' "${MOCK_CAPTURE_DIR}/run.s
 grep -q 'CREATE ROLE search_consumer_runtime LOGIN' "${MOCK_CAPTURE_DIR}/run.sh" || fail "pre omitted search runtime"
 grep -q 'DROP ROLE agent_relay_hoopdb_role_creator' "${MOCK_CAPTURE_DIR}/run.sh" || fail "pre did not drop disposable role creator"
 diff -u \
-  <(tail -n +5 "${TEST_DIR}/../rds-hoopdb-activate.sql" \
+  <(sed -n '/^BEGIN;$/,$p' "${TEST_DIR}/../rds-hoopdb-activate.sql" \
     | sed -E "s/^SELECT format\('ALTER DATABASE %I OWNER TO hoopdb_owner'.*/ALTER DATABASE hoopdb OWNER TO hoopdb_owner;/; s/DATABASE :\"DBNAME\"/DATABASE hoopdb/g") \
   <(awk '/-v project_password=.*<<'"'"'SQL'"'"'/{capture=1; next} capture && /^SQL$/{exit} capture{print}' "${MOCK_CAPTURE_DIR}/run.sh") \
   >/dev/null || fail "inline activation SQL drifted from rds-hoopdb-activate.sql"
 grep -q 'protected role membership edges:' "${MOCK_CAPTURE_DIR}/run.sh" || fail "pre omitted the protected-role membership census"
 pass "pre mode submits the membership-free dedicated-owner role graph"
+
+# bulls96_digest_narrative: NOLOGIN by default (the session-erase runtime refuses
+# every delete while it can log in), LOGIN only with the explicit opt-in.
+grep -qx 'digest_narrative_login=0' "${MOCK_CAPTURE_DIR}/run.sh" || fail "pre did not default the digest narrative role to NOLOGIN"
+grep -q '^CREATE ROLE bulls96_digest_narrative NOLOGIN .*PASSWORD :'"'"'digest_password'"'"';$' "${MOCK_CAPTURE_DIR}/run.sh" \
+  || fail "pre does not create the digest narrative role NOLOGIN with its password"
+grep -q '^CREATE ROLE bulls96_digest_narrative LOGIN' "${MOCK_CAPTURE_DIR}/run.sh" && fail "pre still creates the digest narrative role LOGIN unconditionally"
+awk '/^\\if :digest_login$/{f=1; next} f && /^ALTER ROLE bulls96_digest_narrative LOGIN;$/{g=1; next} f && /^\\endif$/{exit !g}' "${MOCK_CAPTURE_DIR}/run.sh" \
+  || fail "pre does not gate the digest narrative LOGIN on digest_login"
+# shellcheck disable=SC2016  # the literal psql argument in the Job script
+grep -q -- '-v digest_login="$digest_narrative_login"' "${MOCK_CAPTURE_DIR}/run.sh" || fail "pre does not pass digest_login to psql"
+[[ -s "${STATE_DIR}/passwords/bulls96_digest_narrative" ]] || fail "pre did not keep a password for the NOLOGIN digest narrative role"
+grep -q 'digest_login=1' "${TEST_DIR}/../rds-hoopdb-activate.sql" || fail "rds-hoopdb-activate.sql does not document the digest_login opt-in"
+pass "pre leaves bulls96_digest_narrative NOLOGIN unless PROVISION_DIGEST_NARRATIVE_LOGIN=1"
+bad_digest="$(PROVISION_DIGEST_NARRATIVE_LOGIN=yes bash "${RDS_SETUP}" pre 2>&1)" && fail "pre accepted PROVISION_DIGEST_NARRATIVE_LOGIN=yes"
+[[ "$bad_digest" == *"PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1"* ]] || fail "invalid PROVISION_DIGEST_NARRATIVE_LOGIN refusal was unclear"
+PROVISION_DIGEST_NARRATIVE_LOGIN=1 bash "${RDS_SETUP}" pre >"${TEST_ROOT}/digest-login.log" 2>&1 || fail "pre failed with PROVISION_DIGEST_NARRATIVE_LOGIN=1"
+grep -qx 'digest_narrative_login=1' "${MOCK_CAPTURE_DIR}/run.sh" || fail "PROVISION_DIGEST_NARRATIVE_LOGIN=1 did not reach the activation Job"
+pass "PROVISION_DIGEST_NARRATIVE_LOGIN=1 opts the digest narrative role in to LOGIN; other values are refused"
 
 : >"${COMMAND_LOG}"
 MOCK_RDS_CA_MANAGED=1 MOCK_LAYOUT=dedicated-owner bash "${RDS_SETUP}" pre >"${TEST_ROOT}/managed-ca.log" 2>&1 || fail "pre failed with a chart-managed rds-ca"

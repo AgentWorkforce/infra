@@ -237,6 +237,7 @@ $P -v DBNAME="$PGDATABASE" \
   -v acquisition_password="$PW_bulls96_acquisition_installer" \
   -v analysis_password="$PW_bulls96_analysis_admit" \
   -v digest_password="$PW_bulls96_digest_narrative" \
+  -v digest_login=0 \
   -v legacy_password="$PW_bulls96_legacy_export_privacy" \
   -v privacy_password="$PW_bulls96_privacy_eraser" \
   -v project_password="$PW_bulls96_project_events" \
@@ -271,6 +272,21 @@ SQL
 printf 'protected role membership edges: %s\n' "$protected_edges"
 test "$protected_edges" = 0
 ```
+
+`bulls96_digest_narrative` is created **NOLOGIN** (its password is still set).
+It is the optional digest narrative writer's login
+([self-hosted-session-read-api.md](self-hosted-session-read-api.md)), and the
+operator session-erase runtime refuses every delete (503
+`unsupported_storage`) while it can log in: the narrative writer has no erase
+drain protocol yet. Pass `-v digest_login=1` only if you run the narrative
+writer and never enable operator session erase. To check it:
+
+```bash
+psql -X -A -t -d "$HOOPDB_DATABASE" -c "select rolcanlogin from pg_roles where rolname='bulls96_digest_narrative'"   # f
+```
+
+An install set up before this change has it LOGIN. Fix it once, as the RDS
+master: `ALTER ROLE bulls96_digest_narrative NOLOGIN;`
 
 The extensions line must include `btree_gin`, `pg_trgm` and `vector`.
 

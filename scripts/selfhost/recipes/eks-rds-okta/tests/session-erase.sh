@@ -320,11 +320,24 @@ if "get" in a and "pods" in a and "jsonpath" in j:
 # for the tests as job-kit-erase-wt-<step>.json, its full name listed in wt-jobs.log
 if "apply" in a and "-" in a and "--dry-run=client" not in a:
     job = json.load(sys.stdin); n = job["metadata"]["name"]
+    if n.startswith("kit-erase-db-"):
+        # the API stage's read-only erase database check: kept as job-kit-erase-db.json
+        open(os.path.join(W, "db-jobs.log"), "a").write(n + "\n")
+        open(os.path.join(W, "job-kit-erase-db.json"), "w").write(json.dumps(job)); sys.exit(0)
     open(os.path.join(W, "wt-jobs.log"), "a").write(n + "\n")
     open(os.path.join(W, "job-kit-erase-wt-%s.json" % n.split("-")[3]), "w").write(json.dumps(job)); sys.exit(0)
 if "get" in a and "job" in a and "jsonpath" in j:
     n = a[a.index("job") + 1]
     print("" if os.environ.get("STUB_WT_HANG") and n.split("-")[3] == os.environ["STUB_WT_HANG"] else "1/", end=""); sys.exit(0)
+# the erase database check: STUB_DB_* are its findings (defaults: nothing blocks)
+if "logs" in a and "job/kit-erase-db-" in j:
+    if os.environ.get("STUB_DB_HANG"): sys.exit(0)
+    if os.environ.get("STUB_DB_ERROR"): print("ERROR psql: could not connect to server\nDONE"); sys.exit(0)
+    print("DIGEST_ROLE " + os.environ.get("STUB_DB_DIGEST", "nologin"))
+    print("BRIEF_LIVE " + os.environ.get("STUB_DB_BRIEF", "0"))
+    print("NARRATIVES " + os.environ.get("STUB_DB_NARRATIVES", "0"))
+    print("COLLISIONS " + os.environ.get("STUB_DB_COLLISIONS", "absent"))
+    print("DONE"); sys.exit(0)
 if "logs" in a and "job/kit-erase-wt-" in j:
     step = j.split("job/kit-erase-wt-")[1].split()[0].split("-")[0]
     if os.environ.get("STUB_WT_HANG") == step: sys.exit(0)
@@ -619,6 +632,23 @@ for c in control nsonly expr; do
   o="$(STUB_NETPOL=1 STUB_NETPOL_FROM=$c ERASE_CONFIRM=yes run08 --check)"; rc=$?
   expect "check: NetworkPolicy peer '$c' admits relay-control" 'grep -q "ingest NetworkPolicy (ingressFrom) admits the relay-control pods" <<<"$o"'
 done
+# The erase database check: each blocker refuses the stage, with its fix line, before any change.
+n0="$(grep -c " upgrade " "$W/helm.log")"
+o="$(STUB_DB_DIGEST=login ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: a bulls96_digest_narrative that can log in refuses the stage with the NOLOGIN fix, before any change" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  bulls96_digest_narrative can log in" <<<"$o" && grep -q "fix: as the RDS master: ALTER ROLE bulls96_digest_narrative NOLOGIN;" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 && ! -d "$W/secrets/session-erase-api" ]]'
+expect "api: the erase database check is one read-only Job as the HoopDb migration owner (URL from the Secret, TLS verified)" \
+  'jq -e "(.spec.template.spec.containers[0].env | (map(select(.name == \"OWNER_URL\"))[0].valueFrom.secretKeyRef == {name: \"agent-relay-secrets\", key: \"HOOPDB_MIGRATION_URL\"}) and (map(select(.name == \"PGOPTIONS\"))[0].value == \"-c default_transaction_read_only=on\") and (map(select(.name == \"PGSSLMODE\"))[0].value == \"verify-full\")) and (.spec.template.spec.volumes | map(select(.name == \"ca\"))[0].configMap == {name: \"rds-ca\"})" "$W/job-kit-erase-db.json" >/dev/null && grep -qE "^kit-erase-db-[0-9a-f]{8}-[0-9a-f]{6}$" "$W/db-jobs.log" && grep -q "delete job kit-erase-db-" "$W/k.log" && grep -q "delete cm kit-erase-db-" "$W/k.log"'
+expect "api: the erase database check never puts the owner URL in argv, evidence or output" 'noleak SYNTH_OWNER_PW "$o"'
+o="$(STUB_DB_BRIEF=1 STUB_DB_NARRATIVES=3 STUB_DB_COLLISIONS=2 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: a live brief writer, cached narratives and colliding ids each refuse the stage with their fix" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  the session brief document writer is live" <<<"$o" && grep -q "SELECT sessions.set_session_brief_documents_live(false);" <<<"$o" && grep -q "FAIL  sessions.daily_digest_narratives holds 3 cached narrative(s)" <<<"$o" && grep -q "DELETE FROM sessions.daily_digest_narratives;" <<<"$o" && grep -q "FAIL  2 session id(s) are used by more than one harness" <<<"$o" && grep -q "ERASE_ACCEPT_SOURCE_COLLISIONS=yes" <<<"$o" && grep -qF "stage api refused: 3 unmet requirement(s)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_DB_ERROR=1 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: an erase database check that could not run refuses the stage (never assumed clean)" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish (psql: could not connect to server)" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
+o="$(STUB_DB_HANG=1 DBCHECK_WAIT_LOOPS=1 DBCHECK_POLL=0 ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: an erase database check Job that never finishes refuses the stage" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  the erase database check did not finish" <<<"$o" && [[ $(grep -c " upgrade " "$W/helm.log") == $n0 ]]'
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: applies, Control probe gets 401 (exit 0)" '[[ $rc == 0 ]] && grep -q "refused (401)" <<<"$o" && grep -q "relay-control calls http://agent-relay-ingest-edge.agent-relay.svc.cluster.local" <<<"$o"'
 APIV="$(cat "$W/secrets/session-erase-api/SESSION_ERASE_API_SECRET" 2>/dev/null)"
@@ -629,6 +659,12 @@ expect "api: same Secret name/key on both sides and the exact ingest Service URL
 o="$(run08 --check)"; rc=$?
 expect "check: fully on -> all three stages on, probe 401, exit 0" '[[ $rc == 0 ]] && grep -q "all three stages are on" <<<"$o" && grep -q "refused (401)" <<<"$o"'
 expect "VALUES keeps the Secret data keys the release reads the eraser Secrets with" 'grep -q "accessKeyIdKey: SESSION_ERASE_S3_ACCESS_KEY_ID" "$T/values.yaml" && grep -q "secretAccessKeyKey: SESSION_ERASE_S3_SECRET_ACCESS_KEY" "$T/values.yaml" && grep -q "usernameKey: SESSION_ERASE_OPENSEARCH_USERNAME" "$T/values.yaml" && grep -q "passwordKey: SESSION_ERASE_OPENSEARCH_PASSWORD" "$T/values.yaml"'
+o="$(STUB_DB_DIGEST=login ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: already on, but bulls96_digest_narrative can log in: refused, never reported as done" \
+  '[[ $rc != 0 ]] && grep -q "the API and the Control handoff are on, but the erase runtime refuses deletes: 1 database blocker(s)" <<<"$o" && grep -q "ALTER ROLE bulls96_digest_narrative NOLOGIN;" <<<"$o" && ! grep -q "already on (every rollout finished)" <<<"$o"'
+o="$(STUB_DB_COLLISIONS=2 ERASE_ACCEPT_SOURCE_COLLISIONS=yes ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
+expect "api: ERASE_ACCEPT_SOURCE_COLLISIONS=yes accepts colliding ids (only those sessions stay refused)" \
+  '[[ $rc == 0 ]] && grep -q "2 session id(s) are used by more than one harness in a workspace: those sessions stay refused" <<<"$o" && grep -q "already on (every rollout finished)" <<<"$o"'
 o="$(ERASE_CONFIRM=yes run08 --stage api)"; rc=$?
 expect "api: rerun with the right Control URL is a no-op" '[[ $rc == 0 ]] && grep -q "already on (every rollout finished)" <<<"$o"'
 n0="$(grep -c " upgrade " "$W/helm.log")"

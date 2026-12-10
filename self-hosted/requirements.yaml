@@ -3079,9 +3079,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.129
+    - id: agent-relay-0.7.130
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.130, relay-control: 0.4.33, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.88, relay-control: 0.4.33, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1 (5ba740e8, run 48249230733): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.129. Operator session erase is no longer blocked by the digest narrative writer''s login: databaseGuard.repair creates bulls96_digest_narrative NOLOGIN on a fresh HoopDb (password kept) unless databaseGuard.repair.digestNarrativeLogin=true or a sessions-pipeline.sessionReadApi.digest.narrative.model, and on an existing HoopDb reports a role whose LOGIN does not match, with its fix (ALTER ROLE bulls96_digest_narrative NOLOGIN; as the RDS master). The chart refuses the operator erase API together with a digest narrative model or digestNarrativeLogin=true: the narrative writer has no erase drain protocol yet. Off, and without the narrative writer, manifests are unchanged apart from the chart version.'
+    - id: agent-relay-0.7.129
+      status: planned
       charts: { agent-relay: 0.7.129, relay-control: 0.4.33, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -8030,6 +8044,12 @@ entries:
       database, restoring relaycast_runtime's grants; HoopDb is never re-owned,
       and Control only when the release runs relay-control's migrations (its
       control_owner URL is a target; otherwise the repair refuses).
+      A fresh HoopDb gets bulls96_digest_narrative NOLOGIN (password kept as
+      hoopdb-login-url-bulls96_digest_narrative) unless
+      databaseGuard.repair.digestNarrativeLogin=true or a
+      sessions-pipeline.sessionReadApi.digest.narrative.model; on an existing
+      HoopDb the repair only reports a role whose LOGIN does not match, with the
+      fix (ALTER ROLE bulls96_digest_narrative NOLOGIN; as the RDS master).
     chart: agent-relay
     values:
       - databaseGuard.enabled
@@ -8044,6 +8064,7 @@ entries:
       - databaseGuard.repair.sqlImage
       - databaseGuard.repair.imagePullSecrets
       - databaseGuard.repair.reownMasterObjects
+      - databaseGuard.repair.digestNarrativeLogin
       - databaseGuard.repair.activate.enabled
     profiles: [agent-relay]
     status: shipped
@@ -9755,7 +9776,15 @@ entries:
       digest.narrative.writerDatabaseUrl (the bulls96_digest_narrative login,
       READ_API_DIGEST_NARRATIVE_DB_URL) Secret references; baseUrl sets
       OPENAI_BASE_URL. All these names are reserved from extraEnv. The
-      aws-rds-native profile enables both routes with no model.
+      aws-rds-native profile enables both routes with no model. The infra
+      provisioning (rds-setup.sh, configure-rds.sh, rds-hoopdb-activate.sql,
+      databaseGuard.repair) creates bulls96_digest_narrative NOLOGIN, its
+      password set, because operator session erase refuses every delete while
+      it can log in; opt in with PROVISION_DIGEST_NARRATIVE_LOGIN=1,
+      -v digest_login=1 or databaseGuard.repair.digestNarrativeLogin=true, or
+      on an existing install ALTER ROLE bulls96_digest_narrative LOGIN; as the
+      RDS master. The narrative writer and the operator erase API cannot run
+      together (the agent-relay chart refuses the combination).
     chart: session-read-api
     values: [output.enabled, digest.enabled, digest.narrative.*]
     env: [READ_API_OUTPUT_ENABLED, READ_API_OUTPUT_BACKEND, READ_API_DIGEST_ENABLED, READ_API_DIGEST_BACKEND, READ_API_DIGEST_NARRATIVE_MODEL, READ_API_DIGEST_NARRATIVE_DB_URL, OPENAI_API_KEY, OPENAI_BASE_URL]
@@ -9887,7 +9916,18 @@ entries:
       the operator attests compatibleReceiptReaders. A fenced worker also needs
       workerTransition.enabled (SESSION_ERASE_WORKER_TRANSITION on the ingest
       edge), unverifiedOutcome.enabled and the ingest edge on the same
-      allowlisted services image.
+      allowlisted services image. The erase runtime refuses every delete (503
+      unsupported_storage) while bulls96_digest_narrative can log in, the
+      session brief document writer is live, or the workspace has cached
+      digest narratives, and refuses a session whose id another harness uses.
+      The digest narrative writer has no erase drain protocol yet, so the
+      agent-relay chart refuses the erase API with a
+      sessionReadApi.digest.narrative.model or
+      databaseGuard.repair.digestNarrativeLogin=true. Existing installs whose
+      role can log in: ALTER ROLE bulls96_digest_narrative NOLOGIN; as the RDS
+      master. 08-session-erase.sh --stage api checks all four read-only and
+      refuses while any holds (ERASE_ACCEPT_SOURCE_COLLISIONS=yes accepts the
+      colliding ids).
     values:
       - global.operatorSessionErase.*
       - operatorSessionErase.*

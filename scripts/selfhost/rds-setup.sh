@@ -34,6 +34,14 @@
 #   MIGRATION_JOB          required in post mode; current rendered migrate Job
 #   PROVISION_ERASE_SEARCH_LOGIN  default 0; 1 activates the optional Postgres
 #                         eraser login after search bootstrap (not an erase flag)
+#   PROVISION_DIGEST_NARRATIVE_LOGIN  default 0: bulls96_digest_narrative is
+#                         created NOLOGIN (its password is still set and saved),
+#                         because the session-erase runtime refuses every delete
+#                         while that role can log in. 1 creates it LOGIN, only for
+#                         the optional digest narrative writer
+#                         (session-read-api digest.narrative.model), which cannot
+#                         run together with operator session erase. Fresh
+#                         installs only; an existing install is left unchanged.
 #
 # It is safe to run again: existing roles, databases and generated passwords are
 # reused. It prints no passwords or connection strings. Credentials are written
@@ -67,6 +75,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 KUBE_CONTEXT="${KUBE_CONTEXT:-}"
 PROVISION_ERASE_SEARCH_LOGIN="${PROVISION_ERASE_SEARCH_LOGIN:-0}"
 [[ "$PROVISION_ERASE_SEARCH_LOGIN" == 0 || "$PROVISION_ERASE_SEARCH_LOGIN" == 1 ]] || { echo "PROVISION_ERASE_SEARCH_LOGIN must be 0 or 1" >&2; exit 2; }
+PROVISION_DIGEST_NARRATIVE_LOGIN="${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}"
+[[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 0 || "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 1 ]] || { echo "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1" >&2; exit 2; }
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -529,7 +539,7 @@ EOS
 
   for p in "${password_roles[@]}"; do password_for "$p"; done
 
-  printf 'hoopdb_layout=%q\n' "$layout" >"$WORK/run.sh"
+  printf 'hoopdb_layout=%q\ndigest_narrative_login=%q\n' "$layout" "$PROVISION_DIGEST_NARRATIVE_LOGIN" >"$WORK/run.sh"
   cat >> "$WORK/run.sh" <<'EOS'
 set -eu
 P="psql -X -q -v ON_ERROR_STOP=1"
@@ -598,6 +608,7 @@ $P \
     -v acquisition_password="$bulls96_acquisition_installer" \
     -v analysis_password="$bulls96_analysis_admit" \
     -v digest_password="$bulls96_digest_narrative" \
+    -v digest_login="$digest_narrative_login" \
     -v legacy_password="$bulls96_legacy_export_privacy" \
     -v privacy_password="$bulls96_privacy_eraser" \
     -v project_password="$bulls96_project_events" <<'SQL'
@@ -645,7 +656,13 @@ ALTER ROLE bulls96_acquisition_installer SET statement_timeout = '5s';
 CREATE ROLE bulls96_analysis_admit LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'analysis_password';
 ALTER ROLE bulls96_analysis_admit SET default_transaction_read_only = 'off';
 ALTER ROLE bulls96_analysis_admit SET statement_timeout = '2s';
-CREATE ROLE bulls96_digest_narrative LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'digest_password';
+-- NOLOGIN unless digest_login=1: the session-erase runtime refuses every delete
+-- while this role can log in (the narrative writer has no erase drain protocol).
+-- The password is set either way, so enabling it later is ALTER ROLE ... LOGIN.
+CREATE ROLE bulls96_digest_narrative NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'digest_password';
+\if :digest_login
+ALTER ROLE bulls96_digest_narrative LOGIN;
+\endif
 ALTER ROLE bulls96_digest_narrative SET idle_in_transaction_session_timeout = '10s';
 ALTER ROLE bulls96_digest_narrative SET lock_timeout = '2s';
 ALTER ROLE bulls96_digest_narrative SET statement_timeout = '5s';
@@ -679,6 +696,7 @@ DROP ROLE agent_relay_hoopdb_role_creator;
 COMMIT;
 SQL
 echo "dedicated HoopDb owner and membership-free roles ready"
+$Q -c "select 'digest narrative role: '||case when rolcanlogin then 'LOGIN (narrative writer opted in; operator erase refuses deletes)' else 'NOLOGIN' end from pg_roles where rolname='bulls96_digest_narrative'"
 protected_edges="$($Q -c "with protected(name) as (values
   ('anon'),('authenticated'),('service_role'),('session_directory_search_worker'),
   ('session_token_verifier'),('bulls96_session_ingest_seeder'),

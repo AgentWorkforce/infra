@@ -86,6 +86,12 @@
 #   KUBE_CONTEXT       default: the current kubectl context
 #   STATE_DIR          default $HOME/.agent-relay-install (private credential files)
 #   ADMIN_EMAIL        first admin's real address (default: bootstrap.adminEmail in VALUES)
+#   PROVISION_DIGEST_NARRATIVE_LOGIN  default 0, passed to rds-setup.sh pre: a fresh
+#                      install creates bulls96_digest_narrative NOLOGIN (operator session
+#                      erase refuses every delete while it can log in). 1 only for the
+#                      optional digest narrative writer (session-read-api
+#                      digest.narrative.model), which cannot run with operator erase.
+#                      With 0 its saved password is never signed in with or re-keyed.
 #
 # Options:
 #   --reset-databases  drop and recreate the three databases (no data only)
@@ -151,6 +157,9 @@ RELEASE_VERSION="${RELEASE_VERSION:-2026.11.18}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECKOUT=0; [[ "$RELEASE_VERSION" == checkout ]] && CHECKOUT=1
 STATUS_RBAC="${STATUS_RBAC:-1}"
+PROVISION_DIGEST_NARRATIVE_LOGIN="${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}"
+[[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 0 || "$PROVISION_DIGEST_NARRATIVE_LOGIN" == 1 ]] || die "PROVISION_DIGEST_NARRATIVE_LOGIN must be 0 or 1"
+export PROVISION_DIGEST_NARRATIVE_LOGIN
 for tool in aws kubectl jq openssl curl python3; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
@@ -176,6 +185,12 @@ DEDICATED_LOGINS=(control_owner control_api_runtime hoopdb_owner sessions_pipeli
   relaycast_runtime bulls96_read_api bulls96_session_ingest search_consumer_runtime
   buffered_search_feed_runtime bulls96_acquisition_installer bulls96_analysis_admit
   bulls96_digest_narrative bulls96_legacy_export_privacy bulls96_privacy_eraser bulls96_project_events)
+# The digest narrative writer's login is NOLOGIN unless the operator opts in
+# (PROVISION_DIGEST_NARRATIVE_LOGIN=1): a NOLOGIN role can't prove a password by
+# signing in, and no Secret this script writes uses it, so it is left out of the
+# sign-in check and its missing password file is replaced locally, never re-keyed.
+DIGEST_NARRATIVE_ROLE=bulls96_digest_narrative
+digest_narrative_login_optional() { [[ "$PROVISION_DIGEST_NARRATIVE_LOGIN" != 1 ]]; }
 # Database -> its dedicated owner (--reown-master-objects; HoopDb is never re-owned).
 REOWN_TARGETS="relaycontrol:control_owner relaycast:relaycast_owner"
 JOB_POLL_SECONDS="${JOB_POLL_SECONDS:-5}"
@@ -790,9 +805,14 @@ run_login_job() {
 # Another machine may have re-keyed them since this one saved its passwords.
 # bulls96_session_erase_search is left out: on the dedicated layout rds-setup.sh
 # pre creates it NOLOGIN with no password (no Secret uses its file).
+# bulls96_digest_narrative is left out too unless PROVISION_DIGEST_NARRATIVE_LOGIN=1
+# (NOLOGIN by default; no Secret this script writes uses it).
 verify_saved_logins() {
   local job=agent-relay-verify-logins sd="$WORK/verify-secret" r bad="" roles=()
-  roles=("${DEDICATED_LOGINS[@]}")
+  for r in "${DEDICATED_LOGINS[@]}"; do
+    if [[ "$r" == "$DIGEST_NARRATIVE_ROLE" ]] && digest_narrative_login_optional; then continue; fi
+    roles+=("$r")
+  done
   rm -rf "$sd"; mkdir -p "$sd"
   printf '%s\n' "${roles[@]}" >"$sd/roles"
   for r in "${roles[@]}"; do cp "$STATE_DIR/passwords/$r" "$sd/pw-$r" || return 1; done
@@ -1519,6 +1539,10 @@ if ! run_pre; then
       mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
       # The pinned pre helper requires a local file even for this NOLOGIN role.
       eraser_placeholder "$STATE_DIR/passwords/$r" || die "could not prepare the unused eraser password file"
+    elif [[ "$r" == "$DIGEST_NARRATIVE_ROLE" ]] && digest_narrative_login_optional; then
+      mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR/passwords"
+      # NOLOGIN by default and read by no Secret: a local file satisfies pre, no re-key.
+      eraser_placeholder "$STATE_DIR/passwords/$r" || die "could not prepare the unused digest narrative password file"
     else rekey_roles+=("$r"); fi
   done
   (( ${#rekey_roles[@]} == 0 )) || rekey_logins "${rekey_roles[@]}"

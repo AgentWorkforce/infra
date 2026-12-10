@@ -131,6 +131,16 @@ databaseGuard:
     #   helm upgrade ... --set databaseGuard.repair.enabled=true \
     #     --set databaseGuard.repair.reownMasterObjects=true --timeout 20m
     reownMasterObjects: false
+    # bulls96_digest_narrative, the optional digest narrative writer's login.
+    # false (default): a fresh HoopDb gets the role NOLOGIN (its password is set
+    # and kept as hoopdb-login-url-bulls96_digest_narrative), because operator
+    # session erase refuses every delete while it can log in. true, or a
+    # sessions-pipeline.sessionReadApi.digest.narrative.model, creates it LOGIN.
+    # The narrative writer has no erase drain protocol yet, so neither can be on
+    # with the operator erase API. On an existing HoopDb the repair never
+    # changes the role: it reports a LOGIN role nothing uses, with the fix
+    # (ALTER ROLE bulls96_digest_narrative NOLOGIN; as the RDS master).
+    digestNarrativeLogin: false
     # The SQL files (supabase/bootstrap) come from this sessions-pipeline
     # services image. Default: sessions-pipeline.worker.image (resolved with
     # global.imageRegistry as the worker resolves it). The repair runs in

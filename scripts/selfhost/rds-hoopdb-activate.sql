@@ -2,6 +2,12 @@
 -- Fresh PostgreSQL 16+ RDS activation. Run as the RDS provisioner while
 -- connected to the selected, pristine HoopDb database. The provisioner is
 -- used only for this transaction; the final graph has no creator edges.
+-- bulls96_digest_narrative is NOLOGIN unless you pass -v digest_login=1 (only
+-- for the optional digest narrative writer, which cannot run with erase).
+\if :{?digest_login}
+\else
+\set digest_login 0
+\endif
 BEGIN;
 CREATE ROLE agent_relay_hoopdb_role_creator NOLOGIN NOINHERIT CREATEROLE NOSUPERUSER NOCREATEDB NOREPLICATION NOBYPASSRLS;
 GRANT agent_relay_hoopdb_role_creator TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
@@ -46,7 +52,13 @@ ALTER ROLE bulls96_acquisition_installer SET statement_timeout = '5s';
 CREATE ROLE bulls96_analysis_admit LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'analysis_password';
 ALTER ROLE bulls96_analysis_admit SET default_transaction_read_only = 'off';
 ALTER ROLE bulls96_analysis_admit SET statement_timeout = '2s';
-CREATE ROLE bulls96_digest_narrative LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'digest_password';
+-- NOLOGIN unless digest_login=1: the session-erase runtime refuses every delete
+-- while this role can log in (the narrative writer has no erase drain protocol).
+-- The password is set either way, so enabling it later is ALTER ROLE ... LOGIN.
+CREATE ROLE bulls96_digest_narrative NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'digest_password';
+\if :digest_login
+ALTER ROLE bulls96_digest_narrative LOGIN;
+\endif
 ALTER ROLE bulls96_digest_narrative SET idle_in_transaction_session_timeout = '10s';
 ALTER ROLE bulls96_digest_narrative SET lock_timeout = '2s';
 ALTER ROLE bulls96_digest_narrative SET statement_timeout = '5s';

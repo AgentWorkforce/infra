@@ -21,6 +21,10 @@
 #     $STATE_DIR/passwords, read back, and only then is the journal deleted.
 #     Any failure or doubt: the journal stays; rerun 03b until it says DONE
 #
+#   - bulls96_digest_narrative is NOLOGIN by default (operator session erase refuses
+#     every delete while it can log in): it gets a local password file, never a re-key,
+#     unless PROVISION_DIGEST_NARRATIVE_LOGIN=1
+#
 #   RDS_ADMIN_SECRET_ARN=<arn> bash 03b-rekey-logins.sh            # logins from the last 03 log
 #   RDS_ADMIN_SECRET_ARN=<arn> bash 03b-rekey-logins.sh role1 role2 # explicit list
 source "$(dirname "$0")/lib.sh"
@@ -51,6 +55,27 @@ for r in "${ROLES[@]}"; do
   [[ "$r" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "not a login name: $r"
   printf '%s\n' "${ALLOWED[@]}" | grep -qx "$r" || die "$r is not one of the release's dedicated logins: refusing (allowed: ${ALLOWED[*]})"
 done
+# bulls96_digest_narrative is NOLOGIN by default (operator session erase refuses every
+# delete while it can log in; rds-setup.sh PROVISION_DIGEST_NARRATIVE_LOGIN). It can't
+# prove a new password by signing in and no Secret uses it, so it gets a local password
+# file instead of a re-key, unless PROVISION_DIGEST_NARRATIVE_LOGIN=1 (the narrative writer).
+# A pending journal is resumed exactly as it was started.
+if [[ "${PROVISION_DIGEST_NARRATIVE_LOGIN:-0}" != 1 && ! -s "$PEND/journal" ]]; then
+  KEEP=()
+  for r in "${ROLES[@]}"; do
+    if [[ "$r" == bulls96_digest_narrative ]]; then
+      mkdir -p "$STATE_DIR/passwords"; chmod 700 "$STATE_DIR" "$STATE_DIR/passwords"
+      [[ -s "$STATE_DIR/passwords/$r" ]] || { openssl rand -hex 24 | tr -d '\n' > "$STATE_DIR/passwords/$r"; chmod 600 "$STATE_DIR/passwords/$r"; }
+      info "$r: NOLOGIN by default, so not re-keyed; a local password file is enough for 03 (PROVISION_DIGEST_NARRATIVE_LOGIN=1 re-keys it)"
+    else KEEP+=("$r"); fi
+  done
+  ROLES=(${KEEP[@]+"${KEEP[@]}"})
+  if (( ${#ROLES[@]} == 0 )); then
+    ok "nothing to re-key"
+    info "DONE. Next: RDS_ADMIN_SECRET_ARN=$RDS_ADMIN_SECRET_ARN bash 03-install.sh"
+    finish
+  fi
+fi
 SD="$(mktemp -d)"; on_exit "rm -rf '$SD'"; chmod 700 "$SD"
 ADMIN="$(aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id "$RDS_ADMIN_SECRET_ARN" --query SecretString --output text)" \
   || die "can't read the master login from $RDS_ADMIN_SECRET_ARN"

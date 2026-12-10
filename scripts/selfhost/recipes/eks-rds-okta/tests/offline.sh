@@ -564,6 +564,16 @@ rm -f "$T/fstate/passwords"
 expect "R1 publish interrupted (passwords folder unusable): journal kept even though every sign-in passed" '[[ $rc != 0 && -n "$(JR)" && ! -d "$T/fstate/passwords" ]]'
 o="$(W03b 1/ 'ALTER_EXIT 0\nAUTH_OK control_owner\nAUTH_OK hoopdb_owner\n' ' ')"; rc=$?
 expect "R1 rerun converges: published (read back) with the original pending passwords, then the journal is gone" '[[ $rc == 0 && "$(cat "$T/fstate/passwords/hoopdb_owner")" == "$P1" && -z "$(JR)" ]] && grep -q "DONE" <<<"$o"'
+# bulls96_digest_narrative is NOLOGIN by default: a local password file, never a re-key or sign-in.
+rm -f "$T/fstate/passwords/bulls96_digest_narrative"
+o="$(W03b 1/ 'ALTER_EXIT 0\nAUTH_OK control_owner\n' 'control_owner bulls96_digest_narrative')"; rc=$?
+expect "R1 the NOLOGIN digest narrative role gets a local password file and is not re-keyed" '[[ $rc == 0 && -s "$T/fstate/passwords/bulls96_digest_narrative" && -z "$(JR)" ]] && grep -q "bulls96_digest_narrative: NOLOGIN by default, so not re-keyed" <<<"$o" && grep -q "DONE" <<<"$o"'
+: > "$T/k.log"
+o="$(W03b 1/ '' 'bulls96_digest_narrative')"; rc=$?
+expect "R1 only the digest narrative role listed: nothing to re-key, no Job" '[[ $rc == 0 ]] && grep -q "nothing to re-key" <<<"$o" && ! grep -q "create secret generic kit-rekey" "$T/k.log" && [[ -z "$(JR)" ]]'
+o="$(PROVISION_DIGEST_NARRATIVE_LOGIN=1 W03b 1/ 'ALTER_EXIT 0\nAUTH_FAIL bulls96_digest_narrative: password authentication failed\n' 'bulls96_digest_narrative')"; rc=$?
+expect "R1 PROVISION_DIGEST_NARRATIVE_LOGIN=1 re-keys the digest narrative login like any other" '[[ $rc != 0 && -n "$(JR)" ]] && ! grep -q "nothing to re-key" <<<"$o"'
+rm -rf "$T"/fstate/rekey-pending
 
 # R1: the embedded Job script against a stateful psql "server"
 RJ="$(ls -t "$FK"/evidence/*03b-rekey-logins*/rekey.sh | head -1)"; JD="$T/job"; rm -rf "$JD"; mkdir -p "$JD/s" "$JD/w" "$JD/bin" "$JD/db"

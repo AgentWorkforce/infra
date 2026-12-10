@@ -564,6 +564,97 @@ worker_transition_select() {
     die "the worker transition Job did not finish ($(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)): its outcome is unknown, so $WT_PENDING stays. Rerun --stage fence: it reads $WT_MODE_TABLE first and never re-runs blindly"
   fi
 }
+# --- Erase database blockers (read-only) -------------------------------------------------
+# The session-erase runtime (sessions.ingest_operator_runtime_begin) refuses a delete with
+# RH013, which the API returns as 503 unsupported_storage, while any of these holds. The API
+# stage checks them first, in one read-only psql Job as the HoopDb migration owner (its URL
+# stays in the Secret), so it never reports success while every delete would fail.
+#   DIGEST_ROLE login|nologin|absent  bulls96_digest_narrative can log in
+#   BRIEF_LIVE <n>|absent             live rows of sessions.session_brief_document_control
+#   NARRATIVES <n>|absent             rows of sessions.daily_digest_narratives
+#   COLLISIONS <n>|absent             session ids under more than one harness in one workspace
+# ERASE_ACCEPT_SOURCE_COLLISIONS=yes: only those sessions are refused; enable the API for the rest.
+: "${ERASE_ACCEPT_SOURCE_COLLISIONS:=}"
+erase_db_job() { # owner-secret key
+  local name img script s="" _ out
+  name="kit-erase-db-$WT_HASH-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  img="${PSQL_IMAGE:-ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:ed6923f9ba2399cf9070379a353c710c29ced8a294be73986a2c3dae7e599ce3}"
+  script="$(private_tmp)"
+  cat > "$script" <<'DBSH'
+set -u
+q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$1" 2>&1; }
+fail() { echo "ERROR $(printf '%s' "$1" | tr '\n' ' ' | head -c 200)"; echo DONE; exit 0; }
+r="$(q "SELECT coalesce((SELECT CASE WHEN rolcanlogin THEN 'login' ELSE 'nologin' END FROM pg_catalog.pg_roles WHERE rolname = 'bulls96_digest_narrative'), 'absent')")" || fail "$r"
+echo "DIGEST_ROLE $r"
+count() { # label relation sql (the sql runs only when the relation exists)
+  e="$(q "SELECT to_regclass('$2') IS NOT NULL")" || fail "$e"
+  if [ "$e" != t ]; then echo "$1 absent"; return 0; fi
+  n="$(q "$3")" || fail "$n"
+  echo "$1 $n"
+}
+count BRIEF_LIVE sessions.session_brief_document_control "SELECT count(*) FROM sessions.session_brief_document_control WHERE live"
+count NARRATIVES sessions.daily_digest_narratives "SELECT count(*) FROM sessions.daily_digest_narratives"
+count COLLISIONS sessions.session_index "SELECT count(*) FROM (SELECT i.org_id, i.workspace_id, i.id FROM (SELECT org_id, workspace_id, harness, session_id AS id FROM sessions.session_index UNION ALL SELECT org_id, workspace_id, harness, canonical_session_id FROM sessions.session_index WHERE canonical_session_id IS NOT NULL) i GROUP BY 1, 2, 3 HAVING count(DISTINCT i.harness) > 1) c"
+echo DONE
+DBSH
+  k create cm "$name" --from-file=db.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
+  jq -n --arg n "$name" --arg img "$img" --arg s "$1" --arg key "$2" '
+   { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n },
+     spec: { backoffLimit: 0, ttlSecondsAfterFinished: 300, template: { spec: {
+       restartPolicy: "Never", automountServiceAccountToken: false,
+       securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
+       volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca" } } ],
+       containers: [ { name: "psql", image: $img, command: ["bash", "/s/db.sh"],
+         env: [ { name: "PGOPTIONS", value: "-c default_transaction_read_only=on" },
+           { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
+           { name: "OWNER_URL", valueFrom: { secretKeyRef: { name: $s, key: $key } } } ],
+         securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+         volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
+    | k apply -f - >/dev/null || { echo "ERROR can't create the Job $name"; k delete cm "$name" --ignore-not-found >/dev/null 2>&1; return 0; }
+  for _ in $(seq "${DBCHECK_WAIT_LOOPS:-60}"); do
+    s="$(k get job "$name" -o jsonpath='{.status.succeeded}{"/"}{.status.failed}' 2>/dev/null || true)"
+    [[ "$s" == 1/* || "$s" == */1 ]] && break; sleep "${DBCHECK_POLL:-3}"
+  done
+  out="$(k logs "job/$name" 2>/dev/null || true)"
+  grep -E '^(DIGEST_ROLE|BRIEF_LIVE|NARRATIVES|COLLISIONS|ERROR) ' <<<"$out" || true
+  if [[ "$s" == 1/* ]] && grep -qx DONE <<<"$out"; then echo DONE
+  else echo "ERROR the Job $name did not complete (status '$s'; kubectl -n $NAMESPACE logs job/$name)"; fi
+  k delete job "$name" --ignore-not-found --wait=false >/dev/null 2>&1; k delete cm "$name" --ignore-not-found >/dev/null 2>&1
+}
+# OK/NO lines for report(): each blocker with its fix. Nothing here changes the database.
+erase_db_prereqs() {
+  local owner key out val n
+  owner="$(v "$SP.worker.migrations.hoopdb.existingSecret // \"agent-relay-secrets\"")"; key="$(v "$SP.worker.migrations.hoopdb.key // \"HOOPDB_MIGRATION_URL\"")"
+  if ! k get cm rds-ca >/dev/null 2>&1; then
+    echo "NO ConfigMap rds-ca missing, so the erase database check can't run :: 03-install.sh writes it; the check verifies TLS to RDS (verify-full) and never falls back to plaintext"; return 0
+  fi
+  if [[ "$(secret_state "$owner" "$key")" != present ]]; then
+    echo "NO no HoopDb migration owner URL in Secret $owner ($key), so the erase database check can't run :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret, rds-setup.sh prepare-admin-jobs), then rerun --stage api"; return 0
+  fi
+  out="$(erase_db_job "$owner" "$key")"
+  if grep -q '^ERROR ' <<<"$out" || ! grep -qx DONE <<<"$out"; then
+    echo "NO the erase database check did not finish ($(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)) :: rerun --stage api once HoopDb answers; it only reads"; return 0
+  fi
+  val="$(sed -n 's/^DIGEST_ROLE //p' <<<"$out")"
+  case "$val" in
+    login) echo "NO bulls96_digest_narrative can log in: the erase runtime refuses every delete (503 unsupported_storage) while it can; the digest narrative writer has no erase drain protocol yet :: as the RDS master: ALTER ROLE bulls96_digest_narrative NOLOGIN; and keep sessions-pipeline.sessionReadApi.digest.narrative.model empty" ;;
+    nologin|absent) echo "OK bulls96_digest_narrative cannot log in ($val)" ;;
+    *) echo "NO the erase database check returned no digest role state :: rerun --stage api" ;;
+  esac
+  n="$(sed -n 's/^BRIEF_LIVE //p' <<<"$out")"
+  if [[ "$n" == absent || "$n" == 0 ]]; then echo "OK no live session brief document writer (sessions.session_brief_document_control)"
+  elif [[ "$n" =~ ^[0-9]+$ ]]; then echo "NO the session brief document writer is live (sessions.session_brief_document_control): the erase runtime refuses every delete while it is :: as the HoopDb migration owner: SELECT sessions.set_session_brief_documents_live(false);"
+  else echo "NO the erase database check returned no brief document state :: rerun --stage api"; fi
+  n="$(sed -n 's/^NARRATIVES //p' <<<"$out")"
+  if [[ "$n" == absent || "$n" == 0 ]]; then echo "OK no cached digest narratives (sessions.daily_digest_narratives)"
+  elif [[ "$n" =~ ^[0-9]+$ ]]; then echo "NO sessions.daily_digest_narratives holds $n cached narrative(s): the erase runtime refuses every delete in a workspace that has one :: with the narrative writer off (no digest.narrative.model, bulls96_digest_narrative NOLOGIN), as the HoopDb migration owner: DELETE FROM sessions.daily_digest_narratives; (a cache; the digest statistics stay)"
+  else echo "NO the erase database check returned no narrative count :: rerun --stage api"; fi
+  n="$(sed -n 's/^COLLISIONS //p' <<<"$out")"
+  if [[ "$n" == absent || "$n" == 0 ]]; then echo "OK no session id is used by more than one harness in a workspace"
+  elif [[ ! "$n" =~ ^[0-9]+$ ]]; then echo "NO the erase database check returned no collision count :: rerun --stage api"
+  elif [[ "$ERASE_ACCEPT_SOURCE_COLLISIONS" == yes ]]; then echo "OK $n session id(s) are used by more than one harness in a workspace: those sessions stay refused (ERASE_ACCEPT_SOURCE_COLLISIONS=yes); every other session can be erased"
+  else echo "NO $n session id(s) are used by more than one harness in a workspace: the erase runtime refuses those sessions until the pipeline ships scoped analysis support :: if refusing only those sessions is acceptable, rerun with ERASE_ACCEPT_SOURCE_COLLISIONS=yes"; fi
+}
 # Fence-aware workers (FAW): the eraser also writes the summary sentinel objects and reads the
 # bucket settings the FAW preflight checks. Outside FAW the permission list is unchanged.
 # shellcheck disable=SC2016  # jq variables, bound by the jq calls that use it
@@ -1493,12 +1584,16 @@ case "$STAGE" in
       && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
     bytes_prereqs > "$REQ" ;;
   api)
+    # The database blockers first: "already on" is not success while every delete would fail.
+    DBREQ="$(private_tmp)"; erase_db_prereqs > "$DBREQ"
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
       && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
       && live_role_settings_match && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
+      report bad < "$DBREQ"
+      (( FAILS == 0 )) || die "the API and the Control handoff are on, but the erase runtime refuses deletes: $FAILS database blocker(s) above. Fix them (each has its fix line), then rerun --stage api"
       ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
     fi
-    api_prereqs > "$REQ" ;;
+    { api_prereqs; cat "$DBREQ"; } > "$REQ" ;;
   api-off)
     if (( ! API && ! HANDOFF )) && api_live_off; then ok "the API and the handoff are already off in every serving pod; no cluster change"; sync_values api-off; fi
     echo "OK the fence stays on; byte deletion stays $( ((BYTES)) && echo on || echo off)" > "$REQ" ;;
