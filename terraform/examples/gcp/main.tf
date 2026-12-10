@@ -157,8 +157,8 @@ locals {
     private_ip_address       = data.google_sql_database_instance.existing[0].private_ip_address
     dns_name                 = local.existing_pg_dns
     server_ca_cert           = nonsensitive(data.google_sql_database_instance.existing[0].server_ca_cert[0].cert)
-    admin_username           = var.existing_cloud_sql_admin_username
-    admin_password_secret_id = var.existing_cloud_sql_admin_password_secret
+    admin_username           = trimspace(var.existing_cloud_sql_admin_username)
+    admin_password_secret_id = trimspace(var.existing_cloud_sql_admin_password_secret)
     database_url_template    = "postgresql://<role>:<password>@${local.existing_pg_dns}:5432/<database>?sslmode=verify-full"
     databases                = [for d in google_sql_database.existing : d.name]
   }

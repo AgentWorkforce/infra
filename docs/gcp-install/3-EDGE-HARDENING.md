@@ -1,7 +1,10 @@
 # Hardening the GKE edge
 
 Three optional controls on the load balancer in front of the install. Do them
-after step 14 of [0-START-HERE.md](0-START-HERE.md), in any order.
+after step 14 of [0-START-HERE.md](0-START-HERE.md), in any order. The
+exception is the Internal (VPN) profile in §4: it replaces step 6, and its
+values merge into `values.yaml` after step 9 and before step 11, so the first
+install never creates a public load balancer.
 
 | Control | What it does | Default |
 | --- | --- | --- |

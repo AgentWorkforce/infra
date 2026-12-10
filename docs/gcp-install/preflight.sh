@@ -176,9 +176,13 @@ else
           pass "Cloud Armor policy $pol is attached to a backend service"
           # Heuristic only: a header deny rule is necessary, not proof of the
           # origin-header rule, so this never prints PASS.
-          g compute security-policies describe "$pol" --format=json | jq -e '[.rules[]? | select((.action // "") | startswith("deny")) | .match.expr.expression // "" | select(test("request\\.headers") and (test("request\\.headers\\[.host.\\]") | not))] | length > 0' >/dev/null \
-            && warn "Cloud Armor policy $pol has a deny rule on a request header: confirm it rejects requests without the correct origin header" \
-            || warn "Cloud Armor policy $pol has no deny rule on a request header: check it admits only requests with the origin header"
+          if ! pj="$(g compute security-policies describe "$pol" --format=json)"; then
+            warn "Cloud Armor policy $pol rules not checked (could not read the policy)"
+          elif jq -e '[.rules[]? | select((.action // "") | startswith("deny")) | .match.expr.expression // "" | select(test("request\\.headers") and (test("request\\.headers\\[.host.\\]") | not))] | length > 0' <<<"$pj" >/dev/null; then
+            warn "Cloud Armor policy $pol has a deny rule on a request header: confirm it rejects requests without the correct origin header"
+          else
+            warn "Cloud Armor policy $pol has no deny rule on a request header: check it admits only requests with the origin header"
+          fi
         else
           warn "Cloud Armor policy $pol is not attached to any backend service yet (the chart attaches it at install)"
         fi
@@ -229,15 +233,20 @@ if [[ -n "$sql_ok" ]]; then
   if [[ -n "$sql_dns" ]]; then
     zones="$(g dns managed-zones list --filter='visibility=private' --format='value[separator="|"](name,dnsName,privateVisibilityConfig.networks[].networkUrl.list(separator=";"))' || true)"
     denied && dns_denied=1
-    # The instance's own zone, or an enclosing one such as sql-psa.goog.
+    # The instance's own zone, or an enclosing one such as sql-psa.goog. Cloud
+    # DNS answers from the most specific matching zone, so check only that one.
+    best=""; best_len=0
     while IFS='|' read -r z zdns nets_; do
       [[ -n "$z" ]] || continue
       [[ "$sql_dns" == "$zdns" || "$sql_dns" == *".$zdns" ]] || continue
       if [[ -n "$network" ]] && ! tr ';' '\n' <<<"$nets_" | while read -r u; do [[ "$(netpath "$u")" == "$network" ]] && echo y; done | grep -q y; then continue; fi
-      rr="$(g dns record-sets list --zone "$z" --name "$sql_dns" --type A --format='value(rrdatas[0])' || true)"
-      denied && dns_denied=1
-      [[ -n "$rr" && "$rr" == "$sql_ip" ]] && zone_ok="$z"
+      (( ${#zdns} > best_len )) && { best="$z"; best_len=${#zdns}; }
     done <<<"$zones"
+    if [[ -n "$best" ]]; then
+      rr="$(g dns record-sets list --zone "$best" --name "$sql_dns" --type A --format='value(rrdatas[0])' || true)"
+      denied && dns_denied=1
+      [[ -n "$rr" && "$rr" == "$sql_ip" ]] && zone_ok="$best"
+    fi
   fi
   if [[ -n "$zone_ok" ]]; then
     pass "private DNS zone $zone_ok resolves $sql_dns to $sql_ip on the cluster VPC"
@@ -304,7 +313,7 @@ if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
         if cj="$(g pubsub subscriptions describe "${cand##*/}" --format=json)"; then
           jq -e "$PULL" <<<"$cj" >/dev/null && dls="${cand##*/}"
         else
-          dl_denied=1
+          denied && dl_denied=1
         fi
       done <<<"$cands"
       if [[ -n "$dls" ]]; then
