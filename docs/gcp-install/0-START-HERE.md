@@ -420,7 +420,7 @@ In a new project nothing else grants that read, and every pull fails with
 **Done when:** `MIRROR_ROOT` is not empty, eight `ok` lines, and the `grep -c`
 line prints a number above 10.
 
-**Using a registry Terraform doesn't manage?** Leave `image_mirror_repository`
+**Skipped step 4, or using a registry Terraform doesn't manage?** Skip the `terraform output` line (there is no state to read), leave `image_mirror_repository`
 out of step 4, create the repository yourself, set
 `MIRROR_ROOT=$REGION-docker.pkg.dev/<project id>/<repository>`, and grant the
 node service account `roles/artifactregistry.reader` on it (2-SERVICE-ACCOUNTS.md).
@@ -1460,7 +1460,9 @@ cd infra/terraform/examples/gcp
 sed -i.orig 's/^deletion_protection *= *true/deletion_protection  = false/' terraform.tfvars
 grep -n '^deletion_protection' terraform.tfvars
 terraform apply
-grep -q '^existing_sessions_bucket' terraform.tfvars || gcloud storage rm -r -a "gs://$SESSIONS_BUCKET/**"
+if terraform state list | grep -qE '^module\.sessions_bucket(\[0\])?\.google_storage_bucket\.this$'; then
+  gcloud storage rm -r -a "gs://$SESSIONS_BUCKET/**"   # only a bucket this state created
+fi
 FEED="$(sed -n 's/^desktop_feed_bucket_name *= *"\(.*\)"/\1/p' terraform.tfvars)"
 [ -z "$FEED" ] || gcloud storage rm -r -a "gs://$FEED/**"
 terraform state list | grep -E '^module\.postgres(\[0\])?\.google_sql_(database|user)\.' |

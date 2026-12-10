@@ -23,7 +23,8 @@
 #   STATE_BUCKET (<project>-tfstate), MIRROR_REPO (agent-relay-mirror)
 #
 # Limits: without the optional names above, the sessions bucket, its grants,
-# the admin secret and the Pub/Sub queue are reported as CHECK, not verified.
+# the admin secret and the Pub/Sub queue are not verified: they print CHECK
+# when something exists that might be them, MISSING when nothing does.
 # A read that Google Cloud refuses (permission denied) is reported as CHECK,
 # never as MISSING: verify it with someone who can read it before creating
 # anything.
@@ -45,10 +46,12 @@ missing=0
 kube_ok=0
 network=""
 
-ERRF="$(mktemp)"; DENIED="$(mktemp)"
-trap 'rm -f "$ERRF" "$DENIED"' EXIT
+DENIED="$(mktemp)"
+trap 'rm -f "$DENIED"' EXIT
 pass() { printf '  PASS     %s\n' "$*"; }
-# A MISSING after a refused read is downgraded to CHECK: the resource may exist.
+# A MISSING right after a refused read is downgraded to CHECK: the resource may
+# exist. g() records only its own call, so a refused read earlier in a section
+# never hides a later real MISSING.
 miss() {
   if [[ -s "$DENIED" ]]; then
     printf '  CHECK    %s (could not read: permission denied)\n' "$*"
@@ -58,11 +61,14 @@ miss() {
 }
 warn() { printf '  CHECK    %s\n' "$*"; }
 head_() { printf '\n%s\n' "$*"; }
-# gcloud read; records whether this check's reads were refused.
+# gcloud read; records whether this call was refused (and only this call).
 g() {
-  gcloud --project "$PROJECT" --quiet "$@" 2>"$ERRF"
-  local rc=$?
-  grep -qiE 'PERMISSION_DENIED|HTTPError 403|does not have .*permission|forbidden' "$ERRF" && echo denied >>"$DENIED"
+  local err rc
+  err="$(mktemp)"
+  gcloud --project "$PROJECT" --quiet "$@" 2>"$err"
+  rc=$?
+  if grep -qiE 'PERMISSION_DENIED|HTTPError 403|does not have .*permission|forbidden' "$err"; then echo denied >"$DENIED"; else : >"$DENIED"; fi
+  rm -f "$err"
   return $rc
 }
 # Each check starts with a clean permission record.
@@ -150,7 +156,21 @@ else
     else
       sp="$(g compute security-policies list --format='value(name)' | tr '\n' ' ' || true)"
     fi
-    [[ -n "$sp" ]] && pass "Cloud Armor policy: $sp" || miss "Cloud Armor policy that admits only Cloudflare with the origin header (3-EDGE-HARDENING.md §3)"
+    if [[ -z "$sp" ]]; then
+      miss "Cloud Armor policy that admits only Cloudflare with the origin header (3-EDGE-HARDENING.md §3)"
+    else
+      attached="$(g compute backend-services list --global --format='value(securityPolicy.basename())' | sort -u | tr '\n' ' ' || true)"
+      for pol in $sp; do
+        if grep -qw -- "$pol" <<<"$attached"; then
+          pass "Cloud Armor policy $pol is attached to a backend service"
+          g compute security-policies describe "$pol" --format=json | jq -e '[.rules[]?.match.expr.expression // ""] | any(test("request\\.headers"))' >/dev/null \
+            && pass "Cloud Armor policy $pol has a request-header rule (origin header)" \
+            || warn "Cloud Armor policy $pol has no request-header rule: check it admits only requests with the origin header"
+        else
+          warn "Cloud Armor policy $pol is not attached to any backend service yet (the chart attaches it at install)"
+        fi
+      done
+    fi
     if (( kube_ok )); then
       kubectl -n "$NAMESPACE" get secret agent-relay-origin-tls -o name >/dev/null 2>&1 \
         && pass "origin certificate Secret $NAMESPACE/agent-relay-origin-tls" \
@@ -176,16 +196,16 @@ else
   sql="$(g sql instances list --format=json || true)"
 fi
 sql_ok=""; sql_bad=""
-while IFS='|' read -r iname ver ca priv pnet dns; do
+while IFS='|' read -r iname ver ca priv pnet dns ireg; do
   [[ -n "$iname" ]] || continue
-  if [[ "$ver" == POSTGRES_17 && "$ca" == GOOGLE_MANAGED_CAS_CA && "$priv" == true ]] && on_network "$pnet"; then
+  if [[ "$ver" == POSTGRES_17 && "$ca" == GOOGLE_MANAGED_CAS_CA && "$priv" == true && "$ireg" == "$REGION" ]] && on_network "$pnet"; then
     sql_ok="$iname"; sql_dns="$dns"; sql_ip="$(jq -r --arg n "$iname" '.[] | select(.name==$n) | [.ipAddresses[]? | select(.type=="PRIVATE") | .ipAddress][0] // ""' <<<"$sql")"
   else
-    sql_bad="$sql_bad $iname($ver,${ca:-?},private=$priv)"
+    sql_bad="$sql_bad $iname($ver,${ca:-?},private=$priv,$ireg)"
   fi
-done < <(jq -r '.[] | [.name, .databaseVersion, (.settings.ipConfiguration.serverCaMode // ""), ([.ipAddresses[]? | select(.type=="PRIVATE")] | length > 0), (.settings.ipConfiguration.privateNetwork // ""), ([.dnsNames[]? | select(.connectionType=="PRIVATE_SERVICES_ACCESS") | .name][0] // "")] | map(tostring) | join("|")' <<<"${sql:-[]}" 2>/dev/null)
+done < <(jq -r '.[] | [.name, .databaseVersion, (.settings.ipConfiguration.serverCaMode // ""), ([.ipAddresses[]? | select(.type=="PRIVATE")] | length > 0), (.settings.ipConfiguration.privateNetwork // ""), ([.dnsNames[]? | select(.connectionType=="PRIVATE_SERVICES_ACCESS") | .name][0] // ""), (.region // "")] | map(tostring) | join("|")' <<<"${sql:-[]}" 2>/dev/null)
 if [[ -n "$sql_ok" ]]; then
-  pass "Cloud SQL $sql_ok (POSTGRES_17, GOOGLE_MANAGED_CAS_CA, private IP on the cluster VPC)"
+  pass "Cloud SQL $sql_ok (POSTGRES_17, GOOGLE_MANAGED_CAS_CA, $REGION, private IP on the cluster VPC)"
   zone_ok=""
   if [[ -n "$sql_dns" ]]; then
     while IFS='|' read -r z nets_; do
@@ -196,7 +216,7 @@ if [[ -n "$sql_ok" ]]; then
   fi
   [[ -n "$zone_ok" ]] && pass "private DNS zone $zone_ok resolves $sql_dns to $sql_ip on the cluster VPC" || miss "private DNS zone on the cluster VPC with an A record ${sql_dns:-<instance>.sql-psa.goog.} -> ${sql_ip:-private IP}"
 else
-  miss "Cloud SQL for PostgreSQL 17, GOOGLE_MANAGED_CAS_CA, private IP on the cluster VPC${sql_bad:+ (not suitable:$sql_bad)}"
+  miss "Cloud SQL for PostgreSQL 17, GOOGLE_MANAGED_CAS_CA, in $REGION, private IP on the cluster VPC${sql_bad:+ (not suitable:$sql_bad)}"
 fi
 
 check
@@ -208,9 +228,8 @@ if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
     loc="$(jq -r '.location // ""' <<<"$bj" | tr '[:upper:]' '[:lower:]')"
     ubla="$(jq -r '.uniform_bucket_level_access // .iamConfiguration.uniformBucketLevelAccess.enabled // false' <<<"$bj")"
     pap="$(jq -r '.public_access_prevention // .iamConfiguration.publicAccessPrevention // ""' <<<"$bj")"
-    [[ "$loc" =~ ^[a-z]+-[a-z]+[0-9]+$ && "$ubla" == true ]] && pass "sessions bucket $SESSIONS_BUCKET ($loc, uniform access)" \
-      || miss "sessions bucket $SESSIONS_BUCKET must be single-region with uniform access (is $loc, ubla=$ubla)"
-    [[ "$pap" == enforced ]] || warn "sessions bucket $SESSIONS_BUCKET public access prevention is ${pap:-unset}; 1-BRING-YOUR-OWN.md asks for enforced"
+    [[ "$loc" == "$REGION" && "$ubla" == true && "$pap" == enforced ]] && pass "sessions bucket $SESSIONS_BUCKET ($loc, uniform access, public access prevention enforced)" \
+      || miss "sessions bucket $SESSIONS_BUCKET must be in $REGION with uniform access and public access prevention enforced (is $loc, ubla=$ubla, pap=${pap:-unset})"
   fi
 else
   b="$(g storage buckets list --format='value(name)' | grep -v -x -e "$STATE_BUCKET" | tr '\n' ' ' || true)"
@@ -239,11 +258,17 @@ if [[ -n "${PUBSUB_TOPIC:-}" && -n "${PUBSUB_SUBSCRIPTION:-}" ]]; then
     miss "Pub/Sub subscription ${PUBSUB_SUBSCRIPTION##*/}"
   else
     st="$(jq -r '.topic // ""' <<<"$sj")"; dl="$(jq -r '.deadLetterPolicy.deadLetterTopic // ""' <<<"$sj")"
+    [[ "$(jq -r '.pushConfig.pushEndpoint // ""' <<<"$sj")" == "" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} is a pull subscription" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} must be a pull subscription (it has a push endpoint)"
     [[ "${st##*/}" == "${PUBSUB_TOPIC##*/}" ]] && pass "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${PUBSUB_TOPIC##*/}" || miss "subscription ${PUBSUB_SUBSCRIPTION##*/} reads ${st##*/}, not ${PUBSUB_TOPIC##*/}"
     if [[ -n "$dl" ]] && g pubsub topics describe "${dl##*/}" --format='value(name)' >/dev/null; then
       pass "dead-letter topic ${dl##*/}"
-      dls="$(g pubsub topics list-subscriptions "${dl##*/}" --format='value(name)' | head -n1 || true)"
-      [[ -n "$dls" ]] && pass "dead-letter subscription ${dls##*/}" || miss "a pull subscription on dead-letter topic ${dl##*/}"
+      dls=""
+      while read -r cand; do
+        [[ -n "$cand" ]] || continue
+        push="$(g pubsub subscriptions describe "${cand##*/}" --format='value(pushConfig.pushEndpoint)' || true)"
+        [[ -z "$push" ]] && dls="${cand##*/}"
+      done < <(g pubsub topics list-subscriptions "${dl##*/}" --format='value(name)')
+      [[ -n "$dls" ]] && pass "dead-letter pull subscription $dls" || miss "a pull subscription on dead-letter topic ${dl##*/}"
     else
       miss "dead-letter policy and topic on ${PUBSUB_SUBSCRIPTION##*/}"
     fi
@@ -259,21 +284,24 @@ ar="$(g artifacts repositories describe "$MIRROR_REPO" --location "$REGION" --fo
 if [[ -n "$ar" ]]; then
   pass "Artifact Registry mirror $MIRROR_REPO"
   cljson="${cl:-}"; [[ -n "$cljson" ]] || cljson='{}'
-  node_sa="$(jq -r '[.nodePools[]?.config.serviceAccount // empty][0] // "default"' <<<"$cljson")"
-  if [[ "$node_sa" == default ]]; then
-    node_sa="$(g projects describe "$PROJECT" --format='value(projectNumber)')-compute@developer.gserviceaccount.com"
-  fi
+  number="$(g projects describe "$PROJECT" --format='value(projectNumber)' || true)"
   readers="$(g artifacts repositories get-iam-policy "$MIRROR_REPO" --location "$REGION" --format=json | jq -r '.bindings[]? | select(.role=="roles/artifactregistry.reader" or .role=="roles/artifactregistry.admin" or .role=="roles/artifactregistry.repoAdmin") | .members[]?' || true)"
-  if grep -qxF -- "serviceAccount:$node_sa" <<<"$readers"; then
-    pass "node service account $node_sa can pull from $MIRROR_REPO"
-  else
-    warn "node service account $node_sa has no reader grant on $MIRROR_REPO itself (a project-level roles/artifactregistry.reader also works; check image pulls)"
-  fi
+  while read -r node_sa; do
+    if [[ "$node_sa" == default ]]; then
+      [[ -n "$number" ]] || { warn "default node service account not checked (project number unreadable)"; continue; }
+      node_sa="$number-compute@developer.gserviceaccount.com"
+    fi
+    if grep -qxF -- "serviceAccount:$node_sa" <<<"$readers"; then
+      pass "node service account $node_sa can pull from $MIRROR_REPO"
+    else
+      warn "node service account $node_sa has no reader grant on $MIRROR_REPO itself (a project-level roles/artifactregistry.reader also works; check image pulls)"
+    fi
+  done < <(jq -r '[.nodePools[]? | (.config.serviceAccount // "default")] | if length == 0 then ["default"] else . end | unique[]' <<<"$cljson")
 else
   miss "Artifact Registry repository $MIRROR_REPO in $REGION (step 5)"
 fi
 if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
-  number="$(g projects describe "$PROJECT" --format='value(projectNumber)' || true)"
+  [[ -n "${number:-}" ]] || number="$(g projects describe "$PROJECT" --format='value(projectNumber)' || true)"
   members="$(g storage buckets get-iam-policy "gs://$SESSIONS_BUCKET" --format=json | jq -r '.bindings[]? | select(.role=="roles/storage.objectUser") | .members[]?' || true)"
   absent=""
   for sa in "$HELM_RELEASE-worker" "$HELM_RELEASE-alleyoop" "$HELM_RELEASE-session-ingest-api" agent-relay-read-api agent-relay-search-indexer; do
