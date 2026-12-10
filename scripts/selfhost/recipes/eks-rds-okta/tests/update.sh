@@ -182,6 +182,8 @@ cat > "$RK/09-upgrade.sh" <<'X'
 echo "09 $* RDS=${RDS_ADMIN_SECRET_ARN:-}" >> "$W/calls.log"
 echo "${UPGRADE_REPAIR_ROLES:-unset}" > "$W/09.repair"
 [[ "${STUB_09_RC:-0}" == 1 ]] && exit 1
+# STUB_09_RC=9: fails with Helm history unreadable afterwards (whether it applied is unknown)
+[[ "${STUB_09_RC:-0}" == 9 ]] && { : > "$W/rel"; exit 9; }
 e="$(dirname "$0")/env.sh"
 # edited through the env.sh link in place, as the real 09 does (python open/write)
 python3 -c 'import re,sys; p,v=sys.argv[1:3]; s=open(p).read(); s=re.sub(r"(?m)^export RELEASE_VERSION=.*$", "export RELEASE_VERSION=%r" % v, s); s=re.sub(r"(?m)^export CHART_VERSION=.*$", "export CHART_VERSION=%r" % "0.7.130", s); open(p,"w").write(s)' "$e" "$1"
@@ -563,6 +565,10 @@ reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
 o="$(STUB_09_RC=7 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
 expect "--fix-pins, then 09 fails AFTER Helm applied a revision: VALUES keeps the new digests (no old pins put back), the original is named for a rollback" \
   '[[ $rc == 1 ]] && [[ "$(cat "$T/values.yaml")" == "$FIXEDV" ]] && grep -q "Helm has a new revision since 09 started (8; was 7)" <<<"$o" && grep -qF "use $SD/values.yaml.before-fix-pins as VALUES" <<<"$o" && ! grep -q "change is undone" <<<"$o"'
+reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
+o="$(STUB_09_RC=9 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins, then 09 fails and Helm history is unreadable: says it is unknown (not a new revision), VALUES kept, original named" \
+  '[[ $rc == 1 ]] && [[ "$(cat "$T/values.yaml")" == "$FIXEDV" ]] && grep -q "Helm history can.t be read now, so whether 09 applied a revision is unknown" <<<"$o" && ! grep -q "Helm has a new revision" <<<"$o" && grep -qF "use $SD/values.yaml.before-fix-pins as VALUES" <<<"$o"'
 # a trailing comment repeating the old digest: the pin is fixed, the comment is kept as it is
 reset; printf '%s\nrelay-control:\n  image:\n    repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control\n    digest: %s  # was %s before\n' "$VALUES0" "$DOLD" "$DOLD" > "$T/values.yaml"
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?

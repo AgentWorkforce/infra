@@ -701,9 +701,12 @@ PY
 FIXED_BAK=""; FIXED_COPY=""; PRE09_REV=""
 undo_fix_pins() {
   [[ -n "$FIXED_BAK" ]] || return 0
-  if ! read_release || [[ "$H_REV" != "$PRE09_REV" ]]; then
-    warn "Helm has a new revision since 09 started (${H_REV:-unreadable}; was $PRE09_REV): VALUES keeps $TO's digests from --fix-pins,"
-    warn "as Helm may run them now. If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
+  local why=""
+  if ! read_release; then why="Helm history can't be read now, so whether 09 applied a revision is unknown"
+  elif [[ -z "$PRE09_REV" || "$H_REV" != "$PRE09_REV" ]]; then why="Helm has a new revision since 09 started ($H_REV; was ${PRE09_REV:-unknown})"; fi
+  if [[ -n "$why" ]]; then
+    warn "$why: VALUES keeps $TO's digests from --fix-pins, as Helm may run them now."
+    warn "If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
     return 0
   fi
   if cmp -s "$VALUES" "$FIXED_COPY" || cmp -s "$VALUES" "$FIXED_BAK"; then
@@ -845,7 +848,7 @@ step_upgrade() {
   # 02 --no-eraser after its questions, before anything else changes (additive: other
   # grants are kept; a filtered or reserved role is refused). UPGRADE_REPAIR_ROLES=no in
   # the environment keeps 09's stop-and-explain.
-  PRE09_REV="$H_REV"; read_release && PRE09_REV="$H_REV"
+  PRE09_REV=""; read_release && PRE09_REV="$H_REV"
   local rc; set +e; UPGRADE_REPAIR_ROLES="${UPGRADE_REPAIR_ROLES:-yes}" child 09-upgrade.sh "${args[@]}"; rc=$?; set -e
   reload_env
   case "$rc" in
