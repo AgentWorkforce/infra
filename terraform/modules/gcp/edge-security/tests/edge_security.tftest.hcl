@@ -775,3 +775,23 @@ run "address_group_path_instead_of_name_refused" {
   }
   expect_failures = [var.security_policy]
 }
+
+run "gke_denied_routes_render_before_admission" {
+  command = apply
+  variables {
+    security_policy = {
+      create         = true
+      gke_deny_hosts = { api = "api.example.org", cast = "cast.example.org" }
+    }
+  }
+  assert {
+    condition = alltrue([for rule in google_compute_security_policy_rule.gke_denied_route :
+      rule.action == "deny(403)" && rule.priority < 1000
+    ]) && length(google_compute_security_policy_rule.gke_denied_route) == 2 && output.rule_counts.advanced == 5
+    error_message = "Charge both denies to the rule budget and evaluate them before admission."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.gke_denied_route["cast"].match[0].expr[0].expression == "request.headers['host'].lower().matches('^cast[.]example[.]org(?::[0-9]+)?$') && request.path.matches('^(?:/internal(?:/|$)|/v1/workspaces/?$)')" && strcontains(google_compute_security_policy_rule.gke_denied_route["api"].match[0].expr[0].expression, "request.path.matches('^/internal(?:/|$)')")
+    error_message = "Match internal only on a segment boundary and only the workspace collection on cast."
+  }
+}

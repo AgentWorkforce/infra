@@ -69,8 +69,12 @@ locals {
   connecting_guard = length(local.sp.connecting_asns) + length(local.sp.connecting_address_groups) > 0
 
   # What the policy costs against the project's Cloud Armor quotas.
+  gke_denials = local.sp.gke_deny_hosts == null ? {} : {
+    api  = { host = local.sp.gke_deny_hosts.api, path = "^/internal(?:/|$)", priority = 200 }
+    cast = { host = local.sp.gke_deny_hosts.cast, path = "^(?:/internal(?:/|$)|/v1/workspaces/?$)", priority = 201 }
+  }
   rule_counts = {
-    advanced = (local.secret_header ? 1 : 0) + (local.connecting_guard ? 1 : 0) + length(local.waf_groups) + length(local.client_rules) + length(local.rate_rules)
+    advanced = (local.secret_header ? 1 : 0) + (local.connecting_guard ? 1 : 0) + length(local.waf_groups) + length(local.client_rules) + length(local.rate_rules) + length(local.gke_denials)
     basic    = length(local.allow_rules) + 1
   }
   # The path (one subexpression) and, with hosts, the Host header (a second);
@@ -182,6 +186,20 @@ resource "google_compute_security_policy_rule" "connecting" {
         [for a in local.sp.connecting_asns : "origin.asn != ${a}"],
         [for g in local.sp.connecting_address_groups : "!evaluateAddressGroup('${g}', origin.ip)"],
       ))
+    }
+  }
+}
+
+resource "google_compute_security_policy_rule" "gke_denied_route" {
+  for_each        = local.gke_denials
+  project         = var.project_id
+  security_policy = google_compute_security_policy.this[0].name
+  priority        = each.value.priority
+  action          = "deny(403)"
+  description     = "GKE ingress denied route on the ${each.key} host"
+  match {
+    expr {
+      expression = "request.headers['host'].lower().matches('^${replace(each.value.host, ".", "[.]")}(?::[0-9]+)?$') && request.path.matches('${each.value.path}')"
     }
   }
 }
