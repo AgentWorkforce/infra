@@ -181,8 +181,9 @@ encryption only with the fence-aware workers, and never MFA delete.
 `bash 01-preflight.sh` checks all four, read-only (`s3api get-bucket-versioning`,
 `get-bucket-encryption`, `get-bucket-lifecycle-configuration`). It takes the
 bucket and key root from the same files the install passes to Helm
-(`HELM_EXTRA_VALUES`, then `VALUES`), else from the deployed release, and says
-which. It never guesses a key root: one it can't tell is reported, and
+(`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout overlay
+`$STATE_DIR/hoopdb-layout-values.yaml` when there is one), else from the
+deployed release, and says which. It never guesses a key root: one it can't tell is reported, and
 lifecycle rules are then checked over the whole bucket. Each setting that is
 off is a WARN with the fix and what `08` does about it; a WARN does not fail the
 preflight. A bucket from the Terraform examples uses SSE-KMS

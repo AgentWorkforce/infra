@@ -971,6 +971,8 @@ printf 'sessions-pipeline:\n  ingestEdge:\n    keyRoot: extra\n' > "$SBD/extra-k
 printf 'sessions-pipeline: {ingestEdge: {keyRoot: custom}}\n' > "$SBD/flow.yaml"
 printf 'base: &b\n  keyRoot: anchored\nsessions-pipeline:\n  ingestEdge:\n    <<: *b\n' > "$SBD/merge.yaml"
 printf '# empty overlay\n{}\n' > "$SBD/empty.yaml"
+printf 'site:\n  sessionsBucket: ""\nsessions-pipeline:\n  ingestEdge:\n    locker:\n      bucket: locker-bkt\n' > "$SBD/site-empty.yaml"
+printf "sessions-pipeline:\n  ingestEdge:\n    keyRoot: ''\n" > "$SBD/kr-empty.yaml"
 for eng in yaml scanner; do
   [[ "$eng" == scanner ]] && export SESSIONS_VALUES_SCANNER=1
   if [[ "$eng" == yaml ]] && ! python3 -c 'import yaml' 2>/dev/null; then t_ok "values_sessions_bucket [$eng]: PyYAML not installed, covered by the scanner run"; continue; fi
@@ -984,6 +986,12 @@ for eng in yaml scanner; do
   expect "values_sessions_bucket [$eng]: a later file wins" 'grep -qx "keyroot kr from $SBD/both.yaml" <<<"$o"'
   o="$(vsb "MISSING:values-eks.yaml" "$SBD/site.yaml")"
   expect "values_sessions_bucket [$eng]: an extra file that can't be found makes the key root unknown, never 96bulls" 'grep -qx "keyroot - unknown: values-eks.yaml: not found" <<<"$o" && grep -qx "bucket site-bkt from $SBD/site.yaml" <<<"$o"'
+  o="$(vsb "$SBD/site-empty.yaml")"
+  expect "values_sessions_bucket [$eng]: an empty site.sessionsBucket falls back to the Locker bucket" 'grep -qx "bucket locker-bkt from $SBD/site-empty.yaml" <<<"$o"'
+  o="$(vsb "$SBD/site.yaml" "$SBD/site-empty.yaml")"
+  expect "values_sessions_bucket [$eng]: a later empty site.sessionsBucket clears an earlier one" 'grep -qx "bucket locker-bkt from $SBD/site-empty.yaml" <<<"$o"'
+  o="$(vsb "$SBD/both.yaml" "$SBD/kr-empty.yaml")"
+  expect "values_sessions_bucket [$eng]: a later empty keyRoot is unknown, never the earlier one or 96bulls" 'grep -qx "keyroot - unknown: $SBD/kr-empty.yaml sets sessions-pipeline.ingestEdge.keyRoot empty (the chart rejects it)" <<<"$o" && grep -qx "bucket site-bkt from $SBD/both.yaml" <<<"$o"'
   o="$(vsb "$T/no-such-values.yaml")"
   expect "values_sessions_bucket [$eng]: an unreadable file is unknown" 'grep -q "^bucket - unknown: " <<<"$o" && grep -q "^keyroot - unknown: " <<<"$o"'
 done
@@ -1012,8 +1020,11 @@ o="$(p01 HELM_EXTRA_VALUES="not-local.yaml" VALUES="$SBD/site.yaml" SB_VER='{"St
 expect "01: a key root the files can't settle comes from the deployed release" 'grep -q "key root custom/ (from the deployed release agent-relay" <<<"$o" && grep -q "WARN  lifecycle rules on bucket site-bkt expire objects, versions or delete markers under custom/" <<<"$o"'
 o="$(p01 HELM_EXTRA_VALUES="not-local.yaml" VALUES="$SBD/site.yaml" SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM")"
 expect "01: no release either -> key root unknown (WARN), lifecycle checked over the whole bucket" 'grep -q "WARN  session key root unknown (unknown: not-local.yaml: not found)" <<<"$o" && grep -q "anywhere in the bucket (the key root is unknown)" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+o="$(p01 HELM_EXTRA_VALUES="" VALUES="$SBD/site-empty.yaml" SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC")"
+expect "01: an empty site.sessionsBucket checks the Locker bucket" 'grep -q "bucket locker-bkt (from $SBD/site-empty.yaml)" <<<"$o" && grep -q "sessions bucket locker-bkt versioning Enabled" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+n0="$(grep -c "^s3api " "$SB_LOG" || true)"
 o="$(p01 HELM_EXTRA_VALUES="" VALUES="$SBD/empty.yaml" SB_VER='{"Status":"Disabled"}')"
-expect "01: no bucket anywhere -> one WARN, no s3 call" 'grep -q "WARN  sessions bucket unknown (unset)" <<<"$o" && grep -qx "FAILS=0" <<<"$o"'
+expect "01: no bucket anywhere -> one WARN, no s3 call" 'grep -q "WARN  sessions bucket unknown (unset)" <<<"$o" && grep -qx "FAILS=0" <<<"$o" && [[ "$(grep -c "^s3api " "$SB_LOG" || true)" == "$n0" ]]'
 expect "01 and lib make only read-only AWS calls" '! grep -qE "put-bucket|delete-bucket|s3api (put|delete)" "$KIT/01-preflight.sh" && ! grep -E "^s3api " "$SB_LOG" | grep -qvE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration) "'
 expect "01 never FAILs on the sessions bucket" '! grep -qE "(^|[^a-z_])bad " "$T/01-bucket.sh"'
 

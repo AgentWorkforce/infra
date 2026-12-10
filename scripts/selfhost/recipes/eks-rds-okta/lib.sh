@@ -520,7 +520,10 @@ sessions_values_files() {
 # sessions-pipeline.ingestEdge.keyRoot. Prints two lines:
 #   bucket <value>|- <how>        keyroot <value>|- <how>
 # <how> is "from <file>", "chart default" (keyroot only, when every file was read and none
-# sets it), "unset" (bucket) or "unknown: <reason>". A file is read with PyYAML when it is
+# sets it), "unset" (bucket) or "unknown: <reason>". An explicit empty string overrides an
+# earlier file, as in helm; the merged result then counts as absent (site.sessionsBucket ""
+# falls back to the Locker bucket, as 08 does), and an empty keyRoot is unknown (the chart
+# rejects it), so the value printed is never empty. A file is read with PyYAML when it is
 # installed, else with a block-mapping scanner that refuses (unknown, never a guess) flow
 # maps/lists, anchors, aliases, merge keys, tags, tabs and multi-document files anywhere
 # under site: or sessions-pipeline:. A missing or unreadable file makes every key it could
@@ -547,7 +550,7 @@ def by_yaml(text):
             if isinstance(cur, dict) and k in cur: cur = cur[k]
             elif cur is None or isinstance(cur, dict): ok = False; break
             else: raise Unreliable(".".join(path[:path.index(k)]) + " is not a mapping")
-        if ok and cur is not None and not isinstance(cur, (dict, list)):
+        if ok and cur is not None and not isinstance(cur, (dict, list)):  # "" is kept: it overrides
             if isinstance(cur, bool): cur = "true" if cur else "false"
             out[name] = str(cur)
     return out
@@ -589,7 +592,7 @@ def by_scan(text):
                                and (val[:1] in ("{", "[", "&", "*", "!", "|", ">") or raw[:1] in ("&", "*", "!"))):
                 raise Unreliable("line %d: flow map/list, anchor, alias, merge key, tag or block scalar at %s" % (n, ".".join(path)))
             for name, p in KEYS.items():
-                if path == p and val: out[name] = val
+                if path == p and (val or raw[:1] in ("\"", "'")): out[name] = val  # a quoted "" overrides
                 elif path == p[:len(path)] and val and len(path) < len(p): raise Unreliable("line %d: %s has a scalar value" % (n, ".".join(path)))
         stack.append((ind, key))
     return out
@@ -614,13 +617,15 @@ def resolve(name):
 
 site, site_how = resolve("site")
 locker, locker_how = resolve("locker")
-if site is not None: print("bucket", site, site_how)
+if locker == "": locker, locker_how = None, "unset"
+if site: print("bucket", site, site_how)
 elif site_how.startswith("unknown"): print("bucket -", site_how)
 elif locker is not None: print("bucket", locker, locker_how)
 elif locker_how.startswith("unknown"): print("bucket -", locker_how)
 else: print("bucket - unset")
 kr, kr_how = resolve("keyroot")
-if kr is not None: print("keyroot", kr, kr_how)
+if kr == "": print("keyroot - unknown: %s sets sessions-pipeline.ingestEdge.keyRoot empty (the chart rejects it)" % kr_how[5:])
+elif kr is not None: print("keyroot", kr, kr_how)
 elif kr_how.startswith("unknown"): print("keyroot -", kr_how)
 else: print("keyroot 96bulls chart default")
 PY

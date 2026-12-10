@@ -113,8 +113,9 @@ in the middle of an erase upgrade.
 `bash 01-preflight.sh` in the [EKS recipe](../scripts/selfhost/recipes/eks-rds-okta/README.md)
 is the complete read-only check. It reads all four settings with `s3api get-*`
 only. It takes the bucket and key root from the same values files the install
-passes to Helm (`HELM_EXTRA_VALUES`, then `VALUES`), else from the deployed
-release. When it can't tell the key root, it says so and checks lifecycle
+passes to Helm (`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout
+overlay `$STATE_DIR/hoopdb-layout-values.yaml` when there is one), else from
+the deployed release. When it can't tell the key root, it says so and checks lifecycle
 rules over the whole bucket. `08-session-erase.sh --check` reports versioning
 and the next stage's unmet requirements.
 
