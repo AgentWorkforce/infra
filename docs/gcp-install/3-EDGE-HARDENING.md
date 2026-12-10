@@ -1,10 +1,13 @@
 # Hardening the GKE edge
 
 Three optional controls on the load balancer in front of the install. Do them
-after step 14 of [0-START-HERE.md](0-START-HERE.md), in any order. The
-exception is the Internal (VPN) profile in §4: it replaces step 6, and its
-values merge into `values.yaml` after step 9 and before step 11, so the first
-install never creates a public load balancer.
+after step 14 of [0-START-HERE.md](0-START-HERE.md), in any order. Two
+exceptions are part of the install itself, because step 14 checks them:
+Cloudflare (§3) is set up in step 6 (proxied records, Origin CA Secret after
+step 8) and Terraform step 4 (Cloud Armor policy), with its values in place
+before step 11; Internal (VPN) (§4) replaces step 6, and its values merge into
+`values.yaml` after step 9 and before step 11, so the first install never
+creates a public load balancer.
 
 | Control | What it does | Default |
 | --- | --- | --- |

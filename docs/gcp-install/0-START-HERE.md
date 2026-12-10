@@ -255,8 +255,9 @@ import {
 }
 ```
 
-Repeat for `relaycast`, `hoopdb` and `relayhistory` as they exist
-(`relayhistory` exists only on legacy installs; leave out any that don't).
+Repeat for `relaycast`, `hoopdb` and `relayhistory`, for each one that exists
+on the instance (this root creates all four on a fresh install). Omit any that
+does not exist.
 
 **Another Terraform root already declares those databases?** Hand them over
 without deleting them: in the former root, first run `terraform state rm` on
@@ -279,9 +280,17 @@ a backend and migrate, with its own prefix:
 # Writes the GCS backend override; stops if one exists without a gcs backend.
 if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
 else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
-terraform init -migrate-state -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=foundation" &&
+P=foundation   # one prefix per root, never shared
+[ -z "$(gcloud storage ls "gs://<project id>-tfstate/$P/" 2>/dev/null)" ] &&   # stops if that prefix already holds a state
+terraform init -migrate-state -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=$P" &&
 terraform plan   # must show no changes
 ```
+
+If the snippet stops at the first line, the root already has a
+`backend_override.tf` for other settings: add `backend "gcs" {}` inside its
+`terraform` block yourself, keep the rest, and run it again. If it stops at
+the prefix check, choose another prefix: migrating two roots into one prefix
+replaces the first root's state.
 
 If the state file is lost, write `import` blocks for every resource your code
 declares and run `terraform plan` against a new state in the bucket. Apply only
@@ -332,6 +341,7 @@ grep -n '<' terraform.tfvars
 # Writes the GCS backend override; stops if one exists without a gcs backend.
 if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
 else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+gcloud storage buckets describe gs://<project id>-tfstate --format='value(versioning_enabled)' | grep -qix true &&   # stops if versioning is off
 terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=agent-relay" &&
 terraform plan -out tfplan &&
 terraform apply tfplan &&
@@ -446,7 +456,8 @@ items 1–3 instead: a private address, DNS your VPN clients resolve, and your
 own certificate. Do not reserve a global address for an internal install.
 Complete item 4 (merge `values-gcp-internal.yaml` into `values.yaml`) right
 after step 9 and before step 11; set `STATIC_IP_NAME` in step 7 to the private
-address's name.
+address's name. If item 3 stores the certificate in a TLS Secret, create that
+Secret after step 8 creates the namespace and before step 11.
 
 **Public + Cloudflare:** reserve the address below, then make the four records
 **proxied** in Cloudflare and use a Cloudflare Origin CA certificate, as in
@@ -484,7 +495,7 @@ export ORG_NAME='<organization name>'
 export ADMIN_EMAIL=<first admin's email>
 export GCP_PROJECT_ID=<project id>
 export REGION=<region>
-export MIRROR_ROOT=<region>-docker.pkg.dev/<project id>/agent-relay-mirror   # the MIRROR_ROOT from step 5
+export MIRROR_ROOT=<the MIRROR_ROOT from step 5, e.g. us-central1-docker.pkg.dev/my-project/agent-relay-mirror>
 export NAMESPACE=agent-relay
 export HELM_RELEASE=agent-relay
 export STATIC_IP_NAME=agent-relay-ingress

@@ -369,7 +369,7 @@ if [[ -n "${SESSIONS_BUCKET:-}" ]]; then
     members="$(jq -r '.bindings[]? | select(.role=="roles/storage.objectUser" and .condition == null) | .members[]?' <<<"$policy" 2>/dev/null)"
     cmembers="$(jq -r '.bindings[]? | select(.role=="roles/storage.objectUser" and .condition != null) | .members[]?' <<<"$policy" 2>/dev/null)"
     absent=""; conditional=""
-    for sa in "$HELM_RELEASE-worker" "$HELM_RELEASE-alleyoop" "$HELM_RELEASE-session-ingest-api" agent-relay-read-api agent-relay-search-indexer; do
+    for sa in "$HELM_RELEASE-worker" "$HELM_RELEASE-alleyoop" agent-relay-session-ingest-api agent-relay-read-api agent-relay-search-indexer; do
       want="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/$NAMESPACE/sa/$sa"
       if grep -qxF -- "$want" <<<"$members"; then
         :

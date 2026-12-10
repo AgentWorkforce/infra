@@ -62,6 +62,7 @@ for the VPN root, `agent-relay` for the platform root, as in step 4):
 # Writes the GCS backend override; stops if one exists without a gcs backend.
 if [ -e backend_override.tf ]; then grep -q 'backend "gcs"' backend_override.tf
 else printf 'terraform {\n  backend "gcs" {}\n}\n' > backend_override.tf; fi &&
+rm -f install.tfplan &&   # a failed run leaves no saved plan to apply
 terraform init -backend-config="bucket=<project id>-tfstate" -backend-config="prefix=<prefix>" &&
 terraform plan -out=install.tfplan
 # Review target, changes and costs; apply only the approved saved plan.
