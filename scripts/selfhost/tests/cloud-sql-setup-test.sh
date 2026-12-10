@@ -677,7 +677,14 @@ pass "failed setup cleans up temporary credentials"
 # Every in-cluster Job script the setup writes from a quoted heredoc must parse
 # under the Job image's /bin/sh. A missing quote here (the post Job, 2026-12-09)
 # only failed live, after migrations, on every fresh dedicated-owner install.
-python3 - "$SCRIPT" "$ROOT/heredocs" <<'PY'
+# Operators run the guide's copy (docs/gcp-install), so check both copies and
+# require them to stay byte-identical.
+DOCS_SCRIPT="${TEST_DIR}/../../../docs/gcp-install/cloud-sql-setup.sh"
+[ -f "$DOCS_SCRIPT" ] || fail "guide copy $DOCS_SCRIPT is missing"
+cmp -s "$SCRIPT" "$DOCS_SCRIPT" || fail "docs/gcp-install/cloud-sql-setup.sh differs from scripts/selfhost/cloud-sql-setup.sh"
+for copy in "$SCRIPT" "$DOCS_SCRIPT"; do
+  out="$ROOT/heredocs-$(basename "$(dirname "$copy")")"
+  python3 - "$copy" "$out" <<'PY'
 import os, re, sys
 src = open(sys.argv[1]).read().split("\n"); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 n = 0; i = 0
@@ -690,11 +697,11 @@ while i < len(src):
         n += 1
         open(os.path.join(out, f"{n:02d}.sh"), "w").write("\n".join(body) + "\n")
     i += 1
-print(n)
 PY
-heredoc_count="$(find "$ROOT/heredocs" -name '*.sh' | wc -l | tr -d ' ')"
-[ "$heredoc_count" -ge 3 ] || fail "found only $heredoc_count Job scripts to syntax-check"
-for f in "$ROOT"/heredocs/*.sh; do
-  sh -n "$f" 2>"$ROOT/heredoc.err" || { cat "$ROOT/heredoc.err" >&2; fail "Job script $(basename "$f") does not parse under sh"; }
+  heredoc_count="$(find "$out" -name '*.sh' | wc -l | tr -d ' ')"
+  [ "$heredoc_count" -ge 3 ] || fail "found only $heredoc_count Job scripts to syntax-check in $copy"
+  for f in "$out"/*.sh; do
+    sh -n "$f" 2>"$ROOT/heredoc.err" || { cat "$ROOT/heredoc.err" >&2; fail "Job script $(basename "$f") in $copy does not parse under sh"; }
+  done
 done
-pass "every generated Job script parses under sh ($heredoc_count scripts)"
+pass "every generated Job script parses under sh in both copies ($heredoc_count scripts each)"
