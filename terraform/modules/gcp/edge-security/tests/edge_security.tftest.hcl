@@ -852,3 +852,52 @@ run "long_client_rule_description_is_cut_to_the_api_limit" {
     error_message = "Cutting the description never cuts the match expression."
   }
 }
+
+# An unthrottled header-only rule never reads origin.user_ip, so a proxy that
+# reports no client address (no client_ip_header, not Cloudflare) is enough.
+run "header_only_rule_needs_no_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create             = true
+      secret_header_only = true
+      rate_limits        = []
+      client_ip_rules    = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-proxy-identity"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = output.security_policy_name != null
+    error_message = "A header-only, unthrottled client rule plans without a client address header."
+  }
+}
+
+run "throttled_header_rule_still_needs_a_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create             = true
+      secret_header_only = true
+      rate_limits        = []
+      client_ip_rules    = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-proxy-identity"], rate_limit = { count = 60, interval_sec = 60 } }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [google_compute_security_policy.this]
+}
+
+run "client_rule_refuses_x_real_ip" {
+  command = plan
+  variables {
+    security_policy = { create = true, cloudflare = { enabled = true }, secret_header_only = true, client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-real-ip"], unthrottled = true }] }
+  }
+  expect_failures = [var.security_policy]
+}
+
+run "client_rule_refuses_the_configured_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = { create = true, client_ip_header = "X-Client-Address", secret_header_only = true, client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-client-address"], unthrottled = true }] }
+  }
+  expect_failures = [var.security_policy]
+}
