@@ -686,7 +686,7 @@ set -eu
 export PGDATABASE=hoopdb
 P="psql -X -q -v ON_ERROR_STOP=1"; Q="psql -X -A -t -v ON_ERROR_STOP=1"
 if [ "$hoopdb_layout" = dedicated-owner ]; then
-  read_role_exists="$($Q -c "select 1 from pg_roles where rolname='bulls96_read_api')" \
+  read_role_exists="$($Q -c "select 1 from pg_roles where rolname='bulls96_read_api'")" \
     || { echo 'could not inspect bulls96_read_api; refusing' >&2; exit 3; }
   [ -n "$read_role_exists" ] || { echo 'bulls96_read_api is missing: run pre first' >&2; exit 3; }
   sed '/^ALTER ROLE bulls96_read_api /d' /sql/session_read_api_role.sql > /tmp/session_read_api_role.sql
@@ -702,7 +702,7 @@ $P -c 'GRANT CONNECT ON DATABASE hoopdb TO bulls96_read_api'
 $P -f /sql/session_read_api_role_verify.sql
 echo "read API role ok"
 if [ "$hoopdb_layout" = dedicated-owner ]; then
-  ingest_role_exists="$($Q -c "select 1 from pg_roles where rolname='bulls96_session_ingest')" \
+  ingest_role_exists="$($Q -c "select 1 from pg_roles where rolname='bulls96_session_ingest'")" \
     || { echo 'could not inspect bulls96_session_ingest; refusing' >&2; exit 3; }
   [ -n "$ingest_role_exists" ] || { echo 'bulls96_session_ingest is missing: run pre first' >&2; exit 3; }
   sed '/^ALTER ROLE bulls96_session_ingest /d' /sql/session_ingest_role.sql > /tmp/session_ingest_role.sql
