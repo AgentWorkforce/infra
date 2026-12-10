@@ -22,8 +22,10 @@ for it, the legacy-worker check, `08-session-erase.sh --check` and each stage
 (`fence`, `bytes`, `api`, one per run), and `07-verify.sh`. It stops with exit 3
 when a person must act (it says what, and the exact rerun), exit 1 on a
 failure, and exit 4 when it finished but workloads were kept on older images
-(`UPDATE_ALLOW_STALE_PINS=yes`, below); rerun the same command and it resumes (`--from <step>` to start
-later). `bash update.sh --help` lists every option.
+(`UPDATE_ALLOW_STALE_PINS=yes`, below). After a pause or a failure, fix what it
+said and rerun the same command: it resumes (`--from <step>` to start later).
+Exit 4 is a finished run, and rerunning it unchanged gives exit 4 again: use the
+`NEXT:` command it prints (see Image checks). `bash update.sh --help` lists every option.
 
 - **Dated copies.** An install is sent `update-MM-DD-YY.sh`, a byte-identical
   copy of `update.sh` named from its `UPDATE_SCRIPT_DATE`
@@ -38,25 +40,35 @@ later). `bash update.sh --help` lists every option.
   registry mirror, which 03's release-pin rewrite does not touch) stops the
   update until the new digest is mirrored and set. `--fix-pins` sets them for
   you: it copies `VALUES` into the update's state folder, then replaces exactly
-  the stale digests with the release's on the same lines (the repository is
-  kept; for a mirror it warns that the mirror must hold the new digest first),
-  and carries on; with `--dry-run` it prints each change. If `09` then does not
-  finish (declined, refused or failed), `VALUES` is put back as it was. Postgres
-  images, comments and the fence qualification list
+  the stale digests with the release's on the same lines (the repository and
+  any trailing comment are kept; for a mirror it warns that the mirror must hold
+  the new digest first), and carries on; with `--dry-run` it prints each change.
+  One exception: an image the release ships with more than one digest is left
+  for you to set, and the update stops on it as before. If `09` then does not
+  finish (declined, refused or failed) and Helm has no new revision, `VALUES` is
+  put back as it was; if Helm did apply a new revision, `VALUES` keeps the new
+  digests and the copy is named for a deliberate rollback. Postgres images,
+  comments and the fence qualification list
   (`global.operatorSessionErase.fenceCapableWorkerDigests`) are never compared
   or changed. `UPDATE_ALLOW_STALE_PINS=yes` keeps the old pins on
-  purpose, but those workloads then lack the release's features: verify lists
-  them as KEPT (never "pods on the release's digests"), and the run ends
-  `RESULT: NOT A PASS: KEPT OLD IMAGES` with exit 4 and the command that moves
-  them. After `07-verify.sh` passes, every running pod of the release that runs
-  a release image must run the release's digest (the pod spec's pin or the
-  runtime image ID; init containers included), or verify fails.
-- **Re-apply.** The upgrade step is skipped only when Helm runs the target
-  chart *and* no Deployment or StatefulSet of the release runs an image older
-  than the target's. Target chart but older images (because `VALUES` pinned
-  them, since fixed or with `--fix-pins`): it reruns `09` at the same release,
-  which reruns `03` (a repair). While `UPDATE_ALLOW_STALE_PINS=yes` keeps them
-  it stays skipped and says so loudly.
+  purpose, but those workloads then lack the release's features: a `RESULT: PASS`
+  that `09` prints covers the chart and `07` only (update.sh says so after it),
+  verify lists them as KEPT (never "pods on the release's digests"), and the run
+  ends `RESULT: NOT A PASS: KEPT OLD IMAGES` with exit 4 and the command that
+  moves them. After `07-verify.sh` passes, every running pod of the release that
+  runs a release image must run the release's digest (the pod spec's pin or the
+  runtime image ID; init containers included), or verify fails. The one
+  exception is a pod on a digest that `UPDATE_ALLOW_STALE_PINS=yes` keeps: it is
+  not a verify failure, it is the exit 4 above.
+- **Re-apply.** The upgrade step is skipped when Helm runs the target chart
+  *and* the image check finds no Deployment or StatefulSet of the release on an
+  image older than the target's. If the workloads run older images because
+  `VALUES` pinned them, and those pins have since been corrected (by hand or with
+  `--fix-pins`), it reruns `09` at the same release, which reruns `03` (a
+  repair). While `UPDATE_ALLOW_STALE_PINS=yes` keeps them it stays skipped and
+  says so loudly. If the image check can't run (the release manifest or the
+  workload list is unreadable), it warns once and skips the upgrade on the chart
+  alone; verify still compares the running pods with the release's digests.
 
 - **Eraser role.** By default it prints the three policies
   (`08 --print-iam-policy`; also written to `eraser-iam-policy.json`) for the

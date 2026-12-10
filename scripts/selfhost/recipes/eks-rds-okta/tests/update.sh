@@ -201,6 +201,8 @@ if re.search(r"(?m)^\s*repository: ghcr\.io/agentworkforce/relay-control\s*$", t
 open(sys.argv[2] + "/deploy-ctl", "w").write(ctl or os.environ["DCTL"])
 open(sys.argv[2] + "/deploy-web", "w").write(pin("relay-webapp") or os.environ["DWEB"])
 PY
+# the real 09's last line when 03 and 07 pass (it checks the chart, not the pins VALUES keeps)
+[[ "${STUB_09_RC:-0}" == 0 ]] && echo "    RESULT: PASS. $RELEASE runs $1 (chart 0.7.130, revision $((r + 1))) and 07 passed. Evidence: stub"
 exit "${STUB_09_RC:-0}"
 X
 cat > "$RK/08-session-erase.sh" <<'X'
@@ -317,7 +319,7 @@ expect "full run: the snapshot identifier, the role and every step are recorded 
 expect "full run: role checked read-only (get-role, its policies, the ingest role's), never created" \
   'grep -q "iam get-role --role-name agent-relay-session-eraser" "$W/aws.log" && grep -q "iam get-role-policy --role-name agent-relay-ingest" "$W/aws.log" && ! grep -qE "iam (create|put|attach|update)" "$W/aws.log"'
 expect "full run: the summary lists the Policies page save and the desktop reinstall" \
-  'grep -q "Automatically upload new" <<<"$o" && grep -q "Reinstall the desktop app" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+  'grep -q "Automatically upload new" <<<"$o" && grep -q "Reinstall the desktop app" <<<"$o" && grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 expect "full run: the expected IAM policy is left in the kit for the AWS admin" 'jq -e .eraserRoleTrust "$SK/eraser-iam-policy.json" >/dev/null'
 
 # 2 rerun: everything is done, nothing changes ------------------------------------------
@@ -421,11 +423,11 @@ expect "07 fails: exit 1 after the summary, resume at verify" '[[ $rc == 1 ]] &&
 reset
 o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "verify: pods on the release digests (a mirror keeps the digest; other images and finished pods ignored): PASS" \
-  '[[ $rc == 0 ]] && grep -q "every running pod of agent-relay that runs a 2026.12.6 image runs 2026.12.6.s digest" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+  '[[ $rc == 0 ]] && grep -q "every running pod of agent-relay that runs a 2026.12.6 image runs 2026.12.6.s digest" <<<"$o" && grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 reset
 o="$(STUB_POD_CTL=$DOLD ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "verify: a running pod on another digest fails verify (exit 1), names the pod, resume at verify" \
-  '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9/relay-control runs relay-control@111111111111, not cccccccccccc" <<<"$o" && grep -q "running pods are not on 2026.12.6.s image digests" <<<"$o" && grep -q -- "--from verify" <<<"$o" && ! grep -q "RESULT: PASS" <<<"$o"'
+  '[[ $rc == 1 ]] && grep -q "FAIL  relay-control-7d9/relay-control runs relay-control@111111111111, not cccccccccccc" <<<"$o" && grep -q "running pods are not on 2026.12.6.s image digests" <<<"$o" && grep -q -- "--from verify" <<<"$o" && ! grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 reset
 o="$(STUB_PODS_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "verify: pods that can't be listed fail verify (never a silent pass)" '[[ $rc == 1 ]] && grep -q "can.t list the release.s pods" <<<"$o"'
@@ -496,7 +498,7 @@ FIXEDV="$(sed "9s/$DOLD/$DCTL/;11s/$DOLD/$DWEB/" <<<"$KEPTV")"
 reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
 o="$(UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "kept pins: the run ends exit 4 (not 0, not a failure), never an unqualified RESULT: PASS" \
-  '[[ $rc == 4 ]] && grep -q "RESULT: NOT A PASS: KEPT OLD IMAGES" <<<"$o" && ! grep -q "RESULT: PASS" <<<"$o" && grep -q "do not have 2026.12.6.s features" <<<"$o"'
+  '[[ $rc == 4 ]] && grep -q "RESULT: NOT A PASS: KEPT OLD IMAGES" <<<"$o" && ! grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o" && grep -q "do not have 2026.12.6.s features" <<<"$o"'
 expect "kept pins: verify and the summary never say the pods are on the release's digests; they list the KEPT workloads" \
   '! grep -q "pods on 2026.12.6.s digests" <<<"$o" && ! grep -q "PASS  every running pod" <<<"$o" && grep -qF "verify          07 passed; 2 workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes): relay-control-7d9/relay-control (relay-control@111111111111); relay-control-7d9/migrate (relay-control@111111111111)" <<<"$o"'
 expect "kept pins: the upgrade summary line says the workloads are KEPT on older images" \
@@ -518,7 +520,7 @@ expect "--fix-pins: rewrites exactly the stale release digests (mirror repositor
 expect "--fix-pins: VALUES backed up under the state folder first, warns the mirror must hold the new digest" \
   'cmp -s "$SD/values.yaml.before-fix-pins" "$T/values-before" && grep -q "The mirror must hold $DCTL" <<<"$o" && grep -q "VALUES: 2 stale digest(s) set to 2026.12.6.s (--fix-pins" <<<"$o"'
 expect "--fix-pins with UPDATE_ALLOW_STALE_PINS=yes still set: the upgrade re-applies 2026.12.6 (09 at the same release), then PASS" \
-  '[[ $rc == 0 ]] && [[ "$(grep -c "^09 2026.12.6" "$W/calls.log")" == 1 ]] && grep -q "re-applied 2026.12.6 (chart 0.7.130): 3 workload(s) moved to 2026.12.6.s images" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+  '[[ $rc == 0 ]] && [[ "$(grep -c "^09 2026.12.6" "$W/calls.log")" == 1 ]] && grep -q "re-applied 2026.12.6 (chart 0.7.130): 3 workload(s) moved to 2026.12.6.s images" <<<"$o" && grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 # the field case: the chart is already the target's, the Deployments run the older release's
 # images, and VALUES has since been fixed by hand (UPDATE_ALLOW_STALE_PINS dropped)
 reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
@@ -526,7 +528,7 @@ UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_A
 printf '%s\n' "$FIXEDV" > "$T/values.yaml"; : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "re-apply: Helm on the target chart but Deployments on older release images and VALUES fixed: 09 reruns at the same release" \
-  '[[ $rc == 0 ]] && [[ "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|"* ]] && grep -q "Helm runs 2026.12.6.s chart (0.7.130), but 3 workload(s) run images older than 2026.12.6 ships" <<<"$o" && grep -q "Re-applying 2026.12.6: 09 at the same release" <<<"$o" && grep -q "pods on 2026.12.6.s digests" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+  '[[ $rc == 0 ]] && [[ "$(calls)" == "09 2026.12.6 --enforce-capture-policy RDS=|"* ]] && grep -q "Helm runs 2026.12.6.s chart (0.7.130), but 3 workload(s) run images older than 2026.12.6 ships" <<<"$o" && grep -q "Re-applying 2026.12.6: 09 at the same release" <<<"$o" && grep -q "pods on 2026.12.6.s digests" <<<"$o" && grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 : > "$W/calls.log"
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "re-apply done: the next run skips the upgrade again (the postgres StatefulSet's older digest never counts)" \
@@ -542,7 +544,7 @@ UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_A
 printf '%s\n# previous relay-control: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@%s\n' "$FIXEDV" "$DOLD" > "$T/values.yaml"; : > "$W/calls.log"
 o="$(UPDATE_ALLOW_STALE_PINS=yes ERASER_ROLE_ARN=$ER run 2026.12.6 </dev/null)"; rc=$?
 expect "UPDATE_ALLOW_STALE_PINS=yes but the pin fixed by hand (old digest left in a comment): not KEPT, 09 re-applies" \
-  '[[ $rc == 0 ]] && [[ "$(grep -c "^09 2026.12.6" "$W/calls.log")" == 1 ]] && ! grep -q "KEPT" <<<"$o" && grep -q "RESULT: PASS" <<<"$o"'
+  '[[ $rc == 0 ]] && [[ "$(grep -c "^09 2026.12.6" "$W/calls.log")" == 1 ]] && ! grep -q "KEPT" <<<"$o" && grep -q "RESULT: PASS. agent-relay runs 2026.12.6; session" <<<"$o"'
 # --fix-pins never edits the fence qualification list, and 09 not finishing puts VALUES back
 QV="$KEPTV
 global:
@@ -551,13 +553,26 @@ global:
       - 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control@$DOLD"
 reset; printf '%s\n' "$QV" > "$T/values.yaml"; cp "$T/values.yaml" "$T/values-before"
 o="$(STUB_09_RC=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
-expect "--fix-pins, then 09 does not finish (declined/failed): VALUES restored byte for byte, says so and names the original for 09's rollback" \
-  '[[ $rc == 1 ]] && grep -q "^09 2026.12.6" "$W/calls.log" && cmp -s "$T/values.yaml" "$T/values-before" && grep -q "the --fix-pins change is undone" <<<"$o" && grep -qF "use $SD/values.yaml.before-fix-pins as VALUES" <<<"$o"'
-if ! { [[ $rc == 1 ]] && cmp -s "$T/values.yaml" "$T/values-before"; }; then echo "   rc=$rc"; grep -E "WARN|STOPPED|ERROR" <<<"$o" | tail -8; diff "$T/values.yaml" "$T/values-before" | head; fi
+expect "--fix-pins, then 09 does not finish before Helm applies anything (declined/refused): VALUES restored byte for byte, says so" \
+  '[[ $rc == 1 ]] && grep -q "^09 2026.12.6" "$W/calls.log" && cmp -s "$T/values.yaml" "$T/values-before" && grep -q "the --fix-pins change is undone (09 did not finish; Helm still at revision 7)" <<<"$o"'
 expect "the fence qualification list is not a stale pin (2 lines reported, not 3)" '[[ "$(grep -c "WARN  VALUES line .* pins .*@111111111111, but" <<<"$o")" == 2 ]] && ! grep -q "VALUES line 18 " <<<"$o"'
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 --fix-pins </dev/null)"; rc=$?
 expect "--fix-pins: the workload pins change, the fenceCapableWorkerDigests entry keeps its qualified digest" \
   '[[ $rc == 0 ]] && [[ "$(cat "$T/values.yaml")" == "$(sed "9s/$DOLD/$DCTL/;11s/$DOLD/$DWEB/" <<<"$QV")" ]]'
+reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
+o="$(STUB_09_RC=7 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins, then 09 fails AFTER Helm applied a revision: VALUES keeps the new digests (no old pins put back), the original is named for a rollback" \
+  '[[ $rc == 1 ]] && [[ "$(cat "$T/values.yaml")" == "$FIXEDV" ]] && grep -q "Helm has a new revision since 09 started (8; was 7)" <<<"$o" && grep -qF "use $SD/values.yaml.before-fix-pins as VALUES" <<<"$o" && ! grep -q "change is undone" <<<"$o"'
+# a trailing comment repeating the old digest: the pin is fixed, the comment is kept as it is
+reset; printf '%s\nrelay-control:\n  image:\n    repository: 123456789012.dkr.ecr.us-west-2.amazonaws.com/agentworkforce/relay-control\n    digest: %s  # was %s before\n' "$VALUES0" "$DOLD" "$DOLD" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins: a trailing comment that repeats the old digest does not block the fix and is kept" \
+  '[[ $rc == 0 ]] && [[ "$(sed -n 9p "$T/values.yaml")" == "    digest: $DCTL  # was $DOLD before" ]]'
+# 09 prints its own RESULT: PASS (chart and 07); with kept pins update.sh qualifies it right after
+reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
+o="$(UPDATE_ALLOW_STALE_PINS=yes STUB_POD_CTL=$DOLD STUB_POD_INIT=$DOLD ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
+expect "kept pins: 09's streamed RESULT: PASS is qualified right after it as NOT a pass for the images" \
+  '[[ $rc == 4 ]] && p="$(grep -n "RESULT: PASS. agent-relay runs 2026.12.6 (chart" <<<"$o" | cut -d: -f1)" && q="$(grep -n "!!! 09.s RESULT above covers the chart and 07 only: it is NOT a pass for the images" <<<"$o" | cut -d: -f1)" && [[ -n "$p" && -n "$q" ]] && (( q > p )) && grep -q "a RESULT: PASS from 09 below covers the chart only" <<<"$o"'
 reset
 o="$(STUB_DEPLOY_FAIL=1 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "Deployments unreadable: said once, the upgrade is not looped, verify still compares the pods" \

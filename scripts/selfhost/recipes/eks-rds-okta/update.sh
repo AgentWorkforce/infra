@@ -85,7 +85,7 @@
 #                 folder and replaces exactly those digests with the release's on the same lines (the
 #                 repository is kept; for a mirror it warns that the mirror must hold the new digest);
 #                 --dry-run with it prints each change. If 09 then does not finish (declined, refused,
-#                 failed), VALUES is put back as it was. Digests in a qualification list
+#                 failed) and Helm has no new revision, VALUES is put back. Digests in a qualification list
 #                 (global.operatorSessionErase.fenceCapableWorkerDigests) and in comments are not pins:
 #                 never reported or changed. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
 #   upgrade       the release's Deployments/StatefulSets are compared with the same images: one on
@@ -523,9 +523,13 @@ RELEASE_DOWNLOAD="${UPDATE_RELEASE_DOWNLOAD:-https://github.com/AgentWorkforce/i
 PINS_RAW="${UPDATE_PINS_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
 REL_MAN=""
 release_images() { # -> "repository digest" lines for the target release; 1 when unreadable
+  # cached as a file: most callers run in $(...), where a variable set here would be lost
   if [[ -z "$REL_MAN" ]]; then
     local f="$_PRIV/release-manifest-$TO.json"
-    curl -fsSL --max-time 60 "$RELEASE_DOWNLOAD/agent-relay-$TO/release-manifest.json" -o "$f" 2>/dev/null || return 1
+    if [[ ! -s "$f" ]]; then
+      curl -fsSL --max-time 60 "$RELEASE_DOWNLOAD/agent-relay-$TO/release-manifest.json" -o "$f.part" 2>/dev/null || { rm -f "$f.part"; return 1; }
+      mv "$f.part" "$f"
+    fi
     REL_MAN="$f"
   fi
   jq -er '[.images[]? | .ref | select(test("^[^@ ]+@sha256:[0-9a-f]{64}$")) | sub("@"; " ")] | if length == 0 then error("no images") else .[] end' "$REL_MAN" 2>/dev/null
@@ -669,7 +673,7 @@ fix_pins() { # STALE lines from pins_scan
   bak="$SD/values.yaml.before-fix-pins"; [[ ! -e "$bak" ]] || bak="$bak.$(date -u +%Y%m%dT%H%M%SZ)"
   cp -p "$VALUES" "$bak" || die "could not copy VALUES to $bak; VALUES unchanged"
   FIX="$spec" python3 -I - "$VALUES" <<'PY' || die "could not set the digests in VALUES ($VALUES; copy: $bak)"
-import os, sys
+import os, re, sys
 p = sys.argv[1]
 lines = open(p).read().split("\n")
 for l in os.environ["FIX"].split("\n"):
@@ -677,28 +681,39 @@ for l in os.environ["FIX"].split("\n"):
         continue
     n, old, new = l.split()
     i = int(n) - 1
-    if lines[i].count(old) != 1:
+    # the setting only, as pins_scan read it: a trailing comment is kept as it is
+    m = re.search(r"(^|\s)#", lines[i])
+    cut = m.start() if m else len(lines[i])
+    setting, comment = lines[i][:cut], lines[i][cut:]
+    if setting.count(old) != 1:
         sys.exit("line %s does not hold %s once" % (n, old))
-    lines[i] = lines[i].replace(old, new)
+    lines[i] = setting.replace(old, new) + comment
 open(p, "w").write("\n".join(lines))
 PY
   ok "VALUES: $n_fix stale digest(s) set to $TO's (--fix-pins; before: $bak)"
   FIXED_BAK="$bak"; FIXED_COPY="$(private_tmp)"; cp -p "$VALUES" "$FIXED_COPY"
 }
-# 09 did not finish (it declined, refused or failed): put VALUES back as it was before --fix-pins,
-# so the release Helm still runs keeps the pins it was deployed with. 09 copies VALUES only after
-# --fix-pins edited it, so its rollback steps name the edited copy: the original is $FIXED_BAK.
-FIXED_BAK=""; FIXED_COPY=""
+# 09 did not finish (it declined, refused or failed): when Helm has no new revision (nothing was
+# applied), put VALUES back as it was before --fix-pins, so it matches what Helm still runs. When
+# Helm has a new revision, VALUES keeps the digests it now runs (a later 03/06 must not put the old
+# ones back); the copy is named for a deliberate rollback. 09 copied VALUES only after the edit,
+# so its rollback steps name the edited copy: the original is $FIXED_BAK.
+FIXED_BAK=""; FIXED_COPY=""; PRE09_REV=""
 undo_fix_pins() {
   [[ -n "$FIXED_BAK" ]] || return 0
+  if ! read_release || [[ "$H_REV" != "$PRE09_REV" ]]; then
+    warn "Helm has a new revision since 09 started (${H_REV:-unreadable}; was $PRE09_REV): VALUES keeps $TO's digests from --fix-pins,"
+    warn "as Helm may run them now. If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
+    return 0
+  fi
   if cmp -s "$VALUES" "$FIXED_COPY" || cmp -s "$VALUES" "$FIXED_BAK"; then
     if cp -p "$FIXED_BAK" "$VALUES" && cmp -s "$FIXED_BAK" "$VALUES"; then
-      warn "VALUES restored from $FIXED_BAK: the --fix-pins change is undone (09 did not finish)"
+      warn "VALUES restored from $FIXED_BAK: the --fix-pins change is undone (09 did not finish; Helm still at revision $H_REV)"
     else warn "COULD NOT RESTORE VALUES: do it by hand: cp '$FIXED_BAK' '$VALUES'"; fi
   else
     warn "09 changed VALUES after --fix-pins: not restored. VALUES before --fix-pins: $FIXED_BAK"
+    warn "If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
   fi
-  warn "If you follow 09's rollback steps above, use $FIXED_BAK as VALUES (09's copy already has $TO's digests)"
 }
 stale_pins() { # VALUES pins against the target release; --fix-pins sets the release's digests
   local out stale r d w n
@@ -723,7 +738,7 @@ stale_pins() { # VALUES pins against the target release; --fix-pins sets the rel
   info "VALUES, then rerun. A registry mirror keeps the digest: only the repository differs."
   (( FIX_PINS )) || info "Or rerun with --fix-pins: it sets $TO's digest on each line above (digest only; a copy of VALUES is kept)."
   if (( DRY )); then info "WOULD stop here (stale image pins)"; return 0; fi
-  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]]; then warn "UPDATE_ALLOW_STALE_PINS=yes: keeping the pins above (those workloads stay on older images, without $TO's features)"; return 0; fi
+  if [[ "${UPDATE_ALLOW_STALE_PINS:-}" == yes ]]; then warn "UPDATE_ALLOW_STALE_PINS=yes: keeping the pins above (those workloads stay on older images, without $TO's features; a RESULT: PASS from 09 below covers the chart only)"; return 0; fi
   stop "VALUES pins images older than $TO's (above); nothing changed. --fix-pins sets $TO's digests there (a mirror must hold them); UPDATE_ALLOW_STALE_PINS=yes keeps the old ones on purpose" upgrade
 }
 # The running pods of the release against the target release's digests. Prints what differs
@@ -830,6 +845,7 @@ step_upgrade() {
   # 02 --no-eraser after its questions, before anything else changes (additive: other
   # grants are kept; a filtered or reserved role is refused). UPGRADE_REPAIR_ROLES=no in
   # the environment keeps 09's stop-and-explain.
+  PRE09_REV="$H_REV"; read_release && PRE09_REV="$H_REV"
   local rc; set +e; UPGRADE_REPAIR_ROLES="${UPGRADE_REPAIR_ROLES:-yes}" child 09-upgrade.sh "${args[@]}"; rc=$?; set -e
   reload_env
   case "$rc" in
@@ -846,7 +862,13 @@ step_upgrade() {
   upgrade_done || stop "after 09, $(n_lines "$DEPLOY_OLD") workload(s) still run images older than $TO's: $(one_line "$DEPLOY_OLD"). VALUES (or an extra values file) still sets them: set $TO's digests (release-manifest.json .images) or rerun with --fix-pins" upgrade
   local how="upgraded to $TO (chart $H_CHART)"
   [[ -z "$repair" ]] || how="re-applied $TO (chart $H_CHART): $(n_lines "$repair") workload(s) moved to $TO's images"
-  [[ -z "$DEPLOY_KEPT" ]] || how="$how; $(n_lines "$DEPLOY_KEPT") workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes)"
+  if [[ -n "$DEPLOY_KEPT" ]]; then
+    # 09 checks the chart and 07; its RESULT line above does not know about the kept pins.
+    how="$how; $(n_lines "$DEPLOY_KEPT") workload(s) KEPT on older images (UPDATE_ALLOW_STALE_PINS=yes)"
+    warn "!!! 09's RESULT above covers the chart and 07 only: it is NOT a pass for the images."
+    warn "!!! $(n_lines "$DEPLOY_KEPT") workload(s) still run images OLDER than $TO's (UPDATE_ALLOW_STALE_PINS=yes), without its features:"
+    while IFS= read -r l; do [[ -z "$l" ]] || warn "!!!   $l (VALUES pins it)"; done <<<"$DEPLOY_KEPT"
+  fi
   mark upgrade "$how"; result upgrade "$how"
 }
 
