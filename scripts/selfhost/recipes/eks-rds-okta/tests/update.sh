@@ -610,6 +610,9 @@ expect "--reset-databases is refused; no step ever passes it" '[[ $rc == 1 ]] &&
 reset
 o="$(TARGET_VERSION=2026.12.6 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run --rds-admin-secret-arn arn:aws:secretsmanager:us-west-2:111122223333:secret:agent-relay/rds-admin-AbCdEf </dev/null)"; rc=$?
 expect "version from TARGET_VERSION and the secret ARN from an argument reach 09" '[[ $rc == 0 ]] && grep -q "^09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:agent-relay/rds-admin-AbCdEf" "$W/calls.log"'
+reset
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN='arn:aws:secretsmanager:us-west-2:111122223333:secret:rds!db-0a1b2c3d-4e5f-6789-abcd-ef0123456789-AbCdEf' run 2026.12.6 </dev/null)"; rc=$?
+expect "an RDS-managed master secret (rds!db-...) is a valid secret ARN and reaches 09" '[[ $rc == 0 ]] && grep -qF "09 2026.12.6 --enforce-capture-policy RDS=arn:aws:secretsmanager:us-west-2:111122223333:secret:rds!db-0a1b2c3d-4e5f-6789-abcd-ef0123456789-AbCdEf" "$W/calls.log"'
 o="$(RDS_ADMIN_SECRET_ARN=hunter2 run 2026.12.6 </dev/null)"; rc=$?
 expect "an RDS_ADMIN_SECRET_ARN that is not a secret ARN (a password) is refused, not echoed" '[[ $rc == 1 ]] && grep -q "must be a Secrets Manager secret ARN" <<<"$o" && ! grep -q hunter2 <<<"$o"'
 reset; mkdir -p "$T/elsewhere"; cp "$SK/env.sh" "$T/elsewhere/env.sh"; rm "$SK/env.sh"

@@ -513,14 +513,20 @@ relay-control:
 relay-webapp:
   fullnameOverride: relay-webapp
   image:
-    # Release image (public GHCR, relay-webapp main 5ba740e8) with the owner-only
+    # Release image (public GHCR, relay-webapp main 00d5db54) with the owner-only
     # Usage and Policies pages, split-host download fixes, session links and
     # the script-free hosted-brand CSP. Mirror it by digest to your registry.
     # Shows erased_unverified as a terminal warning, never as verified
-    # (container run 48249230733, GitHub build-provenance attestation).
+    # (container run 48676183450, GitHub build-provenance attestation).
     # Settings: change your own password; Members: an owner's reset link.
+    # Self-host defaults (relay-web #207-#209): the Operator view and "Needs
+    # your input" are hidden (DASHBOARD_OPERATOR_VIEW_ENABLED /
+    # DASHBOARD_APPROVALS_VIEW_ENABLED turn them back on), the delete dialog
+    # closes after an accepted erase, and Sessions search also matches
+    # transcript text (DASHBOARD_SESSION_TRANSCRIPT_SEARCH_ENABLED=false
+    # turns that off).
     repository: ghcr.io/agentworkforce/relay-webapp
-    digest: sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1
+    digest: sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996
   runtime:
     coordinationOverlapsEnabled: false
     # REQUIRED OVERRIDE: publicUrl must use gkeIngress.hosts.root.

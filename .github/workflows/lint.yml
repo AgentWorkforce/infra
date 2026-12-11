@@ -106,6 +106,10 @@ jobs:
       # agent-relay-doctor.sh (read-only install diagnostic): stubbed kubectl/helm/aws/curl.
       - name: Agent Relay doctor tests
         run: bash scripts/selfhost/doctor/tests/doctor.sh
+      # scripts/selfhost/support/ operator scripts (erase fix, webapp/relay-control
+      # update, summaries fix): syntax, shellcheck, chart pins, stubbed runs.
+      - name: Self-hosted support script tests
+        run: bash scripts/selfhost/support/tests/support-scripts.sh
 
       # scripts/selfhost/ci-deploy.sh (environment deploys from CI): drop guard, apply/rollback flow, no secret output.
       - name: Support diagnostics tests

@@ -526,18 +526,23 @@ images:
       - Deployment/relay-webapp:relay-webapp
     current:
       repository: ghcr.io/agentworkforce/relay-webapp
-      digest: sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1
+      digest: sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996
       chartStatus: shipped
     source:
       repository: https://github.com/AgentWorkforce/relay-webapp
-      revision: 5ba740e8c667fa0830216d65a39e3323f26f9c81
+      revision: 00d5db549471315eceb5bf5221c9427b2c3b9b6d
       path: Dockerfile
       reproducibleReference: true
       note: >-
-        AgentWorkforce/relay-webapp main 5ba740e8 (GitHub now serves the
+        AgentWorkforce/relay-webapp main 00d5db54 (GitHub now serves the
         repository as AgentWorkforce/relay-web and redirects every URL below; the
         attestation signer and PR numbers are under that name)
-        carries everything in a13b4c6b plus, with relay-control 0.5.48,
+        carries everything in 5ba740e8 plus #201 (Operator Tasks recovery),
+        #202 (default favicon), #205 (owner approvals page), #207 (self-host
+        hides the Operator view by default and closes the delete dialog after
+        an accepted erase), #208 (self-host hides Needs your input by default)
+        and #209 (self-host Sessions search also matches transcript text
+        through relay-control GET .../sessions/search). From 5ba740e8, with relay-control 0.5.48,
         password self-service without email: Settings lets a signed-in person
         change their own password (#204), an invite link lets a new person set
         a password and join, and Settings > Members lets an owner or admin
@@ -550,18 +555,18 @@ images:
     license:
       status: approved
       spdx: Apache-2.0
-      evidence: https://github.com/AgentWorkforce/relay-webapp/blob/5ba740e8c667fa0830216d65a39e3323f26f9c81/LICENSE
+      evidence: https://github.com/AgentWorkforce/relay-webapp/blob/00d5db549471315eceb5bf5221c9427b2c3b9b6d/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relay-webapp/blob/5ba740e8c667fa0830216d65a39e3323f26f9c81/.github/workflows/container.yml
-      run: https://github.com/AgentWorkforce/relay-webapp/actions/runs/48249230733
+      workflow: https://github.com/AgentWorkforce/relay-webapp/blob/00d5db549471315eceb5bf5221c9427b2c3b9b6d/.github/workflows/container.yml
+      run: https://github.com/AgentWorkforce/relay-webapp/actions/runs/48676183450
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: [sha-5ba740e8c667fa0830216d65a39e3323f26f9c81]
+      publishedTags: [sha-00d5db549471315eceb5bf5221c9427b2c3b9b6d]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -572,13 +577,13 @@ images:
     approval:
       status: approved
       basis: >-
-        Public digest from successful Container Image run 48249230733 at the
+        Public digest from successful Container Image run 48676183450 at the
         recorded main revision. Its GitHub build-provenance attestation, verified
-        with gh attestation verify, resolves to 5ba740e8
+        with gh attestation verify, resolves to 00d5db54
         (container.yml@refs/heads/main), and the public OCI index exposes
-        linux/amd64 and linux/arm64 manifests (OCI revision 5ba740e8) plus
+        linux/amd64 and linux/arm64 manifests (OCI revision 00d5db54) plus
         BuildKit SBOM/provenance attestations, verified anonymously on
-        2026-12-09. LICENSE (Apache-2.0) is unchanged since a13b4c6b.
+        2026-12-10. LICENSE (Apache-2.0) is unchanged since a13b4c6b.
 
   - id: relaygate
     active: false

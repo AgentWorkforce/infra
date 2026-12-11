@@ -756,7 +756,7 @@ expect "postgres: the search URL password never reaches argv or evidence" '! gre
 
 # --- print-s3-policy ---------------------------------------------------------------------------
 o="$(STUB_REGION=us-gov-west-1 run08 --print-s3-policy)"; rc=$?
-expect "print-s3-policy: valid JSON, scoped to bucket + key root, GovCloud partition" '[[ $rc == 0 ]] && jq -e ".Statement[0].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\" and .Statement[0].Condition.StringLike[\"s3:prefix\"] == [\"96bulls/*\"] and .Statement[1].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*\" and (.Statement | length) == 2" <<<"$o" >/dev/null'
+expect "print-s3-policy: valid JSON, scoped to bucket + key root, GovCloud partition" '[[ $rc == 0 ]] && jq -e ".Statement[0].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\" and .Statement[0].Condition.StringLike[\"s3:prefix\"] == [\"96bulls/*\"] and .Statement[1].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*\" and (.Statement | length) == 4" <<<"$o" >/dev/null'
 
 o="$(STUB_SITE=1 run08 --print-s3-policy)"; rc=$?
 expect "print-s3-policy: a site: block's bucket wins over the empty component value" '[[ $rc == 0 ]] && jq -e ".Statement[1].Resource == \"arn:aws:s3:::site-bucket/96bulls/*\"" <<<"$o" >/dev/null'
@@ -766,24 +766,24 @@ ER=arn:aws:iam::123456789012:role/session-eraser
 o="$(ERASE_AWS_ROLE_ARN=arn:aws:iam::1:role/x run08 --check)"; rc=$?
 expect "role: an ERASE_AWS_ROLE_ARN that is not a role ARN is refused" '[[ $rc != 0 ]] && grep -q "ERASE_AWS_ROLE_ARN must be an IAM role ARN" <<<"$o"'
 o="$(ERASE_AWS_ROLE_ARN=$ER run08 --print-iam-policy)"; rc=$?
-expect "print-iam-policy: eraser permissions scoped to bucket + key root + index prefix" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement | map(.Action) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",\"es:ESHttpPost\"] and .[1].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*\" and .[2].Resource == \"arn:aws:es:us-west-2:123456789012:domain/search-domain/relayhistory-*/_delete_by_query\"" <<<"$o" >/dev/null'
+expect "print-iam-policy: eraser permissions scoped to bucket + key root + index prefix" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement | map(.Action) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",[\"s3:PutObject\",\"s3:GetObject\"],[\"s3:GetBucketVersioning\",\"s3:GetLifecycleConfiguration\",\"s3:GetEncryptionConfiguration\"],\"es:ESHttpPost\"] and .[1].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*\" and .[4].Resource == \"arn:aws:es:us-west-2:123456789012:domain/search-domain/relayhistory-*/_delete_by_query\"" <<<"$o" >/dev/null'
 expect "print-iam-policy: trust names the ingest Pod Identity role (read from EKS); ingest statement targets the eraser" 'jq -e ".eraserRoleTrust.Statement[0].Principal.AWS == \"arn:aws:iam::123456789012:role/agent-relay-ingest\" and .eraserRoleTrust.Statement[0].Action == [\"sts:AssumeRole\",\"sts:TagSession\"] and .ingestRoleStatement.Resource == \"$ER\"" <<<"$o" >/dev/null'
 expect "print-iam-policy: FGAC role is the delete-only eraser role, mapped to the eraser" 'jq -e ".opensearchFgacRole.name == \"relayhistory_eraser\" and .opensearchFgacRole.body.index_permissions[0].index_patterns == [\"relayhistory-*\"] and .opensearchFgacMapping.backend_roles == [\"$ER\"]" <<<"$o" >/dev/null'
 expect "print-iam-policy: reads IAM/EKS only, never writes" '! grep -qE " (create|put|attach|update|tag)-" "$W/aws.log"'
 o="$(STUB_BACKEND=postgres run08 --print-iam-policy)"; rc=$?
-expect "print-iam-policy: no role yet -> placeholder ARN; postgres -> no es statement or FGAC" '[[ $rc == 0 ]] && jq -e "(.ingestRoleStatement.Resource | test(\"<eraser role>\")) and (.eraserRolePermissions.Statement | length) == 2 and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
+expect "print-iam-policy: no role yet -> placeholder ARN; postgres -> no es statement or FGAC" '[[ $rc == 0 ]] && jq -e "(.ingestRoleStatement.Resource | test(\"<eraser role>\")) and (.eraserRolePermissions.Statement | length) == 4 and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
 
 # --- fence-aware workers (FAW): eraser permissions and the bucket preflight -------------------------
 FAWGETS='["s3:GetBucketVersioning","s3:GetLifecycleConfiguration","s3:GetEncryptionConfiguration"]'
 reset
 o="$(ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08 --print-iam-policy)"; rc=$?
-expect "FAW print-iam-policy: adds PutObject on the summary sentinels and the bucket settings reads, nothing else" \
-  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" ".eraserRolePermissions.Statement as \$s | (\$s | map(.Action)) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",\"s3:PutObject\",\$g,\"es:ESHttpPost\"] and \$s[2].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and \$s[3].Resource == \"arn:aws:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
+expect "FAW print-iam-policy: conditional PutObject (+GetObject) on the summary sentinels and the bucket settings reads, nothing else" \
+  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" ".eraserRolePermissions.Statement as \$s | (\$s | map(.Action)) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",[\"s3:PutObject\",\"s3:GetObject\"],\$g,\"es:ESHttpPost\"] and \$s[2].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and \$s[3].Resource == \"arn:aws:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
 o="$(ERASE_FENCE_AWARE_WORKERS=1 STUB_REGION=us-gov-west-1 run08 --print-s3-policy)"; rc=$?
 expect "FAW print-s3-policy: the same two statements, in the bucket's partition" \
-  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" "(.Statement | length) == 4 and .Statement[2].Action == \"s3:PutObject\" and .Statement[2].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and .Statement[3].Action == \$g and .Statement[3].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
+  '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" "(.Statement | length) == 4 and .Statement[2].Action == [\"s3:PutObject\",\"s3:GetObject\"] and .Statement[2].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and .Statement[3].Action == \$g and .Statement[3].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
 o="$(run08 --print-s3-policy)"; rc=$?
-expect "print-s3-policy outside FAW: unchanged (two statements, no PutObject)" '[[ $rc == 0 ]] && jq -e "(.Statement | length) == 2 and all(.Statement[]; .Action != \"s3:PutObject\")" <<<"$o" >/dev/null'
+expect "print-s3-policy outside FAW: the same sentinel statements (every delete writes them conditionally, so GetObject too)" '[[ $rc == 0 ]] && jq -e "(.Statement | length) == 4 and .Statement[2].Action == [\"s3:PutObject\",\"s3:GetObject\"] and .Statement[2].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\"" <<<"$o" >/dev/null'
 
 reset
 o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
@@ -922,10 +922,10 @@ expect "FAW: provisional inputs (WT_FINAL=0): the worker-transition select refus
 CTL_OK="registry.example/mirror/relay-control@sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2"
 WEB_OK="ghcr.io/agentworkforce/relay-webapp@sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77"
 grep -q 'RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da"' "$T/08-final.sh" \
-  && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1"' "$T/08-final.sh" \
+  && grep -q 'RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1 sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996"' "$T/08-final.sh" \
   && ! grep -q 'RELEASE_VERSION' <(grep -n 'receipt_readers' "$T/08-final.sh") \
-  && t_ok "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4, not a version floor" \
-  || t_bad "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4, not a version floor"
+  && t_ok "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4/26a88b86, not a version floor" \
+  || t_bad "the shipped receipt readers are relay-control 64108eb7/da548a1b and relay-webapp 6cc056f4/937afde4/26a88b86, not a version floor"
 reset
 o="$(STUB_CONTROL_IMAGE="registry.example/mirror/relay-control@sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03" STUB_WEBAPP_IMAGE="ghcr.io/agentworkforce/relay-webapp@sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1" ERASE_RECEIPT_READERS_CONFIRMED='' ERASE_CONFIRM=yes faw08 --stage fence </dev/null)"; rc=$?
 expect "FAW fence: relay-control 0.5.48 and relay-webapp 5ba740e8 are listed receipt readers too: no confirmation needed" \
@@ -1040,7 +1040,7 @@ expect "mixed S3 role + OpenSearch basic: --check names the split, lists the Ope
 o="$(ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "mixed S3 role + OpenSearch basic: an already-on rerun keeps basic auth in VALUES (no sigv4)" '[[ $rc == 0 ]] && grep -q "byte deletion is already on" <<<"$o" && ! grep -q "auth: sigv4" "$T/values.yaml" && grep -q "os-eraser" "$T/values.yaml" && grep -q "mode: role" "$T/values.yaml"'
 o="$(run08 --print-iam-policy)"; rc=$?
-expect "mixed S3 role + OpenSearch basic: the role policy has the S3 statements only" '[[ $rc == 0 ]] && jq -e "(.eraserRolePermissions.Statement | map(.Action)) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\"] and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
+expect "mixed S3 role + OpenSearch basic: the role policy has the S3 statements only" '[[ $rc == 0 ]] && jq -e "(.eraserRolePermissions.Statement | map(.Action)) == [\"s3:ListBucketVersions\",\"s3:DeleteObjectVersion\",[\"s3:PutObject\",\"s3:GetObject\"],[\"s3:GetBucketVersioning\",\"s3:GetLifecycleConfiguration\",\"s3:GetEncryptionConfiguration\"]] and (has(\"opensearchFgacRole\") | not)" <<<"$o" >/dev/null'
 reset; echo "{\"fence\": true, \"bytes\": true, \"roleArn\": \"$ER\", \"s3Mode\": \"secret\", \"s3Secret\": \"session-erase-s3\", \"osAuth\": \"sigv4\"}" > "$W/state.json"
 mkdir -p "$W/secrets/session-erase-s3"; printf '%s' "$S3ID" > "$W/secrets/session-erase-s3/SESSION_ERASE_S3_ACCESS_KEY_ID"; printf '%s' "$S3SK" > "$W/secrets/session-erase-s3/SESSION_ERASE_S3_SECRET_ACCESS_KEY"
 o="$(ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?

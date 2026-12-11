@@ -25,13 +25,13 @@
 # =============================================================================
 
 # ---- EXPECTED RELEASE MANIFEST: update this block per release ---------------
-EXPECT_RELEASE="2026.12.9 + relay-control include_stale fix"
+EXPECT_RELEASE="2026.12.9 + relay-control include_stale fix + relay-webapp 00d5db54"
 EXPECT_CHART="0.7.129"
 # <image repository basename> <digest>
 EXPECT_IMAGES="
 sessions-pipeline    sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
 relaycast-self-host  sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d
-relay-webapp         sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1
+relay-webapp         sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996
 relay-control        sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da
 "
 # <repository basename>|<digest>|<what is wrong>|<helm values key of its digest>

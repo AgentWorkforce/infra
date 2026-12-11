@@ -159,6 +159,38 @@ expect "helm args include the overlay despite an rdsLayout comment (M10)" 'grep 
 expect "helm args end with the admin email" '[[ "$(tail -1 <<<"$o")" == relay-control.bootstrap.adminEmail=admin@example.org ]]'
 vi="$(grep -nx -- "$T/values.yaml" <<<"$o" | cut -d: -f1)"; oi="$(grep -n "hoopdb-layout-values.yaml" <<<"$o" | cut -d: -f1)"; ei="$(grep -n "values-eks-native.yaml" <<<"$o" | cut -d: -f1)"
 expect "helm args order: extra files, VALUES, overlay" '[[ -n "$vi" && -n "$oi" && -n "$ei" ]] && (( ei < vi && vi < oi ))'
+expect "no Desktop feed overlay without 10-desktop-updates.sh setup" '! grep -q "desktop-feed/values.json" <<<"$o"'
+mkdir -p "$T/state/desktop-feed"; : > "$T/state/desktop-feed/values.json"
+o="$(cd "$SK" && bash -c 'source ./lib.sh; CHART_DIR=/c; helm_args; printf "%s\n" "${HELM_ARGS[@]}"' 2>&1)"
+expect "an empty Desktop feed overlay is not passed" '! grep -q "desktop-feed/values.json" <<<"$o"'
+printf '{"relay-control":{"extraEnv":[]}}\n' > "$T/state/desktop-feed/values.json"
+o="$(cd "$SK" && bash -c 'source ./lib.sh; CHART_DIR=/c; helm_args; printf "%s\n" "${HELM_ARGS[@]}"' 2>&1)"
+oi="$(grep -n "hoopdb-layout-values.yaml" <<<"$o" | cut -d: -f1)"; fi_="$(grep -n "desktop-feed/values.json" <<<"$o" | cut -d: -f1)"
+expect "helm args keep the Desktop feed overlay, after the HoopDb overlay and before the admin email" \
+  '[[ -n "$oi" && -n "$fi_" ]] && (( oi < fi_ )) && [[ "$(tail -1 <<<"$o")" == relay-control.bootstrap.adminEmail=admin@example.org ]]'
+rm -rf "$T/state/desktop-feed"
+
+# 6b a backgrounded wrapper (k port-forward ... &) is a subshell: cleanup stops its child too
+PFS=$(( 4000 + $$ % 900 ))   # a sleep length unique to this run
+cat > "$SK/t-pf.sh" <<'X'
+source "$(dirname "$0")/lib.sh"
+inner() { sleep "$PFS"; true; }; fake_pf() { inner; true; }   # like k() -> kubectl() -> command kubectl
+fake_pf & track_pid $!
+for _ in $(seq 50); do pgrep -P "$!" >/dev/null && break; sleep 0.1; done   # the child is running
+exit 0
+X
+( cd "$SK" && PFS=$PFS bash t-pf.sh >/dev/null 2>&1 ); sleep 0.5
+expect "exit cleanup stops a backgrounded port-forward's child process (no leaked port-forward)" '! pgrep -f "sleep $PFS\$" >/dev/null'
+pkill -f "sleep $PFS\$" 2>/dev/null || true
+
+# 6c 10-desktop-updates.sh: no deployment-specific profile or account is built in
+o="$(cd "$SK" && bash 10-desktop-updates.sh verify 2>&1)"; rc=$?
+expect "10-desktop-updates.sh refuses without DESKTOP_FEED_PROFILE (nothing is called)" '[[ $rc != 0 ]] && grep -q "set DESKTOP_FEED_PROFILE" <<<"$o"'
+o="$(cd "$SK" && DESKTOP_FEED_PROFILE=abc123 bash 10-desktop-updates.sh verify 2>&1)"; rc=$?
+expect "10-desktop-updates.sh refuses without DESKTOP_FEED_AWS_ACCOUNT_ID" '[[ $rc != 0 ]] && grep -q "set DESKTOP_FEED_AWS_ACCOUNT_ID" <<<"$o"'
+expect "10-desktop-updates.sh: public key without openssl pkey (LibreSSL), token file under umask 077, --reuse-values apply" \
+  '! grep -v "^[[:space:]]*#" "$KIT/10-desktop-updates.sh" | grep -q "openssl pkey" && grep -q "umask 077; jq" "$KIT/10-desktop-updates.sh" && grep -q -- "--reuse-values -f \"\$VALUES_FILE\"" "$KIT/10-desktop-updates.sh" && grep -q "relay-control image changed" "$KIT/10-desktop-updates.sh"'
+expect "10-desktop-updates.sh carries no 12-digit account id" '! grep -qE "[^0-9][0-9]{12}[^0-9]" "$KIT/10-desktop-updates.sh"'
 
 # 7 M1 + Okta values on 0.7.91: on renders, --off renders, half-off is refused --
 CH="${CHART_TGZ_DIR:-}"
@@ -1172,6 +1204,8 @@ else grep -E '^FAIL' "$T/refresh.log"; tail -1 "$T/refresh.log"; t_bad "refresh-
 if command -v shellcheck >/dev/null; then
   if shellcheck -x "$KIT/update.sh" "$KIT/refresh-kit.sh" "$KIT/tests/update.sh" "$KIT/tests/refresh-kit.sh" > "$T/sc.log" 2>&1; then t_ok "shellcheck update.sh, refresh-kit.sh and their tests"
   else cat "$T/sc.log"; t_bad "shellcheck update.sh, refresh-kit.sh and their tests"; fi
+  if shellcheck -x -P SCRIPTDIR -e SC2015 "$KIT/10-desktop-updates.sh" > "$T/sc.log" 2>&1; then t_ok "shellcheck 10-desktop-updates.sh (with lib.sh)"
+  else cat "$T/sc.log"; t_bad "shellcheck 10-desktop-updates.sh (with lib.sh)"; fi
 fi
 
 echo; echo "offline tests: $PASS passed, $FAIL failed"

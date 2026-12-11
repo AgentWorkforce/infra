@@ -3,8 +3,8 @@
 # profile, hand the publisher token to the profile's GitHub environment, and
 # optionally promote a prepared Desktop candidate onto that feed.
 #
-# Runs against an installed relay-control (docs/desktop-feed.md, "Profile
-# administration"). Plan-only by default; nothing is written without --apply.
+# Runs against an installed relay-control (relay-control repo docs/desktop-feed.md,
+# "Profile administration"). Plan-only by default; nothing is written without --apply.
 #
 # Secrets: the admin credential is read from RELAY_ADMIN_TOKEN (the Helm
 # install's bootstrap token or an organization admin bearer). The minted

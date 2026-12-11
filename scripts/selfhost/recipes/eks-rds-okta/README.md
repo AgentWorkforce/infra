@@ -489,9 +489,35 @@ and records nothing about it: write its identifier down next to that record
 before you confirm. After the first erase, keep the erase records and recover
 only with fence-capable images and values.
 
+## Optional: in-app Desktop updates from your own feed (10-desktop-updates.sh)
+
+`bash 10-desktop-updates.sh setup` turns on Settings > Updates in the Desktop
+app, served by this install's relay-control. Set in `env.sh` first:
+`DESKTOP_FEED_PROFILE` (the feed profile id Agent Relay gives you) and
+`DESKTOP_FEED_AWS_ACCOUNT_ID` (the account that holds the key and bucket);
+optional `DESKTOP_FEED_KMS_KEY_ALIAS`, `DESKTOP_FEED_S3_BUCKET`,
+`DESKTOP_FEED_S3_PREFIX`. It needs the EKS Pod Identity Agent add-on.
+
+setup creates or reuses an Ed25519 KMS signing key and a private, versioned,
+SSE-S3 bucket; gives relay-control's Pod Identity role a least-privilege policy
+for them; writes the overlay `$STATE_DIR/desktop-feed/values.json`
+(`relay-control.extraEnv` `SELFHOST_DESKTOP_FEED_*`) and applies it with
+`helm upgrade --reuse-values` on the chart version already deployed, stopping
+if the relay-control image changed; then registers the profile, binds the
+workspace and mints a publisher token (mode 0600 under `$STATE_DIR`, never
+printed). It prints `DESKTOP_FEED_PUBLIC_KEY=...`, the public key to send back.
+`verify` and `print-key` are read-only; `publish <version>` verifies the
+attested operator before it runs.
+
+Every later `03`, `06`, `09` or `update.sh` upgrade keeps the feed settings:
+`lib.sh` `helm_args` adds the overlay after the HoopDb layout overlay whenever
+the file is non-empty.
+
 ## Tests
 
 `bash tests/offline.sh` runs every script against stub `kubectl`, `aws`,
 `helm` and Okta (no cluster, no cloud), including `tests/session-erase.sh`
 for `08-session-erase.sh` and `tests/upgrade.sh` for `09-upgrade.sh`, `tests/update.sh` for `update.sh` and
 `tests/refresh-kit.sh` for `refresh-kit.sh`, all under `/bin/bash`. CI runs it in `lint.yml`. Run it after any edit.
+The operator support scripts in `scripts/selfhost/support/` have their own
+suite: `bash scripts/selfhost/support/tests/support-scripts.sh`.

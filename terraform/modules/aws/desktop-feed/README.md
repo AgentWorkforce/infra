@@ -8,7 +8,7 @@
 
 `control_env` is the complete Control configuration as a name-to-string map, and `control_extra_env` is the same as the `[{name, value}]` list `relay-control.extraEnv` expects: `SELFHOST_DESKTOP_FEED_SIGNER=awskms`, `SELFHOST_DESKTOP_FEED_STORAGE=s3`, `SELFHOST_DESKTOP_FEED_KMS_REGION`, `SELFHOST_DESKTOP_FEED_KMS_KEY_ALIASES` (a JSON object of profile ID to alias), and `SELFHOST_DESKTOP_FEED_S3_BUCKET`, `_REGION` and `_PREFIX`. It contains no secret.
 
-**Credential source.** Control signs its own AWS requests. At the time of writing it reads static `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` or the EC2 instance role through IMDSv2, and does not read the EKS Pod Identity container credentials (`AWS_CONTAINER_CREDENTIALS_FULL_URI`). Foundation nodes set an IMDS hop limit of 1, so pods cannot reach the instance role. Before relying on this role, confirm that the selected Control image reads Pod Identity credentials. Do not widen the node role or the IMDS hop limit as a workaround.
+**Credential source.** Control signs its own AWS requests. Without static `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, it reads the EKS Pod Identity container credentials (`AWS_CONTAINER_CREDENTIALS_FULL_URI` + `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), then IRSA web identity, then the EC2 instance role through IMDSv2 (relay-control `docs/desktop-feed.md`, Configuration; verified on relay-control 0.5.49, image `a0d6e0f9`, on the AWS verification replica 2026-12-10). An older Control image may lack the container-credential path: confirm it before relying on this role. Do not widen the node role or the IMDS hop limit as a workaround.
 
 ```hcl
 module "desktop_feed" {
