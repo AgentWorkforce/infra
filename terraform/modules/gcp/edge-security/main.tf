@@ -49,24 +49,27 @@ locals {
   client_terms = { for r in local.sp.client_ip_rules : r.name => concat(
     [for g in r.address_groups : "evaluateAddressGroup('${g}', origin.user_ip)"],
     [for c in r.cidrs : "inIpRange(origin.user_ip, '${c}')"],
+    [for h in r.request_headers : "has(request.headers['${h}'])"],
   ) }
   client_groups = { for r in local.sp.client_ip_rules : r.name => chunklist(local.client_terms[r.name], var.max_subexpressions - (length(r.hosts) > 0 ? 2 : 1)) }
   client_rules = merge([for i, r in local.sp.client_ip_rules : merge({
     for j, group in local.client_groups[r.name] : "${r.name}-allow-${j}" => {
-      priority    = 10000 + i * 1000 + j
-      action      = r.rate_limit == null ? "allow" : "throttle"
-      rate        = { count = try(r.rate_limit.count, 0), interval_sec = try(r.rate_limit.interval_sec, 0) }
-      description = "${r.name}: listed client addresses on ${join(", ", concat(r.hosts, r.path_prefixes))}"
-      expression  = "${local.path_match[r.name]} && (${join(" || ", group)})"
+      priority         = 10000 + i * 1000 + j
+      action           = r.rate_limit == null ? "allow" : "throttle"
+      rate             = { count = try(r.rate_limit.count, 0), interval_sec = try(r.rate_limit.interval_sec, 0) }
+      description_full = "${r.name}: listed ${length(r.request_headers) == 0 ? "client addresses" : length(r.cidrs) + length(r.address_groups) == 0 ? "client headers" : "client addresses or headers"} on ${join(", ", concat(r.hosts, r.path_prefixes))}"
+      expression       = "${local.path_match[r.name]} && (${join(" || ", group)})"
     }
     }, { "${r.name}-deny" = {
-      priority    = 10000 + i * 1000 + 999
-      action      = "deny(403)"
-      rate        = { count = 0, interval_sec = 0 }
-      description = "${r.name}: any other client on ${join(", ", concat(r.hosts, r.path_prefixes))}"
-      expression  = local.path_match[r.name]
+      priority         = 10000 + i * 1000 + 999
+      action           = "deny(403)"
+      rate             = { count = 0, interval_sec = 0 }
+      description_full = "${r.name}: any other client on ${join(", ", concat(r.hosts, r.path_prefixes))}"
+      expression       = local.path_match[r.name]
   } })]...)
-  connecting_guard = length(local.sp.connecting_asns) + length(local.sp.connecting_address_groups) > 0
+  # Address lists and per-client throttling read origin.user_ip; an unthrottled header-only rule does not.
+  client_rules_use_user_ip = anytrue([for r in local.sp.client_ip_rules : length(r.cidrs) + length(r.address_groups) > 0 || r.rate_limit != null])
+  connecting_guard         = length(local.sp.connecting_asns) + length(local.sp.connecting_address_groups) > 0
 
   # What the policy costs against the project's Cloud Armor quotas.
   rule_counts = {
@@ -118,8 +121,8 @@ resource "google_compute_security_policy" "this" {
 
   lifecycle {
     precondition {
-      condition     = length(local.sp.client_ip_rules) == 0 || (local.secret_header && local.client_ip_header != null)
-      error_message = "client_ip_rules trust a client-address header, so they need origin_secret_header (proof the request came through the proxy) and client_ip_header or cloudflare.enabled."
+      condition     = length(local.sp.client_ip_rules) == 0 || (local.secret_header && (local.client_ip_header != null || !local.client_rules_use_user_ip))
+      error_message = "client_ip_rules trust headers the proxy sets, so they need origin_secret_header (proof the request came through the proxy). Rules with cidrs, address_groups or a rate_limit also need client_ip_header or cloudflare.enabled."
     }
     precondition {
       condition     = local.rule_counts.advanced <= var.max_advanced_rules
@@ -207,7 +210,8 @@ resource "google_compute_security_policy_rule" "client_ip" {
   security_policy = google_compute_security_policy.this[0].name
   priority        = each.value.priority
   action          = each.value.action
-  description     = each.value.description
+  # Cloud Armor refuses descriptions over 256 characters; long host and path lists are cut.
+  description = length(each.value.description_full) <= 256 ? each.value.description_full : "${substr(each.value.description_full, 0, 253)}..."
   match {
     expr { expression = each.value.expression }
   }

@@ -775,3 +775,129 @@ run "address_group_path_instead_of_name_refused" {
   }
   expect_failures = [var.security_policy]
 }
+
+# Staff gated by the fronting proxy's identity layer (Cloudflare Access): the
+# rule admits requests carrying the header Access sets, and vendors keep their
+# address allowlist on their own paths, decided first.
+run "client_rule_admits_by_request_header" {
+  command = apply
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [
+        { name = "vendors", hosts = ["api.relay.example.com"], path_prefixes = ["/mcp"], cidrs = ["192.0.2.0/24"], rate_limit = { count = 600, interval_sec = 60 } },
+        { name = "staff", path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
+      ]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-allow-0"].match[0].expr[0].expression == "request.path.matches('^/') && (has(request.headers['cf-access-jwt-assertion']))"
+    error_message = "A header-only client rule admits on the header's presence."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-allow-0"].description == "staff: listed client headers on /" && google_compute_security_policy_rule.client_ip["vendors-allow-0"].description == "vendors: listed client addresses on api.relay.example.com, /mcp"
+    error_message = "Descriptions name what the rule admits; address-only rules keep their description."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["vendors-allow-0"].priority < google_compute_security_policy_rule.client_ip["staff-allow-0"].priority && google_compute_security_policy_rule.client_ip["staff-deny"].action == "deny(403)"
+    error_message = "Vendor paths are decided before the header rule, and everyone else is denied."
+  }
+}
+
+run "client_rule_refuses_a_client_address_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["cf-connecting-ip"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [var.security_policy]
+}
+
+# Cloud Armor refuses rule descriptions over 256 characters (seen live with
+# two hosts and eleven vendor paths), so long host and path lists are cut.
+run "long_client_rule_description_is_cut_to_the_api_limit" {
+  command = apply
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [{
+        name          = "vendors"
+        hosts         = ["api-host-with-a-long-name.relay.example.com", "history-host-with-a-long-name.relay.example.com"]
+        path_prefixes = ["/mcp", "/cloud/mcp", "/.well-known", "/cloud/.well-known", "/cloud/api/oauth", "/cloud/api/v1/mcp", "/v1/ingest", "/v1/events", "/v1/delivery", "/v1/auth/token/refresh", "/v1/sessions"]
+        cidrs         = ["192.0.2.0/24"]
+        unthrottled   = true
+      }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = length(google_compute_security_policy_rule.client_ip["vendors-allow-0"].description) == 256 && endswith(google_compute_security_policy_rule.client_ip["vendors-allow-0"].description, "...") && length(google_compute_security_policy_rule.client_ip["vendors-deny"].description) <= 256
+    error_message = "Client rule descriptions are cut to Cloud Armor's 256-character limit."
+  }
+  assert {
+    condition     = strcontains(google_compute_security_policy_rule.client_ip["vendors-allow-0"].match[0].expr[0].expression, "cloud/api/v1/mcp") && strcontains(google_compute_security_policy_rule.client_ip["vendors-allow-0"].match[0].expr[0].expression, "v1/sessions")
+    error_message = "Cutting the description never cuts the match expression."
+  }
+}
+
+# An unthrottled header-only rule never reads origin.user_ip, so a proxy that
+# reports no client address (no client_ip_header, not Cloudflare) is enough.
+run "header_only_rule_needs_no_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create             = true
+      secret_header_only = true
+      rate_limits        = []
+      client_ip_rules    = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-proxy-identity"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = output.security_policy_name != null
+    error_message = "A header-only, unthrottled client rule plans without a client address header."
+  }
+}
+
+run "throttled_header_rule_still_needs_a_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create             = true
+      secret_header_only = true
+      rate_limits        = []
+      client_ip_rules    = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-proxy-identity"], rate_limit = { count = 60, interval_sec = 60 } }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [google_compute_security_policy.this]
+}
+
+run "client_rule_refuses_x_real_ip" {
+  command = plan
+  variables {
+    security_policy = { create = true, cloudflare = { enabled = true }, secret_header_only = true, client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-real-ip"], unthrottled = true }] }
+  }
+  expect_failures = [var.security_policy]
+}
+
+run "client_rule_refuses_the_configured_client_ip_header" {
+  command = plan
+  variables {
+    security_policy = { create = true, client_ip_header = "X-Client-Address", secret_header_only = true, client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-client-address"], unthrottled = true }] }
+  }
+  expect_failures = [var.security_policy]
+}
