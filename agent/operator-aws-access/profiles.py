@@ -237,7 +237,7 @@ def main():
         verify(data, updated)
         if args.action == "install":
             install_configs(originals, config, local, updated, updated_local, existed)
-            print(json.dumps({"installed": True, "accounts_verified": len(data["accounts"])}))
+            print(json.dumps({"installed": True, "accounts_verified": len(managed(data)), "pippen_lease_accounts": len(data["accounts"]) - len(managed(data))}))
 
 
 if __name__ == "__main__":

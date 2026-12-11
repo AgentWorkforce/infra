@@ -122,6 +122,7 @@ class ProfilesTests(unittest.TestCase):
             self.assertNotIn("[profile " + profile + "]", rendered)
             self.assertNotIn(account, rendered)
         self.assertEqual(rendered.count("[profile "), 10)
+        self.assertEqual(len(profiles.managed(self.data)), 10)
 
     def test_wrong_account_or_ambient_credentials_cannot_prove_access(self):
         checked = []

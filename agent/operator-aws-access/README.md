@@ -55,7 +55,7 @@ AWS_PROFILE=sessions-prod terraform -chdir=agent/operator-aws-access/terraform a
 
 Review that the plan contains only one new `layered-infra-ops` role and its
 explicit manifest permission set: ReadOnlyAccess for management, AdministratorAccess
-for the other nine new environment roles. `allowed_account_ids` refuses the wrong account.
+for the other seven new environment roles. `allowed_account_ids` refuses the wrong account.
 If that role already exists, stop and inspect its ownership and trust; do not
 import, replace it or widen its trust automatically. Do not apply this module to
 sessions-dev or agentrelay-prod. The former's administrator role belongs to
