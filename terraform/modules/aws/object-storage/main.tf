@@ -6,6 +6,8 @@ locals {
     length(var.access_role.prefixes) == 0 ? ["${local.bucket_arn}/*"] : [for p in var.access_role.prefixes : "${local.bucket_arn}/${trimsuffix(p, "*")}*"]
   ) : []
 
+  sse_kms = var.sse_algorithm == "aws:kms"
+
   oidc_host = local.create_role && try(var.access_role.oidc_provider_arn, null) != null ? element(split("oidc-provider/", var.access_role.oidc_provider_arn), 1) : null
 }
 
@@ -33,14 +35,25 @@ resource "aws_s3_bucket_ownership_controls" "this" {
   }
 }
 
+# Default encryption for NEW objects only. Switching sse_algorithm on an existing
+# bucket is an in-place update of this resource: objects already written keep the
+# encryption they were written with (SSE-KMS stays SSE-KMS until rewritten).
 resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
   bucket = aws_s3_bucket.this.id
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm     = "aws:kms"
-      kms_master_key_id = var.kms_key_arn
+      sse_algorithm     = var.sse_algorithm
+      kms_master_key_id = local.sse_kms ? var.kms_key_arn : null
     }
-    bucket_key_enabled = !local.upload_enabled
+    # A Bucket Key applies to SSE-KMS only.
+    bucket_key_enabled = local.sse_kms ? !local.upload_enabled : false
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.sse_kms || !local.upload_enabled
+      error_message = "history_upload needs sse_algorithm = \"aws:kms\": the upload contract writes SSE-KMS objects under a customer-managed key without Bucket Keys. SSE-S3 (AES256) is for the fence-aware operator session erase, which requires direct uploads off."
+    }
   }
 }
 
@@ -194,6 +207,8 @@ locals {
       Action   = concat(["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"], var.access_role.allow_delete ? ["s3:DeleteObject"] : [])
       Resource = local.object_arns
     }] : [],
+    # Kept under sse_algorithm = "AES256" too: objects written before a switch
+    # stay SSE-KMS under this key and must remain readable.
     local.create_role && var.kms_key_arn != null ? [{
       Sid       = "UseBucketKey"
       Effect    = "Allow"

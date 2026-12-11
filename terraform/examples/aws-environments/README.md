@@ -462,8 +462,16 @@ This state sets versioning Enabled and, by default, no expiring rule.
 noncurrent-version expiry rule; set it only for an install that will never run
 session erase. Two gaps:
 
-- **Encryption:** the bucket uses SSE-KMS (`aws:kms`), which the fence-aware
-  erase refuses ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+- **Encryption:** `sessions_bucket_encryption` defaults to `"aws:kms"` (so an
+  existing state plans no change), which the fence-aware erase refuses.
+  `"AES256"` (SSE-S3) is accepted; the `dev`/`staging`/`prod` profiles set it
+  for a new environment, and it cannot be combined with `history_upload`
+  (`external-data` keeps `"aws:kms"`). On an existing bucket the switch is one
+  in-place update of the encryption configuration and affects new objects
+  only: objects already written stay SSE-KMS, and the fence-aware erase refuses
+  those sessions until they are rewritten
+  ([infra#730](https://github.com/AgentWorkforce/infra/issues/730),
+  [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings)).
 - **MFA delete:** this state never turns MFA delete on, but it does not turn it
   off either: `aws_s3_bucket_versioning` manages only the status. Before
   adopting an existing bucket with `sessions_bucket_import`, confirm that
@@ -498,7 +506,7 @@ requires >= 1.11). Every import ID is the bucket name:
 | `aws_s3_bucket.this` | `<bucket>` | CreateBucket on an existing name conflicts | Imported. Tags are updated in place to this environment's tags; `force_destroy = false` is state-only |
 | `aws_s3_bucket_public_access_block.this` | `<bucket>` | would otherwise plan as an extra create | Imported, then updated in place to block all four public-access settings |
 | `aws_s3_bucket_ownership_controls.this` | `<bucket>` | as above | Imported, then updated in place to `BucketOwnerEnforced`, which disables ACLs. Check that nothing relies on object ACLs |
-| `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `aws:kms` with `kms_key_arn` (bucket key off while `history_upload` is set). Only new objects are affected |
+| `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `sessions_bucket_encryption`: `aws:kms` with `kms_key_arn` by default (bucket key off while `history_upload` is set), or `AES256`. Set it to the bucket's current algorithm unless you mean to change it. Only new objects are affected |
 | `aws_s3_bucket_versioning.this` | `<bucket>` | as above | Imported, then updated in place to `Enabled`. Once enabled, a bucket can only be suspended, never unversioned. MFA delete is left as it is: session erase needs it off (see above) |
 | `aws_s3_bucket_lifecycle_configuration.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: abort incomplete uploads after 7 days, plus a noncurrent-version expiry only when `sessions_bucket_noncurrent_version_expiration_days` is above 0 (default 0: none, see below). Existing rules not in this module are removed |
 | `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
@@ -810,6 +818,7 @@ exact destroy inventory and recovery proof; do not remove state to bypass them.
 | search\_sessions\_bucket\_read\_enabled | Grant the search indexer and session-read roles read-only access to this environment's sessions bucket and the kms\_key\_arn that encrypts it. Defaults on: without it the indexer fails with unauthorized and the read API lists no sessions. false omits the two inline policies (for example, for one apply that enrolls an unmarked search state first). | `bool` | `true` | no |
 | search\_subnet\_ids | Existing private OpenSearch subnets, one per AZ. Production requires three. Required when enable\_search. | `list(string)` | `[]` | no |
 | service\_database\_names | Existing or reviewed new database names for HoopDb, Relaycast and optional Relayfile on the same RDS instance. This metadata does not create or rename databases. Control uses application\_database\_name. | `map(string)` | ```{ "hoopdb": "hoopdb", "relaycast": "relaycast", "relayfile": "relayfile" }``` | no |
+| sessions\_bucket\_encryption | Default encryption for new objects in the sessions bucket: "aws:kms" (SSE-KMS with kms\_key\_arn; the default, so an existing state plans no change) or "AES256" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256, so a new install that will run it sets AES256, as the profiles/ examples does. Switching an existing bucket is an in-place update of its default encryption that affects new objects only: objects already written stay SSE-KMS, and the fence-aware erase still cannot handle them until they are rewritten (infra#730). kms\_key\_arn stays granted for them. AES256 cannot be combined with history\_upload. | `string` | `"aws:kms"` | no |
 | sessions\_bucket\_import | Adopt the EXISTING bucket named by sessions\_bucket\_name into this state with import blocks instead of creating it. Requires sessions\_bucket\_name. Imports the bucket and its public access block, ownership controls, encryption, versioning, lifecycle and policy (each by bucket name), except those in sessions\_bucket\_import\_skip; the module's settings then apply as in-place updates. Default false: no import. Never point it at a bucket another tool manages (see the README). | `bool` | `false` | no |
 | sessions\_bucket\_import\_skip | Bucket configuration resources to create instead of import when sessions\_bucket\_import is true, because the existing bucket has none (S3 returns no bucket policy or lifecycle configuration until one is set, and importing a missing one fails). Allowed: public\_access\_block, ownership\_controls, server\_side\_encryption\_configuration, versioning, lifecycle\_configuration, policy. The bucket itself is always imported. | `set(string)` | `[]` | no |
 | sessions\_bucket\_name | Override the sessions bucket name. null (default) keeps the computed <name\_prefix>-<environment>-<account\_id>-<region>-sessions. Only for an environment whose sessions bucket already exists under another name: this state then manages that bucket, so import it first (see the README) instead of letting Terraform try to create a duplicate. | `string` | `null` | no |

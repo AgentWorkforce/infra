@@ -129,18 +129,40 @@ aws s3api get-bucket-lifecycle-configuration --bucket <bucket>  # NoSuchLifecycl
 aws s3api get-bucket-encryption --bucket <bucket>               # fence-aware workers: AES256 or no configuration, never aws:kms
 ```
 
-**A bucket from the Terraform examples does not meet all of this.** The
-examples (`aws`, `aws-existing-cluster`, `aws-environments`, through
+**A bucket from the Terraform examples.** The examples (`aws`,
+`aws-existing-cluster`, `aws-environments`, through
 `modules/aws/object-storage`) create the bucket versioned, never set MFA
 delete, and add no expiry rule by default. Their
 `sessions_bucket_noncurrent_version_expiration_days` (default `0`) adds a
 noncurrent-version expiry rule only for an install that will never run session
-erase. But the module always sets default encryption to **SSE-KMS
-(`aws:kms`)**, which `08-session-erase.sh` refuses when the fence-aware workers
-are on, and changing it by hand is reverted by the next apply. The fix is
-tracked in [infra#730](https://github.com/AgentWorkforce/infra/issues/730).
-Until then, `08-session-erase.sh` accepts a Terraform-built bucket only on an
-install without the fence-aware workers.
+erase. Default encryption comes from `sessions_bucket_encryption` (module input
+`sse_algorithm`):
+
+- **`"aws:kms"`** (SSE-KMS with `kms_key_arn`) is the variable's default, so an
+  existing state plans no change. `08-session-erase.sh` refuses it when the
+  fence-aware workers are on, and changing it by hand is reverted by the next
+  apply.
+- **`"AES256"`** (SSE-S3) is what the fence-aware erase accepts. The examples'
+  `terraform.tfvars.example` and the `aws-environments` `dev`/`staging`/`prod`
+  profiles set it, so a **new** install started from them gets SSE-S3. It
+  cannot be combined with `history_upload` (direct uploads are SSE-KMS by
+  contract, and the fence requires them off).
+
+**Switching an existing Terraform-built bucket to SSE-S3.** Set
+`sessions_bucket_encryption = "AES256"`. The plan shows one in-place update,
+`module.sessions_bucket.aws_s3_bucket_server_side_encryption_configuration.this`
+(`sse_algorithm` `aws:kms` to `AES256`, the KMS key ID removed, Bucket Key
+off), and nothing else: no bucket replacement, no KMS key change, and the
+workload and search roles keep their `kms:Decrypt` grant on `kms_key_arn`.
+Default encryption applies to **new** objects only. **Objects already written
+stay SSE-KMS.** S3 does not re-encrypt them, and the fence-aware erase cannot
+erase a session whose objects are still SSE-KMS: it verifies its summary
+sentinels by MD5 ETag, which SSE-KMS objects do not have. Those sessions stay
+refused until their objects are rewritten with SSE-S3; KMS support in the
+eraser is a later follow-up
+([infra#730](https://github.com/AgentWorkforce/infra/issues/730), Option B).
+Keep `kms_key_arn` set and the key enabled while any object is still SSE-KMS
+under it.
 
 ## OpenSearch roles
 
@@ -565,7 +587,7 @@ needs. What EKS installs specifically need:
   must be versioned, with MFA delete off, no lifecycle rule expiring objects,
   versions or delete markers under the key root and, with the fence-aware
   workers, SSE-S3 or no default encryption; a bucket from the Terraform
-  examples uses SSE-KMS
+  examples is SSE-KMS unless `sessions_bucket_encryption = "AES256"`
   ([Sessions bucket settings](#sessions-bucket-settings)).
 - **Search.** OpenSearch needs fine-grained access control with the internal
   user database and a dedicated basic-auth eraser user. An IAM/SigV4-only

@@ -55,3 +55,8 @@ output "expiring_lifecycle_rule_ids" {
     [for r in var.lifecycle_rules : r.id if r.expiration_days != null],
   )
 }
+
+output "sse_algorithm" {
+  description = "The bucket's managed default encryption for new objects (aws:kms or AES256). Operator session erase with the fence-aware workers needs AES256 on the sessions bucket; objects written before a switch keep their old encryption."
+  value       = var.sse_algorithm
+}

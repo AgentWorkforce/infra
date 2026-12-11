@@ -693,7 +693,7 @@ sessions_bucket_erase_checks() {
     [[ -n "${out//[[:space:]]/}" ]] || out='{}'
     algs="$(jq -r '[.ServerSideEncryptionConfiguration.Rules[]?.ApplyServerSideEncryptionByDefault.SSEAlgorithm // empty] | unique | join(" ")' <<<"$out" 2>/dev/null || echo "unreadable")"
     if [[ "$algs" == unreadable ]]; then echo "UNKNOWN encryption the default encryption of bucket $b could not be parsed :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"
-    elif [[ "$algs" == *aws:kms* ]]; then echo "NO encryption sessions bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption --bucket $b --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}' (a Terraform-managed bucket: Terraform sets it back on the next apply)"
+    elif [[ "$algs" == *aws:kms* ]]; then echo "NO encryption sessions bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 only; the AWS admin sets SSE-S3: aws s3api put-bucket-encryption --bucket $b --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}' (a bucket from the Terraform examples: set sessions_bucket_encryption = \"AES256\" and apply instead, or the next apply sets it back; objects already written stay SSE-KMS until rewritten, infra#730)"
     elif [[ -z "$algs" || "$algs" == AES256 ]]; then echo "OK encryption sessions bucket $b default encryption ${algs:-none}${algs:+ (SSE-S3)}"
     else echo "NO encryption sessions bucket $b default encryption is $algs :: the fence-aware erase supports none or SSE-S3 (AES256) only"; fi
   else

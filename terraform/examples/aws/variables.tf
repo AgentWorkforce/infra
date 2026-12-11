@@ -105,6 +105,17 @@ variable "sessions_bucket_noncurrent_version_expiration_days" {
   }
 }
 
+variable "sessions_bucket_encryption" {
+  description = "Default encryption for new objects in the sessions bucket: \"aws:kms\" (SSE-KMS with kms_key_arn; the default, so an existing state plans no change) or \"AES256\" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256, so a new install that will run it sets AES256, as terraform.tfvars.example does. Switching an existing bucket is an in-place update of its default encryption that affects new objects only: objects already written stay SSE-KMS, and the fence-aware erase still cannot handle them until they are rewritten (infra#730). kms_key_arn stays granted for them."
+  type        = string
+  default     = "aws:kms"
+  nullable    = false
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.sessions_bucket_encryption)
+    error_message = "sessions_bucket_encryption must be \"aws:kms\" or \"AES256\"."
+  }
+}
+
 variable "enable_search" {
   description = "Create the optional OpenSearch domain."
   type        = bool

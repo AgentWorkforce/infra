@@ -268,3 +268,62 @@ run "no_expiring_rule_without_noncurrent_expiry" {
     error_message = "noncurrent_version_expiration_days = 0 leaves a versioned bucket with no expiring rule."
   }
 }
+
+# infra#730 Option A: SSE-S3 for the fence-aware operator session erase.
+run "sse_s3_default_encryption_is_opt_in" {
+  command = plan
+  variables {
+    sse_algorithm = "AES256"
+    kms_key_arn   = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"
+    access_role   = { name = "relay-sessions" }
+  }
+  assert {
+    condition = (
+      one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      # Terraform plans null; OpenTofu mocks fill this optional-computed attribute with a random string.
+      one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).kms_master_key_id != "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000" &&
+      !one(aws_s3_bucket_server_side_encryption_configuration.this.rule).bucket_key_enabled &&
+      output.sse_algorithm == "AES256"
+    )
+    error_message = "sse_algorithm = AES256 sets SSE-S3 with no KMS key and no Bucket Key."
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.access[0].policy).Statement : s.Resource if s.Sid == "UseBucketKey"]) == ["arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"]
+    error_message = "The workload keeps kms:Decrypt on kms_key_arn: objects written before the switch stay SSE-KMS."
+  }
+}
+
+run "sse_kms_stays_the_default" {
+  command = plan
+  variables {
+    kms_key_arn = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"
+  }
+  assert {
+    condition = (
+      output.sse_algorithm == "aws:kms" &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).kms_master_key_id == "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000" &&
+      one(aws_s3_bucket_server_side_encryption_configuration.this.rule).bucket_key_enabled
+    )
+    error_message = "Without sse_algorithm the bucket keeps SSE-KMS with kms_key_arn and a Bucket Key (no diff for existing states)."
+  }
+}
+
+run "sse_algorithm_is_validated" {
+  command = plan
+  variables { sse_algorithm = "aws:kms:dsse" }
+  expect_failures = [var.sse_algorithm]
+}
+
+run "sse_s3_refuses_history_upload" {
+  command = plan
+  variables {
+    sse_algorithm = "AES256"
+    kms_key_arn   = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"
+    history_upload = {
+      name               = "desktop-upload"
+      control_role_arn   = "arn:aws:iam::111111111111:role/control"
+      consumer_role_arns = ["arn:aws:iam::111111111111:role/consumer"]
+    }
+  }
+  expect_failures = [aws_s3_bucket_server_side_encryption_configuration.this]
+}

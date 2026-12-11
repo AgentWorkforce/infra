@@ -24,9 +24,14 @@ lives in Secrets Manager.
 
 The sessions bucket this creates is versioned and has no lifecycle rule that
 expires objects, noncurrent versions or delete markers by default, as operator
-session erase (`08-session-erase.sh`) needs. It uses SSE-KMS (`aws:kms`)
-default encryption, which the erase refuses when the fence-aware workers are
-on ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)); see
+session erase (`08-session-erase.sh`) needs. Default encryption is
+`sessions_bucket_encryption`: `"aws:kms"` (the default, so existing states plan
+no change), which the erase refuses when the fence-aware workers are on, or
+`"AES256"` (SSE-S3), which it accepts and which `terraform.tfvars.example` sets
+for a new install. Switching an existing state is one in-place update of the
+bucket's encryption configuration and affects new objects only: objects
+already written stay SSE-KMS and those sessions stay refused until rewritten
+([infra#730](https://github.com/AgentWorkforce/infra/issues/730)); see
 [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 `sessions_bucket_noncurrent_version_expiration_days` adds a noncurrent-version
 expiry rule; set it only for an install that never runs session erase.
@@ -112,6 +117,7 @@ the first install: see "After apply" in
 | search\_instance\_type | OpenSearch data node type. | `string` | `"r7g.large.search"` | no |
 | search\_security\_group\_id | Security group for OpenSearch. Allow TCP 443 from your EKS nodes or pods. | `string` | `null` | no |
 | search\_subnet\_ids | Private subnets for OpenSearch, one per Availability Zone (three recommended). | `list(string)` | `[]` | no |
+| sessions\_bucket\_encryption | Default encryption for new objects in the sessions bucket: "aws:kms" (SSE-KMS with kms\_key\_arn; the default, so an existing state plans no change) or "AES256" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256, so a new install that will run it sets AES256, as terraform.tfvars.example does. Switching an existing bucket is an in-place update of its default encryption that affects new objects only: objects already written stay SSE-KMS, and the fence-aware erase still cannot handle them until they are rewritten (infra#730). kms\_key\_arn stays granted for them. | `string` | `"aws:kms"` | no |
 | sessions\_bucket\_noncurrent\_version\_expiration\_days | Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase deletes and then verifies exact object versions, so it needs no lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root (08-session-erase.sh refuses one when the fence-aware workers are on; 01-preflight.sh warns). Set a value only if this install never runs session erase. | `number` | `0` | no |
 | tags | Tags added to every resource. | `map(string)` | ```{ "app": "agent-relay" }``` | no |
 

@@ -38,8 +38,12 @@ each worker's `eraseFence.enforced`.
    - no lifecycle rule in force that expires objects, noncurrent versions or
      delete markers under the key root;
    - with the fence-aware workers, default encryption none or SSE-S3, not
-     `aws:kms`. A bucket from the Terraform examples uses SSE-KMS
-     ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+     `aws:kms`. A bucket from the Terraform examples is SSE-KMS unless
+     `sessions_bucket_encryption = "AES256"`. Switching an existing bucket
+     changes new objects only: sessions whose objects are already SSE-KMS
+     stay refused by the fence-aware erase until rewritten
+     ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings),
+     [infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
 
    Record the current image digests and Helm revision.
 2. Create a dedicated API secret of at least 32 random characters. Store it in
