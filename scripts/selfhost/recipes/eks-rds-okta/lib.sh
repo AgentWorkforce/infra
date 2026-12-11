@@ -725,3 +725,54 @@ sessions_bucket_erase_checks() {
     else echo "UNKNOWN lifecycle can't read the lifecycle rules of bucket $b with this login (${code:-error}; s3:GetLifecycleConfiguration) :: confirm with the AWS admin that no rule $scope has Expiration, NoncurrentVersionExpiration or ExpiredObjectDeleteMarker"; fi
   fi
 }
+
+# sessions_bucket_kms_key BUCKET [REGION]: READ-ONLY (s3api get-bucket-encryption, kms
+# describe-key). Which KMS key, if any, the eraser must be allowed to use on the sessions bucket.
+# Prints one line:
+#   CMK <key ARN> <how>   default encryption is SSE-KMS (aws:kms or aws:kms:dsse) with a customer
+#                         managed key; an alias or key id is resolved to its key ARN
+#   NONE <what>           no default encryption, SSE-S3 (AES256), or the AWS managed aws/s3 key:
+#                         nothing to grant
+#   UNKNOWN <why>         the answer could not be read (AccessDenied, ...) or the key not resolved
+# REGION (the bucket's) is where the encryption is read and an alias or key id is looked up (not
+# the CLI's default region); a key ARN carries its own.
+sessions_bucket_kms_key() {
+  local b="$1" reg="${2:-}" out err code alg kid meta arn mgr kreg
+  err="$(private_tmp)"
+  if ! out="$(aws s3api get-bucket-encryption --bucket "$b" ${reg:+--region "$reg"} --output json 2>"$err")"; then
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "NONE no default encryption"
+    else echo "UNKNOWN can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration)"; fi
+    return 0
+  fi
+  [[ -n "${out//[[:space:]]/}" ]] || out='{}'
+  # the first rule that encrypts with KMS, else the first rule's algorithm
+  if ! alg="$(jq -r '[.ServerSideEncryptionConfiguration.Rules[]?.ApplyServerSideEncryptionByDefault // empty]
+      | (map(select((.SSEAlgorithm // "") | startswith("aws:kms"))) + .) | first // {}
+      | "\(.SSEAlgorithm // "") \(.KMSMasterKeyID // "")"' <<<"$out" 2>/dev/null)"; then
+    echo "UNKNOWN the default encryption of bucket $b could not be parsed"; return 0
+  fi
+  kid="${alg#* }"; alg="${alg%% *}"
+  case "$alg" in
+    "") echo "NONE no default encryption"; return 0 ;;
+    AES256) echo "NONE SSE-S3 (AES256)"; return 0 ;;
+    aws:kms*) ;;
+    *) echo "UNKNOWN bucket $b default encryption is $alg, which this check does not know"; return 0 ;;
+  esac
+  # SSE-KMS without a key id is the AWS managed key aws/s3: its key policy lets any principal
+  # of the account use it through S3, so the eraser needs no kms:* grant
+  if [[ -z "$kid" || "$kid" =~ (^|:)alias/aws/s3$ ]]; then echo "NONE SSE-KMS with the AWS managed key aws/s3"; return 0; fi
+  kreg="$reg"; [[ "$kid" == arn:* ]] && kreg="$(cut -d: -f4 <<<"$kid")"
+  if meta="$(aws kms describe-key --key-id "$kid" ${kreg:+--region "$kreg"} --query 'KeyMetadata.[Arn,KeyManager]' --output text 2>"$err")" \
+     && read -r arn mgr <<<"$meta" && [[ "$arn" == arn:*:kms:*:key/* ]]; then
+    if [[ "$mgr" == AWS ]]; then echo "NONE SSE-KMS with an AWS managed key ($kid)"
+    elif [[ "$kid" == "$arn" ]]; then echo "CMK $arn key ARN"
+    else echo "CMK $arn resolved from $kid"; fi
+  elif [[ "$kid" == arn:*:kms:*:key/* ]]; then
+    # the bucket names the key ARN: usable as is, only its manager is unconfirmed
+    echo "CMK $kid key ARN (kms:DescribeKey not readable with this login)"
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound)[A-Za-z]*' "$err" | head -n1 || true)"
+    echo "UNKNOWN bucket $b encrypts with KMS key $kid, which could not be resolved to a key ARN (${code:-error}; kms:DescribeKey)"
+  fi
+}

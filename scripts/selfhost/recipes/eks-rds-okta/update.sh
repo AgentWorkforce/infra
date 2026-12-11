@@ -880,8 +880,11 @@ step_upgrade() {
 # check_role ARN: OK/NO/WARN lines from read-only IAM calls against the policy 08 prints.
 check_role() {
   local arn="$1" name="${1##*/}" dir; dir="$(mktemp -d "$_PRIV/role.XXXXXX")"
-  ERASE_AWS_ROLE_ARN="$arn" child 08-session-erase.sh --print-iam-policy > "$dir/want.json" 2>/dev/null || { echo "WARN 08 --print-iam-policy failed: can't compare the role with the expected policy"; return 0; }
+  ERASE_AWS_ROLE_ARN="$arn" child 08-session-erase.sh --print-iam-policy > "$dir/want.json" 2>"$dir/notes" || { echo "WARN 08 --print-iam-policy failed: can't compare the role with the expected policy"; return 0; }
   jq -e . "$dir/want.json" >/dev/null 2>&1 || { echo "WARN 08 --print-iam-policy printed no JSON: can't compare the role"; return 0; }
+  # an undecided KMS key: the expected policy has no KMS statement, so say the comparison leaves KMS out
+  grep -q "KMS statement could not be decided" "$dir/notes" 2>/dev/null \
+    && echo "WARN the bucket's KMS key could not be decided with this login ($(sed -n 's/^NOTE the KMS statement could not be decided: \(.*\)\. The policy above has none\.$/\1/p' "$dir/notes" | head -n1)): kms:GenerateDataKey/kms:Decrypt NOT checked on $name"
   cp "$dir/want.json" "$POLICY_FILE"
   local err; err="$(private_tmp)"
   if ! aws iam get-role --role-name "$name" --output json > "$dir/role.json" 2>"$err"; then
@@ -996,8 +999,12 @@ create_eraser_role() { # arn explicit(0|1)
   acct="$(jq -r '.Account' <<<"$ID")"
   [[ "$(cut -d: -f5 <<<"$arn")" == "$acct" ]] || stop "the eraser role $arn is in another account than this login ($acct): --create-eraser-role only writes in the signed-in account" eraser-role
   path="${arn#*:role}"; path="${path%/*}/"
-  { child 08-session-erase.sh --print-iam-policy > "$d/want.json" 2>"$err" && jq -e .eraserRoleTrust "$d/want.json" >/dev/null 2>&1; } \
-    || stop "08 --print-iam-policy failed ($(head -c 200 "$err")): can't build the role" eraser-role
+  # ERASE_KMS_STRICT=1: the inline policy below REPLACES the role's, so an undecided KMS key (the
+  # bucket's encryption unreadable with this login) stops here instead of dropping a KMS grant.
+  { ERASE_KMS_STRICT=1 child 08-session-erase.sh --print-iam-policy > "$d/want.json" 2>"$err" && jq -e .eraserRoleTrust "$d/want.json" >/dev/null 2>&1; } \
+    || stop "08 --print-iam-policy failed ($(head -c 600 "$err")): can't build the role; nothing changed in IAM" eraser-role
+  # its notes (the bucket's KMS key and the key policy the AWS admin must check) go to the operator
+  [[ ! -s "$err" ]] || sed 's/^/      /' "$err" >&2
   cp "$d/want.json" "$POLICY_FILE"
   want="$d/want.json"
   ingest="$(jq -r '.eraserRoleTrust.Statement[0].Principal.AWS' "$want")"
@@ -1071,8 +1078,11 @@ step_eraser_role() {
   fi
   if [[ -z "$ERASER_ROLE_ARN" ]]; then
     if (( DRY )); then info "WOULD write the eraser IAM policy (08 --print-iam-policy) to $POLICY_FILE and pause for the role ARN"; result eraser-role "would pause for the ARN"; return 0; fi
-    if ! { child 08-session-erase.sh --print-iam-policy > "$POLICY_FILE.part" 2>&1 && jq -e . "$POLICY_FILE.part" >/dev/null 2>&1; }; then
-      cat "$POLICY_FILE.part" >&2; rm -f "$POLICY_FILE.part"; stop "08 --print-iam-policy failed (above)" eraser-role
+    # stdout is the policy (one JSON document); 08's notes on stderr (the bucket's KMS key, a
+    # KMS statement to add by hand) are shown to the operator, never saved into the policy file
+    local perr; perr="$(private_tmp)"
+    if ! { child 08-session-erase.sh --print-iam-policy > "$POLICY_FILE.part" 2>"$perr" && jq -e . "$POLICY_FILE.part" >/dev/null 2>&1; }; then
+      cat "$POLICY_FILE.part" "$perr" >&2; rm -f "$POLICY_FILE.part"; stop "08 --print-iam-policy failed (above)" eraser-role
     fi
     mv "$POLICY_FILE.part" "$POLICY_FILE"
     info "The session eraser needs its own IAM role (never the ingest writer's). The policies are in $POLICY_FILE:"
@@ -1081,6 +1091,7 @@ step_eraser_role() {
     info "  eraserRoleTrust        its trust policy (the ingest Pod Identity role may AssumeRole + TagSession)"
     info "  ingestRoleStatement    add to the ingest Pod Identity role (its Resource is the new role's ARN)"
     info "  opensearchFgac*        what the opensearch step (02-opensearch-roles.sh) applies; nothing to do by hand"
+    if [[ -s "$perr" ]]; then info "08 notes for the AWS admin (not in $POLICY_FILE):"; sed 's/^/      /' "$perr"; fi
     info "Either the AWS admin creates the role from that file and you rerun with ERASER_ROLE_ARN=<its ARN>,"
     info "or, with IAM rights, rerun with --create-eraser-role and this script creates it (name: ERASER_ROLE_NAME,"
     info "default agent-relay-eraser-$INSTALL_HASH, this install's own)."

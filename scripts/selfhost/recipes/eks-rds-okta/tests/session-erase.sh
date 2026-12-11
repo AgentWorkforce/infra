@@ -398,11 +398,21 @@ case "$*" in
        *) printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}\n' ;; esac ;;
   *"get-bucket-versioning"*) case "${STUB_VERSIONING:-Enabled}" in deny) echo "AccessDenied" >&2; exit 254 ;; empty) ;; *) printf '{"Status":"%s"}\n' "${STUB_VERSIONING:-Enabled}" ;; esac ;;
   # STUB_ENC: none (default) | AES256 | aws:kms | deny | nocode (fails with no error code)
+  #           | kms-arn | kms-alias | kms-aws (SSE-KMS by customer managed key ARN, by alias, aws/s3)
   *"get-bucket-encryption"*) case "${STUB_ENC:-none}" in
        none) echo "An error occurred (ServerSideEncryptionConfigurationNotFoundError) when calling the GetBucketEncryption operation" >&2; exit 254 ;;
        deny) echo "An error occurred (AccessDenied) when calling the GetBucketEncryption operation: Access Denied" >&2; exit 254 ;;
        nocode) echo "Unable to locate credentials. You can configure credentials by running \"aws configure\"." >&2; exit 253 ;;
+       # SSE-KMS with a customer managed key named by key ARN or by alias, or the AWS managed aws/s3 key
+       kms-arn) printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms","KMSMasterKeyID":"%s"},"BucketKeyEnabled":false}]}}\n' "$STUB_KEY_ARN" ;;
+       kms-alias) printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms","KMSMasterKeyID":"alias/session-key"},"BucketKeyEnabled":false}]}}\n' ;;
+       kms-aws) printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms","KMSMasterKeyID":"alias/aws/s3"},"BucketKeyEnabled":true}]}}\n' ;;
        *) printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"%s"},"BucketKeyEnabled":false}]}}\n' "$STUB_ENC" ;; esac ;;
+  # STUB_KMS: ok (default) | deny | aws (an AWS managed key)
+  *"kms describe-key"*) case "${STUB_KMS:-ok}" in
+       deny) echo "An error occurred (AccessDeniedException) when calling the DescribeKey operation" >&2; exit 254 ;;
+       aws) printf '%s\tAWS\n' "$STUB_KEY_ARN" ;;
+       *) printf '%s\tCUSTOMER\n' "$STUB_KEY_ARN" ;; esac ;;
   # STUB_LIFECYCLE: none (default) | deny | expire | noncurrent | marker | elsewhere | disabled | nocode
   *"get-bucket-lifecycle-configuration"*) case "${STUB_LIFECYCLE:-none}" in
        none) echo "An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation" >&2; exit 254 ;;
@@ -417,7 +427,7 @@ case "$*" in
 esac
 X
 chmod +x "$T/bin/"*
-export W PATH="$T/bin:$PATH" NO_TOKEN_CACHE=1
+export W PATH="$T/bin:$PATH" NO_TOKEN_CACHE=1 STUB_KEY_ARN=arn:aws:kms:us-west-2:123456789012:key/1111aaaa-2222-3333-4444-555566667777
 
 # Install Secrets 03 made (backup_secrets reads them by name).
 seed_secret() { mkdir -p "$W/secrets/$1"; printf '%s' "$3" > "$W/secrets/$1/$2"; }
@@ -427,6 +437,7 @@ seed_secret agent-relay-secrets HOOPDB_MIGRATION_URL postgresql://hoopdb_owner:S
 WTR=arn:aws:iam::123456789012:role/session-eraser   # the eraser role the FAW fence stage attests
 reset() { rm -rf "$W/state.json" "$W"/job-*.json "$T/state/session-erase/worker-transition-"* "$W"/*.log "$W/secrets/session-erase-"* "$W/secrets/os-eraser"; printf '%s\n' "$VALUES0" > "$T/values.yaml"; }
 run08() { ( cd "$SK" && "${ERASE_TEST_BASH:-bash}" 08-session-erase.sh "$@" 2>&1 ); }
+run08s() { ( cd "$SK" && "${ERASE_TEST_BASH:-bash}" 08-session-erase.sh "$@" 2>"$T/stderr.txt" ); }   # stdout only; stderr in $T/stderr.txt
 changed() { grep -qE '(^| )(create|patch|delete|label|annotate|scale|rollout restart|apply -f)( |$)' "$W/k.log" 2>/dev/null || grep -q ' upgrade ' "$W/helm.log" 2>/dev/null; }
 hv() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -c1-64; }
 noleak() { # value [output]: never in argv logs, evidence, VALUES, the state dir outside Secrets, or what the run printed
@@ -794,6 +805,69 @@ expect "FAW print-s3-policy: the same two statements, in the bucket's partition"
   '[[ $rc == 0 ]] && jq -e --argjson g "$FAWGETS" "(.Statement | length) == 4 and .Statement[2].Action == [\"s3:PutObject\",\"s3:GetObject\"] and .Statement[2].Resource == \"arn:aws-us-gov:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\" and .Statement[3].Action == \$g and .Statement[3].Resource == \"arn:aws-us-gov:s3:::sessions-bucket\"" <<<"$o" >/dev/null'
 o="$(run08 --print-s3-policy)"; rc=$?
 expect "print-s3-policy outside FAW: the same sentinel statements (every delete writes them conditionally, so GetObject too)" '[[ $rc == 0 ]] && jq -e "(.Statement | length) == 4 and .Statement[2].Action == [\"s3:PutObject\",\"s3:GetObject\"] and .Statement[2].Resource == \"arn:aws:s3:::sessions-bucket/96bulls/*/summary/*.json.enc\"" <<<"$o" >/dev/null'
+
+# --- SSE-KMS bucket: the eraser's KMS statement (read-only: get-bucket-encryption, kms describe-key) ---
+KMSSTMT='{"Sid":"UseSessionBucketKmsKey","Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"arn:aws:kms:us-west-2:123456789012:key/1111aaaa-2222-3333-4444-555566667777","Condition":{"StringEquals":{"kms:ViaService":"s3.us-west-2.amazonaws.com"}}}'
+nokms() { jq -e 'all((.eraserRolePermissions // .).Statement[]; (.Sid != "UseSessionBucketKmsKey") and ([.Action] | flatten | all(startswith("kms:") | not)))' <<<"$1" >/dev/null; }
+reset
+o="$(STUB_ENC=kms-arn ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS by key ARN: eraserRolePermissions gets UseSessionBucketKmsKey (GenerateDataKey + Decrypt, via regional S3), after the S3 statements" \
+  '[[ $rc == 0 ]] && jq -e --argjson k "$KMSSTMT" ".eraserRolePermissions.Statement as \$s | (\$s | map(.Sid)) == [\"ListSessionObjectVersions\",\"DeleteSessionObjectVersions\",\"WriteSummaryEraseSentinels\",\"ReadBucketEraseSettings\",\"UseSessionBucketKmsKey\",\"DeleteSessionSearchDocuments\"] and \$s[4] == \$k" <<<"$o" >/dev/null'
+expect "KMS by key ARN: notes on stderr only (stdout is one JSON document), including the key policy" \
+  'jq -e . <<<"$o" >/dev/null && grep -q "customer managed key $STUB_KEY_ARN" "$T/stderr.txt" && grep -q "key policy of $STUB_KEY_ARN must also allow the eraser role" "$T/stderr.txt"'
+expect "KMS: read-only AWS calls (get-bucket-encryption, kms describe-key), never a write" \
+  'grep -q "s3api get-bucket-encryption --bucket sessions-bucket" "$W/aws.log" && grep -q "kms describe-key --key-id $STUB_KEY_ARN --region us-west-2" "$W/aws.log" && ! grep -qE " (create|put|attach|update|tag|delete)-" "$W/aws.log"'
+reset
+o="$(STUB_ENC=kms-alias ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS by alias: resolved to its key ARN with kms describe-key in the bucket region" \
+  '[[ $rc == 0 ]] && jq -e --argjson k "$KMSSTMT" "[.eraserRolePermissions.Statement[] | select(.Sid == \"UseSessionBucketKmsKey\")] == [\$k]" <<<"$o" >/dev/null && grep -q "kms describe-key --key-id alias/session-key --region us-west-2" "$W/aws.log" && grep -q "resolved from alias/session-key" "$T/stderr.txt"'
+reset
+o="$(STUB_ENC=kms-alias STUB_KMS=aws ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS alias of an AWS managed key: no KMS statement" '[[ $rc == 0 ]] && nokms "$o"'
+reset
+o="$(STUB_ENC=kms-aws ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS with the AWS managed aws/s3 key: no KMS statement, no note, no describe-key" \
+  '[[ $rc == 0 ]] && nokms "$o" && ! grep -q NOTE "$T/stderr.txt" && ! grep -q "describe-key" "$W/aws.log"'
+o="$(STUB_ENC=AES256 ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "SSE-S3 (AES256): no KMS statement, no note" '[[ $rc == 0 ]] && nokms "$o" && ! grep -q NOTE "$T/stderr.txt"'
+o="$(ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "no default encryption: no KMS statement, no note" '[[ $rc == 0 ]] && nokms "$o" && ! grep -q NOTE "$T/stderr.txt"'
+o="$(STUB_ENC=deny ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "encryption unreadable (AccessDenied): the policy still prints, without a KMS statement" '[[ $rc == 0 ]] && jq -e ".eraserRolePermissions.Statement | length == 5" <<<"$o" >/dev/null && nokms "$o"'
+expect "encryption unreadable: stderr says the KMS statement is undecided and shows it to add by hand" \
+  'grep -q "NOTE the KMS statement could not be decided: can.t read default encryption of bucket sessions-bucket with this login (AccessDenied; s3:GetEncryptionConfiguration)" "$T/stderr.txt" && grep -q "\"arn:aws:kms:us-west-2:<account>:key/<key id>\"" "$T/stderr.txt" && grep -q "kms:ViaService" "$T/stderr.txt"'
+reset
+o="$(STUB_ENC=kms-alias STUB_KMS=deny ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS alias not resolvable (kms:DescribeKey denied): no statement, an undecided note" \
+  '[[ $rc == 0 ]] && nokms "$o" && grep -q "alias/session-key, which could not be resolved to a key ARN (AccessDeniedException; kms:DescribeKey)" "$T/stderr.txt"'
+o="$(STUB_ENC=kms-arn STUB_KMS=deny ERASE_FENCE_AWARE_WORKERS=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS key ARN with kms:DescribeKey denied: the key ARN the bucket names is used as is" \
+  '[[ $rc == 0 ]] && jq -e --argjson k "$KMSSTMT" "[.eraserRolePermissions.Statement[] | select(.Sid == \"UseSessionBucketKmsKey\")] == [\$k]" <<<"$o" >/dev/null'
+reset
+o="$(STUB_ENC=kms-arn ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS outside FAW: the same statement (every delete writes the summary sentinels)" \
+  '[[ $rc == 0 ]] && jq -e --argjson k "$KMSSTMT" "[.eraserRolePermissions.Statement[] | select(.Sid == \"UseSessionBucketKmsKey\")] == [\$k]" <<<"$o" >/dev/null'
+reset
+o="$(AWS_REGION=eu-central-1 STUB_ENC=kms-arn ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS: the encryption is read in the bucket's region, not the CLI default region" \
+  '[[ $rc == 0 ]] && grep -q "s3api get-bucket-encryption --bucket sessions-bucket --region us-west-2" "$W/aws.log" && jq -e --argjson k "$KMSSTMT" "[.eraserRolePermissions.Statement[] | select(.Sid == \"UseSessionBucketKmsKey\")] == [\$k]" <<<"$o" >/dev/null'
+reset
+o="$(STUB_ENC=deny ERASE_KMS_STRICT=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS undecided with ERASE_KMS_STRICT=1 (update.sh before an IAM write): no policy, fails and says why" \
+  '[[ $rc != 0 && -z "$o" ]] && grep -q "could not be decided: can.t read default encryption.*ERASE_KMS_STRICT=1" "$T/stderr.txt"'
+o="$(STUB_ENC=kms-arn ERASE_KMS_STRICT=1 ERASE_AWS_ROLE_ARN=$ER run08s --print-iam-policy)"; rc=$?
+expect "KMS decided with ERASE_KMS_STRICT=1: the policy prints as usual" \
+  '[[ $rc == 0 ]] && jq -e --argjson k "$KMSSTMT" "[.eraserRolePermissions.Statement[] | select(.Sid == \"UseSessionBucketKmsKey\")] == [\$k]" <<<"$o" >/dev/null'
+o="$(STUB_ENC=kms-arn STUB_REGION=cn-north-1 STUB_KEY_ARN=arn:aws-cn:kms:cn-north-1:123456789012:key/k1 run08s --print-s3-policy)"; rc=$?
+expect "KMS in China: aws-cn key ARN, kms:ViaService with the .amazonaws.com suffix (as in every partition)" \
+  '[[ $rc == 0 ]] && jq -e ".Statement[-1].Resource == \"arn:aws-cn:kms:cn-north-1:123456789012:key/k1\" and .Statement[-1].Condition.StringEquals[\"kms:ViaService\"] == \"s3.cn-north-1.amazonaws.com\"" <<<"$o" >/dev/null'
+o="$(STUB_ENC=kms-arn ERASE_FENCE_AWARE_WORKERS=1 STUB_REGION=us-gov-west-1 STUB_KEY_ARN=arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/k1 run08s --print-s3-policy)"; rc=$?
+expect "KMS print-s3-policy (static key): the same statement in the bucket partition/region; note names the IAM user" \
+  '[[ $rc == 0 ]] && jq -e ".Statement[-1] == {Sid: \"UseSessionBucketKmsKey\", Effect: \"Allow\", Action: [\"kms:GenerateDataKey\",\"kms:Decrypt\"], Resource: \"arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/k1\", Condition: {StringEquals: {\"kms:ViaService\": \"s3.us-gov-west-1.amazonaws.com\"}}}" <<<"$o" >/dev/null && grep -q "allow the eraser IAM user" "$T/stderr.txt"'
+reset
+o="$(STUB_ENC=kms-arn STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
+expect "KMS --check: reports the customer managed key and the grant the eraser needs, read-only" \
+  'grep -q "WARN  Locker bucket default encryption is SSE-KMS with customer managed key $STUB_KEY_ARN: the eraser .* needs kms:GenerateDataKey and kms:Decrypt on it" <<<"$o" && ! grep -qE " (create|put|attach|update|tag|delete)-" "$W/aws.log"'
 
 reset
 o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
