@@ -101,10 +101,15 @@ each worker's `eraseFence.enforced`.
    `opensearch.existingSecret`; the region comes from
    `searchIndexer.search.opensearch.region`. With FGAC on, map the eraser role
    to a role that allows only delete-by-query on the prefix (delete-by-query
-   runs its own scrolled search, so search and scroll are needed too):
+   runs its own scrolled search, so search and scroll are needed too).
+   OpenSearch checks scroll as a cluster permission, so
+   `indices:data/read/scroll*` must also be in `cluster_permissions`. Without it
+   a delete that matches nothing passes, but every delete of an indexed session
+   fails with `erase_step_failed` at `searchDocuments` (a 403 on
+   `indices:data/read/scroll`):
 
    ```json
-   {"cluster_permissions": ["indices:data/write/bulk"],
+   {"cluster_permissions": ["indices:data/write/bulk", "indices:data/read/scroll*"],
     "index_permissions": [{"index_patterns": ["<prefix>-*"],
       "allowed_actions": ["indices:data/write/delete/byquery",
         "indices:data/write/bulk*", "indices:data/write/delete",
