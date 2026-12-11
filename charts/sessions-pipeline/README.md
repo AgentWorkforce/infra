@@ -613,13 +613,26 @@ are byte-identical.
   `github.nango.connectionId` (optional `providerConfigKey`; empty keeps the
   service default `github-relay`) or `github.app.appId` and
   `github.app.installationId` (quoted numeric strings).
-- **Secrets.** `secret.name` names one precreated Secret. The chart mounts only
-  its `openaiApiKeyKey`, `relaycastTokenKey` and `nangoSecretKeyKey` (or
-  `githubAppKeyKey`, the App's PEM) keys as files under
+- **Secrets.** `secret.name` names one precreated Secret. The chart mounts
+  exactly the keys the chosen GitHub source needs as files under
   `/var/run/secrets/overlap-alerts/` (mode 0440) and sets the matching
   `OVERLAP_ALERTS_*_FILE` variables. No value is ever in the chart or the
-  environment. A Nango secret key can mint tokens for every connection in its
-  Nango environment; a dedicated read-only GitHub App is the narrower choice.
+  environment.
+
+  | Secret key (values setting, default) | Nango source (`github.nango.connectionId`) | Directly held App (`github.app.*`) |
+  |---|---|---|
+  | `secret.openaiApiKeyKey` (`openai-api-key`): the judge's OpenAI API key | required | required |
+  | `secret.relaycastTokenKey` (`relaycast-token`): the Relaycast sender agent's token | required | required |
+  | `secret.nangoSecretKeyKey` (`nango-secret-key`): the Nango secret key | required | not mounted |
+  | `secret.githubAppKeyKey` (`github-app-key`): the GitHub App private key (PEM) | not mounted | required |
+
+  The render refuses an invalid or duplicate key name among the mounted keys.
+  The key for the source not chosen is neither checked nor mounted, so the
+  Secret does not need it. The chart never reads the Secret, so it cannot check
+  at render time that the keys exist. A missing key stops the pod at volume mount
+  (`CreateContainerConfigError`/`FailedMount`) before the process starts. A Nango
+  secret key can mint tokens for every connection in its Nango environment; a
+  dedicated read-only GitHub App is the narrower choice.
 - **AWS credentials.** EKS Pod Identity only: the service reads the injected
   `AWS_CONTAINER_CREDENTIALS_FULL_URI` and refuses anything else. Set
   `serviceAccountName` (and `createServiceAccount`) and bind its own Pod Identity

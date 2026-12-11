@@ -27,17 +27,23 @@ one precreated Secret (overlapAlerts.secret.name); the chart never holds a value
 {{- if or (not (kindIs "string" $sa)) (not $sa) }}{{ fail "overlapAlerts.serviceAccountName is required: the worker authenticates only through EKS Pod Identity, bound to its own ServiceAccount" }}{{ end -}}
 {{- if or (gt (len $sa) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $sa)) }}{{ fail "overlapAlerts.serviceAccountName must be a DNS label" }}{{ end -}}
 {{- if eq $sa "default" }}{{ fail "overlapAlerts.serviceAccountName must not be the namespace default ServiceAccount" }}{{ end -}}
+{{- /* The worker, its session-analysis runner and the ingest API (alleyoop) generate their ServiceAccount names when
+none is set (release name, chart alias, nameOverride, fullnameOverride, legacyResourceNames). Resolve those EFFECTIVE
+names with the subcharts' own helpers, given the subchart's values and release, exactly as Helm renders them. An
+aliased subchart's .Chart.Name is its alias, which is also its values key here (worker, alleyoop; Chart.yaml). */ -}}
+{{- $workerCtx := dict "Values" .Values.worker "Release" .Release "Chart" (dict "Name" "worker") -}}
+{{- $ingestCtx := dict "Values" .Values.alleyoop "Release" .Release "Chart" (dict "Name" "alleyoop") -}}
 {{- $others := dict
   "ingestEdge.serviceAccountName" (dig "serviceAccountName" "" (.Values.ingestEdge | default dict))
   "rearmSweeper.serviceAccountName" (dig "serviceAccountName" "" (.Values.rearmSweeper | default dict))
   "nativeConsumer.serviceAccountName" (dig "serviceAccountName" "" (.Values.nativeConsumer | default dict))
   "searchIndexer.serviceAccount.name" (dig "serviceAccount" "name" "" (.Values.searchIndexer | default dict))
   "sessionReadApi.serviceAccountName" (dig "serviceAccountName" "" (.Values.sessionReadApi | default dict))
-  "worker.serviceAccount.name" (dig "serviceAccount" "name" "" (.Values.worker | default dict))
-  "worker.sessionAnalysis.serviceAccount.name" (dig "sessionAnalysis" "serviceAccount" "name" "" (.Values.worker | default dict))
-  "alleyoop.serviceAccount.name" (dig "serviceAccount" "name" "" (.Values.alleyoop | default dict)) -}}
+  "the worker's ServiceAccount" (include "sessions-pipeline-worker.serviceAccountName" $workerCtx | trim)
+  "the session-analysis ServiceAccount" (include "sessions-pipeline-worker.analysisServiceAccountName" $workerCtx | trim)
+  "the ingest API (alleyoop) ServiceAccount" (include "alleyoop.serviceAccountName" $ingestCtx | trim) -}}
 {{- range $path, $other := $others -}}
-{{- if and $other (eq (toString $other) $sa) }}{{ fail (printf "overlapAlerts.serviceAccountName must differ from %s: the overlap worker's Pod Identity role is its own" $path) }}{{ end -}}
+{{- if and $other (eq (toString $other) $sa) }}{{ fail (printf "overlapAlerts.serviceAccountName must differ from %s (%s): the overlap worker's Pod Identity role is its own" $path $sa) }}{{ end -}}
 {{- end -}}
 {{- /* Settings, mirroring service.ts overlapServiceConfig and config.ts overlapAlertsSettings. */ -}}
 {{- $tick := $s.tickMs -}}

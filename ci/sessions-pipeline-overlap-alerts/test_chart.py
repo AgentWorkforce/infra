@@ -181,6 +181,96 @@ class OverlapAlerts(unittest.TestCase):
         self.assertEqual(pod(merge(inherited, {"overlapAlerts": {"imagePullSecrets": [{"name": "own"}]}}))["imagePullSecrets"], [{"name": "own"}])
         self.assertNotIn("imagePullSecrets", pod(merge(inherited, {"overlapAlerts": {"imagePullSecrets": []}})))
 
+    def rendered_service_accounts(self, values):
+        """The worker, session-analysis and ingest-API ServiceAccounts as Helm actually renders them."""
+        docs = self.render(values)
+        pods = {d["metadata"]["name"]: d["spec"]["template"]["spec"].get("serviceAccountName")
+                for d in docs if d["kind"] == "Deployment"}
+        worker = {sa for name, sa in pods.items() if name.startswith(tuple(self.worker_prefixes(values))) and "session-analysis" not in name}
+        analysis = {sa for name, sa in pods.items() if name.endswith("session-analysis")}
+        ingest = {sa for name, sa in pods.items() if "session-ingest-api" in name or (values.get("alleyoop", {}).get("fullnameOverride") and name.startswith(values["alleyoop"]["fullnameOverride"]))}
+        return worker, analysis, ingest
+
+    @staticmethod
+    def worker_prefixes(values):
+        w = values.get("worker", {})
+        return [w["fullnameOverride"]] if w.get("fullnameOverride") else [f"ci-{w.get('nameOverride', 'worker')}"]
+
+    def test_refuses_effective_service_account_names(self):
+        """Collisions with the names the worker, session-analysis and ingest API really use, generated or overridden.
+        Each case renders the component first (overlap worker on a distinct account), reads the ServiceAccount its pods
+        run as, then points overlapAlerts.serviceAccountName at it and expects the refusal."""
+        analysis = {"enabled": True, "bucket": "sessions-pipeline-ci", "bucketRegion": "us-west-2", "keyPrefix": "96bulls",
+                    "modelKeySecret": {"name": "analysis-model", "key": "OPENAI_API_KEY"},
+                    "databaseSecret": {"name": "analysis-db", "key": "SESSION_ANALYSIS_DATABASE_URL"}}
+        shapes = {
+            "generated": {"worker": {"sessionAnalysis": analysis}},
+            "worker fullnameOverride": {"worker": {"fullnameOverride": "pipeline-workers", "sessionAnalysis": analysis}},
+            "worker nameOverride": {"worker": {"nameOverride": "wk", "sessionAnalysis": analysis}},
+            "explicit names": {"worker": {"serviceAccount": {"name": "worker-sa"}, "sessionAnalysis": merge(analysis, {"serviceAccount": {"name": "analysis-sa"}})},
+                               "alleyoop": {"serviceAccount": {"name": "ingest-sa"}}},
+            "alleyoop fullnameOverride": {"alleyoop": {"fullnameOverride": "ingest-api"}, "worker": {"sessionAnalysis": analysis}},
+        }
+        expected = {
+            "generated": ("ci-worker", "ci-worker-session-analysis", "ci-session-ingest-api"),
+            "worker fullnameOverride": ("pipeline-workers", "pipeline-workers-session-analysis", "ci-session-ingest-api"),
+            "worker nameOverride": ("ci-wk", "ci-wk-session-analysis", "ci-session-ingest-api"),
+            "explicit names": ("worker-sa", "analysis-sa", "ingest-sa"),
+            "alleyoop fullnameOverride": ("ci-worker", "ci-worker-session-analysis", "ingest-api"),
+        }
+        labels = ("the worker's ServiceAccount", "the session-analysis ServiceAccount", "the ingest API (alleyoop) ServiceAccount")
+        for shape, extra in shapes.items():
+            values = merge(load(FIXTURE), extra)
+            worker, analysis_sa, ingest = self.rendered_service_accounts(values)
+            want = expected[shape]
+            with self.subTest(shape=shape, check="rendered"):
+                self.assertEqual((worker, analysis_sa, ingest), ({want[0]}, {want[1]}, {want[2]}))
+            for name, label in zip(want, labels):
+                with self.subTest(shape=shape, collides_with=label):
+                    self.render(merge(values, {"overlapAlerts": {"serviceAccountName": name}}),
+                                fail=f"overlapAlerts.serviceAccountName must differ from {label} ({name})")
+                    # Reusing an account without creating it is refused the same way.
+                    self.render(merge(values, {"overlapAlerts": {"serviceAccountName": name, "createServiceAccount": False}}),
+                                fail=f"overlapAlerts.serviceAccountName must differ from {label} ({name})")
+
+    def test_umbrella_effective_names(self):
+        """Inside agent-relay (release agent-relay) the generated worker account is agent-relay-worker."""
+        umbrella = ROOT / "charts/agent-relay"
+        if not (umbrella / "charts").is_dir():
+            self.skipTest("agent-relay dependencies not built")
+        oa = merge(load(FIXTURE)["overlapAlerts"], {"networkPolicy": {"enabled": False}})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "values.yaml"
+            for name, ok in (("agent-relay-worker", False), ("agent-relay-session-ingest-api", False), ("agent-relay-overlap-alerts", True)):
+                path.write_text(yaml.safe_dump({"sessions-pipeline": {"overlapAlerts": merge(oa, {"serviceAccountName": name})}}))
+                p = subprocess.run(["helm", "template", "agent-relay", str(umbrella), "-n", "ci", "--no-hooks",
+                                    "-f", str(umbrella / "values-eks.yaml"), "-f", str(path)], text=True, capture_output=True)
+                with self.subTest(name=name):
+                    if ok:
+                        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+                    else:
+                        self.assertNotEqual(p.returncode, 0)
+                        self.assertIn(f"overlapAlerts.serviceAccountName must differ from", p.stderr)
+                        self.assertIn(f"({name})", p.stderr)
+
+    def test_secret_keys_follow_the_github_source(self):
+        """Exactly the chosen source's keys are mounted: Nango never mounts the App key and the App never the Nango key."""
+        def items(values):
+            dep = self.deployment(self.render(values))
+            return [i["key"] for i in next(v for v in dep["spec"]["template"]["spec"]["volumes"] if v["name"] == "credentials")["secret"]["items"]]
+        base = merge(load(FIXTURE), {"overlapAlerts": {"secret": {"githubAppKeyKey": "app-pem", "nangoSecretKeyKey": "nango-key"}}})
+        self.assertEqual(items(base), ["openai-api-key", "relaycast-token", "nango-key"])
+        app = merge(base, {"overlapAlerts": {"github": {"nango": {"connectionId": ""}, "app": {"appId": "1", "installationId": "2"}}}})
+        self.assertEqual(items(app), ["openai-api-key", "relaycast-token", "app-pem"])
+        # The unused source's key is not validated or mounted: an empty one is fine.
+        self.render(merge(base, {"overlapAlerts": {"secret": {"githubAppKeyKey": ""}}}))
+        self.render(merge(app, {"overlapAlerts": {"secret": {"nangoSecretKeyKey": ""}}}))
+        # The chosen source's key is required.
+        self.render(merge(base, {"overlapAlerts": {"secret": {"nangoSecretKeyKey": ""}}}), fail="the nango-secret-key key must be a Secret data key")
+        self.render(merge(app, {"overlapAlerts": {"secret": {"githubAppKeyKey": ""}}}), fail="the github-app-key key must be a Secret data key")
+        # A key never projected may still collide with nothing: only the mounted keys must be distinct.
+        self.render(merge(base, {"overlapAlerts": {"secret": {"githubAppKeyKey": "openai-api-key"}}}))
+
     def test_unified_services_digest(self):
         unified = merge(load(FIXTURE), {"releaseContract": {"unifiedServicesDigest": True},
                                         "worker": {"image": {"digest": DIGEST}}, "alleyoop": {"image": {"digest": DIGEST}},
@@ -205,10 +295,6 @@ class OverlapAlerts(unittest.TestCase):
              "overlapAlerts.serviceAccountName must differ from rearmSweeper.serviceAccountName"),
             ({"overlapAlerts": {"serviceAccountName": "agent-relay-search-indexer"}},
              "overlapAlerts.serviceAccountName must differ from searchIndexer.serviceAccount.name"),
-            ({"overlapAlerts": {"serviceAccountName": "shared"}, "worker": {"serviceAccount": {"name": "shared"}}},
-             "overlapAlerts.serviceAccountName must differ from worker.serviceAccount.name"),
-            ({"overlapAlerts": {"serviceAccountName": "shared"}, "worker": {"sessionAnalysis": {"serviceAccount": {"name": "shared"}}}},
-             "overlapAlerts.serviceAccountName must differ from worker.sessionAnalysis.serviceAccount.name"),
             ({"overlapAlerts": {"tickMs": 29999}}, "overlapAlerts.tickMs must be null or an integer from 30000 to 600000"),
             ({"overlapAlerts": {"tickMs": 600001}}, "overlapAlerts.tickMs must be null or an integer from 30000 to 600000"),
             ({"overlapAlerts": {"tickMs": "1m"}}, "overlapAlerts.tickMs must be null or an integer from 30000 to 600000"),

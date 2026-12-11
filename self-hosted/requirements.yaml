@@ -272,6 +272,8 @@ ci_only_values:
   - file: ci/ingest-edge-s3-ledger-values.yaml
     why: Render-only ingest edge on the S3 upload ledger with the re-arm sweeper; synthetic identities, never install it.
       install it.
+  - file: ci/overlap-alerts-values.yaml
+    why: Render-only pod-identity-values.yaml plus the PR-overlap alerts worker (Nango source, egress policy); synthetic identities, never install it.
   - file: ci/search-indexer-values.yaml
     why: Render-only search indexer fixture with a fake image identity; never install it.
   - file: ci/azure-blob-values.yaml
@@ -12114,7 +12116,8 @@ entries:
         keys:
           - {key: openai-api-key, key_path: overlapAlerts.secret.openaiApiKeyKey}
           - {key: relaycast-token, key_path: overlapAlerts.secret.relaycastTokenKey}
-          - {key: nango-secret-key, key_path: overlapAlerts.secret.nangoSecretKeyKey}
-          - {key: github-app-key, key_path: overlapAlerts.secret.githubAppKeyKey}
+          - {key: nango-secret-key, key_path: overlapAlerts.secret.nangoSecretKeyKey, optional: "Nango source only (github.nango.connectionId); not mounted with github.app"}
+          - {key: github-app-key, key_path: overlapAlerts.secret.githubAppKeyKey, optional: "directly held GitHub App only (github.app.*); not mounted with Nango"}
+        note: "openai-api-key and relaycast-token are always required; exactly one of nango-secret-key or github-app-key, for the chosen GitHub source"
     verify: Render default-off (nothing, byte-identical); render enabled and confirm one Recreate replica, its own ServiceAccount, file-mounted secrets only, the egress policy and the refusals.
     sources: ["charts/sessions-pipeline/templates/overlap-alerts.yaml:1", "charts/sessions-pipeline/README.md:1", "ci/sessions-pipeline-overlap-alerts/test_chart.py:1"]
