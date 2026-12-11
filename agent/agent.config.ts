@@ -55,7 +55,12 @@ export default defineLayeredAgent({
     // file only credbroker reads (never secrets.env). Must match layered-agents infra/agents.ts.
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
   ],
-  relaySessions: { tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops` },
+  // The host's CLI login is on staging Relay since the Dec 9 move, so the MCP
+  // must use the staging endpoint; the script's default is production and 401s.
+  relaySessions: {
+    tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`,
+    url: "https://api.public-staging.agentrelay.com/cloud/api/v1/mcp/shared-sessions",
+  },
   repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
   // Pippen is available for assigned work; its own lead retains stewardship.
   stewardship: { repos: ["AgentWorkforce/infra"] },
