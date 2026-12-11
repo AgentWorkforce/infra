@@ -62,17 +62,15 @@
       "profile": "sandbox-aa-manual",
       "account_id": "466396287358",
       "region": "us-west-2",
-      "provision": "new",
-      "access_level": "administrator",
-      "permissions_boundary": "pippen-agent-session-boundary"
+      "provision": "pippen_lease",
+      "access_level": "administrator"
     },
     {
       "profile": "sandbox-automation-resources",
       "account_id": "380254366376",
       "region": "us-west-2",
-      "provision": "new",
-      "access_level": "administrator",
-      "permissions_boundary": "pippen-agent-session-boundary"
+      "provision": "pippen_lease",
+      "access_level": "administrator"
     },
     {
       "profile": "sessions-dev",

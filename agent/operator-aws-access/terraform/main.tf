@@ -43,10 +43,6 @@ locals {
   inventory         = jsondecode(file("${path.module}/../environments.json"))
   approved_targets  = { for account in local.inventory.accounts : account.account_id => account if account.provision == "new" }
   source_account_id = split(":", var.source_admin_role_arn)[4]
-  # Accounts under an SCP that refuses roles without a boundary (the Sandbox OU's
-  # pippen-sandbox-baseline) name that account-local boundary policy in the inventory.
-  boundary_name        = try(local.approved_targets[var.target_account_id].permissions_boundary, null)
-  permissions_boundary = local.boundary_name == null ? null : "arn:aws:iam::${var.target_account_id}:policy/${local.boundary_name}"
   trust = {
     Version = "2012-10-17"
     Statement = [{
@@ -66,7 +62,6 @@ resource "aws_iam_role" "operator" {
   description          = "Infra-ops operator access from its exact existing administrator role"
   assume_role_policy   = jsonencode(local.trust)
   max_session_duration = 3600
-  permissions_boundary = local.permissions_boundary
   tags                 = { "agent-relay/operator" = "layered-infra-ops" }
 
   lifecycle {
@@ -97,4 +92,3 @@ resource "aws_iam_role_policy_attachment" "operator" {
 
 output "role_arn" { value = aws_iam_role.operator.arn }
 output "trust" { value = local.trust }
-output "permissions_boundary" { value = local.permissions_boundary }
