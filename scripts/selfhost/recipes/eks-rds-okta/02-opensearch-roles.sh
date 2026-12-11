@@ -26,7 +26,8 @@
 # Optional, for operator session erase in role mode (08-session-erase.sh, EKS Pod
 # Identity): ERASER_ROLE_ARN=<the dedicated eraser IAM role> also creates/updates
 # relayhistory_eraser (delete-by-query on relayhistory-* only: delete-by-query runs
-# its own scrolled search and bulk deletes, so search is included; no write,
+# its own scrolled search and bulk deletes, so search is included, and scroll as a
+# CLUSTER permission too: OpenSearch checks scroll at cluster level; no write,
 # index creation, mapping or admin permission) and maps ONLY that role to it: a
 # mapping that already names any other principal is refused, never merged. The
 # role must match exactly (no extra permission, no document or field filter). The
@@ -98,7 +99,7 @@ info "signed in as $(jq -r '.user_name' <<<"$who" 2>/dev/null) (backend roles: $
 IDX_ROLE='{"cluster_permissions":["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}'
 RD_ROLE='{"cluster_permissions":["cluster_composite_ops_ro"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["read"]}]}'
 # Keep in step with 08-session-erase.sh ERASER_FGAC_ROLE (tests compare them).
-ER_ROLE='{"cluster_permissions":["indices:data/write/bulk"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
+ER_ROLE='{"cluster_permissions":["indices:data/write/bulk","indices:data/read/scroll*"],"index_permissions":[{"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
 ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-}"
 # --no-eraser: after env.sh is loaded (lib.sh), so a saved ARN there can't bring the eraser back.
 (( NO_ERASER == 0 )) || ERASER_ROLE_ARN=""

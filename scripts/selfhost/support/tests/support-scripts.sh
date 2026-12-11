@@ -14,7 +14,7 @@ PASS=0; FAIL=0
 t_ok()  { echo "PASS  $*"; PASS=$((PASS+1)); }
 t_bad() { echo "FAIL  $*"; FAIL=$((FAIL+1)); }
 expect() { if eval "$2"; then t_ok "$1"; else t_bad "$1"; fi; }
-SCRIPTS=(erase-fix-v2.sh erase-s3-check.sh relay-control-upgrade.sh session-summaries-fix.sh webapp-update.sh)
+SCRIPTS=(erase-fix-v2.sh erase-retry-loop.sh erase-s3-check.sh relay-control-upgrade.sh session-summaries-fix.sh webapp-update.sh)
 
 # ---- syntax and shellcheck ----------------------------------------------------------------
 for b in /bin/bash "$(command -v bash)"; do
@@ -58,6 +58,19 @@ done
 expect "erase-fix-v2.sh: the OpenSearch grant is scoped to <prefix>-*/_delete_by_query" 'grep -qF "\$ES_ARN/\$SPREFIX-*/_delete_by_query" "$EF"'
 expect "erase-fix-v2.sh: --check changes nothing (ask refuses in check mode)" 'grep -qF "[ \"\$MODE\" = check ] && return 1" "$EF"'
 
+# ---- erase-fix-v2.sh: the searchDocuments cause (FGAC scroll is a CLUSTER permission) ------
+expect "erase-fix-v2.sh probes scroll (an empty delete-by-query alone cannot show it)" 'grep -qF "/_search/scroll" "$EF" && grep -qF "no permissions for \\[indices:data\\/read\\/scroll" "$EF"'
+expect "erase-fix-v2.sh step 3b adds indices:data/read/scroll* to cluster_permissions only" \
+  'grep -qF "\"op\":\"add\",\"path\":\"/cluster_permissions/-\",\"value\":\"indices:data/read/scroll*\"" "$EF"'
+expect "erase-fix-v2.sh step 3b is y/N gated and prints its undo" 'grep -qF "if ask \"Add it now?\"; then fgac fix" "$EF" && grep -qF "Undo: bash erase-fix-v2.sh --undo-fgac-scroll" "$EF"'
+expect "erase-fix-v2.sh has --undo-fgac-scroll and --retry-only" 'grep -qF -- "--undo-fgac-scroll\" ] && MODE=undo-fgac" "$EF" && grep -qF -- "--retry-only\" ] && MODE=retry-only" "$EF"'
+expect "erase-fix-v2.sh retries searchDocuments failures too" 'grep -qF "IN (\$\$\$\$transcriptObjects\$\$\$\$,\$\$\$\$searchDocuments\$\$\$\$)" "$EF"'
+expect "02 and erase-fix-v2.sh agree: the eraser role carries cluster indices:data/read/scroll*" \
+  'grep -q "^ER_ROLE=.*\"cluster_permissions\":\[\"indices:data/write/bulk\",\"indices:data/read/scroll\*\"\]" "$REPO/scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh"'
+RL="$SUP/erase-retry-loop.sh"
+expect "erase-retry-loop.sh installs nothing in the cluster" '! grep -qE "kubectl[^|]*(apply|create|run|patch)" "$RL"'
+expect "erase-retry-loop.sh runs erase-fix-v2.sh --retry-only with a minimum receipt age" 'grep -qF "RETRY_MIN_AGE_MIN=\"\$MIN_AGE_MIN\" bash \"\$DIR/erase-fix-v2.sh\" --retry-only" "$RL"'
+
 # ---- stubbed runs --------------------------------------------------------------------------
 mkdir -p "$T/bin" "$T/run"
 cat > "$T/bin/kubectl" <<'X'
@@ -100,6 +113,11 @@ expect "webapp-update.sh writes its log in the working directory" 'ls "$T/run"/w
 o="$(SKIP_DB=1 run bash "$SUP/session-summaries-fix.sh" </dev/null)"; rc=$?
 expect "session-summaries-fix.sh: both flags already on -> PASS, nothing changed" \
   '[[ $rc == 0 ]] && grep -q "PASS: both flags already on" <<<"$o" && ! grep -q "helm .*upgrade" "$T/calls.log"'
+
+o="$(INTERVAL_MIN=0 run bash "$SUP/erase-retry-loop.sh" </dev/null)"; rc=$?
+expect "erase-retry-loop.sh: a zero or non-numeric interval is refused before anything runs" '[[ $rc != 0 ]] && grep -q "must be whole numbers" <<<"$o"'
+o="$(run bash "$SUP/erase-retry-loop.sh" </dev/null)"; rc=$?
+expect "erase-retry-loop.sh: without a y it does not start" '[[ $rc == 0 ]] && grep -q "Not started" <<<"$o"'
 
 echo; echo "support script tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))

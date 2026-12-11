@@ -759,7 +759,7 @@ eraser_trust() {
 }
 # The account of the eraser role, or of the ingest role when no eraser role is known yet.
 role_account() { local a="${ROLE_ARN:-$INGEST_ROLE}"; [[ -n "$a" ]] && cut -d: -f5 <<<"$a" || echo "<account>"; }
-ERASER_FGAC_ROLE='{"cluster_permissions":["indices:data/write/bulk"],"index_permissions":[{"index_patterns":["__PREFIX__-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
+ERASER_FGAC_ROLE='{"cluster_permissions":["indices:data/write/bulk","indices:data/read/scroll*"],"index_permissions":[{"index_patterns":["__PREFIX__-*"],"allowed_actions":["indices:data/write/delete/byquery","indices:data/write/bulk*","indices:data/write/delete","indices:data/read/search*","indices:data/read/scroll*","indices:admin/refresh*"]}]}'
 print_iam_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
   local p acct eraser ingest osreg dom s3=1 os=0

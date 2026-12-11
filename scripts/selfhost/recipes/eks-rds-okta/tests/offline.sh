@@ -321,6 +321,7 @@ eval "$(sed -n '/^ER_ROLE=/p' "$KIT/02-opensearch-roles.sh")"
 eval "$(sed -n '/^ERASER_FGAC_ROLE=/p' "$KIT/08-session-erase.sh")"
 expect "02 and 08 define the same eraser FGAC role" '[[ "$(jq -cS . <<<"$ER_ROLE")" == "$(jq -cS . <<<"${ERASER_FGAC_ROLE//__PREFIX__/relayhistory}")" ]]'
 expect "the eraser FGAC role has no write-all, index creation, mapping or admin grant" '! jq -e "[.. | strings] | any(. == \"write\" or . == \"create_index\" or test(\"mapping|admin/(create|delete)|cluster_all|indices_all\"))" <<<"$ER_ROLE" >/dev/null'
+expect "the eraser FGAC role grants scroll at cluster level (delete-by-query scrolls once anything matches)" 'jq -e ".cluster_permissions | index(\"indices:data/read/scroll*\")" <<<"$ER_ROLE" >/dev/null'
 expect "the eraser FGAC role writes only by delete (delete-by-query, delete, and the bulk it runs them through)" '[[ "$(jq -c "[.. | strings | select(startswith(\"indices:data/write/\"))] | unique - [\"indices:data/write/delete/byquery\", \"indices:data/write/delete\", \"indices:data/write/bulk\", \"indices:data/write/bulk*\"]" <<<"$ER_ROLE")" == "[]" ]]'
 eraser_check() ( # role JSON -> check_role_exact output
   eval "$(sed -n '/^check_role_exact() {/,/^}/p' "$KIT/02-opensearch-roles.sh")"
