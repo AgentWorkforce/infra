@@ -79,10 +79,18 @@ python3 scripts/selfhost/edge-routes.py tfvars --api-host api.<domain> --history
 ```hcl
 client_ip_rules = [
   <the two vendors-* rules printed above>,
-  { name = "sign-in", path_prefixes = ["/login", "/api/v1/auth", "/cloud/api/v1/auth"], request_headers = ["cf-access-jwt-assertion"], rate_limit = { count = 60, interval_sec = 60 } },
-  { name = "staff", path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
+  { name = "sign-in", hosts = local.access_hosts, path_prefixes = ["/login", "/api/v1/auth", "/cloud/api/v1/auth"], request_headers = ["cf-access-jwt-assertion"], rate_limit = { count = 60, interval_sec = 60 } },
+  { name = "staff", hosts = local.access_hosts, path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
 ]
+# local.access_hosts: every hostname that has a Cloudflare Access application,
+# e.g. ["<domain>", "api.<domain>", "cast.<domain>", "history.<domain>"].
 ```
+
+Set `hosts` on both header rules to exactly the hostnames that have an Access
+application. Cloud Armor checks only that the header is present, so without
+`hosts` a hostname added to the load balancer later, with no Access application
+in front of it, would admit a forged header on every path. With `hosts`, such a
+hostname falls through to the deny rules until it is added here and to Access.
 
 Keep `connecting_asns = [13335]` and the origin secret header: they make a direct
 connection to the load balancer fail before any client rule (3-EDGE-HARDENING
