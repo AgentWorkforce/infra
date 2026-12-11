@@ -665,7 +665,7 @@ expect "--create-eraser-role on a customer managed key: proceeds, and 08's KMS n
 reset
 o="$(STUB_08_KMS=unknown ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?
 expect "role check with the bucket's KMS key undecided: says KMS was NOT checked (never a silent pass)" \
-  'grep -q "WARN.*KMS key could not be decided with this login (stub): kms:GenerateDataKey/kms:Decrypt NOT checked on agent-relay-session-eraser" <<<"$o"'
+  '[[ $rc == 0 ]] && grep -q "WARN.*KMS key could not be decided with this login (stub): kms:GenerateDataKey/kms:Decrypt NOT checked on agent-relay-session-eraser" <<<"$o"'
 reset
 o="$(STUB_IAM=store ERASER_ROLE_NAME=agent-relay-ingest RDS_SNAPSHOT_ID=s1 run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
 expect "--create-eraser-role never makes the ingest writer's role the eraser; env.sh untouched" '[[ $rc == 1 ]] && grep -q "ingest writer.s own role" <<<"$o" && ! grep -qE "^aws iam (create-role|put-role-policy|tag-role)" "$W/aws.log" && grep -qxF "export ERASE_AWS_ROLE_ARN=$(printf "\\x27\\x27")" "$SK/env.sh" && ! grep -q "ERASER_ROLE_ARN=" "$SK/env.sh"'
