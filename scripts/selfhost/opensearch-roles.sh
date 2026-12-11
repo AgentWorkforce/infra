@@ -14,9 +14,14 @@
 # Roles (the bodies the search preflight prints, terraform/modules/aws/search/README.md):
 #   relayhistory_indexer  write and index bootstrap on <prefix>-*, with the
 #                         cluster permissions cluster_monitor,
-#                         indices:data/write/bulk and indices:data/read/mget
+#                         indices:data/write/bulk, indices:data/read/mget and
+#                         indices:data/read/scroll*
 #                         (#572: the indexer sends _mget after a _bulk version
-#                         conflict; without it that stage fails with 403)
+#                         conflict; without it that stage fails with 403.
+#                         _delete_by_query scrolls once a document matches and
+#                         OpenSearch checks scroll at cluster level: without it
+#                         the indexer's delete of an erased session's documents
+#                         or of stale rows fails with 403)
 #   relayhistory_reader   read on <prefix>-*
 # An existing role keeps every permission it already has; the missing ones are
 # added. A reserved, static or hidden role is refused, and so is a role with any
@@ -229,7 +234,7 @@ code() { cat "$PRIV/code"; }
 
 # ---- what is wanted ---------------------------------------------------------
 PATTERN="$INDEX_PREFIX-*"
-IDX_ROLE="$(jq -cn --arg p "$PATTERN" '{cluster_permissions:["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"],
+IDX_ROLE="$(jq -cn --arg p "$PATTERN" '{cluster_permissions:["cluster_monitor","indices:data/write/bulk","indices:data/read/mget","indices:data/read/scroll*"],
   index_permissions:[{index_patterns:[$p],allowed_actions:["write","create_index","indices:data/write/bulk*","indices:monitor/settings/get",
     "indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*",
     "indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}]}')"

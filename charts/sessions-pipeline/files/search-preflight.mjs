@@ -65,7 +65,7 @@ export function normalizeUrl(raw) {
 // ---- the role bodies (terraform/modules/aws/search/README.md) ----------------
 export function indexerRoleBody(prefix) {
   return {
-    cluster_permissions: ["cluster_monitor", "indices:data/write/bulk", "indices:data/read/mget"],
+    cluster_permissions: ["cluster_monitor", "indices:data/write/bulk", "indices:data/read/mget", "indices:data/read/scroll*"],
     index_permissions: [{
       index_patterns: [`${prefix}-*`],
       allowed_actions: ["write", "create_index", "indices:data/write/bulk*", "indices:monitor/settings/get",

@@ -145,7 +145,7 @@ scenario "b+d. role not mapped (FGAC 403)" $BUN indexer 1 "" \
 osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_MGET_ROLE"; map relayhistory_indexer $INDEXER_ARN
 scenario "d. mapped role without indices:data/read/mget (#572)" $BUN indexer 1 "" \
   '^PASS indexer health' '^FAIL indexer mget: .*lacks indices:data/read/mget.*#572' \
-  'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
+  'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget","indices:data/read/scroll\*"\]' \
   '^SKIP indexer bulk: Bulk write probe not sent' '^RESULT indexer: FAIL \(mget\)'
 
 osw PUT /_plugins/_security/api/roles/relayhistory_indexer "$NO_CLUSTER_MGET_ROLE"
@@ -157,7 +157,7 @@ echo "    the indexer's own _mget with only the index-level mget*: HTTP $real ($
 if [ "$real" = 403 ]; then
   scenario "d. #572 exactly: cluster indices:data/read/mget missing (this version refuses it)" $BUN indexer 1 "" \
     '^PASS indexer health' '^FAIL indexer mget: .*403 from fine-grained access control.*#572' \
-    'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget"\]' \
+    'PUT _plugins/_security/api/roles/relayhistory_indexer \{"cluster_permissions":\["cluster_monitor","indices:data/write/bulk","indices:data/read/mget","indices:data/read/scroll\*"\]' \
     '^RESULT indexer: FAIL \(mget'
 else
   scenario "d. #572 exactly: cluster indices:data/read/mget missing (this version allows it, so must the preflight)" $BUN indexer 0 "" \
