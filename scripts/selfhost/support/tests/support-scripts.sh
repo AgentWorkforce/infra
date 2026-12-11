@@ -150,7 +150,10 @@ cat > "$T/efbin/aws" <<'X'
 printf 'aws %s\n' "$*" >> "$STUB_LOG"
 case "$*" in
   "sts get-caller-identity"*) echo 123456789012 ;;
-  *"get-bucket-encryption"*SSEAlgorithm*) echo "${STUB_ALG:-aws:kms}" ;;
+  *"get-bucket-encryption"*SSEAlgorithm*)
+    [ -n "${STUB_ENC_DENY:-}" ] && { echo "An error occurred (AccessDenied) when calling the GetBucketEncryption operation: Access Denied" >&2; exit 254; }
+    [ -n "${STUB_ENC_NONE:-}" ] && { echo "An error occurred (ServerSideEncryptionConfigurationNotFoundError) when calling the GetBucketEncryption operation" >&2; exit 254; }
+    echo "${STUB_ALG:-aws:kms}" ;;
   *"get-bucket-encryption"*KMSMasterKeyID*) echo "${STUB_KID:-alias/session-key}" ;;
   *get-bucket-versioning*) echo Enabled ;;
   *"kms describe-key"*) printf 'arn:aws:kms:us-west-2:123456789012:key/k1\t%s\n' "${STUB_MGR:-CUSTOMER}" ;;
@@ -174,6 +177,10 @@ o="$(STUB_MGR=AWS efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
 expect "erase-fix-v2.sh --check, an alias of an AWS managed key: no KMS grant" '[[ $rc == 0 ]] && grep -q "is AWS managed: no KMS grant needed" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
 o="$(STUB_ALG=AES256 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
 expect "erase-fix-v2.sh --check, SSE-S3: no KMS read or grant" '[[ $rc == 0 ]] && ! grep -q UseSessionBucketKmsKey <<<"$o" && grep -q "RESULT: the eraser role already allows every delete call" <<<"$o"'
+o="$(STUB_ENC_DENY=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "erase-fix-v2.sh --check, encryption unreadable (AccessDenied): stops, never offers a policy without a KMS decision" '[[ $rc == 1 ]] && grep -q "STOP: cannot read the default encryption of bucket bkt" <<<"$o" && ! grep -q "Policy to add" <<<"$o"'
+o="$(STUB_ENC_NONE=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "erase-fix-v2.sh --check, no default encryption: supported, no KMS grant" '[[ $rc == 0 ]] && grep -q "default encryption: none" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
 o="$(STUB_WT=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
 expect "erase-fix-v2.sh --check, fence-aware erase on SSE-KMS: stops (no IAM grant fixes the refusal)" '[[ $rc == 1 ]] && grep -q "STOP: bucket default encryption is SSE-KMS and this install runs the fence-aware erase" <<<"$o"'
 

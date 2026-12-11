@@ -104,7 +104,12 @@ es:ESHttpPost|$ES_ARN/$SPREFIX-transcript-events/_delete_by_query|"
 SVC_SUFFIX=amazonaws.com; KMS_ARN=""; KMS_VIA="s3.$REGION.$SVC_SUFFIX"
 bucket_encryption() {
   local kid kreg meta mgr
-  ENC=$(aws s3api get-bucket-encryption --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text 2>&1)
+  # an unreadable encryption must stop: a repair without the KMS statement would replace a policy that has it
+  if ! ENC=$(aws s3api get-bucket-encryption --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text 2>&1); then
+    echo "$ENC" | grep -q ServerSideEncryptionConfigurationNotFound \
+      && ENC=none \
+      || die "cannot read the default encryption of bucket $BUCKET with your credentials (s3:GetEncryptionConfiguration): $(echo "$ENC" | tail -1). Without it the KMS grant can't be decided"
+  fi
   VER=$(aws s3api get-bucket-versioning --bucket "$BUCKET" ${REGION:+--region "$REGION"} --query Status --output text 2>&1)
   echo "bucket versioning: $VER   default encryption: $ENC"
   [[ "$ENC" == aws:kms* ]] || return 0

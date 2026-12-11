@@ -880,8 +880,11 @@ step_upgrade() {
 # check_role ARN: OK/NO/WARN lines from read-only IAM calls against the policy 08 prints.
 check_role() {
   local arn="$1" name="${1##*/}" dir; dir="$(mktemp -d "$_PRIV/role.XXXXXX")"
-  ERASE_AWS_ROLE_ARN="$arn" child 08-session-erase.sh --print-iam-policy > "$dir/want.json" 2>/dev/null || { echo "WARN 08 --print-iam-policy failed: can't compare the role with the expected policy"; return 0; }
+  ERASE_AWS_ROLE_ARN="$arn" child 08-session-erase.sh --print-iam-policy > "$dir/want.json" 2>"$dir/notes" || { echo "WARN 08 --print-iam-policy failed: can't compare the role with the expected policy"; return 0; }
   jq -e . "$dir/want.json" >/dev/null 2>&1 || { echo "WARN 08 --print-iam-policy printed no JSON: can't compare the role"; return 0; }
+  # an undecided KMS key: the expected policy has no KMS statement, so say the comparison leaves KMS out
+  grep -q "KMS statement could not be decided" "$dir/notes" 2>/dev/null \
+    && echo "WARN the bucket's KMS key could not be decided with this login ($(sed -n 's/^NOTE the KMS statement could not be decided: \(.*\)\. The policy above has none\.$/\1/p' "$dir/notes" | head -n1)): kms:GenerateDataKey/kms:Decrypt NOT checked on $name"
   cp "$dir/want.json" "$POLICY_FILE"
   local err; err="$(private_tmp)"
   if ! aws iam get-role --role-name "$name" --output json > "$dir/role.json" 2>"$err"; then
