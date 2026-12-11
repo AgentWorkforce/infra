@@ -309,7 +309,16 @@ password at a hidden prompt, stores it in Secrets Manager
     reach the site (VPN, DNS); fix that and reopen it.
 12. **Prove it.** Send a message in a desktop session; it shows on the
     dashboard's Sessions page; search finds it within about a minute.
-13. **Back up.** Move `$STATE_DIR/backups/<time>-after-03/secrets.json` into
+13. **Agent search (once).** `bash 10-agent-search.sh` after the first
+    session has uploaded. Until then, searching Sessions for `@<agent name>`
+    answers "The session agent index isn't ready yet" (`501
+    agent_filter_not_ready`). It checks read-only first and does nothing when
+    agent search is already on; otherwise it plans, asks y/N, pauses uploads
+    and the search indexer for about a minute, applies, restores both, and
+    checks again. `bash 10-agent-search.sh --check` is the read-only check. On
+    a brand-new install that has never had a session (deleted ones included):
+    `AGENT_SEARCH_FRESH_INSTALL=1 bash 10-agent-search.sh`.
+14. **Back up.** Move `$STATE_DIR/backups/<time>-after-03/secrets.json` into
     your secret store and delete the laptop copy. Back up keys from the
     cluster, never from `~/.agent-relay-install`.
 
@@ -346,6 +355,7 @@ summary line over a red exit code.
 | relaycast stuck in `Init`, `_engine_migrations does not exist` | `kubectl delete job relaycast-migrate-<hash>`, rerun 03 |
 | reset refused: `NOT_OWNER` | rerun 03 without `--reset-databases` |
 | dashboard loads, but the desktop app can't reach the server, uploads stay on "Waiting to retry" and web sign-in says "That request failed" | the certificate misses `api.`/`cast.`/`history.`: a parent-zone wildcard (`*.example.com`) does not cover `api.ar.example.com`. Request `DOMAIN` + `*.DOMAIN`, set `CERT_ARN`, rerun 05 (it refuses an uncovered certificate) |
+| Sessions `@<agent>` search: "The session agent index isn't ready yet" / `501 agent_filter_not_ready` | `bash 10-agent-search.sh` (step 13) |
 | Okta `no_matching_policy` | leave `OKTA_ISSUER` empty (org issuer) |
 | Okta `User is not assigned` | add the person to the group |
 | Okta callback error or spinner | relay-control can't reach `*.okta.com` (06 checks this first) |
