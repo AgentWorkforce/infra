@@ -67,6 +67,11 @@ expect "erase-fix-v2.sh has --undo-fgac-scroll and --retry-only" 'grep -qF -- "-
 expect "erase-fix-v2.sh retries searchDocuments failures too" 'grep -qF "IN (\$\$\$\$transcriptObjects\$\$\$\$,\$\$\$\$searchDocuments\$\$\$\$)" "$EF"'
 expect "02 and erase-fix-v2.sh agree: the eraser role carries cluster indices:data/read/scroll*" \
   'grep -q "^ER_ROLE=.*\"cluster_permissions\":\[\"indices:data/write/bulk\",\"indices:data/read/scroll\*\"\]" "$REPO/scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh"'
+# The search indexer's _delete_by_query (erased sessions' documents, stale rows) needs the same cluster scroll.
+expect "erase-fix-v2.sh probes the indexer's scroll with the indexer pod's own identity" 'grep -qF "INDEXER-PROBE FAIL scroll" "$EF" && grep -qF "kubectl -n \"\$NS\" exec \"deploy/\$IDEP\"" "$EF"'
+expect "erase-fix-v2.sh step 3c is y/N gated, targets the indexer role and prints its undo" \
+  'grep -qF "if ask \"Add it now?\"; then fgac fix \"\$INDEXER_ARN\"" "$EF" && grep -qF "bash erase-fix-v2.sh --undo-indexer-scroll" "$EF" && grep -qF -- "--undo-indexer-scroll\" ] && MODE=undo-indexer" "$EF"'
+expect "erase-fix-v2.sh --undo-indexer-scroll refuses without a role ARN" 'grep -qF "set INDEXER_ROLE_ARN=" "$EF"'
 RL="$SUP/erase-retry-loop.sh"
 expect "erase-retry-loop.sh installs nothing in the cluster" '! grep -qE "kubectl[^|]*(apply|create|run|patch)" "$RL"'
 expect "erase-retry-loop.sh runs erase-fix-v2.sh --retry-only with a minimum receipt age" 'grep -qF "RETRY_MIN_AGE_MIN=\"\$MIN_AGE_MIN\" bash \"\$DIR/erase-fix-v2.sh\" --retry-only" "$RL"'
