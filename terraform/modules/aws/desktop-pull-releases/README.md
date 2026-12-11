@@ -29,11 +29,18 @@ role relay-app's Desktop Promote assumes through GitHub OIDC to upload them
 - With `publisher.create`, one role per profile (`<role_name_prefix>-<profile>`, output
   `publisher_role_arns`) trusts only GitHub OIDC tokens for
   `repo:<publisher_repository>:environment:desktop-<profile>` (`aud` pinned to
-  `sts.amazonaws.com`). It may write and read only `pull/<profile>/` and cannot delete. Its
+  `sts.amazonaws.com`). It may write and read only `pull/<profile>/` and cannot delete; its
+  listing is bucket-wide, so it can see other profiles' key names (never their contents). That
   `s3:ListBucket` is unconditional on purpose: Desktop Promote's `HeadObject` of a
   `SHA256SUMS` that does not exist yet carries no `s3:prefix`, so a prefix-conditioned grant
-  would turn S3's 404 into a 403 and stop every first upload. The default is bucket-only (no
-  IAM).
+  would turn S3's 404 into a 403 and stop every first upload. IAM does not stop a publisher
+  overwriting an object; the promote job refuses to replace a differing `SHA256SUMS`, and a
+  replaced version stays recoverable for `noncurrent_version_days`. The default is bucket-only
+  (no IAM).
+- The trust pins the `desktop-<profile>` environment, not a branch. Give each such
+  environment a deployment-branch policy of `main` in relay-app. A bundle uploaded from
+  another ref is still refused by 08 publish, which verifies the attestation against
+  `desktop-promote.yml` on `refs/heads/main`.
 
 Keep real profile ids and account ids in private tfvars, never in this
 repository.

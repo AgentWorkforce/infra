@@ -111,6 +111,10 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 # Only relay-app's desktop-<profile> environment: the promote job runs there.
+# The sub claim pins the environment, not the branch: give each desktop-<profile>
+# environment a deployment-branch policy of main. A bundle uploaded from any other
+# ref is still refused downstream, because 08 publish verifies the attestation
+# against desktop-promote.yml on refs/heads/main before it runs anything.
 data "aws_iam_policy_document" "trust" {
   for_each = local.publish
   statement {
@@ -142,9 +146,10 @@ resource "aws_iam_role" "publisher" {
   tags                 = var.tags
 }
 
-# Upload and read back under pull/<profile>/ only; no delete, so a published
-# version is never removed (the bucket is versioned, and the promote job
-# refuses to replace a SHA256SUMS that differs). ListBucket is unconditional
+# Upload and read back under pull/<profile>/ only, with no delete. IAM does not
+# stop a publisher overwriting a current object: the promote job refuses to
+# replace a SHA256SUMS that differs, and a replaced object's old version stays
+# recoverable for noncurrent_version_days, then expires. ListBucket is unconditional
 # on purpose: the promote job's HeadObject of a SHA256SUMS that does not exist
 # yet carries no s3:prefix, so a prefix-conditioned grant would turn S3's 404
 # into a 403 and stop the first upload of every version. The bucket holds only

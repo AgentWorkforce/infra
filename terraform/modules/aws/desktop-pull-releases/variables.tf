@@ -52,6 +52,13 @@ variable "publisher" {
     condition     = !var.publisher.create || (var.publisher.create_oidc_provider != (try(length(var.publisher.github_oidc_provider_arn), 0) > 0))
     error_message = "With publisher.create, set exactly one of publisher.github_oidc_provider_arn (non-empty) or publisher.create_oidc_provider = true."
   }
+
+  # A role is named <role_name_prefix>-<profile>; profiles are at most 40
+  # characters and IAM role names at most 64.
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,23}$", var.publisher.role_name_prefix))
+    error_message = "publisher.role_name_prefix must be 1-23 IAM role-name characters, so <prefix>-<profile> fits IAM's 64."
+  }
 }
 
 variable "publisher_repository" {

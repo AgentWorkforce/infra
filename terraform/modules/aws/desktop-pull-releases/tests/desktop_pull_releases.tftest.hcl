@@ -124,7 +124,7 @@ run "one_publisher_per_profile_trusts_only_its_environment" {
     error_message = "The publisher cannot delete."
   }
   assert {
-    condition     = alltrue([for st in data.aws_iam_policy_document.publish["p1"].statement : length(st.condition) == 0 if contains(st.actions, "s3:ListBucket")])
+    condition     = length([for st in data.aws_iam_policy_document.publish["p1"].statement : st if contains(st.actions, "s3:ListBucket")]) == 1 && alltrue([for st in data.aws_iam_policy_document.publish["p1"].statement : length(st.condition) == 0 if contains(st.actions, "s3:ListBucket")])
     error_message = "ListBucket is unconditional, so HeadObject of a missing SHA256SUMS answers 404, not 403."
   }
 }
@@ -200,4 +200,12 @@ run "refuses_an_ip_bucket_name" {
     bucket_name = "192.168.5.4"
   }
   expect_failures = [var.bucket_name]
+}
+
+run "refuses_a_long_role_name_prefix" {
+  command = plan
+  variables {
+    publisher = { create = true, create_oidc_provider = true, role_name_prefix = "a-role-name-prefix-too-long" }
+  }
+  expect_failures = [var.publisher]
 }
