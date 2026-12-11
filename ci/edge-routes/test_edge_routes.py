@@ -107,6 +107,16 @@ class ChartRoutes(unittest.TestCase):
                             f"native upload route {path} is not a native vendor route")
 
 
+    def test_native_mode_keeps_every_shared_route(self):
+        gate = {(r["host"], r["path"]) for r in edge_routes.routes(REG)}
+        native = {(r["host"], r["path"]) for r in edge_routes.routes(REG, native=True)}
+        self.assertEqual(native, (gate - {("history", "/v1/ingest")}) | {("history", "/v1/turns")})
+        out = edge_routes.tfvars(REG, {"api": "a", "history": "h"}, ["x"], native=True)
+        self.assertNotIn("path_prefixes = []", out)
+        self.assertIn('"/mcp"', out)
+        self.assertIn('"/v1/sessions"', out)
+
+
 class RelayControlContract(unittest.TestCase):
     rc = REG["relay_control"]
 

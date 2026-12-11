@@ -10,8 +10,8 @@
   edge-routes.py probe-paths --kind vendor|staff --api-host H --history-host H [--native]
       one host/path per line for scripts/selfhost/probe-access-invariant.sh
 
-Routes apply to gate-only History unless their "modes" say otherwise; --native
-selects the native-ingest History routes instead.
+Routes apply to both History modes unless their "modes" narrow them; --native
+renders for native-ingest History (/v1/turns uploads instead of /v1/ingest).
 
 Cloud Armor path_prefixes are segment-bounded prefixes, so an exact route is
 admitted with its child paths there; the gate-only ingress denies unrouted
@@ -32,7 +32,7 @@ def load(path=REGISTRY):
 
 def routes(reg, kind="vendor", native=False):
     mode = "native" if native else "gate_only"
-    return [r for r in reg[f"{kind}_routes"] if mode in r.get("modes", ["gate_only"])]
+    return [r for r in reg[f"{kind}_routes"] if mode in r.get("modes", ["gate_only", "native"])]
 
 
 def tfvars(reg, host_of, cidrs, request_headers=(), native=False):
@@ -68,8 +68,7 @@ def markdown(reg):
             "|---|---|---|---|---|---|"]
     for r in reg["vendor_routes"]:
         modes = r.get("modes")
-        note = "" if not modes or modes == ["gate_only"] else (
-            " (gate-only and native History)" if set(modes) == {"gate_only", "native"} else f' ({", ".join(modes)} History only)')
+        note = f' ({", ".join(modes)} History only)' if modes else ""
         rows.append(f'| {r["host"]} | `{r["path"]}` | {r["match"]} | {r["service"]} | vendor IPs, or staff through Access{note} | {r["callers"]} |')
     for r in reg["staff_routes"]:
         rows.append(f'| {r["host"]} | `{r["path"]}` | {r["match"]} | {r["service"]} | staff through Access only | {r["why"]} |')

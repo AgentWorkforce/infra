@@ -297,8 +297,8 @@ Cloudflare can reach it.
    The vendor rules come from `self-hosted/edge-routes.json`
    (`python3 scripts/selfhost/edge-routes.py tfvars --api-host api.<domain>
    --history-host history.<domain> --cidr ...`). They list the gate-only
-   History routes; for native-ingest History add `--native`, which adds
-   `/v1/turns` for turn uploads.
+   History routes; for native-ingest History add `--native`, which uploads
+   to `/v1/turns` instead of `/v1/ingest` and keeps every other route.
 
    `connecting_asns` matters here. A request that one of these rules admits
    is not checked against Cloudflare's address ranges afterwards, so without

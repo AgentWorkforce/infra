@@ -45,10 +45,10 @@ edit a copy; edit the registry and regenerate
 | api | `/.well-known/openid-configuration` | prefix | relay-control | vendor IPs, or staff through Access | OpenID configuration |
 | api | `/cloud/.well-known` | prefix | relay-control | vendor IPs, or staff through Access | OAuth discovery and JWKS under the issuer |
 | api | `/cloud/api/oauth` | prefix | relay-control | vendor IPs, or staff through Access | OAuth token, register and revoke |
-| history | `/v1/ingest` | exact | relaygate | vendor IPs, or staff through Access | Session uploads |
+| history | `/v1/ingest` | exact | relaygate | vendor IPs, or staff through Access (gate_only History only) | Session uploads (gate-only History; native uses /v1/turns) |
 | history | `/v1/events` | exact | relaygate | vendor IPs, or staff through Access | Session events |
-| history | `/v1/delivery` | prefix | relaygate | vendor IPs, or staff through Access (gate-only and native History) | Delivery batches and limits |
-| history | `/v1/auth/token/refresh` | exact | relaygate | vendor IPs, or staff through Access (gate-only and native History) | Upload token refresh |
+| history | `/v1/delivery` | prefix | relaygate | vendor IPs, or staff through Access | Delivery batches and limits |
+| history | `/v1/auth/token/refresh` | exact | relaygate | vendor IPs, or staff through Access | Upload token refresh |
 | history | `/v1/sessions` | prefix | relaygate | vendor IPs, or staff through Access | Session reads (MCP history tools) |
 | history | `/v1/turns` | prefix | native ingest | vendor IPs, or staff through Access (native History only) | Turn uploads (native History only; gate-only ingress denies it) |
 | api | `/cloud/oauth` | prefix | relay-control | staff through Access only | OAuth authorize page, opened in the signing-in user's browser |
@@ -69,7 +69,7 @@ Replace the address on the sign-in and staff rules with the Access header, and
 let the vendor rules (one per host, so a route is never admitted on the other
 host) admit the vendor ranges **or** the header, so staff Desktop traffic
 reaches the upload and MCP routes too. Add `--native` for native-ingest History
-(it adds `/v1/turns`):
+(uploads go to `/v1/turns` instead of `/v1/ingest`):
 
 ```sh
 python3 scripts/selfhost/edge-routes.py tfvars --api-host api.<domain> --history-host history.<domain> \
@@ -187,7 +187,9 @@ scripts/selfhost/probe-access-invariant.sh --app-host <domain> --api-host api.<d
 
 `--origin-ca` is Cloudflare's Origin CA root certificate (from Cloudflare's
 Origin CA documentation): the secret is sent only to an origin certificate that
-verifies against it, through curl's standard input, never its arguments. Add
+verifies against it, through curl's standard input, never its arguments. If the
+load balancer serves a certificate not issued by Cloudflare's Origin CA, give
+that certificate's CA instead; otherwise the with-secret checks fail (safely). Add
 `--native` for native-ingest History.
 
 Every line must say `ok`: a forged header is stopped by Access on every staff and
