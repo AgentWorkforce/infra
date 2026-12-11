@@ -758,6 +758,10 @@ run "history_upload_has_distinct_native_and_control_bindings" {
     condition     = output.history_upload.control_values.historyUpload.mode == "off" && output.history_upload.control_values.historyUpload.keyRoot == "96bulls"
     error_message = "Provisioning upload resources must not activate the feature."
   }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "aws:kms" && output.verification.storage.bucket_key_enabled == false
+    error_message = "With history_upload the verifier must expect SSE-KMS with the Bucket Key off."
+  }
 }
 
 run "history_upload_reuses_desktop_feed_control_identity" {
@@ -816,6 +820,10 @@ run "sessions_bucket_keeps_sse_kms_by_default" {
     condition     = module.sessions_bucket.sse_algorithm == "aws:kms"
     error_message = "Without sessions_bucket_encryption the sessions bucket stays SSE-KMS."
   }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "aws:kms" && output.verification.storage.bucket_key_enabled == true
+    error_message = "The verification output tells the live verifier to expect SSE-KMS with a Bucket Key."
+  }
 }
 
 run "sessions_bucket_sse_s3_for_fence_aware_erase" {
@@ -826,6 +834,10 @@ run "sessions_bucket_sse_s3_for_fence_aware_erase" {
   assert {
     condition     = module.sessions_bucket.sse_algorithm == "AES256"
     error_message = "sessions_bucket_encryption = AES256 gives the sessions bucket SSE-S3, which the fence-aware erase accepts."
+  }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "AES256" && output.verification.storage.bucket_key_enabled == false
+    error_message = "The verification output tells the live verifier to expect SSE-S3 without a Bucket Key."
   }
 }
 

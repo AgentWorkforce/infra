@@ -240,8 +240,11 @@ deployed release, and says which. It never guesses a key root: one it can't tell
 lifecycle rules are then checked over the whole bucket. Each setting that is
 off is a WARN with the fix and what `08` does about it; a WARN does not fail the
 preflight. A bucket from the Terraform examples is SSE-KMS unless
-`sessions_bucket_encryption = "AES256"`; switching an existing one changes new
-objects only, so sessions already written stay SSE-KMS
+`sessions_bucket_encryption = "AES256"` (not combinable with `history_upload`);
+switching an existing one changes new objects only, so sessions already written
+stay SSE-KMS and the fence-aware erase cannot erase them until their objects are
+rewritten. Keep `kms_key_arn` set and its key enabled, not scheduled for
+deletion, meanwhile
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). Why each setting matters:
 [Sessions bucket settings](../../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 

@@ -9,7 +9,7 @@ variable "bucket_name" {
 }
 
 variable "kms_key_arn" {
-  description = "Customer managed KMS key for SSE-KMS (with an S3 Bucket Key). null uses SSE-KMS with the AWS managed aws/s3 key. With sse_algorithm = \"AES256\" it no longer encrypts new objects, but access_role keeps its kms:Decrypt/GenerateDataKey grant on it: keep it set (and the key enabled) while any object in the bucket is still SSE-KMS under it."
+  description = "Customer managed KMS key for SSE-KMS (with an S3 Bucket Key). null uses SSE-KMS with the AWS managed aws/s3 key. With sse_algorithm = \"AES256\" it no longer encrypts new objects, but access_role keeps its kms:Decrypt/GenerateDataKey grant on it: keep it set, and the key enabled and not scheduled for deletion, while any object in the bucket is still SSE-KMS under it."
   type        = string
   default     = null
 }

@@ -34,8 +34,8 @@ output "history_upload_role_arn" {
 }
 
 output "bucket_policy_statements" {
-  description = "Every statement this module puts in the bucket policy (TLS denies, history_upload's inbox wall, additional_policy_statements), also when unmanaged includes \"policy\" and the policy is not applied. Merge them by hand into an unmanaged policy."
-  value       = concat(local.tls_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
+  description = "Every statement this module puts in the bucket policy (TLS denies, the SSE-S3 DenySSEKMSWrites deny, history_upload's inbox wall, additional_policy_statements), also when unmanaged includes \"policy\" and the policy is not applied. Merge them by hand into an unmanaged policy."
+  value       = concat(local.tls_deny_statements, local.sse_s3_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
 }
 
 output "upload_wall_statements" {
@@ -59,4 +59,9 @@ output "expiring_lifecycle_rule_ids" {
 output "sse_algorithm" {
   description = "The bucket's managed default encryption for new objects (aws:kms or AES256). Operator session erase with the fence-aware workers needs AES256 on the sessions bucket; objects written before a switch keep their old encryption."
   value       = var.sse_algorithm
+}
+
+output "bucket_key_enabled" {
+  description = "Whether the managed default encryption enables an S3 Bucket Key (SSE-KMS without history_upload). false for AES256."
+  value       = local.bucket_key_enabled
 }

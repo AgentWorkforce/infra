@@ -127,7 +127,7 @@ variable "sessions_bucket_noncurrent_version_expiration_days" {
 }
 
 variable "sessions_bucket_encryption" {
-  description = "Default encryption for new objects in the sessions bucket: \"aws:kms\" (SSE-KMS with kms_key_arn; the default, so an existing state plans no change) or \"AES256\" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256, so a new install that will run it sets AES256, as the profiles/ examples does. Switching an existing bucket is an in-place update of its default encryption that affects new objects only: objects already written stay SSE-KMS, and the fence-aware erase still cannot handle them until they are rewritten (infra#730). kms_key_arn stays granted for them. AES256 cannot be combined with history_upload."
+  description = "Sessions bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn; the default, so existing states plan no change) or \"AES256\" (SSE-S3, which the fence-aware operator session erase requires). Objects already written keep their encryption: with a customer-managed kms_key_arn, keep that key set, enabled and not scheduled for deletion while any remain SSE-KMS. See docs/self-hosted-eks.md#sessions-bucket-settings. AES256 cannot be combined with history_upload."
   type        = string
   default     = "aws:kms"
   nullable    = false
@@ -211,7 +211,7 @@ variable "release_name" {
 }
 
 variable "kms_key_arn" {
-  description = "Existing customer-managed key; null uses AWS-managed encryption keys."
+  description = "Existing customer-managed key; null uses AWS-managed encryption keys. With sessions_bucket_encryption = \"AES256\" new sessions-bucket objects use SSE-S3 instead; keep this key set, enabled and not scheduled for deletion while any bucket object is still SSE-KMS under it."
   type        = string
   default     = null
 }

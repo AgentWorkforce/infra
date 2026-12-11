@@ -63,6 +63,10 @@ def confirm_installation(account, region, environment, environment_class, name_p
     return ConfirmedInstallation(account, region, environment, environment_class, name_prefix, search_url, pippen_agent, pippen_session)
 
 
+def flat(value):
+    return [value] if isinstance(value, str) else list(value) if isinstance(value, list) else []
+
+
 def fields(value, keys):
     require(isinstance(value, dict) and set(value) == set(keys))
 
@@ -82,7 +86,7 @@ def validate(config, installation, run_id=None):
     search, pg, storage = (config[k] for k in ("search", "postgres", "storage"))
     fields(search, ("url", "domain_name", "domain_arn", "index_prefix", "master_role_arn", "indexer_role_arn", "reader_role_arn", "lambda_role_arn"))
     fields(pg, ("identifier", "host", "port", "database", "master_username", "secret_arn", "resource_arn", "engine_mode", "deletion_protection", "backup_retention_days"))
-    fields(storage, ("bucket", "prefix", "role_arn"))
+    fields(storage, ("bucket", "prefix", "role_arn", "sse_algorithm", "bucket_key_enabled"))
     require(search["domain_name"] == name + "-search" and search["index_prefix"] == name + "-")
     require(search["domain_arn"] == f"arn:aws:es:{region}:{account}:domain/{name}-search")
     require(search["url"] == search_url)
@@ -95,6 +99,9 @@ def validate(config, installation, run_id=None):
     require(len({search[k] for k in ("master_role_arn", "indexer_role_arn", "reader_role_arn")}) == 3)
     require(storage["prefix"] == f"proofs/{environment}/" and storage["bucket"] == f"{name}-{account}-{region}-sessions")
     require(len(storage["bucket"]) <= 63 and matches(role_pattern, storage["role_arn"]) and storage["role_arn"] != search["master_role_arn"])
+    # SSE-KMS (Bucket Key on, or off with history_upload) or SSE-S3 (never a Bucket Key).
+    require(storage["sse_algorithm"] in ("aws:kms", "AES256") and type(storage["bucket_key_enabled"]) is bool)
+    require(storage["sse_algorithm"] == "aws:kms" or storage["bucket_key_enabled"] is False)
     require(pg["engine_mode"] in ("rds", "aurora") and pg["identifier"] == name + "-pg")
     kind = "db" if pg["engine_mode"] == "rds" else "cluster"
     require(pg["resource_arn"] == f"arn:aws:rds:{region}:{account}:{kind}:{name}-pg")
@@ -282,9 +289,14 @@ def configuration(session, config, *, installation):
     require(all(public.get(k) is True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")))
     require(client.get_bucket_versioning(Bucket=bucket, ExpectedBucketOwner=installation.account).get("Status") == "Enabled")
     rules = client.get_bucket_encryption(Bucket=bucket, ExpectedBucketOwner=installation.account)["ServerSideEncryptionConfiguration"]["Rules"]
-    require(len(rules) == 1 and rules[0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] == "aws:kms" and rules[0].get("BucketKeyEnabled") is True)
+    expected = config["storage"]
+    require(len(rules) == 1 and rules[0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] == expected["sse_algorithm"] and rules[0].get("BucketKeyEnabled", False) is expected["bucket_key_enabled"])
     policy = json.loads(client.get_bucket_policy(Bucket=bucket, ExpectedBucketOwner=installation.account)["Policy"])
-    require(any(s.get("Effect") == "Deny" and s.get("Condition", {}).get("Bool", {}).get("aws:SecureTransport") in (False, "false") for s in policy.get("Statement", [])))
+    statements = policy.get("Statement", [])
+    require(any(s.get("Effect") == "Deny" and s.get("Condition", {}).get("Bool", {}).get("aws:SecureTransport") in (False, "false") for s in statements))
+    if expected["sse_algorithm"] == "AES256":
+        # SSE-S3 buckets must also refuse explicit SSE-KMS writes (DenySSEKMSWrites).
+        require(any(s.get("Effect") == "Deny" and {"aws:kms", "aws:kms:dsse"} <= set(flat(s.get("Condition", {}).get("StringEquals", {}).get("s3:x-amz-server-side-encryption"))) and "s3:PutObject" in flat(s.get("Action")) for s in statements))
     search = config["search"]
     domain = session.client("opensearch").describe_domain(DomainName=search["domain_name"])["DomainStatus"]
     require(domain["ARN"] == search["domain_arn"] and domain["Endpoints"]["vpc"] == urlsplit(search["url"]).hostname and domain["VPCOptions"].get("VPCId"))

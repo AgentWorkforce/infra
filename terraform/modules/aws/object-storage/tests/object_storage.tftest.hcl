@@ -291,6 +291,20 @@ run "sse_s3_default_encryption_is_opt_in" {
     condition     = one([for s in jsondecode(aws_iam_role_policy.access[0].policy).Statement : s.Resource if s.Sid == "UseBucketKey"]) == ["arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"]
     error_message = "The workload keeps kms:Decrypt on kms_key_arn: objects written before the switch stay SSE-KMS."
   }
+  assert {
+    condition = (
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Effect == "Deny" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Action == "s3:PutObject" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Resource == "arn:aws:s3:::relay-sessions/*" &&
+      toset(one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Condition.StringEquals["s3:x-amz-server-side-encryption"]) == toset(["aws:kms", "aws:kms:dsse"]) &&
+      contains([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid], "DenyInsecureTransport")
+    )
+    error_message = "SSE-S3 adds a bucket-policy Deny on PutObject that explicitly requests SSE-KMS or DSSE-KMS, merged with the TLS denies."
+  }
+  assert {
+    condition     = output.bucket_key_enabled == false && contains([for s in output.bucket_policy_statements : s.Sid], "DenySSEKMSWrites")
+    error_message = "bucket_key_enabled is false for AES256, and the deny is published for an unmanaged policy."
+  }
 }
 
 run "sse_kms_stays_the_default" {
@@ -305,6 +319,10 @@ run "sse_kms_stays_the_default" {
       one(aws_s3_bucket_server_side_encryption_configuration.this.rule).bucket_key_enabled
     )
     error_message = "Without sse_algorithm the bucket keeps SSE-KMS with kms_key_arn and a Bucket Key (no diff for existing states)."
+  }
+  assert {
+    condition     = output.bucket_key_enabled && !contains([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid], "DenySSEKMSWrites")
+    error_message = "SSE-KMS keeps its Bucket Key and adds no SSE-KMS write deny (bucket policy unchanged for existing states)."
   }
 }
 
@@ -326,4 +344,38 @@ run "sse_s3_refuses_history_upload" {
     }
   }
   expect_failures = [aws_s3_bucket_server_side_encryption_configuration.this]
+}
+
+run "sse_s3_deny_merges_with_additional_statements" {
+  command = plan
+  variables {
+    sse_algorithm = "AES256"
+    additional_policy_statements = [{
+      Sid       = "ExtraDeny"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteBucket"
+      Resource  = "arn:aws:s3:::relay-sessions"
+    }]
+  }
+  assert {
+    condition     = [for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid] == ["DenyInsecureTransport", "DenyTLSBelow12", "DenySSEKMSWrites", "ExtraDeny"]
+    error_message = "The SSE-KMS write deny is merged after the TLS denies and before caller statements."
+  }
+}
+
+run "history_upload_bucket_key_output" {
+  command = plan
+  variables {
+    kms_key_arn = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"
+    history_upload = {
+      name               = "desktop-upload"
+      control_role_arn   = "arn:aws:iam::111111111111:role/control"
+      consumer_role_arns = ["arn:aws:iam::111111111111:role/consumer"]
+    }
+  }
+  assert {
+    condition     = output.bucket_key_enabled == false && output.sse_algorithm == "aws:kms"
+    error_message = "history_upload keeps SSE-KMS with the Bucket Key off, and bucket_key_enabled reports it."
+  }
 }

@@ -7,6 +7,8 @@ locals {
   ) : []
 
   sse_kms = var.sse_algorithm == "aws:kms"
+  # A Bucket Key applies to SSE-KMS only; history_upload needs it off.
+  bucket_key_enabled = local.sse_kms ? !local.upload_enabled : false
 
   oidc_host = local.create_role && try(var.access_role.oidc_provider_arn, null) != null ? element(split("oidc-provider/", var.access_role.oidc_provider_arn), 1) : null
 }
@@ -45,8 +47,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
       sse_algorithm     = var.sse_algorithm
       kms_master_key_id = local.sse_kms ? var.kms_key_arn : null
     }
-    # A Bucket Key applies to SSE-KMS only.
-    bucket_key_enabled = local.sse_kms ? !local.upload_enabled : false
+    bucket_key_enabled = local.bucket_key_enabled
   }
 
   lifecycle {
@@ -151,6 +152,20 @@ locals {
       Condition = { NumericLessThan = { "s3:TlsVersion" = "1.2" } }
     },
   ]
+
+  # With SSE-S3 the bucket default only covers writes that name no encryption.
+  # Refuse writes that explicitly ask for SSE-KMS/DSSE-KMS (PutObject, and
+  # CopyObject/CreateMultipartUpload, which S3 authorizes as s3:PutObject), so
+  # no new object becomes one the fence-aware session erase cannot handle.
+  # Writes with no header or an explicit AES256 header are unaffected.
+  sse_s3_deny_statements = local.sse_kms ? [] : [{
+    Sid       = "DenySSEKMSWrites"
+    Effect    = "Deny"
+    Principal = "*"
+    Action    = "s3:PutObject"
+    Resource  = "${local.bucket_arn}/*"
+    Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = ["aws:kms", "aws:kms:dsse"] } }
+  }]
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -158,7 +173,7 @@ resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.tls_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
+    Statement = concat(local.tls_deny_statements, local.sse_s3_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
   })
 
   depends_on = [aws_s3_bucket_public_access_block.this]

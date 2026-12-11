@@ -41,7 +41,9 @@ each worker's `eraseFence.enforced`.
      `aws:kms`. A bucket from the Terraform examples is SSE-KMS unless
      `sessions_bucket_encryption = "AES256"`. Switching an existing bucket
      changes new objects only: sessions whose objects are already SSE-KMS
-     stay refused by the fence-aware erase until rewritten
+     stay refused by the fence-aware erase until rewritten. Keep
+     `kms_key_arn` set and its key enabled, not scheduled for deletion,
+     while any SSE-KMS object remains
      ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings),
      [infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
 

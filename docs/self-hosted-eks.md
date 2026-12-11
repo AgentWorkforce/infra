@@ -161,8 +161,22 @@ sentinels by MD5 ETag, which SSE-KMS objects do not have. Those sessions stay
 refused until their objects are rewritten with SSE-S3; KMS support in the
 eraser is a later follow-up
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730), Option B).
-Keep `kms_key_arn` set and the key enabled while any object is still SSE-KMS
-under it.
+Keep `kms_key_arn` set and the key enabled, and never schedule it for
+deletion, while any object is still SSE-KMS under it.
+
+With `"AES256"` the bucket policy also denies any `s3:PutObject` (including
+copies and multipart uploads) that explicitly requests SSE-KMS or DSSE-KMS
+(`DenySSEKMSWrites`), so a writer configured with an SSE-KMS header gets
+`AccessDenied` instead of creating an object the fence-aware erase refuses.
+Writes with no encryption header, or an explicit `AES256` one, are unaffected.
+With `sessions_bucket_unmanaged = ["policy"]` (`aws-environments`) this state
+does not write it; merge it by hand:
+
+```json
+{"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",
+ "Resource": "arn:aws:s3:::<bucket>/*",
+ "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
+```
 
 ## OpenSearch roles
 
