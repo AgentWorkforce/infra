@@ -114,6 +114,34 @@ class OperatorSessionErase(unittest.TestCase):
             for container in job["spec"]["template"]["spec"].get("containers", []):
                 self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(container))
 
+    def test_owner_erase_is_default_off_and_requires_the_api(self):
+        values = self.pipeline_values()
+        self.enable_pipeline(values)
+        docs = self.render("sessions-pipeline", values)
+        for deploy in self.deployments(docs):
+            for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                self.assertNotIn("SESSION_ERASE_OWNER_API_ENABLED", self.env(container))
+
+        values["operatorSessionErase"]["api"]["ownerEnabled"] = True
+        docs = self.render("sessions-pipeline", values)
+        owners = {}
+        for deploy in self.deployments(docs):
+            component = deploy["metadata"].get("labels", {}).get("app.kubernetes.io/component")
+            env = self.env(deploy["spec"]["template"]["spec"]["containers"][0])
+            if "SESSION_ERASE_OWNER_API_ENABLED" in env:
+                owners[component] = env["SESSION_ERASE_OWNER_API_ENABLED"]["value"]
+        self.assertEqual(owners, {"ingest-edge": "1"})
+
+        off = self.pipeline_values()
+        self.enable_pipeline(off, api=False)
+        off["operatorSessionErase"]["api"]["ownerEnabled"] = True
+        self.render("sessions-pipeline", off, fail="ownerEnabled=true requires operatorSessionErase.api.enabled=true")
+
+        bad = self.pipeline_values()
+        self.enable_pipeline(bad)
+        bad["operatorSessionErase"]["api"]["ownerEnabled"] = "yes"
+        self.render("sessions-pipeline", bad, fail="ownerEnabled must be a boolean")
+
     def opensearch_values(self):
         values = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/search-indexer-values.yaml").read_text())
         search = values["searchIndexer"]

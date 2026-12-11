@@ -120,6 +120,10 @@ right type, so false, "" or 0 never pass as an empty list, an empty object or fa
 {{- range $name, $flag := dict "api.enabled" $erase.api.enabled "bytes.enabled" $erase.bytes.enabled -}}
 {{- if not (kindIs "bool" $flag) }}{{ fail (printf "operatorSessionErase.%s must be a boolean" $name) }}{{ end -}}
 {{- end -}}
+{{- $ownerOn := false -}}
+{{- if and (hasKey $erase.api "ownerEnabled") (not (kindIs "invalid" $erase.api.ownerEnabled)) }}{{ $ownerOn = $erase.api.ownerEnabled }}{{ end -}}
+{{- if not (kindIs "bool" $ownerOn) }}{{ fail "operatorSessionErase.api.ownerEnabled must be a boolean" }}{{ end -}}
+{{- if and $ownerOn (not $erase.api.enabled) }}{{ fail "operatorSessionErase.api.ownerEnabled=true requires operatorSessionErase.api.enabled=true" }}{{ end -}}
 {{- $selected := or $erase.api.enabled $erase.bytes.enabled -}}
 {{- /* The services erase Azure Blob through their own SESSION_ERASE_AZURE_* runtime, which this chart does not wire yet. */ -}}
 {{- if and (or $selected $global.fenceEnforced) (eq .Values.ingestEdge.locker.provider "azure") }}{{ fail "ingestEdge.locker.provider=azure does not support the operator session erase in this chart yet" }}{{ end -}}
@@ -273,6 +277,9 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 {{- $erase := .Values.operatorSessionErase -}}
 {{- if $erase.api.enabled }}
 - { name: SESSION_ERASE_API_ENABLED, value: "1" }
+{{- if eq (dig "ownerEnabled" false $erase.api) true }}
+- { name: SESSION_ERASE_OWNER_API_ENABLED, value: "1" }
+{{- end }}
 - name: SESSION_ERASE_API_SECRET
   valueFrom:
     secretKeyRef: { name: {{ $erase.api.existingSecret | quote }}, key: {{ $erase.api.secretKey | quote }} }
