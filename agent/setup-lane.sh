@@ -67,6 +67,8 @@ bash /opt/agent-host/supabase-install.sh
 if [ -n "${AWS_ADMIN_ROLE_ARN:-}" ]; then
   sudo -H -u agent env ROLE="$AWS_ADMIN_ROLE_ARN" REGION="$AWS_REGION" bash -c '
     umask 077; mkdir -p ~/.aws
+    exec 9> ~/.aws/.operator-profiles.lock
+    flock -x 9
     printf "[default]\nrole_arn = %s\ncredential_source = Ec2InstanceMetadata\nrole_session_name = layered-infra-ops\nregion = %s\n\n[profile instance]\nregion = %s\n" \
       "$ROLE" "$REGION" "$REGION" > ~/.aws/config.new
     # Profiles the agent added itself (cross-account operator roles) live in
