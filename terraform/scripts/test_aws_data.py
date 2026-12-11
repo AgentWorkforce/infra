@@ -355,6 +355,7 @@ class SessionsBucketEncryption(unittest.TestCase):
     TLS = {"Effect": "Deny", "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
     BUCKET = fixture()["storage"]["bucket"]
     KMS_DENY = {"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{BUCKET}/*", "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
+    SSEC_DENY = {"Sid": "DenySSECWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{BUCKET}/*", "Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}}}
 
     def run_configuration(self, storage, rule, statements):
         c = fixture(); c["storage"].update(storage)
@@ -372,13 +373,13 @@ class SessionsBucketEncryption(unittest.TestCase):
     def test_sse_s3_with_kms_write_deny_passes(self):
         for rule in ({"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}):
             with self.subTest(rule=rule):
-                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, rule, [self.TLS, self.KMS_DENY])
+                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, rule, [self.TLS, self.KMS_DENY, self.SSEC_DENY])
 
     def test_mismatches_are_refused(self):
         aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
         kms = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}
         cases = (
-            ({"sse_algorithm": "AES256", "bucket_key_enabled": False}, kms, [self.TLS, self.KMS_DENY]),   # bucket still SSE-KMS
+            ({"sse_algorithm": "AES256", "bucket_key_enabled": False}, kms, [self.TLS, self.KMS_DENY, self.SSEC_DENY]),   # bucket still SSE-KMS
             ({}, aes, [self.TLS]),                                                                        # expected SSE-KMS, bucket SSE-S3
             ({"bucket_key_enabled": False}, kms, [self.TLS]),                                             # Bucket Key differs
             ({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS]),                  # SSE-S3 without the KMS write deny
@@ -390,7 +391,7 @@ class SessionsBucketEncryption(unittest.TestCase):
     def test_sse_s3_accepts_aws_normalised_deny(self):
         # AWS may return a one-item Principal as {"AWS": "*"} and lists in another order.
         deny = dict(self.KMS_DENY, Principal={"AWS": "*"}, Action=["s3:PutObject"], Resource=[f"arn:aws:s3:::{self.BUCKET}/*"], Condition={"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms:dsse", "aws:kms"]}})
-        self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}, [self.TLS, deny])
+        self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}, [self.TLS, deny, self.SSEC_DENY])
 
     def test_sse_s3_refuses_a_narrower_or_conditional_deny(self):
         aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
@@ -407,11 +408,30 @@ class SessionsBucketEncryption(unittest.TestCase):
         )
         for change in narrower:
             with self.subTest(change=change), self.assertRaises(probe.Failed):
-                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, dict(self.KMS_DENY, **change)])
+                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, dict(self.KMS_DENY, **change), self.SSEC_DENY])
         notprincipal = {k: v for k, v in self.KMS_DENY.items() if k != "Principal"}
         notprincipal["NotPrincipal"] = {"AWS": "arn:aws:iam::111111111111:role/exempt"}
         with self.assertRaises(probe.Failed):
-            self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, notprincipal])
+            self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, notprincipal, self.SSEC_DENY])
+
+    def test_sse_s3_requires_the_exact_ssec_deny(self):
+        aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
+        storage = {"sse_algorithm": "AES256", "bucket_key_enabled": False}
+        # AWS may return the Null value as a JSON boolean or a one-item list.
+        for value in (False, ["false"]):
+            with self.subTest(value=value):
+                self.run_configuration(storage, aes, [self.TLS, self.KMS_DENY, dict(self.SSEC_DENY, Condition={"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": value}})])
+        bad = (
+            None,                                                                                      # missing
+            {"Resource": f"arn:aws:s3:::{self.BUCKET}/archive/*"},
+            {"Principal": {"AWS": "arn:aws:iam::111111111111:role/one-writer"}},
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "true"}}},  # inverted
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}, "StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/legacy-*"}}},
+        )
+        for change in bad:
+            statements = [self.TLS, self.KMS_DENY] + ([] if change is None else [dict(self.SSEC_DENY, **change)])
+            with self.subTest(change=change), self.assertRaises(probe.Failed):
+                self.run_configuration(storage, aes, statements)
 
     def test_schema_refuses_unknown_algorithm_or_sse_s3_bucket_key(self):
         for change in ({"sse_algorithm": "aws:kms:dsse"}, {"sse_algorithm": "AES256", "bucket_key_enabled": True}, {"bucket_key_enabled": "true"}):

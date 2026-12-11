@@ -34,7 +34,7 @@ output "history_upload_role_arn" {
 }
 
 output "bucket_policy_statements" {
-  description = "Every statement this module puts in the bucket policy (TLS denies, the SSE-S3 DenySSEKMSWrites deny, history_upload's inbox wall, additional_policy_statements), also when unmanaged includes \"policy\" and the policy is not applied. Merge them by hand into an unmanaged policy."
+  description = "Every statement this module puts in the bucket policy (TLS denies, the SSE-S3 DenySSEKMSWrites and DenySSECWrites denies, history_upload's inbox wall, additional_policy_statements), also when unmanaged includes \"policy\" and the policy is not applied. Merge them by hand into an unmanaged policy."
   value       = concat(local.tls_deny_statements, local.sse_s3_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
 }
 

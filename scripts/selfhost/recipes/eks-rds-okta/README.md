@@ -243,8 +243,9 @@ preflight. A bucket from the Terraform examples is SSE-KMS unless
 `sessions_bucket_encryption = "AES256"` (not combinable with `history_upload`);
 switching an existing one changes new objects only, so sessions already written
 stay SSE-KMS and the fence-aware erase cannot erase them until their objects are
-rewritten. Keep `kms_key_arn` set and its key enabled, not scheduled for
-deletion, meanwhile
+rewritten. If a customer-managed `kms_key_arn` encrypted them, keep it set and
+its key enabled, not scheduled for deletion, meanwhile (with `null` they use
+`aws/s3`; nothing to keep)
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). Why each setting matters:
 [Sessions bucket settings](../../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 

@@ -154,18 +154,31 @@ locals {
   ]
 
   # With SSE-S3 the bucket default only covers writes that name no encryption.
-  # Refuse writes that explicitly ask for SSE-KMS/DSSE-KMS (PutObject, and
-  # CopyObject/CreateMultipartUpload, which S3 authorizes as s3:PutObject), so
-  # no new object becomes one the fence-aware session erase cannot handle.
-  # Writes with no header or an explicit AES256 header are unaffected.
-  sse_s3_deny_statements = local.sse_kms ? [] : [{
-    Sid       = "DenySSEKMSWrites"
-    Effect    = "Deny"
-    Principal = "*"
-    Action    = "s3:PutObject"
-    Resource  = "${local.bucket_arn}/*"
-    Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = ["aws:kms", "aws:kms:dsse"] } }
-  }]
+  # Refuse writes that explicitly ask for SSE-KMS/DSSE-KMS or SSE-C (PutObject,
+  # and CopyObject/CreateMultipartUpload, which S3 authorizes as s3:PutObject),
+  # so no new object lacks the MD5 ETag the fence-aware session erase needs.
+  # Writes with no header or an explicit AES256 header are unaffected. A policy
+  # deny (not the newer blocked_encryption_types) keeps every aws 6.x provider.
+  # One conditional list per statement: their Condition shapes differ.
+  sse_s3_deny_statements = concat(local.sse_kms ? [] : [
+    {
+      Sid       = "DenySSEKMSWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/*"
+      Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = ["aws:kms", "aws:kms:dsse"] } }
+    },
+    ], local.sse_kms ? [] : [
+    {
+      Sid       = "DenySSECWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/*"
+      Condition = { Null = { "s3:x-amz-server-side-encryption-customer-algorithm" = "false" } }
+    },
+  ])
 }
 
 resource "aws_s3_bucket_policy" "this" {

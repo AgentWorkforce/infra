@@ -67,7 +67,9 @@ def flat(value):
     return [value] if isinstance(value, str) else list(value) if isinstance(value, list) else []
 
 
-def denies_kms_writes(statement, bucket):
+def denies_writes(statement, bucket, operator, key, values):
+    """An unconditional-reach Deny on s3:PutObject for every principal and object, whose
+    only condition is exactly operator/key/values (DenySSEKMSWrites, DenySSECWrites)."""
     if not isinstance(statement, dict) or any(k in statement for k in ("NotPrincipal", "NotAction", "NotResource")):
         return False
     condition = statement.get("Condition")
@@ -76,10 +78,22 @@ def denies_kms_writes(statement, bucket):
         and statement.get("Principal") in ("*", {"AWS": "*"}, {"AWS": ["*"]})
         and "s3:PutObject" in flat(statement.get("Action"))
         and f"arn:aws:s3:::{bucket}/*" in flat(statement.get("Resource"))
-        and isinstance(condition, dict) and list(condition) == ["StringEquals"]
-        and isinstance(condition["StringEquals"], dict) and list(condition["StringEquals"]) == ["s3:x-amz-server-side-encryption"]
-        and sorted(flat(condition["StringEquals"]["s3:x-amz-server-side-encryption"])) == ["aws:kms", "aws:kms:dsse"]
+        and isinstance(condition, dict) and list(condition) == [operator]
+        and isinstance(condition[operator], dict) and list(condition[operator]) == [key]
+        and sorted(str(v).lower() for v in flat_any(condition[operator][key])) == values
     )
+
+
+def denies_kms_writes(statement, bucket):
+    return denies_writes(statement, bucket, "StringEquals", "s3:x-amz-server-side-encryption", ["aws:kms", "aws:kms:dsse"])
+
+
+def denies_ssec_writes(statement, bucket):
+    return denies_writes(statement, bucket, "Null", "s3:x-amz-server-side-encryption-customer-algorithm", ["false"])
+
+
+def flat_any(value):
+    return list(value) if isinstance(value, list) else [value]
 
 
 def fields(value, keys):
@@ -310,9 +324,10 @@ def configuration(session, config, *, installation):
     statements = policy.get("Statement", [])
     require(any(s.get("Effect") == "Deny" and s.get("Condition", {}).get("Bool", {}).get("aws:SecureTransport") in (False, "false") for s in statements))
     if expected["sse_algorithm"] == "AES256":
-        # SSE-S3 buckets must also refuse explicit SSE-KMS writes (DenySSEKMSWrites)
-        # from every principal on every object, with no narrowing condition.
+        # SSE-S3 buckets must also refuse explicit SSE-KMS (DenySSEKMSWrites) and SSE-C
+        # (DenySSECWrites) writes from every principal on every object, unnarrowed.
         require(any(denies_kms_writes(s, bucket) for s in statements))
+        require(any(denies_ssec_writes(s, bucket) for s in statements))
     search = config["search"]
     domain = session.client("opensearch").describe_domain(DomainName=search["domain_name"])["DomainStatus"]
     require(domain["ARN"] == search["domain_arn"] and domain["Endpoints"]["vpc"] == urlsplit(search["url"]).hostname and domain["VPCOptions"].get("VPCId"))

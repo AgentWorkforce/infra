@@ -29,13 +29,14 @@ session erase (`08-session-erase.sh`) needs. Default encryption is
 no change), which the erase refuses when the fence-aware workers are on, or
 `"AES256"` (SSE-S3), which it accepts and which `terraform.tfvars.example` sets
 for a new install. Switching an existing state updates the bucket's encryption
-configuration and bucket policy (adding a deny on explicit SSE-KMS writes) in
+configuration and bucket policy (adding denies on explicit SSE-KMS and SSE-C writes) in
 place and affects new objects only: objects
 already written stay SSE-KMS and those sessions stay refused until rewritten.
 With `"AES256"`, `kms_key_arn` no longer encrypts new bucket objects (it still
-encrypts the database and search); it stays granted to the sessions role for
-the old SSE-KMS objects, so keep it enabled and not scheduled for deletion while
-any remain
+encrypts the database and search). If it is a customer-managed key that
+encrypted the old objects, it stays granted to the sessions role for them, so
+keep it enabled and not scheduled for deletion while any remain; with
+`kms_key_arn = null` they use `aws/s3` and there is nothing to keep
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)); see
 [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 `sessions_bucket_noncurrent_version_expiration_days` adds a noncurrent-version

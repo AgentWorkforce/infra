@@ -294,6 +294,9 @@ run "sse_s3_default_encryption_is_opt_in" {
   assert {
     condition = (
       one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Effect == "Deny" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Principal == "*" &&
+      !can(one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).NotPrincipal) &&
+      keys(one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Condition) == ["StringEquals"] &&
       one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Action == "s3:PutObject" &&
       one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Resource == "arn:aws:s3:::relay-sessions/*" &&
       toset(one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSEKMSWrites"]).Condition.StringEquals["s3:x-amz-server-side-encryption"]) == toset(["aws:kms", "aws:kms:dsse"]) &&
@@ -302,7 +305,18 @@ run "sse_s3_default_encryption_is_opt_in" {
     error_message = "SSE-S3 adds a bucket-policy Deny on PutObject that explicitly requests SSE-KMS or DSSE-KMS, merged with the TLS denies."
   }
   assert {
-    condition     = output.bucket_key_enabled == false && contains([for s in output.bucket_policy_statements : s.Sid], "DenySSEKMSWrites")
+    condition = (
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).Effect == "Deny" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).Principal == "*" &&
+      !can(one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).NotPrincipal) &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).Action == "s3:PutObject" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).Resource == "arn:aws:s3:::relay-sessions/*" &&
+      one([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s if s.Sid == "DenySSECWrites"]).Condition == { Null = { "s3:x-amz-server-side-encryption-customer-algorithm" = "false" } }
+    )
+    error_message = "SSE-S3 also denies PutObject with an SSE-C customer algorithm header (SSE-C objects have no MD5 ETag either)."
+  }
+  assert {
+    condition     = output.bucket_key_enabled == false && contains([for s in output.bucket_policy_statements : s.Sid], "DenySSEKMSWrites") && contains([for s in output.bucket_policy_statements : s.Sid], "DenySSECWrites")
     error_message = "bucket_key_enabled is false for AES256, and the deny is published for an unmanaged policy."
   }
 }
@@ -321,7 +335,7 @@ run "sse_kms_stays_the_default" {
     error_message = "Without sse_algorithm the bucket keeps SSE-KMS with kms_key_arn and a Bucket Key (no diff for existing states)."
   }
   assert {
-    condition     = output.bucket_key_enabled && !contains([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid], "DenySSEKMSWrites")
+    condition     = output.bucket_key_enabled && length(setintersection([for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid], ["DenySSEKMSWrites", "DenySSECWrites"])) == 0
     error_message = "SSE-KMS keeps its Bucket Key and adds no SSE-KMS write deny (bucket policy unchanged for existing states)."
   }
 }
@@ -359,7 +373,7 @@ run "sse_s3_deny_merges_with_additional_statements" {
     }]
   }
   assert {
-    condition     = [for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid] == ["DenyInsecureTransport", "DenyTLSBelow12", "DenySSEKMSWrites", "ExtraDeny"]
+    condition     = [for s in jsondecode(aws_s3_bucket_policy.this[0].policy).Statement : s.Sid] == ["DenyInsecureTransport", "DenyTLSBelow12", "DenySSEKMSWrites", "DenySSECWrites", "ExtraDeny"]
     error_message = "The SSE-KMS write deny is merged after the TLS denies and before caller statements."
   }
 }

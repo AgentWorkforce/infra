@@ -153,7 +153,8 @@ erase. Default encryption comes from `sessions_bucket_encryption` (module input
 `module.sessions_bucket.aws_s3_bucket_server_side_encryption_configuration.this`
 (`sse_algorithm` `aws:kms` to `AES256`, the KMS key ID removed, Bucket Key
 off) and `module.sessions_bucket.aws_s3_bucket_policy.this[0]` (adds the
-`DenySSEKMSWrites` statement below; none with an unmanaged policy). Nothing
+`DenySSEKMSWrites` and `DenySSECWrites` statements below; none with an
+unmanaged policy). Nothing
 else changes: no bucket replacement, no KMS key change, and the workload and
 search roles keep their `kms:Decrypt` grant on `kms_key_arn`.
 Default encryption applies to **new** objects only. **Objects already written
@@ -163,21 +164,30 @@ sentinels by MD5 ETag, which SSE-KMS objects do not have. Those sessions stay
 refused until their objects are rewritten with SSE-S3; KMS support in the
 eraser is a later follow-up
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730), Option B).
-Keep `kms_key_arn` set and the key enabled, and never schedule it for
-deletion, while any object is still SSE-KMS under it.
+If a customer-managed `kms_key_arn` encrypted the old objects, keep it set and
+the key enabled, and never schedule it for deletion, while any object is still
+SSE-KMS under it. With `kms_key_arn = null` the old objects use the
+AWS-managed `aws/s3` key and there is no customer key to keep.
 
-With `"AES256"` the bucket policy also denies any `s3:PutObject` (including
-copies and multipart uploads) that explicitly requests SSE-KMS or DSSE-KMS
-(`DenySSEKMSWrites`), so a writer configured with an SSE-KMS header gets
-`AccessDenied` instead of creating an object the fence-aware erase refuses.
-Writes with no encryption header, or an explicit `AES256` one, are unaffected.
-With `sessions_bucket_unmanaged = ["policy"]` (`aws-environments`) this state
-does not write it; merge it by hand:
+**Bucket policy for an SSE-S3 sessions bucket.** With `"AES256"` the bucket
+policy also denies any `s3:PutObject` (including copies and multipart uploads)
+that explicitly requests SSE-KMS or DSSE-KMS (`DenySSEKMSWrites`) or SSE-C
+(`DenySSECWrites`), so a writer configured with such a header gets
+`AccessDenied` instead of creating an object without the MD5 ETag the
+fence-aware erase needs. Writes with no encryption header, or an explicit
+`AES256` one, are unaffected. The `aws-environments` live verifier requires
+both statements exactly as below on an SSE-S3 bucket. For a bucket you manage
+yourself, or with `sessions_bucket_unmanaged = ["policy"]` (`aws-environments`,
+where this state does not write the policy), merge them into the bucket policy
+by hand (`aws s3api get-bucket-policy`, add both, `put-bucket-policy`):
 
 ```json
 {"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",
  "Resource": "arn:aws:s3:::<bucket>/*",
- "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
+ "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}},
+{"Sid": "DenySSECWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",
+ "Resource": "arn:aws:s3:::<bucket>/*",
+ "Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}}}
 ```
 
 ## OpenSearch roles

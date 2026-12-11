@@ -468,12 +468,13 @@ session erase. Two gaps:
   for a new environment, and it cannot be combined with `history_upload`
   (`external-data` keeps `"aws:kms"`). On an existing bucket the switch is one
   in-place update of the encryption configuration (plus the bucket policy's
-  added `DenySSEKMSWrites`, when the policy is managed) and affects new objects
+  added `DenySSEKMSWrites` and `DenySSECWrites`, when the policy is managed) and affects new objects
   only: objects already written stay SSE-KMS, and the fence-aware erase refuses
-  those sessions until they are rewritten. Keep `kms_key_arn` set and its key
-  enabled, not scheduled for deletion, while any remain. With `"AES256"` the
+  those sessions until they are rewritten. If a customer-managed `kms_key_arn`
+  encrypted them, keep it set and its key enabled, not scheduled for deletion,
+  while any remain (with `null` they use `aws/s3`; nothing to keep). With `"AES256"` the
   bucket policy also denies writes that explicitly request SSE-KMS
-  (`DenySSEKMSWrites`); with `sessions_bucket_unmanaged = ["policy"]` this state
+  (`DenySSEKMSWrites`) or SSE-C (`DenySSECWrites`); with `sessions_bucket_unmanaged = ["policy"]` this state
   does not write it, so merge it by hand (statement in
   [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings))
   ([infra#730](https://github.com/AgentWorkforce/infra/issues/730),
@@ -515,7 +516,7 @@ requires >= 1.11). Every import ID is the bucket name:
 | `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `sessions_bucket_encryption`: `aws:kms` with `kms_key_arn` by default (bucket key off while `history_upload` is set), or `AES256`. Set it to the bucket's current algorithm unless you mean to change it. Only new objects are affected |
 | `aws_s3_bucket_versioning.this` | `<bucket>` | as above | Imported, then updated in place to `Enabled`. Once enabled, a bucket can only be suspended, never unversioned. MFA delete is left as it is: session erase needs it off (see above) |
 | `aws_s3_bucket_lifecycle_configuration.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: abort incomplete uploads after 7 days, plus a noncurrent-version expiry only when `sessions_bucket_noncurrent_version_expiration_days` is above 0 (default 0: none, see below). Existing rules not in this module are removed |
-| `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
+| `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies, or with `sessions_bucket_encryption = "AES256"` the `DenySSEKMSWrites` and `DenySSECWrites` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
 
 Not managed here, so they are left untouched: access logging (`access_log_bucket`
 is unset), event notifications (only `pipeline_runtime = "lambda"` manages
@@ -662,7 +663,8 @@ The configuration phase compares the sessions bucket's default encryption with
 `storage.sse_algorithm` and `storage.bucket_key_enabled` from the output:
 SSE-KMS with a Bucket Key by default, SSE-KMS without one with `history_upload`,
 or SSE-S3 (`sessions_bucket_encryption = "AES256"`, never a Bucket Key), in
-which case the bucket policy must also carry the `DenySSEKMSWrites` deny.
+which case the bucket policy must also carry the exact `DenySSEKMSWrites` and
+`DenySSECWrites` denies.
 
 The closed output includes `name_prefix`, `environment_class`, nullable `pippen`,
 `postgres.identifier`/`master_username`, and `pipeline.function_name`. Every phase
