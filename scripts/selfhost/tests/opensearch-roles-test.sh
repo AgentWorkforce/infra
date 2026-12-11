@@ -168,6 +168,7 @@ run -- --direct
 q '.rolesmapping.relayhistory_indexer.backend_roles == ["'"$IDX"'","'"$IDX_SHORT"'"]' || fail "indexer mapped with and without the IAM path"
 q '.rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "a path-less ARN is mapped once"
 q '.roles.relayhistory_indexer.cluster_permissions | index("indices:data/read/mget")' || fail "indexer role has cluster indices:data/read/mget"
+q '.roles.relayhistory_indexer.cluster_permissions | index("indices:data/read/scroll*")' || fail "indexer role has cluster indices:data/read/scroll* (_delete_by_query scrolls)"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:data/read/mget*")' || fail "indexer role has index indices:data/read/mget*"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions | index("indices:admin/analyze")' || fail "indexer role has index indices:admin/analyze"
 q '.roles.relayhistory_indexer.index_permissions[0].index_patterns == ["relayhistory-*"]' || fail "release index pattern relayhistory-*"
@@ -208,7 +209,7 @@ grep -q '"put": "rolesmapping/relayhistory_indexer"' <<<"$patches" || fail "an e
 grep -q 'not written' "$T/out" && grep -q 'mapping relayhistory_reader already has everything' "$T/out" || fail "a mapping that is already right is not written"
 grep -q 'WARN  role relayhistory_indexer also grants more than the workload needs (cluster: cluster_composite_ops_ro; audit-\*: read)' "$T/out" || fail "extra grants shown as WARN"
 q '.rolesmapping.relayhistory_reader.users == ["dash"] and .rolesmapping.relayhistory_reader.backend_roles == ["'"$RD"'"]' || fail "reader mapping kept, no duplicate ARN"
-q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget"]' || fail "role keeps its cluster grants and gains mget"
+q '.roles.relayhistory_indexer.cluster_permissions == ["cluster_monitor","indices:data/write/bulk","cluster_composite_ops_ro","indices:data/read/mget","indices:data/read/scroll*"]' || fail "role keeps its cluster grants and gains mget and scroll"
 q '.roles.relayhistory_indexer.index_permissions[1] == {"index_patterns":["audit-*"],"allowed_actions":["read"]}' || fail "role keeps other index patterns"
 q '.roles.relayhistory_indexer.index_permissions[0].allowed_actions == ["write","create_index"]
    and .roles.relayhistory_indexer.index_permissions[2] == {"index_patterns":["relayhistory-*"],"allowed_actions":["indices:data/write/bulk*","indices:monitor/settings/get","indices:admin/mapping/put","indices:data/read/search*","indices:data/read/scroll*","indices:data/read/mget*","indices:data/write/delete/byquery","indices:admin/refresh*","indices:admin/get","indices:admin/analyze"]}' ||

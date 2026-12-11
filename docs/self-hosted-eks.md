@@ -160,8 +160,10 @@ scripts/selfhost/opensearch-roles.sh --check    # verify only; writes nothing
 
 - **Roles.** It creates or updates `relayhistory_indexer` (write and index
   bootstrap on `relayhistory-*`, with the cluster permissions
-  `cluster_monitor`, `indices:data/write/bulk` and `indices:data/read/mget`;
-  without `_mget` the indexer's version-conflict path fails with 403, #572) and
+  `cluster_monitor`, `indices:data/write/bulk`, `indices:data/read/mget` and
+  `indices:data/read/scroll*`; without `_mget` the indexer's version-conflict
+  path fails with 403, #572, and without cluster-level scroll its
+  `_delete_by_query` of an erased session's or stale documents fails with 403) and
   `relayhistory_reader` (read on `relayhistory-*`). These are the bodies the
   search preflight prints. An existing role keeps every permission it already
   has; only the missing ones are added. Set `INDEX_PREFIX` when the chart's

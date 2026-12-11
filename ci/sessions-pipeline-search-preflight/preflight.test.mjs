@@ -121,6 +121,8 @@ test("(d) _mget 403 (#572): the documented role and mapping, both ARN forms", ()
   assert.ok(x.fix.includes(`PUT _plugins/_security/api/roles/relayhistory_indexer ${JSON.stringify(p.indexerRoleBody("relayhistory"))}`));
   assert.ok(x.fix.includes('PUT _plugins/_security/api/rolesmapping/relayhistory_indexer {"backend_roles":["arn:aws:iam::111122223333:role/relay/relay-indexer","arn:aws:iam::111122223333:role/relay-indexer"]}'));
   assert.ok(p.indexerRoleBody("relayhistory").cluster_permissions.includes("indices:data/read/mget"));
+  // _delete_by_query scrolls once a document matches; OpenSearch checks scroll at cluster level.
+  assert.ok(p.indexerRoleBody("relayhistory").cluster_permissions.includes("indices:data/read/scroll*"));
   assert.ok(p.indexerRoleBody("relayhistory").index_permissions[0].allowed_actions.includes("indices:admin/analyze"));
   // On an existing index OpenSearch names the shard action (seen in the local proof).
   const shard = p.classifyOpenSearch(cc, "mget", fgac("indices:data/read/mget[shard]"), { roles: ["relayhistory_indexer"] });
