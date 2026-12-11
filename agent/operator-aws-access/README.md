@@ -8,9 +8,17 @@ excluded. Future accounts require an explicit inventory update and review.
 
 The lead already assumes its platform-owned administrator role in sessions-dev
 from EC2 metadata. Agentrelay-prod already has a trusted `layered-infra-ops` role;
-reuse it without importing or replacing its existing trust. The other ten accounts
-need a target role. Nine use AdministratorAccess for environment operations;
-the organization-management account (`pippen-mgmt`) uses ReadOnlyAccess. Access to
+reuse it without importing or replacing its existing trust. Eight other accounts
+need a target role. Seven use AdministratorAccess for environment operations;
+the organization-management account (`pippen-mgmt`) uses ReadOnlyAccess.
+
+The two Sandbox OU accounts (`sandbox-aa-manual` and `sandbox-automation-resources`)
+are `pippen_lease`: they get no permanent role and no named profile. The
+`pippen-sandbox-baseline` SCP refuses roles without `pippen-agent-session-boundary`,
+and even with it Pippen's sweeper deletes every non-baseline role and quarantines
+the account if one remains. Infra-ops reaches those accounts through a Pippen lease
+(`/pippen/agent-session`, see `agent/broker/PIPPEN.md`). Do not add a boundary,
+change the SCP, use a StackSets principal or add a sweeper exception to get around this. Access to
 all environments does not itself request organization-governance administration.
 This capability does not change the
 lead's approval requirements for deployments, IAM, secrets or production actions.
@@ -47,14 +55,14 @@ AWS_PROFILE=sessions-prod terraform -chdir=agent/operator-aws-access/terraform a
 
 Review that the plan contains only one new `layered-infra-ops` role and its
 explicit manifest permission set: ReadOnlyAccess for management, AdministratorAccess
-for the other nine new environment roles. `allowed_account_ids` refuses the wrong account.
+for the other seven new environment roles. `allowed_account_ids` refuses the wrong account.
 If that role already exists, stop and inspect its ownership and trust; do not
 import, replace it or widen its trust automatically. Do not apply this module to
 sessions-dev or agentrelay-prod. The former's administrator role belongs to
 layered-agents; the latter is already provisioned separately.
 
 Store plans and state privately with normal infrastructure state protections.
-After applying all ten plans, record the exact reviewed source and per-account
+After applying all eight plans, record the exact reviewed source and per-account
 plan/apply result on the operator handoff. Account IDs, identity documents and
 credentials must not be pasted into Relay messages.
 
@@ -69,8 +77,8 @@ python3 profiles.py verify
 python3 profiles.py install
 ```
 
-`verify` builds a temporary config and checks STS identity for default and all 12
-named profiles. It strips ambient static/web/container credentials and custom STS
+`verify` builds a temporary config and checks STS identity for default and the 10
+named profiles (every account except the two `pippen_lease` accounts). It strips ambient static/web/container credentials and custom STS
 endpoints, requires the exact source account AND administrator role, then requires
 the exact account AND target role for every destination. It emits profile labels
 and boolean verdicts only, never credentials or AWS stderr. A failure prevents

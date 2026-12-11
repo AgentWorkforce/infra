@@ -32,7 +32,10 @@ def inventory(path):
             raise ValueError("invalid_or_duplicate_account")
         if not re.fullmatch(r"[a-z]{2}-[a-z]+-[0-9]+", row["region"]):
             raise ValueError("invalid_region")
-        if row["provision"] not in ("source", "existing", "new"):
+        # pippen_lease: a Sandbox OU account. Pippen's sweeper deletes non-baseline
+        # roles there and quarantines the account, so no permanent operator role or
+        # profile is created; access goes through a Pippen lease (agent/broker/PIPPEN.md).
+        if row["provision"] not in ("source", "existing", "new", "pippen_lease"):
             raise ValueError("invalid_provision_mode")
         if row["access_level"] not in ("administrator", "read_only"):
             raise ValueError("invalid_access_level")
@@ -63,9 +66,13 @@ def outside_block(text):
     return before + after
 
 
+def managed(data):
+    return [row for row in data["accounts"] if row["provision"] != "pippen_lease"]
+
+
 def render(data):
     lines = [BEGIN]
-    for row in data["accounts"]:
+    for row in managed(data):
         lines += ["", "[profile " + row["profile"] + "]"]
         if row["provision"] == "source":
             lines += ["role_arn = " + data["source_admin_role_arn"], "credential_source = Ec2InstanceMetadata"]
@@ -78,7 +85,7 @@ def render(data):
 def merge(data, current):
     unmanaged = outside_block(current)
     parser = parse(unmanaged)
-    for row in data["accounts"]:
+    for row in managed(data):
         if parser.has_section("profile " + row["profile"]):
             raise ValueError("profile_collision:" + row["profile"])
     return unmanaged.rstrip() + "\n\n" + render(data)
@@ -132,7 +139,7 @@ def verify(data, config):
         empty.chmod(0o600)
         env.update(AWS_CONFIG_FILE=str(path), AWS_SHARED_CREDENTIALS_FILE=str(empty), AWS_PAGER="", AWS_IGNORE_CONFIGURED_ENDPOINT_URLS="true")
         checks = [("default", data["source_admin_role_arn"].split(":")[4], data["source_admin_role_arn"].split("/")[1])]
-        checks += [(row["profile"], row["account_id"], data["source_admin_role_arn"].split("/")[1] if row["provision"] == "source" else "layered-infra-ops") for row in data["accounts"]]
+        checks += [(row["profile"], row["account_id"], data["source_admin_role_arn"].split("/")[1] if row["provision"] == "source" else "layered-infra-ops") for row in managed(data)]
         failed = False
         for name, account, role in checks:
             try:
@@ -230,7 +237,7 @@ def main():
         verify(data, updated)
         if args.action == "install":
             install_configs(originals, config, local, updated, updated_local, existed)
-            print(json.dumps({"installed": True, "accounts_verified": len(data["accounts"])}))
+            print(json.dumps({"installed": True, "accounts_verified": len(managed(data)), "pippen_lease_accounts": len(data["accounts"]) - len(managed(data))}))
 
 
 if __name__ == "__main__":

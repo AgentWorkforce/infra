@@ -22,7 +22,7 @@ class ProfilesTests(unittest.TestCase):
         self.config = "[default]\nrole_arn = " + self.data["source_admin_role_arn"] + "\ncredential_source = Ec2InstanceMetadata\n\n[profile instance]\nregion = us-west-2\n"
         self.legacy = "[profile 786098391924]\nsource_profile = default\nrole_arn = arn:aws:iam::786098391924:role/layered-infra-ops\n"
 
-    def test_scope_is_twelve_unique_active_accounts_with_ten_new_roles(self):
+    def test_scope_is_twelve_active_accounts_eight_new_roles_two_pippen_leases(self):
         expected = {
             ("agentrelay-dev", "154551280135", "new", "administrator"),
             ("agentrelay-prod", "786098391924", "existing", "administrator"),
@@ -32,22 +32,23 @@ class ProfilesTests(unittest.TestCase):
             ("pippen-mgmt", "904260146565", "new", "read_only"),
             ("pippen-tooling", "537987988201", "new", "administrator"),
             ("relaycast-dev", "564612156107", "new", "administrator"),
-            ("sandbox-aa-manual", "466396287358", "new", "administrator"),
-            ("sandbox-automation-resources", "380254366376", "new", "administrator"),
+            ("sandbox-aa-manual", "466396287358", "pippen_lease", "administrator"),
+            ("sandbox-automation-resources", "380254366376", "pippen_lease", "administrator"),
             ("sessions-dev", "500268966557", "source", "administrator"),
             ("sessions-prod", "941433935742", "new", "administrator"),
         }
         self.assertEqual({tuple(row[key] for key in ("profile", "account_id", "provision", "access_level")) for row in self.data["accounts"]}, expected)
         self.assertEqual(len(self.data["accounts"]), 12)
-        self.assertEqual(sum(row["provision"] == "new" for row in self.data["accounts"]), 10)
+        self.assertEqual(sum(row["provision"] == "new" for row in self.data["accounts"]), 8)
+        self.assertEqual(sum(row["provision"] == "pippen_lease" for row in self.data["accounts"]), 2)
         self.assertEqual(sum(row["provision"] == "existing" for row in self.data["accounts"]), 1)
         management = next(row for row in self.data["accounts"] if row["profile"] == "pippen-mgmt")
         self.assertEqual(management["access_level"], "read_only")
-        self.assertEqual(sum(row["provision"] == "new" and row["access_level"] == "administrator" for row in self.data["accounts"]), 9)
+        self.assertEqual(sum(row["provision"] == "new" and row["access_level"] == "administrator" for row in self.data["accounts"]), 7)
 
     def test_render_has_no_host_direct_trust_or_static_credentials(self):
         result = profiles.parse(profiles.render(self.data))
-        for row in self.data["accounts"]:
+        for row in profiles.managed(self.data):
             section = result["profile " + row["profile"]]
             source_key = "credential_source" if row["provision"] == "source" else "source_profile"
             self.assertEqual(set(section), {"role_arn", source_key, "role_session_name", "duration_seconds", "region"})
@@ -115,6 +116,14 @@ class ProfilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.inventory(path)
 
+    def test_pippen_lease_accounts_get_no_profile_or_verification(self):
+        rendered = profiles.render(self.data)
+        for profile, account in (("sandbox-aa-manual", "466396287358"), ("sandbox-automation-resources", "380254366376")):
+            self.assertNotIn("[profile " + profile + "]", rendered)
+            self.assertNotIn(account, rendered)
+        self.assertEqual(rendered.count("[profile "), 10)
+        self.assertEqual(len(profiles.managed(self.data)), 10)
+
     def test_wrong_account_or_ambient_credentials_cannot_prove_access(self):
         checked = []
         stripped = {
@@ -137,7 +146,8 @@ class ProfilesTests(unittest.TestCase):
         with patch.dict("os.environ", seeded), patch.object(profiles.subprocess, "run", side_effect=fake_run), contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaisesRegex(ValueError, "access_incomplete_no_install"):
                 profiles.verify(self.data, self.config + profiles.render(self.data))
-        self.assertEqual(len(checked), 13)
+        # default plus the 10 managed profiles; the two pippen_lease accounts are not probed.
+        self.assertEqual(len(checked), 11)
         self.assertNotIn("do-not-use", output.getvalue())
         self.assertNotIn("000000000000", output.getvalue())
 

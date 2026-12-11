@@ -68,3 +68,9 @@ run "management_admin_is_refused" {
   variables { target_account_id = "904260146565" }
   expect_failures = [aws_iam_role.operator]
 }
+
+run "pippen_lease_sandbox_account_is_refused" {
+  command = plan
+  variables { target_account_id = "380254366376" }
+  expect_failures = [aws_iam_role.operator]
+}
