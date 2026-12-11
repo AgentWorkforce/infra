@@ -115,6 +115,18 @@ class ProfilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.inventory(path)
 
+    def test_only_sandbox_accounts_name_the_reviewed_boundary(self):
+        bounded = {row["profile"] for row in self.data["accounts"] if "permissions_boundary" in row}
+        self.assertEqual(bounded, {"sandbox-aa-manual", "sandbox-automation-resources"})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            for profile, boundary in (("sandbox-aa-manual", "AdministratorAccess"), ("agentrelay-prod", "pippen-agent-session-boundary")):
+                changed = copy.deepcopy(self.data)
+                next(row for row in changed["accounts"] if row["profile"] == profile)["permissions_boundary"] = boundary
+                path.write_text(json.dumps(changed))
+                with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "invalid_permissions_boundary"):
+                    profiles.inventory(path)
+
     def test_wrong_account_or_ambient_credentials_cannot_prove_access(self):
         checked = []
         stripped = {

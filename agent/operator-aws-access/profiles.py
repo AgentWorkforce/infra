@@ -36,6 +36,9 @@ def inventory(path):
             raise ValueError("invalid_provision_mode")
         if row["access_level"] not in ("administrator", "read_only"):
             raise ValueError("invalid_access_level")
+        boundary = row.get("permissions_boundary")
+        if boundary is not None and (row["provision"] != "new" or boundary != "pippen-agent-session-boundary"):
+            raise ValueError("invalid_permissions_boundary")
         if (row["provision"] == "source") != (account == match[1]):
             raise ValueError("source_account_mismatch")
         names.add(name)

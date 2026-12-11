@@ -68,3 +68,20 @@ run "management_admin_is_refused" {
   variables { target_account_id = "904260146565" }
   expect_failures = [aws_iam_role.operator]
 }
+
+run "sandbox_role_carries_the_sandbox_boundary" {
+  command = plan
+  variables { target_account_id = "380254366376" }
+  assert {
+    condition     = aws_iam_role.operator.permissions_boundary == "arn:aws:iam::380254366376:policy/pippen-agent-session-boundary"
+    error_message = "Sandbox-OU roles must carry the account's pippen-agent-session-boundary, which the sandbox SCP requires."
+  }
+}
+
+run "non_sandbox_role_has_no_boundary" {
+  command = plan
+  assert {
+    condition     = output.permissions_boundary == null
+    error_message = "Only inventory accounts that name a boundary get one."
+  }
+}
