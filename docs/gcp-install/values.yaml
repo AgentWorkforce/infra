@@ -320,6 +320,10 @@ relay-webapp:
   runtime:
     publicUrl: https://__DOMAIN__
     sessionReadApiEnabled: true
+    # The Sessions list shows each session's recorded short summary under its
+    # title (needs sessionReadApiEnabled and a reader with
+    # sessionReadApi.summaries.listShortSummary, set above).
+    sessionShortSummariesEnabled: true
     coordinationOverlapsEnabled: false
   # Optional co-branding (step 9). productName stays unset: the product is
   # Agent Relay. desktop: your branded desktop build's link scheme and site.

@@ -313,6 +313,10 @@ relay-webapp:
   replicaCount: 1
   runtime:
     sessionReadApiEnabled: true
+    # The Sessions list shows each session's recorded short summary under its
+    # title (needs sessionReadApiEnabled and a reader with
+    # sessionReadApi.summaries.listShortSummary, which the EKS and GCP profiles set).
+    sessionShortSummariesEnabled: true
     coordinationOverlapsEnabled: false
   # Optional co-branding (step 9). productName stays unset: the product is
   # Agent Relay. desktop: your branded desktop build's link scheme and site.

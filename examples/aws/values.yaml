@@ -51,7 +51,7 @@ site:
 # name, change only that line. See the Images table at agentrelay.com/docs/self-hosting/install-eks.
 x-pins:
   services-image: &services_image { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: "sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8" }
-  webapp-image: &webapp_image { repository: ghcr.io/agentworkforce/relay-webapp, digest: "sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1" }
+  webapp-image: &webapp_image { repository: ghcr.io/agentworkforce/relay-webapp, digest: "sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996" }
 
 components:
   relaycast: true
@@ -310,6 +310,10 @@ relay-webapp:
   replicaCount: 1
   runtime:
     sessionReadApiEnabled: true
+    # The Sessions list shows each session's recorded short summary under its
+    # title (needs sessionReadApiEnabled and a reader with
+    # sessionReadApi.summaries.listShortSummary, which the EKS and GCP profiles set).
+    sessionShortSummariesEnabled: true
     # The backend endpoint is enabled; keep its web view explicitly default-off.
     coordinationOverlapsEnabled: false
   networkPolicy:

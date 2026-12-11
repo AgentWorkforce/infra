@@ -591,6 +591,23 @@ PROOF_COUNTS pass=10 fail=0 skip=1
 The final result is `PASS` only when there are no failed checks. Exit code `0`
 means `PASS`, `1` means one or more checks failed, and `2` means invalid usage.
 
+## Operator support scripts (support/)
+
+One-file scripts an install owner runs against a live install, each writing a
+`<name>-<time>.txt` log in the working directory to send back to Agent Relay
+support. None holds a deployment-specific value; each finds the install from the
+kube context (`NS`/`RELEASE` default `agent-relay`).
+
+| Script | What it does |
+| --- | --- |
+| `support/erase-fix-v2.sh [--check]` | Session delete failing with `erase_step_failed` (`transcriptObjects` or `searchDocuments`): simulates every S3 (and OpenSearch SigV4) call the eraser role makes, adds the missing grants as one additive inline policy after a y/N (the conditional summary-sentinel write needs `s3:GetObject` as well as `s3:PutObject`), verifies, and re-requests the deletes that already failed. |
+| `support/erase-s3-check.sh` | Read-only: assumes the eraser role from a pod on the delete's ServiceAccount and runs the bucket reads the delete makes first. |
+| `support/webapp-update.sh [--check]` | Moves only relay-webapp to `WEBAPP_DIGEST` (default: the customer profiles' pin) with `helm --reuse-values` on the deployed chart version; stops if relay-control's image moved. |
+| `support/relay-control-upgrade.sh [--dry-run]` | Moves only relay-control to the 0.5.49-include-stale image: Control DB preflight, RDS snapshot, upgrade, verify (migration 0113). |
+| `support/session-summaries-fix.sh` | Turns on the Sessions list short summaries (`relay-webapp.runtime.sessionShortSummariesEnabled`, `sessions-pipeline.sessionReadApi.summaries.listShortSummary`) with `--reuse-values`, after a y/N. |
+
+Tests: `bash support/tests/support-scripts.sh` (CI: `lint.yml`).
+
 ## Syntax checks
 
 Run:

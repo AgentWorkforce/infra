@@ -368,6 +368,10 @@ relay-webapp:
   runtime:
     publicUrl: https://__HOST_ROOT__
     sessionReadApiEnabled: true
+    # The Sessions list shows each session's recorded short summary under its
+    # title (needs sessionReadApiEnabled and a reader with
+    # sessionReadApi.summaries.listShortSummary, set above).
+    sessionShortSummariesEnabled: true
     coordinationOverlapsEnabled: false
   networkPolicy:
     ingressFrom: *edge

@@ -193,8 +193,9 @@ if [[ -n "$FROM" ]]; then
   _ok=0; for _s in $STEPS; do [[ "$FROM" == "$_s" ]] && _ok=1; done
   (( _ok )) || _die0 "--from: no step '$FROM' (one of: $STEPS)"
 fi
+# RDS-managed master secrets are named rds!db-<uuid> / rds!cluster-<uuid>: "!" is part of the name.
 if [[ -n "${RDS_ADMIN_SECRET_ARN:-}" ]]; then
-  [[ "$RDS_ADMIN_SECRET_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$ ]] \
+  [[ "$RDS_ADMIN_SECRET_ARN" =~ ^arn:(aws|aws-us-gov|aws-cn):secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@!-]+$ ]] \
     || _die0 "RDS_ADMIN_SECRET_ARN must be a Secrets Manager secret ARN (never a password)"
   export RDS_ADMIN_SECRET_ARN
 fi
@@ -1229,6 +1230,7 @@ faw_rendered_images() { # chart-version
   done
   args+=(-f "$VALUES")
   [[ -s "$STATE_DIR/hoopdb-layout-values.yaml" ]] && args+=(-f "$STATE_DIR/hoopdb-layout-values.yaml")
+  [[ -s "$STATE_DIR/desktop-feed/values.json" ]] && args+=(-f "$STATE_DIR/desktop-feed/values.json")
   placeholder "${ADMIN_EMAIL:-}" || args+=(--set-string "relay-control.bootstrap.adminEmail=$ADMIN_EMAIL")
   kv=("$(kubectl --context "$KUBE_CONTEXT" version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion // empty' 2>/dev/null | sed -E 's/^(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/' || true)")
   [[ -n "${kv[0]}" ]] && args+=(--kube-version "${kv[0]}")

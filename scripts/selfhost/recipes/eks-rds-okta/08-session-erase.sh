@@ -91,8 +91,9 @@ RECEIPT_READERS_RELAY_WEB_COMMIT="a13b4c6b"       # relay-web #199
 # is its ancestor) and 0.5.49-include-stale (0de8e2c, run 48621347226; a5024a48 is its ancestor).
 # Space-separated.
 RECEIPT_READERS_CONTROL_DIGESTS="sha256:64108eb700bf1bab429e14ad9326cca9000c273e54ad4ac6b26a6a9786f55dd2 sha256:da548a1be9b4b9116fa9a6a7ef191a1fdf1f1f122f8db925b5b5986b8ca45a03 sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da"
-# relay-webapp a13b4c6b (run 48013534215) and 5ba740e8 (run 48249230733; a13b4c6b is its ancestor)
-RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1"
+# relay-webapp a13b4c6b (run 48013534215), 5ba740e8 (run 48249230733) and 00d5db54 (run 48676183450);
+# a13b4c6b is an ancestor of both
+RECEIPT_READERS_WEBAPP_DIGESTS="sha256:6cc056f48caf7f9f4819bc06e2daef09bf99df90e02e6de0f5f6e48d56ccdd77 sha256:937afde4aad3a51c067f6d465cbcd26c14b3961dbe8f7596b5b2c06ba79e40b1 sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996"
 
 MODE=""; STAGE=""
 while (( $# )); do
@@ -690,20 +691,23 @@ erase_db_prereqs() {
   elif [[ "$ERASE_ACCEPT_SOURCE_COLLISIONS" == yes ]]; then echo "OK $n session id(s) are used by more than one harness in a workspace: those sessions stay refused (ERASE_ACCEPT_SOURCE_COLLISIONS=yes); every other session can be erased"
   else echo "NO $n session id(s) are used by more than one harness in a workspace: the erase runtime refuses those sessions until the pipeline ships scoped analysis support :: if refusing only those sessions is acceptable, rerun with ERASE_ACCEPT_SOURCE_COLLISIONS=yes"; fi
 }
-# Fence-aware workers (FAW): the eraser also writes the summary sentinel objects and reads the
-# bucket settings the FAW preflight checks. Outside FAW the permission list is unchanged.
+# Every delete the released services image makes (fence-aware workers or not) writes the
+# summary sentinel objects with a CONDITIONAL PutObject (If-None-Match / If-Match) and reads
+# the bucket settings first. S3 authorizes a conditional write only with s3:GetObject as well
+# as s3:PutObject: without GetObject every delete fails erase_step_failed/transcriptObjects
+# (403 AccessDenied s3:GetObject). The list prefixes the delete reads ($KEYROOT/,
+# $KEYROOT/.admission-inbox/, $KEYROOT/.upload-inbox/) all match the $KEYROOT/* condition.
 # shellcheck disable=SC2016  # jq variables, bound by the jq calls that use it
-FAW_S3_JQ='def faw_s3: if $faw then [
-    { Sid: "WriteSummaryEraseSentinels", Effect: "Allow", Action: "s3:PutObject", Resource: $sum },
+FAW_S3_JQ='def faw_s3: [
+    { Sid: "WriteSummaryEraseSentinels", Effect: "Allow", Action: [ "s3:PutObject", "s3:GetObject" ], Resource: $sum },
     { Sid: "ReadBucketEraseSettings", Effect: "Allow",
-      Action: [ "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetEncryptionConfiguration" ], Resource: $b } ]
-  else [] end;'
+      Action: [ "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetEncryptionConfiguration" ], Resource: $b } ];'
 partition() { case "${LREGION:-$AWS_REGION}" in us-gov-*) echo aws-us-gov ;; cn-*) echo aws-cn ;; *) echo aws ;; esac; }
 print_s3_policy() {
   [[ -n "$BUCKET" ]] || { echo "(sessions-pipeline.ingestEdge.locker.bucket is empty in the release: no bucket to scope a policy to)"; return 1; }
   local p; p="$(partition)"
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
-     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" "$FAW_S3_JQ"'
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" "$FAW_S3_JQ"'
     { Version: "2012-10-17",
       Statement: ([
         { Sid: "ListSessionObjectVersions", Effect: "Allow", Action: "s3:ListBucketVersions",
@@ -770,7 +774,7 @@ print_iam_policy() {
   osreg="${OS_REGION:-${AWS_REGION:-<region>}}"; dom="${OPENSEARCH_DOMAIN:-<domain>}"
   placeholder "$dom" && dom="<domain>"
   jq -n --arg b "arn:$p:s3:::$BUCKET" --arg o "arn:$p:s3:::$BUCKET/$KEYROOT/*" --arg pre "$KEYROOT/*" \
-     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" --argjson faw "$( ((FAW)) && echo true || echo false)" \
+     --arg sum "arn:$p:s3:::$BUCKET/$KEYROOT/*/summary/*.json.enc" \
      --arg es "arn:$p:es:$osreg:$acct:domain/$dom/$OS_PREFIX-*/_delete_by_query" --argjson os "$( ((os)) && echo true || echo false)" --argjson s3 "$( ((s3)) && echo true || echo false)" \
      --arg eraser "$eraser" --arg ingest "$ingest" --argjson fgac "${ERASER_FGAC_ROLE//__PREFIX__/$OS_PREFIX}" "$FAW_S3_JQ"'
     { eraserRolePermissions: { Version: "2012-10-17",
