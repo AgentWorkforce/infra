@@ -708,6 +708,16 @@ printf '%s\n' "$VALUES0" > "$T/values.yaml"   # an older VALUES without any eras
 o="$(ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
 expect "rollback: api-off into a VALUES without the fence writes the fence and bytes too" '[[ $rc == 0 ]] && grep -q "fenceEnforced: true" "$T/values.yaml" && python3 -c "import re,sys; t=open(sys.argv[1]).read(); sys.exit(0 if re.search(r\"bytes:\n\s+enabled: true\", t) else 1)" "$T/values.yaml"'
 expect "rollback: api-off turns both API switches off and keeps fence + bytes" '[[ $rc == 0 ]] && jq -e ".fence and .bytes and (.api | not) and (.handoff | not)" "$W/state.json" >/dev/null'
+# A VALUES with the owner erase turned on by hand: api-off must clear it too, or the
+# chart's ownerEnabled-requires-api.enabled guard would refuse the rollback render.
+python3 - "$T/values.yaml" <<'X'
+import sys, yaml
+p = sys.argv[1]; v = yaml.safe_load(open(p))
+v.setdefault("sessions-pipeline", {}).setdefault("operatorSessionErase", {}).setdefault("api", {})["ownerEnabled"] = True
+open(p, "w").write(yaml.safe_dump(v))
+X
+o="$(ERASE_CONFIRM=yes run08 --stage api-off)"; rc=$?
+expect "rollback: api-off also clears a hand-set operatorSessionErase.api.ownerEnabled" '[[ $rc == 0 ]] && python3 -c "import sys,yaml; a=yaml.safe_load(open(sys.argv[1]))[\"sessions-pipeline\"][\"operatorSessionErase\"][\"api\"]; sys.exit(0 if a.get(\"ownerEnabled\") is False and a.get(\"enabled\") is False else 1)" "$T/values.yaml"'
 cat > "$T/handoff.py" <<'X'
 import re, sys
 # the relay-control.sessionErasureApi block of VALUES (block YAML, as set_values writes it)
