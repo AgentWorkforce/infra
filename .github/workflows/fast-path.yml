@@ -3,9 +3,8 @@
 # edit by hand:
 # change the source workflow, then run `python3 scripts/ci/render-fast-path.py`.
 #
-# Fast path: infra's release steps on Blacksmith runners, outside the shared
-# GitHub-hosted queue. Anyone with write access (people or agents) may start
-# it; nothing runs until Khaliq (khaliqgant) approves the `fast-path`
+# Fast path: infra's release steps on GitHub-hosted runners. Anyone with
+# write access may start it. Jobs run after Khaliq (khaliqgant) approves the `fast-path`
 # environment on the first job. Every later job needs that job. The stages:
 #
 #   candidate  release-candidate.yml: verify a published component image
@@ -32,8 +31,7 @@
 # Not here, on purpose: release-agent-relay.yml (the umbrella chart and the
 # release assets the agent-relay-X.Y.Z tag triggers). Customer upgrades verify
 # those attestations with --deny-self-hosted-runners and the
-# release-agent-relay.yml signer, and Blacksmith runners count as self-hosted,
-# so that publish stays on GitHub-hosted runners.
+# release-agent-relay.yml signer.
 name: fast-path
 run-name: fast-path ${{ inputs.ref }} (${{ inputs.reason }})
 'on':
@@ -99,7 +97,7 @@ permissions:
 jobs:
   gate:
     environment: fast-path
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
@@ -144,7 +142,7 @@ jobs:
     if: inputs.stage == 'candidate'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       REQUESTED_VERSION: ${{ github.event.inputs.version || '' }}
@@ -517,7 +515,7 @@ jobs:
     if: inputs.stage == 'tag'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
     - name: Require a merged release pull request (the source's event filter)
@@ -665,7 +663,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
@@ -697,7 +695,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -886,7 +884,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -911,7 +909,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     env:
       HELM_VERSION: v4.3.1
       KUBECONFORM_VERSION: v0.8.0
@@ -938,7 +936,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -975,7 +973,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1012,7 +1010,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1050,7 +1048,7 @@ jobs:
     if: inputs.stage == 'charts'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
       with:
@@ -1124,7 +1122,7 @@ jobs:
     - lint-db-guard-kind
     - lint-relaycast-smoke
     - lint-search-worker-role-kind
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       packages: write
@@ -1207,7 +1205,7 @@ jobs:
     if: inputs.stage == 'slack-relay-image'
     needs:
     - gate
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
     - uses: actions/checkout@v4
@@ -1289,7 +1287,7 @@ jobs:
     needs:
     - gate
     - slack-relay-test
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
