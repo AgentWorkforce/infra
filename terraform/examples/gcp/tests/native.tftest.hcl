@@ -338,6 +338,31 @@ run "adopts_existing_cloud_sql_and_bucket" {
   }
 }
 
+run "custom_release_grants_the_pinned_ingest_identity" {
+  command = apply
+
+  variables {
+    release_name             = "custom"
+    sessions_bucket_name     = null
+    existing_sessions_bucket = "customer-sessions"
+  }
+
+  assert {
+    condition = toset(keys(google_storage_bucket_iam_member.existing_sessions)) == toset([
+      "agent-relay/custom-worker",
+      "agent-relay/custom-alleyoop",
+      "agent-relay/agent-relay-session-ingest-api",
+      "agent-relay/agent-relay-read-api",
+      "agent-relay/agent-relay-search-indexer",
+    ])
+    error_message = "values-gcp.yaml pins the ingest ServiceAccount to agent-relay-session-ingest-api, so the bucket grant must use that name whatever the release name."
+  }
+  assert {
+    condition     = contains(keys(google_pubsub_topic_iam_member.pipeline_publisher), "agent-relay-session-ingest-api")
+    error_message = "Pub/Sub and the bucket must grant the same ingest identity."
+  }
+}
+
 run "adopted_cloud_sql_without_zone_creates_one" {
   command = apply
 
