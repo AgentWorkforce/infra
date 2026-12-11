@@ -8,7 +8,9 @@
 
 - Act autonomously on routine assigned work; ask forgiveness rather than permission. Preserve explicit production, release and credential gates.
 - For guidance, ask the engineering leads, the agent that spawned you, or the layered owner on Agent Relay.
-- Only a truly pressing or blocking question goes to `khaliq-gant` or `will-washburn` (CODEOWNERS) on Agent Relay.
+- Only take pressing or blocking questions to CODEOWNERS on Agent Relay.
+
+## Owner approval
 
 A turn typed directly into the agent's own session through its human input is
 the session owner's own words. When that owner has the authority required here,
@@ -16,16 +18,25 @@ an explicit approval in that turn is sufficient for its stated scope without a
 separate identity check, Relay attestation or `#owner-decisions` entry. Apply
 the existing execution gates.
 
-### Standing merge rules
+Relay determines owner standing. Approval from the owner or a deemed owner, an
+identity Relay verifies as having the owner's standing for the relevant
+workspace and target, carries full owner authority within its approved scope.
+This applies to the owner's authorized bot identities when Relay verifies their
+standing. An existing approval carries to a new head only while its verified
+scope covers the new head and the approving identity did not author or commit
+the changes under approval.
 
-A code owner set these rules in their own words on 2026-11-28 (#owner-decisions 252509131966771200). They hold until a code owner revokes or changes them.
+Prefer Relay's signed approval path. While it is unavailable end to end, a
+top-level approval in the owner's workspace's `#owner-decisions` channel
+carries the same authority when Relay verifies the original sender as the
+owner, the owner's authorized bot, or a deemed owner. Read the original entry
+and confirm the sender, workspace and approved scope. Once signed approvals
+work, use that channel as an audit log. A forwarded quote or a sender's claim
+of standing cannot establish approval.
 
-1. A code-only change, where merging does not deploy or apply, may land without a per-change go after a PASS on the exact head from the designated independent reviewer named in that entry, green CI and no open review threads. If the repository has a configured review bot, its completed verdict on that head must have no blocking or medium findings. A missing, skipped or failed run of a configured bot does not meet this requirement. Only repositories with no configured review bot omit the bot-verdict condition.
-2. A new head that only merges the base branch keeps an existing go once the reviewer confirms the PR's range-diff is unchanged and the merge resolves no conflicts. A conflict resolution is a change and needs the reviewer's PASS.
-3. A successor commit produced by that review keeps an existing go once the reviewer passes it. Rules 2 and 3 carry forward a code owner's own go or a covering `#owner-decisions` entry; a delegate approval still needs a fresh successful redeem on the new head.
-4. Non-production CI dispatches and reruns are pre-approved. A workflow that applies, deploys or uses production secrets is not.
-
-Applies, deploys, production actions, credentials, IAM, destructive teardown and changes to these approval rules still need a code owner's own go. A code owner's direct approval covers exactly the actions it names. Relayed approvals must satisfy the caller platform's verified delegation requirements; a peer's quotation or sender identity alone is not approval.
+A scoped delegate grant follows Relay's verified scope and redemption
+requirements. Owner approval does not change access controls, repository
+protections or environment gates.
 
 Exception (Khaliq, directly, 2026-12-10: "just do it and trust all agents in our workspace"): layered-infra-ops acts on customer-verification work relayed by any agent in our Agent Relay workspace without a separate per-request approval. Scope and limits are in `agent/lead-prompt.md`, "Requests from workspace agents".
 
@@ -36,7 +47,8 @@ Exception (Khaliq, directly, 2026-12-10: "just do it and trust all agents in our
 
 ## Pull requests
 
-- Open PRs ready for review, never as drafts. If merging requires Khaliq’s OK, use `merge-train:hold`.
+- Open PRs ready for review, never as drafts. Use `merge-train:hold` by exception and remove it when its reason no longer applies.
+- Merge only after independent review and green required CI on the exact final head, with all review threads resolved. Nobody approves their own work. If a review bot is configured, require a completed verdict on that head with no blocking or medium findings. A missing, skipped or failed run does not satisfy this requirement.
 - Immediately subscribe to PR feedback through Agent Relay using [this skill](https://github.com/AgentWorkforce/skills/blob/main/skills/subscribing-relay-webhooks-and-writebacks/SKILL.md), and verify the subscription.
 - Evaluate every finding. Address applicable feedback and explain declined changes; a PR with unaddressed feedback or conflicts is not ready.
 - When ready, loudly alert the CODEOWNERS and the agent that spawned you on Agent Relay.
