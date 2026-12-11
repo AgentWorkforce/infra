@@ -121,6 +121,12 @@ resource "google_compute_security_policy" "this" {
 
   lifecycle {
     precondition {
+      # Every proxied request carries the origin secret header, so a client rule that admitted on it would admit everyone.
+      # A conditional, not ||: Terraform before 1.9 evaluates both sides of ||, and the header may be null.
+      condition     = local.secret_header ? !anytrue([for r in local.sp.client_ip_rules : contains(r.request_headers, lower(nonsensitive(var.origin_secret_header.name)))]) : true
+      error_message = "client_ip_rules request_headers may not name the origin secret header: the proxy adds it to every request, so the rule would admit all traffic."
+    }
+    precondition {
       condition     = length(local.sp.client_ip_rules) == 0 || (local.secret_header && (local.client_ip_header != null || !local.client_rules_use_user_ip))
       error_message = "client_ip_rules trust headers the proxy sets, so they need origin_secret_header (proof the request came through the proxy). Rules with cidrs, address_groups or a rate_limit also need client_ip_header or cloudflare.enabled."
     }

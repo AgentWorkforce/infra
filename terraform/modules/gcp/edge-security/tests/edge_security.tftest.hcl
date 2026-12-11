@@ -901,3 +901,20 @@ run "client_rule_refuses_the_configured_client_ip_header" {
   }
   expect_failures = [var.security_policy]
 }
+
+# The proxy adds the origin secret header to every request, so admitting on it
+# would admit everyone.
+run "client_rule_refuses_the_origin_secret_header" {
+  command = plan
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [{ name = "staff", path_prefixes = ["/"], request_headers = ["x-origin-auth"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [google_compute_security_policy.this]
+}
