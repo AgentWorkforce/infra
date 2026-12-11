@@ -82,11 +82,11 @@ repository.
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| bucket\_name | The private pull-releases bucket. One bucket serves every pull profile, one prefix each (pull/<profile>/). | `string` | n/a | yes |
+| bucket\_name | The private pull-releases bucket. One bucket serves every pull profile, one prefix each (`pull/<profile>/`). | `string` | n/a | yes |
 | noncurrent\_version\_days | Days a replaced or deleted object version is kept. | `number` | `90` | no |
-| publisher | One upload role per readers profile, for relay-app's Desktop Promote (that profile's PULL\_RELEASES\_AWS\_ROLE\_ARN). Each role trusts only GitHub OIDC tokens for repo:<publisher\_repository>:environment:desktop-<profile> and may write only pull/<profile>/, so one profile's environment can never overwrite another's bundles. create = false (the default) makes no IAM. The account has at most one GitHub OIDC provider: pass exactly one of github\_oidc\_provider\_arn (an existing provider) or create\_oidc\_provider = true. | ```object({ create = optional(bool, false) role_name_prefix = optional(string, "desktop-pull-publisher") role_path = optional(string, "/") permissions_boundary = optional(string) create_oidc_provider = optional(bool, false) github_oidc_provider_arn = optional(string) })``` | `{}` | no |
-| publisher\_repository | The GitHub repository whose desktop-<profile> environments may assume the publisher roles (owner/name). | `string` | `"AgentWorkforce/relay-app"` | no |
-| readers | The AWS accounts that may read each profile's prefix: profile id => account ids. Each account's root is granted s3:GetObject on pull/<profile>/* and s3:ListBucket limited to that prefix, so the customer decides which of its own principals may read (their IAM policy must also allow it). Keep real values in private tfvars. | `map(list(string))` | `{}` | no |
+| publisher | One upload role per readers profile, for relay-app's Desktop Promote (that profile's PULL\_RELEASES\_AWS\_ROLE\_ARN). Each role trusts only GitHub OIDC tokens for `repo:<publisher_repository>:environment:desktop-<profile>` and may write only `pull/<profile>/`, so one profile's environment can never overwrite another's bundles. create = false (the default) makes no IAM. The account has at most one GitHub OIDC provider: pass exactly one of github\_oidc\_provider\_arn (an existing provider) or create\_oidc\_provider = true. | ```object({ create = optional(bool, false) role_name_prefix = optional(string, "desktop-pull-publisher") role_path = optional(string, "/") permissions_boundary = optional(string) create_oidc_provider = optional(bool, false) github_oidc_provider_arn = optional(string) })``` | `{}` | no |
+| publisher\_repository | The GitHub repository whose `desktop-<profile>` environments may assume the publisher roles (owner/name). | `string` | `"AgentWorkforce/relay-app"` | no |
+| readers | The AWS accounts that may read each profile's prefix: profile id => account ids. Each account's root is granted s3:GetObject on `pull/<profile>/*` and s3:ListBucket limited to that prefix, so the customer decides which of its own principals may read (their IAM policy must also allow it). Keep real values in private tfvars. | `map(list(string))` | `{}` | no |
 | tags | Tags for every resource. | `map(string)` | `{}` | no |
 
 ### Outputs
@@ -95,6 +95,6 @@ repository.
 | ---- | ----------- |
 | bucket\_name | The pull-releases bucket. |
 | bucket\_region | The bucket's region (relay-app's PULL\_RELEASES\_AWS\_REGION variable). |
-| publisher\_role\_arns | Each profile's PULL\_RELEASES\_AWS\_ROLE\_ARN (relay-app desktop-<profile> environment secret); empty when publisher.create is false. |
-| pull\_s3\_uris | Each reader profile's PULL\_RELEASES\_S3\_URI (relay-app desktop-<profile> environment secret). |
+| publisher\_role\_arns | Each profile's PULL\_RELEASES\_AWS\_ROLE\_ARN (relay-app `desktop-<profile>` environment secret); empty when publisher.create is false. |
+| pull\_s3\_uris | Each reader profile's PULL\_RELEASES\_S3\_URI (relay-app `desktop-<profile>` environment secret). |
 <!-- END_TF_DOCS -->

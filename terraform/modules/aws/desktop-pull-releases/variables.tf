@@ -1,5 +1,5 @@
 variable "bucket_name" {
-  description = "The private pull-releases bucket. One bucket serves every pull profile, one prefix each (pull/<profile>/)."
+  description = "The private pull-releases bucket. One bucket serves every pull profile, one prefix each (`pull/<profile>/`)."
   type        = string
 
   validation {
@@ -12,7 +12,7 @@ variable "bucket_name" {
 variable "readers" {
   description = <<-EOT
     The AWS accounts that may read each profile's prefix: profile id => account ids. Each account's root is
-    granted s3:GetObject on pull/<profile>/* and s3:ListBucket limited to that prefix, so the customer decides
+    granted s3:GetObject on `pull/<profile>/*` and s3:ListBucket limited to that prefix, so the customer decides
     which of its own principals may read (their IAM policy must also allow it). Keep real values in private
     tfvars.
   EOT
@@ -33,7 +33,7 @@ variable "publisher" {
   description = <<-EOT
     One upload role per readers profile, for relay-app's Desktop Promote (that profile's
     PULL_RELEASES_AWS_ROLE_ARN). Each role trusts only GitHub OIDC tokens for
-    repo:<publisher_repository>:environment:desktop-<profile> and may write only pull/<profile>/, so one profile's
+    `repo:<publisher_repository>:environment:desktop-<profile>` and may write only `pull/<profile>/`, so one profile's
     environment can never overwrite another's bundles. create = false (the default) makes no IAM. The
     account has at most one GitHub OIDC provider: pass exactly one of github_oidc_provider_arn (an existing
     provider) or create_oidc_provider = true.
@@ -62,7 +62,7 @@ variable "publisher" {
 }
 
 variable "publisher_repository" {
-  description = "The GitHub repository whose desktop-<profile> environments may assume the publisher roles (owner/name)."
+  description = "The GitHub repository whose `desktop-<profile>` environments may assume the publisher roles (owner/name)."
   type        = string
   default     = "AgentWorkforce/relay-app"
 
