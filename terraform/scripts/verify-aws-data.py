@@ -67,6 +67,21 @@ def flat(value):
     return [value] if isinstance(value, str) else list(value) if isinstance(value, list) else []
 
 
+def denies_kms_writes(statement, bucket):
+    if not isinstance(statement, dict) or any(k in statement for k in ("NotPrincipal", "NotAction", "NotResource")):
+        return False
+    condition = statement.get("Condition")
+    return (
+        statement.get("Effect") == "Deny"
+        and statement.get("Principal") in ("*", {"AWS": "*"}, {"AWS": ["*"]})
+        and "s3:PutObject" in flat(statement.get("Action"))
+        and f"arn:aws:s3:::{bucket}/*" in flat(statement.get("Resource"))
+        and isinstance(condition, dict) and list(condition) == ["StringEquals"]
+        and isinstance(condition["StringEquals"], dict) and list(condition["StringEquals"]) == ["s3:x-amz-server-side-encryption"]
+        and sorted(flat(condition["StringEquals"]["s3:x-amz-server-side-encryption"])) == ["aws:kms", "aws:kms:dsse"]
+    )
+
+
 def fields(value, keys):
     require(isinstance(value, dict) and set(value) == set(keys))
 
@@ -295,8 +310,9 @@ def configuration(session, config, *, installation):
     statements = policy.get("Statement", [])
     require(any(s.get("Effect") == "Deny" and s.get("Condition", {}).get("Bool", {}).get("aws:SecureTransport") in (False, "false") for s in statements))
     if expected["sse_algorithm"] == "AES256":
-        # SSE-S3 buckets must also refuse explicit SSE-KMS writes (DenySSEKMSWrites).
-        require(any(s.get("Effect") == "Deny" and {"aws:kms", "aws:kms:dsse"} <= set(flat(s.get("Condition", {}).get("StringEquals", {}).get("s3:x-amz-server-side-encryption"))) and "s3:PutObject" in flat(s.get("Action")) for s in statements))
+        # SSE-S3 buckets must also refuse explicit SSE-KMS writes (DenySSEKMSWrites)
+        # from every principal on every object, with no narrowing condition.
+        require(any(denies_kms_writes(s, bucket) for s in statements))
     search = config["search"]
     domain = session.client("opensearch").describe_domain(DomainName=search["domain_name"])["DomainStatus"]
     require(domain["ARN"] == search["domain_arn"] and domain["Endpoints"]["vpc"] == urlsplit(search["url"]).hostname and domain["VPCOptions"].get("VPCId"))

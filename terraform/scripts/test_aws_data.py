@@ -353,7 +353,8 @@ class S3OwnerBinding(unittest.TestCase):
 class SessionsBucketEncryption(unittest.TestCase):
     """configuration compares the bucket's default encryption with what the root exported."""
     TLS = {"Effect": "Deny", "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
-    KMS_DENY = {"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::b/*", "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
+    BUCKET = fixture()["storage"]["bucket"]
+    KMS_DENY = {"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{BUCKET}/*", "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
 
     def run_configuration(self, storage, rule, statements):
         c = fixture(); c["storage"].update(storage)
@@ -385,6 +386,32 @@ class SessionsBucketEncryption(unittest.TestCase):
         for storage, rule, statements in cases:
             with self.subTest(storage=storage, rule=rule), self.assertRaises(probe.Failed):
                 self.run_configuration(storage, rule, statements)
+
+    def test_sse_s3_accepts_aws_normalised_deny(self):
+        # AWS may return a one-item Principal as {"AWS": "*"} and lists in another order.
+        deny = dict(self.KMS_DENY, Principal={"AWS": "*"}, Action=["s3:PutObject"], Resource=[f"arn:aws:s3:::{self.BUCKET}/*"], Condition={"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms:dsse", "aws:kms"]}})
+        self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}, [self.TLS, deny])
+
+    def test_sse_s3_refuses_a_narrower_or_conditional_deny(self):
+        aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
+        cond = self.KMS_DENY["Condition"]
+        narrower = (
+            {"Resource": f"arn:aws:s3:::{self.BUCKET}/archive/*"},                                        # narrower Resource
+            {"Resource": "arn:aws:s3:::other-bucket/*"},                                                  # another bucket
+            {"Principal": {"AWS": "arn:aws:iam::111111111111:role/one-writer"}},                          # non-* Principal
+            {"Condition": {**cond, "StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/legacy-*"}}},  # extra condition operator
+            {"Condition": {"StringEquals": {**cond["StringEquals"], "aws:SourceVpce": "vpce-123"}}},      # extra condition key
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms"]}}},            # misses DSSE-KMS
+            {"Effect": "Allow"},
+            {"Action": "s3:GetObject"},
+        )
+        for change in narrower:
+            with self.subTest(change=change), self.assertRaises(probe.Failed):
+                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, dict(self.KMS_DENY, **change)])
+        notprincipal = {k: v for k, v in self.KMS_DENY.items() if k != "Principal"}
+        notprincipal["NotPrincipal"] = {"AWS": "arn:aws:iam::111111111111:role/exempt"}
+        with self.assertRaises(probe.Failed):
+            self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, notprincipal])
 
     def test_schema_refuses_unknown_algorithm_or_sse_s3_bucket_key(self):
         for change in ({"sse_algorithm": "aws:kms:dsse"}, {"sse_algorithm": "AES256", "bucket_key_enabled": True}, {"bucket_key_enabled": "true"}):

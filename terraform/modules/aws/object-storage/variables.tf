@@ -15,7 +15,7 @@ variable "kms_key_arn" {
 }
 
 variable "sse_algorithm" {
-  description = "Bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn, the default) or \"AES256\" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256. Changing it on an existing bucket is an in-place update that affects new objects only: existing SSE-KMS objects stay SSE-KMS until rewritten. AES256 cannot be combined with history_upload."
+  description = "Bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn, the default) or \"AES256\" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256. Changing it on an existing bucket updates the encryption configuration in place, and AES256 also adds a DenySSEKMSWrites statement to the bucket policy (a Deny on PutObject that explicitly requests SSE-KMS); it affects new objects only: existing SSE-KMS objects stay SSE-KMS until rewritten. AES256 cannot be combined with history_upload."
   type        = string
   default     = "aws:kms"
   nullable    = false
