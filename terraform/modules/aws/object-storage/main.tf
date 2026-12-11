@@ -156,7 +156,8 @@ locals {
   # With SSE-S3 the bucket default only covers writes that name no encryption.
   # Refuse writes that explicitly ask for SSE-KMS/DSSE-KMS or SSE-C (PutObject,
   # and CopyObject/CreateMultipartUpload, which S3 authorizes as s3:PutObject),
-  # so no new object lacks the MD5 ETag the fence-aware session erase needs.
+  # which the fence-aware session erase refuses. They constrain encryption only,
+  # not upload mode (a multipart upload never has an MD5 ETag).
   # Writes with no header or an explicit AES256 header are unaffected. A policy
   # deny (not the newer blocked_encryption_types) keeps every aws 6.x provider.
   # One conditional list per statement: their Condition shapes differ.

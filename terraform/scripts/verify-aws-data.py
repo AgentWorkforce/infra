@@ -80,8 +80,16 @@ def denies_writes(statement, bucket, operator, key, values):
         and f"arn:aws:s3:::{bucket}/*" in flat(statement.get("Resource"))
         and isinstance(condition, dict) and list(condition) == [operator]
         and isinstance(condition[operator], dict) and list(condition[operator]) == [key]
-        and sorted(str(v).lower() for v in flat_any(condition[operator][key])) == values
+        and condition_values(operator, condition[operator][key]) == values
     )
+
+
+def condition_values(operator, value):
+    # StringEquals is case-sensitive and S3 sends exactly "aws:kms"/"aws:kms:dsse":
+    # compare those strings exactly. Only Null's boolean may come back as "false" or false.
+    if operator == "Null":
+        return sorted("false" if v is False else v for v in flat_any(value))
+    return sorted(v for v in flat_any(value) if isinstance(v, str)) if all(isinstance(v, str) for v in flat_any(value)) else None
 
 
 def denies_kms_writes(statement, bucket):

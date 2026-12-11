@@ -29,7 +29,7 @@ session erase (`08-session-erase.sh`) needs. Default encryption is
 no change), which the erase refuses when the fence-aware workers are on, or
 `"AES256"` (SSE-S3), which it accepts and which `terraform.tfvars.example` sets
 for a new install. Switching an existing state updates the bucket's encryption
-configuration and bucket policy (adding denies on explicit SSE-KMS and SSE-C writes) in
+configuration and bucket policy (adding denies on explicit SSE-KMS, DSSE-KMS and SSE-C writes) in
 place and affects new objects only: objects
 already written stay SSE-KMS and those sessions stay refused until rewritten.
 With `"AES256"`, `kms_key_arn` no longer encrypts new bucket objects (it still

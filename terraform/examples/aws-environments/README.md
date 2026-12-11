@@ -473,7 +473,7 @@ session erase. Two gaps:
   those sessions until they are rewritten. If a customer-managed `kms_key_arn`
   encrypted them, keep it set and its key enabled, not scheduled for deletion,
   while any remain (with `null` they use `aws/s3`; nothing to keep). With `"AES256"` the
-  bucket policy also denies writes that explicitly request SSE-KMS
+  bucket policy also denies writes that explicitly request SSE-KMS or DSSE-KMS
   (`DenySSEKMSWrites`) or SSE-C (`DenySSECWrites`); with `sessions_bucket_unmanaged = ["policy"]` this state
   does not write it, so merge it by hand (statement in
   [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings))

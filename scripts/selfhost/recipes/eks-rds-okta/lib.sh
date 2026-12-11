@@ -670,6 +670,39 @@ PY
 # delete. Prints "OK|NO|UNKNOWN <check> <text>" lines, check = versioning, mfa-delete,
 # encryption or lifecycle; an answer this login can't get is UNKNOWN. An empty KEYROOT (it
 # could not be resolved) checks lifecycle rules over the whole bucket instead of one prefix.
+# An SSE-S3 sessions bucket's policy should carry the exact DenySSEKMSWrites and
+# DenySSECWrites statements (docs/self-hosted-eks.md#sessions-bucket-settings), so no
+# writer creates an SSE-KMS, DSSE-KMS or SSE-C object. Read-only (s3api get-bucket-policy).
+# StringEquals values are compared exactly (case-sensitive); only Null's false may be a JSON boolean.
+sessions_bucket_policy_denies() {
+  local b="$1" err="$2" out missing code
+  if out="$(aws s3api get-bucket-policy --bucket "$b" --output json 2>"$err")"; then
+    missing="$(jq -r --arg b "$b" '
+      def flat: if type == "array" then . else [.] end;
+      def deny($op; $key; $vals):
+        type == "object" and .Effect == "Deny"
+        and (has("NotPrincipal") or has("NotAction") or has("NotResource") | not)
+        and (.Principal == "*" or .Principal == {"AWS": "*"} or .Principal == {"AWS": ["*"]})
+        and ((.Action | flat) | index("s3:PutObject") != null)
+        and ((.Resource | flat) | any(test("^arn:aws[a-z-]*:s3:::" + ($b | gsub("\\."; "\\.")) + "/\\*$")))
+        and ((.Condition // {}) | keys) == [$op]
+        and ((.Condition[$op] | type) == "object" and (.Condition[$op] | keys) == [$key])
+        and ((.Condition[$op][$key] | flat | map(if . == false and $op == "Null" then "false" else . end)) | sort) == $vals;
+      (.Policy | fromjson | .Statement | flat) as $s
+      | [ (if any($s[]; deny("StringEquals"; "s3:x-amz-server-side-encryption"; ["aws:kms", "aws:kms:dsse"])) then empty else "DenySSEKMSWrites" end),
+          (if any($s[]; deny("Null"; "s3:x-amz-server-side-encryption-customer-algorithm"; ["false"])) then empty else "DenySSECWrites" end) ]
+      | join(" ")' <<<"$out" 2>/dev/null || echo unreadable)"
+    if [[ "$missing" == unreadable ]]; then echo "UNKNOWN policy the bucket policy of $b could not be parsed :: confirm with the AWS admin it has the DenySSEKMSWrites and DenySSECWrites statements from docs/self-hosted-eks.md#sessions-bucket-settings"
+    elif [[ -z "$missing" ]]; then echo "OK policy sessions bucket $b policy denies SSE-KMS/DSSE-KMS and SSE-C writes (DenySSEKMSWrites, DenySSECWrites)"
+    else echo "NO policy sessions bucket $b policy lacks the exact $missing statement(s) :: the AWS admin merges them from docs/self-hosted-eks.md#sessions-bucket-settings (\"Bucket policy for an SSE-S3 sessions bucket\"); a bucket from the Terraform examples with sessions_bucket_encryption = \"AES256\" gets them from the next apply"; fi
+  else
+    code="$(grep -oE '[A-Za-z]+(Error|Exception|Denied|NotFound|Configuration)[A-Za-z]*' "$err" | head -n1 || true)"
+    grep -q NoSuchBucketPolicy "$err" && code=NoSuchBucketPolicy
+    if [[ "$code" == NoSuchBucketPolicy* ]]; then echo "NO policy sessions bucket $b has no bucket policy, so no DenySSEKMSWrites/DenySSECWrites :: the AWS admin adds them from docs/self-hosted-eks.md#sessions-bucket-settings (\"Bucket policy for an SSE-S3 sessions bucket\")"
+    else echo "UNKNOWN policy can't read the bucket policy of $b with this login (${code:-error}; s3:GetBucketPolicy) :: confirm with the AWS admin it has the DenySSEKMSWrites and DenySSECWrites statements from docs/self-hosted-eks.md#sessions-bucket-settings"; fi
+  fi
+}
+
 sessions_bucket_erase_checks() {
   local b="$1" kr="${2:-}" out err code st mfa hits algs scope
   err="$(private_tmp)"
@@ -701,6 +734,7 @@ sessions_bucket_erase_checks() {
     if [[ "$code" == ServerSideEncryptionConfigurationNotFound* ]]; then echo "OK encryption sessions bucket $b default encryption none"
     else echo "UNKNOWN encryption can't read default encryption of bucket $b with this login (${code:-error}; s3:GetEncryptionConfiguration) :: confirm with the AWS admin it is none or SSE-S3 (AES256), never aws:kms"; fi
   fi
+  [[ "${algs:-}" == AES256 ]] && sessions_bucket_policy_denies "$b" "$err"
   if [[ -n "$kr" ]]; then scope="under $kr/"; else scope="anywhere in the bucket (the key root is unknown)"; fi
   if out="$(aws s3api get-bucket-lifecycle-configuration --bucket "$b" --output json 2>"$err")"; then
     [[ -n "${out//[[:space:]]/}" ]] || out='{}'

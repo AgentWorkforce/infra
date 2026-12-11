@@ -405,6 +405,10 @@ class SessionsBucketEncryption(unittest.TestCase):
             {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms"]}}},            # misses DSSE-KMS
             {"Effect": "Allow"},
             {"Action": "s3:GetObject"},
+            # StringEquals is case-sensitive: these deny nothing S3 actually sends.
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["AWS:KMS", "AWS:KMS:DSSE"]}}},
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["Aws:Kms", "aws:kms:dsse"]}}},
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:KMS:dsse"]}}},
         )
         for change in narrower:
             with self.subTest(change=change), self.assertRaises(probe.Failed):
@@ -426,6 +430,8 @@ class SessionsBucketEncryption(unittest.TestCase):
             {"Resource": f"arn:aws:s3:::{self.BUCKET}/archive/*"},
             {"Principal": {"AWS": "arn:aws:iam::111111111111:role/one-writer"}},
             {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "true"}}},  # inverted
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": True}}},    # inverted, JSON boolean
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "FALSE"}}}, # only the exact forms are accepted (fails closed)
             {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}, "StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/legacy-*"}}},
         )
         for change in bad:

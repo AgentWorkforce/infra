@@ -162,6 +162,7 @@ else
       versioning) note="08-session-erase.sh refuses it at --stage bytes, and at --stage fence with the fence-aware workers" ;;
       encryption|lifecycle) note="with the fence-aware workers 08-session-erase.sh refuses it at --stage fence and --stage bytes" ;;
       mfa-delete) note="08-session-erase.sh does not check this; the eraser's version deletes fail" ;;
+      policy) note="08-session-erase.sh does not check this; without them a writer can still create SSE-KMS or SSE-C objects the fence-aware erase refuses" ;;
       *) note="" ;;
     esac
     case "$st" in

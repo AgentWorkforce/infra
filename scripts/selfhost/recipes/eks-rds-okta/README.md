@@ -231,7 +231,9 @@ aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Sta
 `08-session-erase.sh` checks only part of this: versioning at `--stage bytes`
 (and at `--stage fence` with the fence-aware workers), lifecycle rules and
 encryption only with the fence-aware workers, and never MFA delete.
-`bash 01-preflight.sh` checks all four, read-only (`s3api get-bucket-versioning`,
+`bash 01-preflight.sh` checks all four (and, on an SSE-S3 bucket, the
+`DenySSEKMSWrites`/`DenySSECWrites` bucket-policy statements via
+`get-bucket-policy`), read-only (`s3api get-bucket-versioning`,
 `get-bucket-encryption`, `get-bucket-lifecycle-configuration`). It takes the
 bucket and key root from the same files the install passes to Helm
 (`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout overlay

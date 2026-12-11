@@ -111,7 +111,8 @@ in the middle of an erase upgrade.
 | MFA delete | **not checked** (the erase then fails when it deletes) | WARN |
 
 `bash 01-preflight.sh` in the [EKS recipe](../scripts/selfhost/recipes/eks-rds-okta/README.md)
-is the complete read-only check. It reads all four settings with `s3api get-*`
+is the complete read-only check. It reads all four settings (and, on an SSE-S3 bucket, the
+`DenySSEKMSWrites`/`DenySSECWrites` bucket-policy statements) with `s3api get-*`
 only. It takes the bucket and key root from the same values files the install
 passes to Helm (`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout
 overlay `$STATE_DIR/hoopdb-layout-values.yaml` when there is one), else from
@@ -173,9 +174,11 @@ AWS-managed `aws/s3` key and there is no customer key to keep.
 policy also denies any `s3:PutObject` (including copies and multipart uploads)
 that explicitly requests SSE-KMS or DSSE-KMS (`DenySSEKMSWrites`) or SSE-C
 (`DenySSECWrites`), so a writer configured with such a header gets
-`AccessDenied` instead of creating an object without the MD5 ETag the
-fence-aware erase needs. Writes with no encryption header, or an explicit
-`AES256` one, are unaffected. The `aws-environments` live verifier requires
+`AccessDenied` instead of creating an SSE-KMS, DSSE-KMS or SSE-C object.
+Writes with no encryption header, or an explicit `AES256` one, are
+unaffected. The denies constrain encryption only, not upload mode: on their
+own they do not make every new object eligible for the fence-aware erase (a
+multipart upload, for example, never has an MD5 ETag). The `aws-environments` live verifier requires
 both statements exactly as below on an SSE-S3 bucket. For a bucket you manage
 yourself, or with `sessions_bucket_unmanaged = ["policy"]` (`aws-environments`,
 where this state does not write the policy), merge them into the bucket policy

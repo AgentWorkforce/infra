@@ -1056,6 +1056,7 @@ case "$*" in
   *get-bucket-versioning*) [[ -n "${SB_VER_ERR:-}" ]] && { echo "$SB_VER_ERR" >&2; exit 254; }; printf '%s' "${SB_VER:-}" ;;
   *get-bucket-encryption*) [[ -n "${SB_ENC_ERR:-}" ]] && { echo "$SB_ENC_ERR" >&2; exit 254; }; printf '%s' "${SB_ENC:-}" ;;
   *get-bucket-lifecycle-configuration*) [[ -n "${SB_LC_ERR:-}" ]] && { echo "$SB_LC_ERR" >&2; exit 254; }; printf '%s' "${SB_LC:-}" ;;
+  *get-bucket-policy*) [[ -n "${SB_POL_ERR:-}" ]] && { echo "$SB_POL_ERR" >&2; exit 254; }; printf '%s' "${SB_POL:-}" ;;
   *) echo "stub aws: unexpected $*" >&2; exit 9 ;;
 esac
 X
@@ -1074,13 +1075,38 @@ NOLC='An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucke
 NOENC='An error occurred (ServerSideEncryptionConfigurationNotFoundError) when calling the GetBucketEncryption operation'
 KMS='{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"}}]}}'
 S3E='{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}}'
+# get-bucket-policy answers {"Policy": "<policy JSON as a string>"}
+polj() { jq -cn --argjson s "$1" '{Policy: ({Version: "2012-10-17", Statement: $s} | tojson)}'; }
+KMSD='{"Sid":"DenySSEKMSWrites","Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::bkt/*","Condition":{"StringEquals":{"s3:x-amz-server-side-encryption":["aws:kms","aws:kms:dsse"]}}}'
+SSECD='{"Sid":"DenySSECWrites","Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::bkt/*","Condition":{"Null":{"s3:x-amz-server-side-encryption-customer-algorithm":"false"}}}'
+TLSD='{"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::bkt","arn:aws:s3:::bkt/*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}'
+POL_OK="$(polj "[$TLSD,$KMSD,$SSECD]")"
 o="$(SB_VER='' SB_ENC_ERR="$NOENC" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
 expect "bucket check: a never-versioned bucket (empty answer) is NO with the put-bucket-versioning fix" \
   'grep -q "^NO versioning sessions bucket bkt versioning is Disabled :: the eraser supports versioned buckets only; the AWS admin enables it: aws s3api put-bucket-versioning --bucket bkt --versioning-configuration Status=Enabled$" <<<"$o" && grep -q "^OK lifecycle no lifecycle rule on bucket bkt$" <<<"$o" && grep -q "^OK encryption sessions bucket bkt default encryption none$" <<<"$o"'
 o="$(SB_VER='{"Status":"Suspended"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
 expect "bucket check: Suspended versioning is NO" 'grep -q "^NO versioning sessions bucket bkt versioning is Suspended" <<<"$o"'
-o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
-expect "bucket check: Enabled, MFA delete off, SSE-S3, no lifecycle -> all four OK" '[[ "$(grep -c "^OK " <<<"$o")" == 4 && "$(grep -c -v "^OK " <<<"$o")" == 0 ]] && grep -q "^OK encryption sessions bucket bkt default encryption AES256 (SSE-S3)$" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_POL="$POL_OK" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket check: Enabled, MFA delete off, SSE-S3 with both policy denies, no lifecycle -> all five OK" '[[ "$(grep -c "^OK " <<<"$o")" == 5 && "$(grep -c -v "^OK " <<<"$o")" == 0 ]] && grep -q "^OK encryption sessions bucket bkt default encryption AES256 (SSE-S3)$" <<<"$o" && grep -q "^OK policy sessions bucket bkt policy denies SSE-KMS/DSSE-KMS and SSE-C writes" <<<"$o"'
+# The SSE-S3 policy check: exact statements only (case-sensitive values), read-only, UNKNOWN when unreadable.
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_POL="$(polj "[{\"Sid\":\"X\",\"Effect\":\"Deny\",\"Principal\":{\"AWS\":\"*\"},\"Action\":[\"s3:PutObject\"],\"Resource\":[\"arn:aws:s3:::bkt/*\"],\"Condition\":{\"StringEquals\":{\"s3:x-amz-server-side-encryption\":[\"aws:kms:dsse\",\"aws:kms\"]}}},{\"Sid\":\"Y\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::bkt/*\",\"Condition\":{\"Null\":{\"s3:x-amz-server-side-encryption-customer-algorithm\":false}}}]")" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket policy check: AWS-normalised forms (AWS:* principal, lists, JSON false) are OK" 'grep -q "^OK policy " <<<"$o"'
+for c in "kms-missing|[$TLSD,$SSECD]|DenySSEKMSWrites" "ssec-missing|[$TLSD,$KMSD]|DenySSECWrites" \
+         "upper-case|[$(sed 's/"aws:kms","aws:kms:dsse"/"AWS:KMS","AWS:KMS:DSSE"/' <<<"$KMSD"),$SSECD]|DenySSEKMSWrites" \
+         "mixed-case|[$(sed 's/"aws:kms","aws:kms:dsse"/"Aws:Kms","aws:kms:dsse"/' <<<"$KMSD"),$SSECD]|DenySSEKMSWrites" \
+         "narrower|[$(sed 's|bkt/\*|bkt/archive/*|' <<<"$KMSD"),$SSECD]|DenySSEKMSWrites" \
+         "one-principal|[$(sed 's|"Principal":"\*"|"Principal":{"AWS":"arn:aws:iam::111111111111:role/w"}|' <<<"$KMSD"),$SSECD]|DenySSEKMSWrites" \
+         "inverted-ssec|[$KMSD,$(sed 's/"false"/"true"/' <<<"$SSECD")]|DenySSECWrites"; do
+  IFS='|' read -r name stmts miss <<<"$c"
+  o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_POL="$(polj "$stmts")" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+  expect "bucket policy check: $name is NO naming $miss" 'grep -q "^NO policy sessions bucket bkt policy lacks the exact $miss statement(s) :: .*docs/self-hosted-eks.md#sessions-bucket-settings" <<<"$o"'
+done
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_POL_ERR='An error occurred (NoSuchBucketPolicy) when calling the GetBucketPolicy operation' SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket policy check: no bucket policy is NO" 'grep -q "^NO policy sessions bucket bkt has no bucket policy" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_POL_ERR='An error occurred (AccessDenied) when calling the GetBucketPolicy operation' SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket policy check: a denied policy read is UNKNOWN, never OK or NO" 'grep -q "^UNKNOWN policy can.t read the bucket policy of bkt with this login (AccessDenied; s3:GetBucketPolicy)" <<<"$o" && ! grep -qE "^(OK|NO) policy" <<<"$o"'
+o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$KMS" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
+expect "bucket policy check: only for SSE-S3 (an aws:kms bucket reads no policy)" '! grep -qE "^(OK|NO|UNKNOWN) policy " <<<"$o"'
 o="$(SB_VER='{"Status":"Enabled","MFADelete":"Enabled"}' SB_ENC="$S3E" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
 expect "bucket check: MFA delete on is NO" 'grep -q "^NO mfa-delete sessions bucket bkt has MFA delete on: .* :: the bucket owner turns it off" <<<"$o" && grep -q "^OK versioning sessions bucket bkt versioning Enabled" <<<"$o"'
 o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$KMS" SB_LC_ERR="$NOLC" sbc bkt 96bulls)"
@@ -1101,7 +1127,7 @@ o="$(SB_VER='{"Status":"Enabled"}' SB_ENC="$S3E" SB_LC="$DM" sbc bkt)"
 expect "bucket check: an unknown key root checks every rule in the bucket (never assumes 96bulls/)" 'grep -q "^NO lifecycle .*anywhere in the bucket (the key root is unknown): r (ExpiredObjectDeleteMarker)" <<<"$o"'
 o="$(SB_VER_ERR='An error occurred (AccessDenied) when calling the GetBucketVersioning operation' SB_ENC_ERR='An error occurred (AccessDenied) when calling the GetBucketEncryption operation' SB_LC_ERR='An error occurred (AccessDenied) when calling the GetBucketLifecycleConfiguration operation' sbc bkt 96bulls)"
 expect "bucket check: a denied read is UNKNOWN, never OK or NO" '[[ "$(grep -c "^UNKNOWN " <<<"$o")" == 3 && "$(grep -c -E "^(OK|NO) " <<<"$o")" == 0 ]] && grep -q "AccessDenied; s3:GetBucketVersioning" <<<"$o"'
-expect "bucket check: only read-only s3api calls" '! grep -vE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration) " "$SB_LOG" | grep -q .'
+expect "bucket check: only read-only s3api calls" '! grep -vE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration|policy) " "$SB_LOG" | grep -q .'
 
 # values_sessions_bucket: the merged values files (later wins), PyYAML or the scanner
 vsb() { ( cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$@"' _ "$@" 2>&1 ); }
@@ -1184,7 +1210,7 @@ expect "01: an empty site.sessionsBucket checks the Locker bucket" 'grep -q "buc
 n0="$(grep -c "^s3api " "$SB_LOG" || true)"
 o="$(p01 HELM_EXTRA_VALUES="" VALUES="$SBD/empty.yaml" SB_VER='{"Status":"Disabled"}')"
 expect "01: no bucket anywhere -> one WARN, no s3 call" 'grep -q "WARN  sessions bucket unknown (unset)" <<<"$o" && grep -qx "FAILS=0" <<<"$o" && [[ "$(grep -c "^s3api " "$SB_LOG" || true)" == "$n0" ]]'
-expect "01 and lib make only read-only AWS calls" '! grep -qE "put-bucket|delete-bucket|s3api (put|delete)" "$KIT/01-preflight.sh" && ! grep -E "^s3api " "$SB_LOG" | grep -qvE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration) "'
+expect "01 and lib make only read-only AWS calls" '! grep -qE "put-bucket|delete-bucket|s3api (put|delete)" "$KIT/01-preflight.sh" && ! grep -E "^s3api " "$SB_LOG" | grep -qvE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration|policy) "'
 expect "01 never FAILs on the sessions bucket" '! grep -qE "(^|[^a-z_])bad " "$T/01-bucket.sh"'
 
 # 08-session-erase.sh: its own stubbed suite (tests/session-erase.sh), run with
