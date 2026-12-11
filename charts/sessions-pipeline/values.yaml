@@ -666,6 +666,12 @@ operatorSessionErase:
     secretKey: SESSION_ERASE_API_SECRET
     # Optional overlap key from the same Secret during rotation.
     previousSecretKey: ""
+    # SESSION_ERASE_OWNER_API_ENABLED=1 on ingestEdge: the owner-only erase a
+    # self-hosted member uses to delete a session they own (Control's
+    # capabilities.session_delete_own). Requires api.enabled and a pipeline
+    # image with the owner erase and its migration. Off until an operator
+    # turns it on.
+    ownerEnabled: false
   bytes:
     # SESSION_ERASE_BYTES_ENABLED=1 on ingestEdge. S3 identity settings are
     # derived from ingestEdge.locker and ingestEdge.keyRoot, never duplicated.

@@ -1237,6 +1237,7 @@ stage_settings() {
          [["relay-control","sessionErasureApi","secretKey"], $k, false]]' ;;
     api-off) jq -nc '
         [[["sessions-pipeline","operatorSessionErase","api","enabled"], false, false],
+         [["sessions-pipeline","operatorSessionErase","api","ownerEnabled"], false, false],
          [["relay-control","sessionErasureApi","enabled"], false, false],
          [["relay-control","sessionErasureApi","url"], "", false],
          [["relay-control","sessionErasureApi","existingSecret"], "", false]]' ;;
