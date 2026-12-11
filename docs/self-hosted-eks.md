@@ -149,11 +149,13 @@ erase. Default encryption comes from `sessions_bucket_encryption` (module input
   contract, and the fence requires them off).
 
 **Switching an existing Terraform-built bucket to SSE-S3.** Set
-`sessions_bucket_encryption = "AES256"`. The plan shows one in-place update,
+`sessions_bucket_encryption = "AES256"`. The plan shows two in-place updates:
 `module.sessions_bucket.aws_s3_bucket_server_side_encryption_configuration.this`
 (`sse_algorithm` `aws:kms` to `AES256`, the KMS key ID removed, Bucket Key
-off), and nothing else: no bucket replacement, no KMS key change, and the
-workload and search roles keep their `kms:Decrypt` grant on `kms_key_arn`.
+off) and `module.sessions_bucket.aws_s3_bucket_policy.this[0]` (adds the
+`DenySSEKMSWrites` statement below; none with an unmanaged policy). Nothing
+else changes: no bucket replacement, no KMS key change, and the workload and
+search roles keep their `kms:Decrypt` grant on `kms_key_arn`.
 Default encryption applies to **new** objects only. **Objects already written
 stay SSE-KMS.** S3 does not re-encrypt them, and the fence-aware erase cannot
 erase a session whose objects are still SSE-KMS: it verifies its summary

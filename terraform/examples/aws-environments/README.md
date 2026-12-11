@@ -467,7 +467,8 @@ session erase. Two gaps:
   `"AES256"` (SSE-S3) is accepted; the `dev`/`staging`/`prod` profiles set it
   for a new environment, and it cannot be combined with `history_upload`
   (`external-data` keeps `"aws:kms"`). On an existing bucket the switch is one
-  in-place update of the encryption configuration and affects new objects
+  in-place update of the encryption configuration (plus the bucket policy's
+  added `DenySSEKMSWrites`, when the policy is managed) and affects new objects
   only: objects already written stay SSE-KMS, and the fence-aware erase refuses
   those sessions until they are rewritten. Keep `kms_key_arn` set and its key
   enabled, not scheduled for deletion, while any remain. With `"AES256"` the
