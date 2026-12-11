@@ -189,6 +189,7 @@ jobs:
           python3 ci/agent-relay/test_status_search.py -v
           python3 ci/agent-relay/test_traefik_ingress.py -v
           python3 ci/agent-relay/test_gate_relayfacts_routes.py -v
+          python3 ci/edge-routes/test_edge_routes.py -v
           python3 ci/agent-relay/test_release_candidate.py -v
           python3 ci/agent-relay/test_release_candidate_gate.py -v
           python3 ci/agent-relay/test_install_pack.py -v

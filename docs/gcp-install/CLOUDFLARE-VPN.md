@@ -41,10 +41,14 @@ deployment. Fill the remaining public inputs once. The operator runs the
 remain in the reviewed Terraform inputs. The JSON does not configure the VPN,
 create the address group, change Cloudflare or provision credentials.
 
-With `gate_only: true`, vendor History reads use `/v1/sessions` and its child
-paths. The supported ingest/event routes are exact `/v1/ingest`, `/v1/events`,
-`/v1/delivery/batches`, `/v1/delivery/limits` and `/v1/auth/token/refresh`.
-Use these paths in the vendor access rules and acceptance checks. Gate-only
+With `gate_only: true`, the vendor routes (MCP, OAuth and the History upload
+and read routes) are listed once in `self-hosted/edge-routes.json`; render the
+vendor rules with `python3 scripts/selfhost/edge-routes.py tfvars --api-host
+api.<domain> --history-host history.<domain> --cidr <range>` and use the same
+list in acceptance checks. Ingest and events are exact routes (`/v1/ingest`,
+`/v1/events`, `/v1/auth/token/refresh`); Cloud Armor admits their child paths
+too, which the gate-only ingress denies. With Cloudflare Access in front, follow
+[CLOUDFLARE-ACCESS.md](CLOUDFLARE-ACCESS.md). Gate-only
 ingress denies `/v1/turns/`; allowing it in Cloud Armor cannot expose it.
 If `gate_only` changes, review the rendered Ingress and access rules together:
 the ordinary native History route list differs.
