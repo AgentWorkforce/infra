@@ -3,8 +3,9 @@ variable "bucket_name" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.bucket_name))
-    error_message = "bucket_name must be a valid S3 bucket name."
+    condition = (can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.bucket_name)) && !strcontains(var.bucket_name, "..") &&
+    !can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$", var.bucket_name)))
+    error_message = "bucket_name must be a valid S3 bucket name (no adjacent periods, not an IP address)."
   }
 }
 
@@ -30,31 +31,37 @@ variable "readers" {
 
 variable "publisher" {
   description = <<-EOT
-    The role relay-app's Desktop Promote assumes through GitHub OIDC to upload bundles (its
-    PULL_RELEASES_AWS_ROLE_ARN). create = false makes no IAM. environments are the relay-app GitHub
-    environments (desktop-<profile>) whose OIDC subject may assume it. The account has at most one GitHub
-    OIDC provider: set create_oidc_provider only where none exists, else pass its ARN.
+    One upload role per readers profile, for relay-app's Desktop Promote (that profile's
+    PULL_RELEASES_AWS_ROLE_ARN). Each role trusts only GitHub OIDC tokens for
+    repo:<publisher_repository>:environment:desktop-<profile> and may write only pull/<profile>/, so one profile's
+    environment can never overwrite another's bundles. create = false (the default) makes no IAM. The
+    account has at most one GitHub OIDC provider: pass exactly one of github_oidc_provider_arn (an existing
+    provider) or create_oidc_provider = true.
   EOT
   type = object({
-    create                   = optional(bool, true)
-    role_name                = optional(string, "desktop-pull-releases-publisher")
+    create                   = optional(bool, false)
+    role_name_prefix         = optional(string, "desktop-pull-publisher")
     role_path                = optional(string, "/")
     permissions_boundary     = optional(string)
-    repository               = optional(string, "AgentWorkforce/relay-app")
-    environments             = optional(list(string), [])
     create_oidc_provider     = optional(bool, false)
     github_oidc_provider_arn = optional(string)
   })
   default = {}
 
   validation {
-    condition     = !var.publisher.create || (length(var.publisher.environments) > 0 && alltrue([for e in var.publisher.environments : can(regex("^desktop-[a-z0-9]+(-[a-z0-9]+)*$", e))]))
-    error_message = "publisher.environments must list the desktop-<profile> environments that may publish."
+    condition     = !var.publisher.create || (var.publisher.create_oidc_provider != (try(length(var.publisher.github_oidc_provider_arn), 0) > 0))
+    error_message = "With publisher.create, set exactly one of publisher.github_oidc_provider_arn (non-empty) or publisher.create_oidc_provider = true."
   }
+}
+
+variable "publisher_repository" {
+  description = "The GitHub repository whose desktop-<profile> environments may assume the publisher roles (owner/name)."
+  type        = string
+  default     = "AgentWorkforce/relay-app"
 
   validation {
-    condition     = !var.publisher.create || var.publisher.create_oidc_provider || var.publisher.github_oidc_provider_arn != null
-    error_message = "Pass publisher.github_oidc_provider_arn, or set publisher.create_oidc_provider where the account has none."
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.publisher_repository))
+    error_message = "publisher_repository must be owner/name."
   }
 }
 

@@ -14,7 +14,10 @@ mock_provider "aws" {
     defaults = { id = "example-desktop-pull", arn = "arn:aws:s3:::example-desktop-pull", region = "us-west-2" }
   }
   mock_resource "aws_iam_role" {
-    defaults = { arn = "arn:aws:iam::111111111111:role/desktop-pull-releases-publisher", id = "desktop-pull-releases-publisher" }
+    defaults = { arn = "arn:aws:iam::111111111111:role/desktop-pull-publisher", id = "desktop-pull-publisher" }
+  }
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = { arn = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
   }
 }
 
@@ -25,7 +28,7 @@ variables {
     "p2-x9" = ["333333333333", "333333333333", "222222222222"]
   }
   publisher = {
-    environments             = ["desktop-p1", "desktop-p2-x9"]
+    create                   = true
     github_oidc_provider_arn = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
   }
 }
@@ -58,7 +61,7 @@ run "private_versioned_encrypted" {
 run "each_reader_reads_only_its_prefix" {
   command = apply
   assert {
-    condition     = jsondecode(aws_s3_bucket_policy.releases.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false" && jsondecode(aws_s3_bucket_policy.releases.policy).Statement[0].Effect == "Deny"
+    condition     = jsondecode(aws_s3_bucket_policy.releases.policy).Statement[0].Effect == "Deny" && jsondecode(aws_s3_bucket_policy.releases.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false"
     error_message = "Requests without TLS are denied."
   }
   assert {
@@ -66,10 +69,9 @@ run "each_reader_reads_only_its_prefix" {
     error_message = "TLS deny plus a read and a list statement per profile."
   }
   assert {
-    condition = alltrue([for s in jsondecode(aws_s3_bucket_policy.releases.policy).Statement : (
-      s.Effect == "Deny" ||
-      (s.Action == "s3:GetObject" && (s.Resource == "arn:aws:s3:::example-desktop-pull/pull/p1/*" || s.Resource == "arn:aws:s3:::example-desktop-pull/pull/p2-x9/*")) ||
-      (s.Action == "s3:ListBucket" && s.Resource == "arn:aws:s3:::example-desktop-pull" && length(s.Condition.StringLike["s3:prefix"]) == 1)
+    condition = alltrue([for st in slice(jsondecode(aws_s3_bucket_policy.releases.policy).Statement, 1, 5) : (
+      st.Action == "s3:GetObject" ? contains(["arn:aws:s3:::example-desktop-pull/pull/p1/*", "arn:aws:s3:::example-desktop-pull/pull/p2-x9/*"], st.Resource) :
+      st.Action == "s3:ListBucket" && st.Resource == "arn:aws:s3:::example-desktop-pull" && length(try(st.Condition.StringLike["s3:prefix"], [])) == 1
     )])
     error_message = "Readers get only GetObject on their prefix and a prefix-limited ListBucket."
   }
@@ -82,40 +84,98 @@ run "each_reader_reads_only_its_prefix" {
     error_message = "Listing is limited to the profile's own prefix."
   }
   assert {
+    condition     = length(distinct([for st in jsondecode(aws_s3_bucket_policy.releases.policy).Statement : try(st.Sid, "")])) == 5
+    error_message = "Every statement Sid is distinct."
+  }
+  assert {
     condition     = output.pull_s3_uris["p1"] == "s3://example-desktop-pull/pull/p1/"
     error_message = "The URI relay-app's PULL_RELEASES_S3_URI takes."
   }
 }
 
-run "publisher_trusts_only_named_environments" {
+run "one_publisher_per_profile_trusts_only_its_environment" {
   command = plan
   assert {
-    condition     = jsonencode(sort(flatten([for s in data.aws_iam_policy_document.trust[0].statement : [for c in s.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]]))) == jsonencode(["repo:AgentWorkforce/relay-app:environment:desktop-p1", "repo:AgentWorkforce/relay-app:environment:desktop-p2-x9"])
-    error_message = "Only relay-app's named desktop-<profile> environments may assume the role."
+    condition     = toset(keys(aws_iam_role.publisher)) == toset(["p1", "p2-x9"]) && aws_iam_role.publisher["p2-x9"].name == "desktop-pull-publisher-p2-x9"
+    error_message = "One publisher role per profile."
   }
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.trust[0].statement : length([for c in s.condition : c if c.variable == "token.actions.githubusercontent.com:aud" && contains(c.values, "sts.amazonaws.com")]) == 1])
-    error_message = "Every trust statement pins aud to sts.amazonaws.com."
+    condition     = jsonencode(one([for c in one(data.aws_iam_policy_document.trust["p2-x9"].statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"])) == jsonencode(["repo:AgentWorkforce/relay-app:environment:desktop-p2-x9"])
+    error_message = "A profile's role trusts only relay-app's desktop-<profile> environment."
   }
   assert {
-    condition     = !contains(flatten([for s in data.aws_iam_policy_document.publish[0].statement : s.actions]), "s3:DeleteObject")
-    error_message = "The publisher cannot delete."
+    condition     = jsonencode(one([for c in one(data.aws_iam_policy_document.trust["p1"].statement).condition : c.values if c.variable == "token.actions.githubusercontent.com:aud"])) == jsonencode(["sts.amazonaws.com"])
+    error_message = "aud is pinned to sts.amazonaws.com."
+  }
+  assert {
+    condition     = one(one(data.aws_iam_policy_document.trust["p1"].statement).principals).identifiers == toset(["arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"])
+    error_message = "The trust names the given OIDC provider."
   }
   assert {
     condition     = length(aws_iam_openid_connect_provider.github) == 0
     error_message = "An existing OIDC provider is reused."
   }
-}
-
-run "no_iam_when_publisher_is_off" {
-  command = plan
-  variables {
-    publisher = { create = false }
+  assert {
+    condition     = jsonencode([for st in data.aws_iam_policy_document.publish["p1"].statement : st.resources if contains(st.actions, "s3:PutObject")]) == jsonencode([["arn:aws:s3:::example-desktop-pull/pull/p1/*"]])
+    error_message = "A publisher writes only its own profile's prefix."
   }
   assert {
-    condition     = length(aws_iam_role.publisher) == 0 && length(aws_iam_role_policy.publish) == 0
-    error_message = "publisher.create = false makes no IAM."
+    condition     = !contains(flatten([for st in data.aws_iam_policy_document.publish["p1"].statement : st.actions]), "s3:DeleteObject")
+    error_message = "The publisher cannot delete."
   }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.publish["p1"].statement : length(st.condition) == 0 if contains(st.actions, "s3:ListBucket")])
+    error_message = "ListBucket is unconditional, so HeadObject of a missing SHA256SUMS answers 404, not 403."
+  }
+}
+
+run "creates_the_oidc_provider_when_asked" {
+  command = apply
+  variables {
+    publisher = { create = true, create_oidc_provider = true }
+  }
+  assert {
+    condition     = length(aws_iam_openid_connect_provider.github) == 1
+    error_message = "The provider is created."
+  }
+}
+
+run "bucket_only_by_default" {
+  command = plan
+  variables {
+    publisher = {}
+  }
+  assert {
+    condition     = length(aws_iam_role.publisher) == 0 && length(aws_iam_role_policy.publish) == 0 && length(aws_iam_openid_connect_provider.github) == 0
+    error_message = "The default makes no IAM."
+  }
+}
+
+run "off_with_a_stale_create_oidc_flag_still_plans" {
+  command = plan
+  variables {
+    publisher = { create = false, create_oidc_provider = true }
+  }
+  assert {
+    condition     = length(aws_iam_openid_connect_provider.github) == 0
+    error_message = "No provider without a publisher."
+  }
+}
+
+run "refuses_both_oidc_sources" {
+  command = plan
+  variables {
+    publisher = { create = true, create_oidc_provider = true, github_oidc_provider_arn = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+  }
+  expect_failures = [var.publisher]
+}
+
+run "refuses_an_empty_oidc_arn" {
+  command = plan
+  variables {
+    publisher = { create = true, github_oidc_provider_arn = "" }
+  }
+  expect_failures = [var.publisher]
 }
 
 run "refuses_a_bad_reader" {
@@ -124,4 +184,20 @@ run "refuses_a_bad_reader" {
     readers = { P1 = ["12345"] }
   }
   expect_failures = [var.readers]
+}
+
+run "refuses_bad_bucket_names" {
+  command = plan
+  variables {
+    bucket_name = "example..pull"
+  }
+  expect_failures = [var.bucket_name]
+}
+
+run "refuses_an_ip_bucket_name" {
+  command = plan
+  variables {
+    bucket_name = "192.168.5.4"
+  }
+  expect_failures = [var.bucket_name]
 }

@@ -26,9 +26,14 @@ role relay-app's Desktop Promote assumes through GitHub OIDC to upload them
      "Condition": {"StringLike": {"s3:prefix": "pull/<profile>/*"}}}]}
   ```
 
-- The publisher role may list, read and upload under `pull/` and cannot
-  delete. It trusts only the named relay-app `desktop-<profile>`
-  environments.
+- With `publisher.create`, one role per profile (`<role_name_prefix>-<profile>`, output
+  `publisher_role_arns`) trusts only GitHub OIDC tokens for
+  `repo:<publisher_repository>:environment:desktop-<profile>` (`aud` pinned to
+  `sts.amazonaws.com`). It may write and read only `pull/<profile>/` and cannot delete. Its
+  `s3:ListBucket` is unconditional on purpose: Desktop Promote's `HeadObject` of a
+  `SHA256SUMS` that does not exist yet carries no `s3:prefix`, so a prefix-conditioned grant
+  would turn S3's 404 into a 403 and stop every first upload. The default is bucket-only (no
+  IAM).
 
 Keep real profile ids and account ids in private tfvars, never in this
 repository.
@@ -72,7 +77,8 @@ repository.
 | ---- | ----------- | ---- | ------- | :------: |
 | bucket\_name | The private pull-releases bucket. One bucket serves every pull profile, one prefix each (pull/<profile>/). | `string` | n/a | yes |
 | noncurrent\_version\_days | Days a replaced or deleted object version is kept. | `number` | `90` | no |
-| publisher | The role relay-app's Desktop Promote assumes through GitHub OIDC to upload bundles (its PULL\_RELEASES\_AWS\_ROLE\_ARN). create = false makes no IAM. environments are the relay-app GitHub environments (desktop-<profile>) whose OIDC subject may assume it. The account has at most one GitHub OIDC provider: set create\_oidc\_provider only where none exists, else pass its ARN. | ```object({ create = optional(bool, true) role_name = optional(string, "desktop-pull-releases-publisher") role_path = optional(string, "/") permissions_boundary = optional(string) repository = optional(string, "AgentWorkforce/relay-app") environments = optional(list(string), []) create_oidc_provider = optional(bool, false) github_oidc_provider_arn = optional(string) })``` | `{}` | no |
+| publisher | One upload role per readers profile, for relay-app's Desktop Promote (that profile's PULL\_RELEASES\_AWS\_ROLE\_ARN). Each role trusts only GitHub OIDC tokens for repo:<publisher\_repository>:environment:desktop-<profile> and may write only pull/<profile>/, so one profile's environment can never overwrite another's bundles. create = false (the default) makes no IAM. The account has at most one GitHub OIDC provider: pass exactly one of github\_oidc\_provider\_arn (an existing provider) or create\_oidc\_provider = true. | ```object({ create = optional(bool, false) role_name_prefix = optional(string, "desktop-pull-publisher") role_path = optional(string, "/") permissions_boundary = optional(string) create_oidc_provider = optional(bool, false) github_oidc_provider_arn = optional(string) })``` | `{}` | no |
+| publisher\_repository | The GitHub repository whose desktop-<profile> environments may assume the publisher roles (owner/name). | `string` | `"AgentWorkforce/relay-app"` | no |
 | readers | The AWS accounts that may read each profile's prefix: profile id => account ids. Each account's root is granted s3:GetObject on pull/<profile>/* and s3:ListBucket limited to that prefix, so the customer decides which of its own principals may read (their IAM policy must also allow it). Keep real values in private tfvars. | `map(list(string))` | `{}` | no |
 | tags | Tags for every resource. | `map(string)` | `{}` | no |
 
@@ -82,6 +88,6 @@ repository.
 | ---- | ----------- |
 | bucket\_name | The pull-releases bucket. |
 | bucket\_region | The bucket's region (relay-app's PULL\_RELEASES\_AWS\_REGION variable). |
-| publisher\_role\_arn | PULL\_RELEASES\_AWS\_ROLE\_ARN for the publishing environments; null when publisher.create is false. |
+| publisher\_role\_arns | Each profile's PULL\_RELEASES\_AWS\_ROLE\_ARN (relay-app desktop-<profile> environment secret); empty when publisher.create is false. |
 | pull\_s3\_uris | Each reader profile's PULL\_RELEASES\_S3\_URI (relay-app desktop-<profile> environment secret). |
 <!-- END_TF_DOCS -->

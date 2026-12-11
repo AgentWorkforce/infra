@@ -13,7 +13,7 @@ output "pull_s3_uris" {
   value       = { for profile in keys(var.readers) : profile => "s3://${aws_s3_bucket.releases.bucket}/pull/${profile}/" }
 }
 
-output "publisher_role_arn" {
-  description = "PULL_RELEASES_AWS_ROLE_ARN for the publishing environments; null when publisher.create is false."
-  value       = var.publisher.create ? aws_iam_role.publisher[0].arn : null
+output "publisher_role_arns" {
+  description = "Each profile's PULL_RELEASES_AWS_ROLE_ARN (relay-app desktop-<profile> environment secret); empty when publisher.create is false."
+  value       = { for profile, role in aws_iam_role.publisher : profile => role.arn }
 }

@@ -9,21 +9,24 @@ locals {
   p          = data.aws_partition.current.partition
   bucket_arn = "arn:${local.p}:s3:::${var.bucket_name}"
   oidc_host  = "token.actions.githubusercontent.com"
-  oidc_arn = (var.publisher.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn :
+  publish    = var.publisher.create ? toset(keys(var.readers)) : toset([])
+  oidc_arn = (var.publisher.create && var.publisher.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn :
   coalesce(var.publisher.github_oidc_provider_arn, "arn:${local.p}:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/${local.oidc_host}"))
 
+  # A Sid is alphanumeric; profile ids are lowercase, so an upper-case X for
+  # each hyphen keeps every profile's Sid distinct (p-1 -> pX1, never p1).
   # One statement pair per profile: read its objects, list only its prefix.
   reader_statements = flatten([
     for profile in sort(keys(var.readers)) : [
       {
-        Sid       = "Read${replace(title(replace(profile, "-", " ")), " ", "")}Bundles"
+        Sid       = "Read${replace(profile, "-", "X")}Bundles"
         Effect    = "Allow"
         Principal = { AWS = [for a in sort(distinct(var.readers[profile])) : "arn:${local.p}:iam::${a}:root"] }
         Action    = "s3:GetObject"
         Resource  = "${local.bucket_arn}/pull/${profile}/*"
       },
       {
-        Sid       = "List${replace(title(replace(profile, "-", " ")), " ", "")}Prefix"
+        Sid       = "List${replace(profile, "-", "X")}Prefix"
         Effect    = "Allow"
         Principal = { AWS = [for a in sort(distinct(var.readers[profile])) : "arn:${local.p}:iam::${a}:root"] }
         Action    = "s3:ListBucket"
@@ -98,7 +101,7 @@ resource "aws_s3_bucket_policy" "releases" {
   })
 }
 
-# --- The publisher: Desktop Promote, through GitHub OIDC ---
+# --- The publishers: Desktop Promote, through GitHub OIDC, one role per profile ---
 
 resource "aws_iam_openid_connect_provider" "github" {
   count          = var.publisher.create && var.publisher.create_oidc_provider ? 1 : 0
@@ -107,67 +110,63 @@ resource "aws_iam_openid_connect_provider" "github" {
   tags           = var.tags
 }
 
+# Only relay-app's desktop-<profile> environment: the promote job runs there.
 data "aws_iam_policy_document" "trust" {
-  count = var.publisher.create ? 1 : 0
-  # One statement per relay-app desktop-<profile> environment (statements are
-  # OR'd); each pins aud and the exact subject the promote job presents.
-  dynamic "statement" {
-    for_each = toset(var.publisher.environments)
-    content {
-      actions = ["sts:AssumeRoleWithWebIdentity"]
-      principals {
-        type        = "Federated"
-        identifiers = [local.oidc_arn]
-      }
-      condition {
-        test     = "StringEquals"
-        variable = "token.actions.githubusercontent.com:aud"
-        values   = ["sts.amazonaws.com"]
-      }
-      condition {
-        test     = "StringEquals"
-        variable = "token.actions.githubusercontent.com:sub"
-        values   = ["repo:${var.publisher.repository}:environment:${statement.value}"]
-      }
+  for_each = local.publish
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${var.publisher_repository}:environment:desktop-${each.key}"]
     }
   }
 }
 
 resource "aws_iam_role" "publisher" {
-  count                = var.publisher.create ? 1 : 0
-  name                 = var.publisher.role_name
+  for_each             = local.publish
+  name                 = "${var.publisher.role_name_prefix}-${each.key}"
   path                 = var.publisher.role_path
   permissions_boundary = var.publisher.permissions_boundary
-  assume_role_policy   = data.aws_iam_policy_document.trust[0].json
+  assume_role_policy   = data.aws_iam_policy_document.trust[each.key].json
   max_session_duration = 3600
   tags                 = var.tags
 }
 
-# Upload and read back under pull/ only; no delete, so a published version is
-# never removed (the bucket is versioned, and the promote job refuses to
-# replace a SHA256SUMS that differs).
+# Upload and read back under pull/<profile>/ only; no delete, so a published
+# version is never removed (the bucket is versioned, and the promote job
+# refuses to replace a SHA256SUMS that differs). ListBucket is unconditional
+# on purpose: the promote job's HeadObject of a SHA256SUMS that does not exist
+# yet carries no s3:prefix, so a prefix-conditioned grant would turn S3's 404
+# into a 403 and stop the first upload of every version. The bucket holds only
+# these bundles; listing shows a publisher other profiles' key names, never
+# their contents.
 data "aws_iam_policy_document" "publish" {
-  count = var.publisher.create ? 1 : 0
+  for_each = local.publish
   statement {
-    sid       = "ListPull"
+    sid       = "ListBundles"
     actions   = ["s3:ListBucket"]
     resources = [local.bucket_arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["pull/*"]
-    }
   }
   statement {
-    sid       = "ReadWriteBundles"
+    sid       = "ReadWriteOwnBundles"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
-    resources = ["${local.bucket_arn}/pull/*"]
+    resources = ["${local.bucket_arn}/pull/${each.key}/*"]
   }
 }
 
 resource "aws_iam_role_policy" "publish" {
-  count  = var.publisher.create ? 1 : 0
-  name   = "desktop-pull-releases-publish"
-  role   = aws_iam_role.publisher[0].id
-  policy = data.aws_iam_policy_document.publish[0].json
+  for_each = local.publish
+  name     = "desktop-pull-releases-publish"
+  role     = aws_iam_role.publisher[each.key].id
+  policy   = data.aws_iam_policy_document.publish[each.key].json
 }
