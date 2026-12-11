@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # `a && b || c` lines are intentional: c is a harmless fallback
 # READ-ONLY: find which S3 call the session-delete ("transcriptObjects" step) fails on.
 # It runs a short-lived pod as the SAME service account the delete runs under, assumes the
 # SAME eraser role, and makes only the read calls the delete makes first. Nothing is written

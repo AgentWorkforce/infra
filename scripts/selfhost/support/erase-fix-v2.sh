@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # `a && b || c` lines are intentional: c is a harmless fallback
 # shellcheck disable=SC2016  # SQL dollar quotes and in-pod $U/$Q are literal on purpose
 # Session delete fails with {"code":"erase_step_failed","step":"transcriptObjects"}: DIAGNOSE -> FIX -> VERIFY -> RETRY.
 #   bash erase-fix-v2.sh            # diagnose; asks y/N before each change

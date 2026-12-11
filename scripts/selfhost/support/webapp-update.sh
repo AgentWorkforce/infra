@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # `a && b || c` lines are intentional: c is a harmless fallback
 # shellcheck disable=SC2016  # the in-pod command expands in the pod
 # webapp-update.sh: swap the dashboard (relay-webapp) image on a running install, on the
 # chart version already deployed (helm --reuse-values). The default is the image the
