@@ -78,6 +78,8 @@ class Registry(unittest.TestCase):
         for s in REG["staff_routes"]:
             self.assertFalse(any(v["host"] == s["host"] and armor_covers(v, s["path"]) for v in REG["vendor_routes"]),
                              f'staff route {s["path"]} sits under a vendor route as Cloud Armor applies it')
+            self.assertFalse(any(v["host"] == s["host"] and covers(s, v["path"]) for v in REG["vendor_routes"]),
+                             f'a vendor route sits under staff route {s["path"]}')
 
 
 class ChartRoutes(unittest.TestCase):

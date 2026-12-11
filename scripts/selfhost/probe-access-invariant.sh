@@ -49,7 +49,8 @@ if [ -n "$lb" ] && { [ -z "$secret_cmd" ] || [ ! -r "$origin_ca" ]; }; then
   echo "--lb-ip needs --secret-cmd and a readable --origin-ca: a direct check without the secret proves only half" >&2
   exit 2
 fi
-paths() { python3 "$here/edge-routes.py" probe-paths --kind "$1" --api-host "$api" --history-host "$history" "${native[@]}"; }
+# ${native[@]+...}: an empty array under set -u aborts bash before 4.4 (macOS bash 3.2).
+paths() { python3 "$here/edge-routes.py" probe-paths --kind "$1" --api-host "$api" --history-host "$history" ${native[@]+"${native[@]}"}; }
 fail=0
 staff=(
   "$app/" "$app/login" "$app/cloud/api/v1/me" "$app/mcp"
@@ -57,9 +58,11 @@ staff=(
   "$cast/" "$cast/v1/agents"
 )
 vendor=()
-while IFS= read -r u; do staff+=("$u"); done < <(paths staff)
-while IFS= read -r u; do vendor+=("$u"); done < <(paths vendor)
-[ "${#vendor[@]}" -gt 0 ] || { echo "FAIL  no vendor routes rendered from the registry"; exit 1; }
+staff_out="$(paths staff)" || { echo "FAIL  edge-routes.py could not render the staff routes"; exit 1; }
+vendor_out="$(paths vendor)" || { echo "FAIL  edge-routes.py could not render the vendor routes"; exit 1; }
+[ -n "$staff_out" ] && [ -n "$vendor_out" ] || { echo "FAIL  no routes rendered from the registry"; exit 1; }
+while IFS= read -r u; do staff+=("$u"); done <<<"$staff_out"
+while IFS= read -r u; do vendor+=("$u"); done <<<"$vendor_out"
 
 access_re='^302 https://[a-z0-9-]+\.cloudflareaccess\.com/'
 access_stops() {
@@ -76,7 +79,7 @@ for u in "${vendor[@]}"; do
 done
 
 if [ -n "$lb" ]; then
-  upload="$history/v1/ingest"; [ "${#native[@]}" -gt 0 ] && upload="$history/v1/turns/batches"
+  upload="$history/v1/ingest"; [ -n "${native[*]+x}" ] && [ "${#native[@]}" -gt 0 ] && upload="$history/v1/turns/batches"
   for h in "$app/" "$api/mcp" "$cast/" "$history/v1/sessions" "$upload"; do
     host="${h%%/*}"
     # Without the secret the certificate is irrelevant; -k only reaches the LB.

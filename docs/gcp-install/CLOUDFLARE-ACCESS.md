@@ -95,6 +95,11 @@ an exact route such as `/v1/ingest` is also admitted for its child paths there.
 The gate-only ingress sends unrouted children to its deny backend, and the probe
 checks a child of every route.
 
+The vendor rules are one per host, so each listed range appears in both and
+costs twice: inline ranges fit about half the module's budget of roughly 100
+client ranges (its README). Prefer an address group (one subexpression however
+long, Cloud Armor Enterprise), or keep the list short.
+
 Vendor ranges, pinned and dated in the tfvars:
 
 | Vendor | Source | Notes |
@@ -141,7 +146,9 @@ history.<domain>/v1/sessions/*
 <!-- edge-routes:bypass:end -->
 
    Print it with real names: `python3 scripts/selfhost/edge-routes.py access-bypass
-   --api-host api.<domain> --history-host history.<domain>`. Those applications
+   --api-host api.<domain> --history-host history.<domain>`, adding `--native`
+   for native-ingest History (it lists `/v1/turns` instead of `/v1/ingest`, to
+   match the Cloud Armor rules). Those applications
    keep the staff **Allow** policy too, so the Desktop app passes there through
    WARP.
 3. **WARP for the Desktop app.** The Desktop app calls the api, cast and history
