@@ -1,6 +1,6 @@
 # Agent Relay 2026.12.11
 
-Chart `agent-relay` 0.7.133 (`sessions-pipeline` 0.8.89, `relay-control` chart
+Chart `agent-relay` 0.7.134 (`sessions-pipeline` 0.8.90, `relay-control` chart
 0.4.34). Tag `agent-relay-2026.12.11`.
 
 | Component | Image | Source |
@@ -31,6 +31,9 @@ The full digests are in `releases/agent-relay-2026.12.11/pins.json`.
 - The sessions bucket requirement is stated and checked before the upgrade
   (#729). `update.sh` no longer reports PASS on kept stale pins (#736).
 - New read-only diagnostic `agent-relay-doctor.sh` (#746).
+- New value `sessions-pipeline.operatorSessionErase.api.ownerEnabled`, default
+  `false` (#758). It is the chart side of member own-session delete; leave it
+  off. The pipeline producer that serves it is not in this release.
 
 ## Upgrade action required for existing installs
 
