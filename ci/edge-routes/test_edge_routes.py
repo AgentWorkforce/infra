@@ -30,7 +30,13 @@ HELPERS = (ROOT / "charts/agent-relay/templates/_helpers.tpl").read_text()
 
 
 def covers(route, path):
-    """Cloud Armor path_prefixes are segment-bounded: p matches p and p/..."""
+    """The registry's own meaning: exact matches the path, prefix the path and its children."""
+    p = route["path"]
+    return path == p or (route["match"] == "prefix" and path.startswith(p + "/"))
+
+
+def armor_covers(route, path):
+    """What Cloud Armor deploys: every path_prefixes entry is a segment-bounded prefix."""
     p = route["path"]
     return path == p or path.startswith(p + "/")
 
@@ -70,16 +76,16 @@ class Registry(unittest.TestCase):
 
     def test_no_staff_route_is_opened_by_a_vendor_route(self):
         for s in REG["staff_routes"]:
-            self.assertFalse(vendor_covers(s["host"], s["path"]),
-                             f'staff route {s["path"]} sits under a vendor prefix')
+            self.assertFalse(any(v["host"] == s["host"] and armor_covers(v, s["path"]) for v in REG["vendor_routes"]),
+                             f'staff route {s["path"]} sits under a vendor route as Cloud Armor applies it')
 
 
 class ChartRoutes(unittest.TestCase):
     def test_history_routes_match_the_chart_gate_routes(self):
         chart = {(p, "exact") for p in helper_list("agent-relay.gate.historyExact")}
         chart |= {(p, "prefix") for p in helper_list("agent-relay.gate.historyPrefix")}
-        reg = {(r["path"], r["match"]) for k in ("vendor_routes", "staff_routes")
-               for r in REG[k] if r["host"] == "history"}
+        reg = {(r["path"], r["match"]) for k in ("vendor", "staff")
+               for r in edge_routes.routes(REG, k) if r["host"] == "history"}
         self.assertEqual(reg, chart, "a gated History route is missing from, or extra in, "
                          "self-hosted/edge-routes.json; class it vendor or staff")
 
@@ -88,9 +94,17 @@ class ChartRoutes(unittest.TestCase):
         for r in REG["vendor_routes"]:
             if r["host"] != "api":
                 continue
-            routed = any(r["path"] == c or r["path"].startswith(c + "/") or c.startswith(r["path"] + "/")
-                         for c in control)
+            routed = any(r["path"] == c or r["path"].startswith(c + "/") for c in control)
             self.assertTrue(routed, f'{r["path"]} is not routed to relay-control by the chart')
+
+
+    def test_native_upload_routes_are_vendor_routes(self):
+        tpl = (ROOT / "charts/agent-relay/templates/gke-ingress.yaml").read_text()
+        block = re.search(r"# Native upload endpoints.*?range \$path := list ([^}]+)\}\}", tpl, re.S).group(1)
+        native = edge_routes.routes(REG, native=True)
+        for path in re.findall(r'"(/[^"]+)"', block):
+            self.assertTrue(any(r["host"] == "history" and covers(r, path) for r in native),
+                            f"native upload route {path} is not a native vendor route")
 
 
 class RelayControlContract(unittest.TestCase):
@@ -145,8 +159,17 @@ class GeneratedDocs(unittest.TestCase):
         text = (ROOT / "docs/gcp-install/3-EDGE-HARDENING.md").read_text()
         got = block(text, "# edge-routes:vendors:begin", "# edge-routes:vendors:end")
         got = "\n".join(line[7:] if line.startswith("       ") else line for line in got.splitlines())
-        want = edge_routes.tfvars(REG, "api.<domain>", "history.<domain>", ["<vendor range>", "<your range>"])
+        want = edge_routes.tfvars(REG, {"api": "api.<domain>", "history": "history.<domain>"}, ["<vendor range>", "<your range>"])
         self.assertEqual(got.rstrip(","), want)
+
+    def test_tfvars_keeps_each_route_on_its_host(self):
+        out = edge_routes.tfvars(REG, {"api": "a.example", "history": "h.example"}, ["192.0.2.0/24"])
+        api_rule, history_rule = out.split("},\n")
+        self.assertIn('"a.example"', api_rule)
+        self.assertNotIn("/v1/ingest", api_rule)
+        self.assertNotIn("/mcp", history_rule)
+        self.assertNotIn("/v1/turns", out)
+        self.assertIn("/v1/turns", edge_routes.tfvars(REG, {"api": "a", "history": "h"}, ["x"], native=True))
 
     def test_access_bypass_forms(self):
         out = edge_routes.access_bypass(REG, {"api": "a", "history": "h"})
@@ -159,30 +182,48 @@ class GeneratedDocs(unittest.TestCase):
 class Probe(unittest.TestCase):
     """The probe against a stub curl: passes only when Access stops every forged header."""
 
-    def run_probe(self, bypassed_path):
+    def run_probe(self, bypassed_path, redirect="https://team.cloudflareaccess.com/cdn-cgi/access/login", extra=()):
         with tempfile.TemporaryDirectory() as d:
             curl = Path(d) / "curl"
             curl.write_text("#!/usr/bin/env bash\n"
                             'url="${@: -1}"\n'
                             f'case "$url" in *{bypassed_path}*) printf "401 ";; '
-                            '*) printf "302 https://team.cloudflareaccess.com/cdn-cgi/access/login";; esac\n')
+                            f'*) printf "302 {redirect}";; esac\n')
             curl.chmod(0o755)
             env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}")
             return subprocess.run(
                 ["bash", str(ROOT / "scripts/selfhost/probe-access-invariant.sh"), "--app-host", "app.example.com",
-                 "--api-host", "api.example.com", "--cast-host", "cast.example.com", "--history-host", "history.example.com"],
+                 "--api-host", "api.example.com", "--cast-host", "cast.example.com", "--history-host", "history.example.com", *extra],
                 env=env, capture_output=True, text=True)
 
     def test_all_stopped_passes(self):
         r = self.run_probe("/nothing-bypassed")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        n = len(REG["vendor_routes"])
-        self.assertEqual(r.stdout.count("ok    vendor"), n)
+        n = len(edge_routes.routes(REG))
+        self.assertEqual(r.stdout.count("ok    vendor"), 2 * n)
 
     def test_path_wide_bypass_fails(self):
         r = self.run_probe("/v1/ingest")
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAIL  vendor history.example.com/v1/ingest", r.stdout)
+
+    def test_bypass_on_a_child_of_an_exact_route_fails(self):
+        r = self.run_probe("/v1/events/probe")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL  vendor history.example.com/v1/events/probe", r.stdout)
+
+    def test_off_domain_redirect_fails(self):
+        r = self.run_probe("/nothing-bypassed", redirect="https://evil.example/x.cloudflareaccess.com/")
+        self.assertEqual(r.returncode, 1)
+
+    def test_direct_check_requires_the_secret(self):
+        r = self.run_probe("/nothing-bypassed", extra=("--lb-ip", "192.0.2.1"))
+        self.assertEqual(r.returncode, 2)
+
+    def test_missing_option_value_prints_usage(self):
+        r = self.run_probe("/nothing-bypassed", extra=("--lb-ip",))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("usage:", r.stderr)
 
 
 if __name__ == "__main__":

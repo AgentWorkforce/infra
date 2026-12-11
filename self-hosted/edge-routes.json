@@ -1,5 +1,5 @@
 {
-  "about": "Single source of truth for which public paths machine callers (Claude, ChatGPT, Grok servers) reach without staff sign-in, and which gated History routes stay staff-only. scripts/selfhost/edge-routes.py renders the Cloud Armor vendor rule, the Cloudflare Access Bypass list, the docs table and the probe from it; ci/edge-routes/test_edge_routes.py fails when it drifts from the chart's routes or relay-control's MCP/OAuth contract. Hosts are roles: api = relay-control host, history = relaygate History host.",
+  "about": "Single source of truth for which public paths machine callers (Claude, ChatGPT, Grok servers) reach without staff sign-in, and which gated History routes stay staff-only. scripts/selfhost/edge-routes.py renders the Cloud Armor vendor rule, the Cloudflare Access Bypass list, the docs table and the probe from it; ci/edge-routes/test_edge_routes.py fails when it drifts from the chart's routes or relay-control's MCP/OAuth contract. Routes apply to the gate-only History mode unless \"modes\" says otherwise; native lists the extra native-ingest routes. Hosts are roles: api = relay-control host, history = relaygate History host.",
   "relay_control": {
     "commit": "0de8e2c",
     "source": "src/mcp/oauth/protocol.ts, src/mcp/oauth/routes.ts",
@@ -16,28 +16,170 @@
       "revocation": "/api/oauth/revoke",
       "jwks": "/.well-known/jwks.json"
     },
-    "browser_endpoints": ["authorization"]
+    "browser_endpoints": [
+      "authorization"
+    ]
   },
   "vendor_routes": [
-    {"host": "api", "path": "/mcp", "match": "exact", "service": "relay-control", "callers": "MCP connectors (hosted MCP)"},
-    {"host": "api", "path": "/cloud/mcp", "match": "exact", "service": "relay-control", "callers": "MCP connectors (legacy path)"},
-    {"host": "api", "path": "/cloud/api/v1/mcp", "match": "prefix", "service": "relay-control", "callers": "MCP facades: shared-sessions (Claude, Grok), relay-events (ChatGPT)"},
-    {"host": "api", "path": "/.well-known", "match": "prefix", "service": "relay-control", "callers": "OAuth discovery (protected-resource and authorization-server metadata)"},
-    {"host": "api", "path": "/cloud/.well-known", "match": "prefix", "service": "relay-control", "callers": "OAuth discovery and JWKS under the issuer"},
-    {"host": "api", "path": "/cloud/api/oauth", "match": "prefix", "service": "relay-control", "callers": "OAuth token, register and revoke"},
-    {"host": "history", "path": "/v1/ingest", "match": "exact", "service": "relaygate", "callers": "Session uploads"},
-    {"host": "history", "path": "/v1/events", "match": "exact", "service": "relaygate", "callers": "Session events"},
-    {"host": "history", "path": "/v1/delivery", "match": "prefix", "service": "relaygate", "callers": "Delivery batches and limits"},
-    {"host": "history", "path": "/v1/auth/token/refresh", "match": "exact", "service": "relaygate", "callers": "Upload token refresh"},
-    {"host": "history", "path": "/v1/sessions", "match": "prefix", "service": "relaygate", "callers": "Session reads (MCP history tools)"}
+    {
+      "host": "api",
+      "path": "/mcp",
+      "match": "exact",
+      "service": "relay-control",
+      "callers": "MCP connectors (hosted MCP)"
+    },
+    {
+      "host": "api",
+      "path": "/cloud/mcp",
+      "match": "exact",
+      "service": "relay-control",
+      "callers": "MCP connectors (legacy path)"
+    },
+    {
+      "host": "api",
+      "path": "/cloud/api/v1/mcp",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "MCP facades: shared-sessions (Claude, Grok), relay-events (ChatGPT)"
+    },
+    {
+      "host": "api",
+      "path": "/.well-known/oauth-protected-resource",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "OAuth protected-resource metadata"
+    },
+    {
+      "host": "api",
+      "path": "/.well-known/oauth-authorization-server",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "OAuth authorization-server metadata"
+    },
+    {
+      "host": "api",
+      "path": "/.well-known/openid-configuration",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "OpenID configuration"
+    },
+    {
+      "host": "api",
+      "path": "/cloud/.well-known",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "OAuth discovery and JWKS under the issuer"
+    },
+    {
+      "host": "api",
+      "path": "/cloud/api/oauth",
+      "match": "prefix",
+      "service": "relay-control",
+      "callers": "OAuth token, register and revoke"
+    },
+    {
+      "host": "history",
+      "path": "/v1/ingest",
+      "match": "exact",
+      "service": "relaygate",
+      "callers": "Session uploads"
+    },
+    {
+      "host": "history",
+      "path": "/v1/events",
+      "match": "exact",
+      "service": "relaygate",
+      "callers": "Session events"
+    },
+    {
+      "host": "history",
+      "path": "/v1/delivery",
+      "match": "prefix",
+      "service": "relaygate",
+      "callers": "Delivery batches and limits",
+      "modes": [
+        "gate_only",
+        "native"
+      ]
+    },
+    {
+      "host": "history",
+      "path": "/v1/auth/token/refresh",
+      "match": "exact",
+      "service": "relaygate",
+      "callers": "Upload token refresh",
+      "modes": [
+        "gate_only",
+        "native"
+      ]
+    },
+    {
+      "host": "history",
+      "path": "/v1/sessions",
+      "match": "prefix",
+      "service": "relaygate",
+      "callers": "Session reads (MCP history tools)"
+    },
+    {
+      "host": "history",
+      "path": "/v1/turns",
+      "match": "prefix",
+      "service": "native ingest",
+      "callers": "Turn uploads (native History only; gate-only ingress denies it)",
+      "modes": [
+        "native"
+      ]
+    }
   ],
   "staff_routes": [
-    {"host": "api", "path": "/cloud/oauth", "match": "prefix", "service": "relay-control", "why": "OAuth authorize page, opened in the signing-in user's browser"},
-    {"host": "history", "path": "/v1/auth/token/revoke", "match": "exact", "service": "relaygate", "why": "CLI logout"},
-    {"host": "history", "path": "/v1/onboarding/heartbeat", "match": "exact", "service": "relaygate", "why": "Desktop app"},
-    {"host": "history", "path": "/v1/upload-consent", "match": "exact", "service": "relaygate", "why": "Desktop app"},
-    {"host": "history", "path": "/v1/digest", "match": "prefix", "service": "relaygate", "why": "Desktop app and dashboard"},
-    {"host": "history", "path": "/v1/relayfacts", "match": "prefix", "service": "relaygate", "why": "Desktop app and agents"},
-    {"host": "history", "path": "/v1/coordination", "match": "prefix", "service": "relaygate", "why": "Desktop app and dashboard (overlaps)"}
+    {
+      "host": "api",
+      "path": "/cloud/oauth",
+      "match": "prefix",
+      "service": "relay-control",
+      "why": "OAuth authorize page, opened in the signing-in user's browser"
+    },
+    {
+      "host": "history",
+      "path": "/v1/auth/token/revoke",
+      "match": "exact",
+      "service": "relaygate",
+      "why": "CLI logout"
+    },
+    {
+      "host": "history",
+      "path": "/v1/onboarding/heartbeat",
+      "match": "exact",
+      "service": "relaygate",
+      "why": "Desktop app"
+    },
+    {
+      "host": "history",
+      "path": "/v1/upload-consent",
+      "match": "exact",
+      "service": "relaygate",
+      "why": "Desktop app"
+    },
+    {
+      "host": "history",
+      "path": "/v1/digest",
+      "match": "prefix",
+      "service": "relaygate",
+      "why": "Desktop app and dashboard"
+    },
+    {
+      "host": "history",
+      "path": "/v1/relayfacts",
+      "match": "prefix",
+      "service": "relaygate",
+      "why": "Desktop app and agents"
+    },
+    {
+      "host": "history",
+      "path": "/v1/coordination",
+      "match": "prefix",
+      "service": "relaygate",
+      "why": "Desktop app and dashboard (overlaps)"
+    }
   ]
 }

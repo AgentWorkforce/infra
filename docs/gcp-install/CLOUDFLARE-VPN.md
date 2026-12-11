@@ -43,8 +43,11 @@ create the address group, change Cloudflare or provision credentials.
 
 With `gate_only: true`, the vendor routes (MCP, OAuth and the History upload
 and read routes) are listed once in `self-hosted/edge-routes.json`; render the
-vendor rule with `scripts/selfhost/edge-routes.py tfvars` and use the same list
-in acceptance checks. With Cloudflare Access in front, follow
+vendor rules with `python3 scripts/selfhost/edge-routes.py tfvars --api-host
+api.<domain> --history-host history.<domain> --cidr <range>` and use the same
+list in acceptance checks. Ingest and events are exact routes (`/v1/ingest`,
+`/v1/events`, `/v1/auth/token/refresh`); Cloud Armor admits their child paths
+too, which the gate-only ingress denies. With Cloudflare Access in front, follow
 [CLOUDFLARE-ACCESS.md](CLOUDFLARE-ACCESS.md). Gate-only
 ingress denies `/v1/turns/`; allowing it in Cloud Armor cannot expose it.
 If `gate_only` changes, review the rendered Ingress and access rules together:

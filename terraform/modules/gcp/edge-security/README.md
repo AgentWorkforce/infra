@@ -81,7 +81,7 @@ security_policy = {
     {
       name          = "vendor-uploads" # session uploads, on the history host
       hosts         = ["history.relay.example.com"]
-      path_prefixes = ["/v1/ingest", "/v1/delivery", "/v1/auth/token/refresh"] # Agent Relay's full list: self-hosted/edge-routes.json
+      path_prefixes = ["/v1/ingest", "/v1/delivery", "/v1/auth/token/refresh"] # an example; Agent Relay's vendor routes are in self-hosted/edge-routes.json
       cidrs         = ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"] # vendor ranges, then your own
       rate_limit    = { count = 600, interval_sec = 60 }
     },
@@ -166,7 +166,7 @@ gcloud network-security address-groups add-items relay-vendor-a --location globa
 client_ip_rules = [{
   name           = "vendors"
   hosts          = ["history.relay.example.com"]
-  path_prefixes  = ["/v1/ingest", "/v1/delivery", "/v1/auth/token/refresh"] # Agent Relay's full list: self-hosted/edge-routes.json
+  path_prefixes  = ["/v1/ingest", "/v1/delivery", "/v1/auth/token/refresh"] # an example; Agent Relay's vendor routes are in self-hosted/edge-routes.json
   address_groups = ["relay-vendor-a"]     # the group's name, not its full path
   cidrs          = ["203.0.113.0/24"]     # your own ranges can stay inline
   rate_limit     = { count = 600, interval_sec = 60 }

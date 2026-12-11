@@ -32,7 +32,7 @@ is the source for the Cloud Armor vendor rule, the Access Bypass list, this tabl
 and the probe. `ci/edge-routes/test_edge_routes.py` fails when it disagrees with
 the chart's gated History routes or relay-control's MCP and OAuth paths. Do not
 edit a copy; edit the registry and regenerate
-(`scripts/selfhost/edge-routes.py markdown`).
+(`python3 scripts/selfhost/edge-routes.py markdown`).
 
 <!-- edge-routes:table:begin -->
 | Host | Path | Match | Service | Who gets in | Callers |
@@ -40,14 +40,17 @@ edit a copy; edit the registry and regenerate
 | api | `/mcp` | exact | relay-control | vendor IPs, or staff through Access | MCP connectors (hosted MCP) |
 | api | `/cloud/mcp` | exact | relay-control | vendor IPs, or staff through Access | MCP connectors (legacy path) |
 | api | `/cloud/api/v1/mcp` | prefix | relay-control | vendor IPs, or staff through Access | MCP facades: shared-sessions (Claude, Grok), relay-events (ChatGPT) |
-| api | `/.well-known` | prefix | relay-control | vendor IPs, or staff through Access | OAuth discovery (protected-resource and authorization-server metadata) |
+| api | `/.well-known/oauth-protected-resource` | prefix | relay-control | vendor IPs, or staff through Access | OAuth protected-resource metadata |
+| api | `/.well-known/oauth-authorization-server` | prefix | relay-control | vendor IPs, or staff through Access | OAuth authorization-server metadata |
+| api | `/.well-known/openid-configuration` | prefix | relay-control | vendor IPs, or staff through Access | OpenID configuration |
 | api | `/cloud/.well-known` | prefix | relay-control | vendor IPs, or staff through Access | OAuth discovery and JWKS under the issuer |
 | api | `/cloud/api/oauth` | prefix | relay-control | vendor IPs, or staff through Access | OAuth token, register and revoke |
 | history | `/v1/ingest` | exact | relaygate | vendor IPs, or staff through Access | Session uploads |
 | history | `/v1/events` | exact | relaygate | vendor IPs, or staff through Access | Session events |
-| history | `/v1/delivery` | prefix | relaygate | vendor IPs, or staff through Access | Delivery batches and limits |
-| history | `/v1/auth/token/refresh` | exact | relaygate | vendor IPs, or staff through Access | Upload token refresh |
+| history | `/v1/delivery` | prefix | relaygate | vendor IPs, or staff through Access (gate-only and native History) | Delivery batches and limits |
+| history | `/v1/auth/token/refresh` | exact | relaygate | vendor IPs, or staff through Access (gate-only and native History) | Upload token refresh |
 | history | `/v1/sessions` | prefix | relaygate | vendor IPs, or staff through Access | Session reads (MCP history tools) |
+| history | `/v1/turns` | prefix | native ingest | vendor IPs, or staff through Access (native History only) | Turn uploads (native History only; gate-only ingress denies it) |
 | api | `/cloud/oauth` | prefix | relay-control | staff through Access only | OAuth authorize page, opened in the signing-in user's browser |
 | history | `/v1/auth/token/revoke` | exact | relaygate | staff through Access only | CLI logout |
 | history | `/v1/onboarding/heartbeat` | exact | relaygate | staff through Access only | Desktop app |
@@ -63,17 +66,19 @@ through Access only, through the `staff` rule below.
 ## 1. Cloud Armor (Terraform, `platform.tfvars`)
 
 Replace the address on the sign-in and staff rules with the Access header, and
-let the vendor rule admit the vendor ranges **or** the header, so staff Desktop
-traffic reaches the upload and MCP routes too:
+let the vendor rules (one per host, so a route is never admitted on the other
+host) admit the vendor ranges **or** the header, so staff Desktop traffic
+reaches the upload and MCP routes too. Add `--native` for native-ingest History
+(it adds `/v1/turns`):
 
 ```sh
-scripts/selfhost/edge-routes.py tfvars --api-host api.<domain> --history-host history.<domain> \
+python3 scripts/selfhost/edge-routes.py tfvars --api-host api.<domain> --history-host history.<domain> \
   --cidr <vendor range> --request-header cf-access-jwt-assertion
 ```
 
 ```hcl
 client_ip_rules = [
-  <the vendors rule printed above>,
+  <the two vendors-* rules printed above>,
   { name = "sign-in", path_prefixes = ["/login", "/api/v1/auth", "/cloud/api/v1/auth"], request_headers = ["cf-access-jwt-assertion"], rate_limit = { count = 60, interval_sec = 60 } },
   { name = "staff", path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
 ]
@@ -83,7 +88,12 @@ Keep `connecting_asns = [13335]` and the origin secret header: they make a direc
 connection to the load balancer fail before any client rule (3-EDGE-HARDENING
 item 3). Leave any VPN egress address off the sign-in and staff rules so there is
 no second way in. A rule description longer than 256 characters is cut by the
-module (Cloud Armor's limit); the match expression is not.
+module (Cloud Armor's limit; infra#747); the match expression is not.
+
+Cloud Armor treats every `path_prefixes` entry as a segment-bounded prefix, so
+an exact route such as `/v1/ingest` is also admitted for its child paths there.
+The gate-only ingress sends unrouted children to its deny backend, and the probe
+checks a child of every route.
 
 Vendor ranges, pinned and dated in the tfvars:
 
@@ -110,8 +120,12 @@ api.<domain>/mcp
 api.<domain>/cloud/mcp
 api.<domain>/cloud/api/v1/mcp
 api.<domain>/cloud/api/v1/mcp/*
-api.<domain>/.well-known
-api.<domain>/.well-known/*
+api.<domain>/.well-known/oauth-protected-resource
+api.<domain>/.well-known/oauth-protected-resource/*
+api.<domain>/.well-known/oauth-authorization-server
+api.<domain>/.well-known/oauth-authorization-server/*
+api.<domain>/.well-known/openid-configuration
+api.<domain>/.well-known/openid-configuration/*
 api.<domain>/cloud/.well-known
 api.<domain>/cloud/.well-known/*
 api.<domain>/cloud/api/oauth
@@ -126,15 +140,18 @@ history.<domain>/v1/sessions/*
 ```
 <!-- edge-routes:bypass:end -->
 
-   Print it with real names: `scripts/selfhost/edge-routes.py access-bypass
+   Print it with real names: `python3 scripts/selfhost/edge-routes.py access-bypass
    --api-host api.<domain> --history-host history.<domain>`. Those applications
    keep the staff **Allow** policy too, so the Desktop app passes there through
    WARP.
 3. **WARP for the Desktop app.** The Desktop app calls the api, cast and history
    hosts directly and cannot complete a browser sign-in. Enrol staff laptops in
-   the WARP client under the customer's Zero Trust organisation, with the same
-   identity provider, and allow the WARP authentication identity on the Access
-   applications. Access then admits the device's requests and adds the header.
+   the WARP (Cloudflare One) client under the customer's Zero Trust
+   organisation, with the same identity provider, then turn on the WARP
+   authentication identity setting on **each** Access application (named
+   "Authenticate with Cloudflare One Client" in newer dashboards) and allow it
+   in the staff policy. Enrolment alone is not enough. Access then admits the
+   device's requests and adds the header.
    Test one laptop end to end (sign-in, a long Relaycast connection, a session
    upload) before rolling out.
 
@@ -164,10 +181,17 @@ every edge or Access change:
 ```sh
 scripts/selfhost/probe-access-invariant.sh --app-host <domain> --api-host api.<domain> \
   --cast-host cast.<domain> --history-host history.<domain> --lb-ip <LB IP> \
-  --secret-cmd 'gcloud secrets versions access latest --secret <secret> --project <project>'
+  --secret-cmd 'gcloud secrets versions access latest --secret <secret> --project <project>' \
+  --origin-ca origin_ca_rsa_root.pem
 ```
 
+`--origin-ca` is Cloudflare's Origin CA root certificate (from Cloudflare's
+Origin CA documentation): the secret is sent only to an origin certificate that
+verifies against it, through curl's standard input, never its arguments. Add
+`--native` for native-ingest History.
+
 Every line must say `ok`: a forged header is stopped by Access on every staff and
-vendor route, and direct connections are refused with and without the secret.
+vendor route (each route and a child of it), and direct connections to every
+host are refused with and without the secret.
 Then check the positive paths: a Claude connector completes OAuth and lists tools,
 and a WARP-enrolled laptop signs in to the Desktop app and uploads a session.
