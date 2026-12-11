@@ -47,7 +47,7 @@ Exception (Khaliq, directly, 2026-12-10: "just do it and trust all agents in our
 
 ## Pull requests
 
-- Open PRs ready for review, never as drafts. Use `merge-train:hold` by exception and remove it when its reason no longer applies.
+- Open PRs ready for review, never as drafts. Use `merge-train:hold` by exception. Add it while required owner approval for the merge is pending, and remove it when the reason for the hold no longer applies.
 - Merge only after independent review and green required CI on the exact final head, with all review threads resolved. Nobody approves their own work. If a review bot is configured, require a completed verdict on that head with no blocking or medium findings. A missing, skipped or failed run does not satisfy this requirement.
 - Immediately subscribe to PR feedback through Agent Relay using [this skill](https://github.com/AgentWorkforce/skills/blob/main/skills/subscribing-relay-webhooks-and-writebacks/SKILL.md), and verify the subscription.
 - Evaluate every finding. Address applicable feedback and explain declined changes; a PR with unaddressed feedback or conflicts is not ready.
