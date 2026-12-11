@@ -109,23 +109,26 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 data "aws_iam_policy_document" "trust" {
   count = var.publisher.create ? 1 : 0
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-    principals {
-      type        = "Federated"
-      identifiers = [local.oidc_arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "${local.oidc_host}:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    # Only the named desktop-<profile> environments of relay-app: the promote
-    # job runs in its profile's environment.
-    condition {
-      test     = "StringEquals"
-      variable = "${local.oidc_host}:sub"
-      values   = [for e in sort(var.publisher.environments) : "repo:${var.publisher.repository}:environment:${e}"]
+  # One statement per relay-app desktop-<profile> environment (statements are
+  # OR'd); each pins aud and the exact subject the promote job presents.
+  dynamic "statement" {
+    for_each = toset(var.publisher.environments)
+    content {
+      actions = ["sts:AssumeRoleWithWebIdentity"]
+      principals {
+        type        = "Federated"
+        identifiers = [local.oidc_arn]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "token.actions.githubusercontent.com:aud"
+        values   = ["sts.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "token.actions.githubusercontent.com:sub"
+        values   = ["repo:${var.publisher.repository}:environment:${statement.value}"]
+      }
     }
   }
 }

@@ -90,8 +90,12 @@ run "each_reader_reads_only_its_prefix" {
 run "publisher_trusts_only_named_environments" {
   command = plan
   assert {
-    condition     = jsonencode(sort(one([for c in data.aws_iam_policy_document.trust[0].statement[0].condition : c if c.variable == "token.actions.githubusercontent.com:sub"]).values)) == jsonencode(["repo:AgentWorkforce/relay-app:environment:desktop-p1", "repo:AgentWorkforce/relay-app:environment:desktop-p2-x9"])
+    condition     = jsonencode(sort(flatten([for s in data.aws_iam_policy_document.trust[0].statement : [for c in s.condition : c.values if c.variable == "token.actions.githubusercontent.com:sub"]]))) == jsonencode(["repo:AgentWorkforce/relay-app:environment:desktop-p1", "repo:AgentWorkforce/relay-app:environment:desktop-p2-x9"])
     error_message = "Only relay-app's named desktop-<profile> environments may assume the role."
+  }
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.trust[0].statement : length([for c in s.condition : c if c.variable == "token.actions.githubusercontent.com:aud" && contains(c.values, "sts.amazonaws.com")]) == 1])
+    error_message = "Every trust statement pins aud to sts.amazonaws.com."
   }
   assert {
     condition     = !contains(flatten([for s in data.aws_iam_policy_document.publish[0].statement : s.actions]), "s3:DeleteObject")
