@@ -583,6 +583,80 @@ search. For index and search rows, `rearm-sweeper.ts` relies on the
 Whether a self-host consumer receives those events depends on that install's
 bucket notifications. This chart does not configure them.
 
+## PR-overlap alerts (`overlapAlerts`, default off)
+
+The relayhistory-pipeline overlap alerts poll, for an install whose pipeline runs
+as EKS workers with no session-pipeline Lambda
+(`src/session-intel/pr-overlap/service.ts`, `SERVICE=overlap-alerts`). Each tick
+reads the configured repositories' open pull requests from GitHub (read only),
+scores new ones against those already open, asks the model judge about the best
+candidate, and sends one Relaycast DM to `recipient` for a likely overlap.
+`overlapAlerts.enabled: false` (the default) renders nothing, so default renders
+are byte-identical.
+
+- **Shape.** One Deployment (`<release>-overlap-alerts`), `replicas: 1`, strategy
+  `Recreate`. It is not a CronJob: the GitHub reader keeps history and file lists
+  in memory between ticks, and a fresh process every minute would re-read every
+  open pull request's files and exhaust the installation's rate limit. The chart
+  sets `OVERLAP_ALERTS_ENABLED=true`; `tickMs` sets `OVERLAP_ALERTS_TICK_MS`
+  (30000 to 600000, default 60000).
+- **Probes.** `/healthz` and `/readyz` on port 8081 (`WORKER_HEALTH_PORT`).
+  `/readyz` is 200 only after the first good tick, one that read at least one
+  repository with nothing failed, so a deploy that waits for Ready waits for
+  GitHub, the judge and Relaycast to answer. `/healthz` turns 503 after 5 failed
+  ticks in a row or when no tick ends in time. A refused setting exits `2`; the
+  chart checks every setting the service checks at startup first.
+- **Settings.** `s3.bucket` and `s3.region` (the pipeline bucket; records go
+  under `overlap-alerts/v1/` at its root), `workspaces` (the allow-list),
+  `pollWorkspace` (one of them), `repos` (1 to 12 `owner/name`), `recipient`,
+  `relaycastApi` (https), optional `model`. GitHub is exactly one of
+  `github.nango.connectionId` (optional `providerConfigKey`; empty keeps the
+  service default `github-relay`) or `github.app.appId` and
+  `github.app.installationId` (quoted numeric strings).
+- **Secrets.** `secret.name` names one precreated Secret. The chart mounts only
+  its `openaiApiKeyKey`, `relaycastTokenKey` and `nangoSecretKeyKey` (or
+  `githubAppKeyKey`, the App's PEM) keys as files under
+  `/var/run/secrets/overlap-alerts/` (mode 0440) and sets the matching
+  `OVERLAP_ALERTS_*_FILE` variables. No value is ever in the chart or the
+  environment. A Nango secret key can mint tokens for every connection in its
+  Nango environment; a dedicated read-only GitHub App is the narrower choice.
+- **AWS credentials.** EKS Pod Identity only: the service reads the injected
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI` and refuses anything else. Set
+  `serviceAccountName` (and `createServiceAccount`) and bind its own Pod Identity
+  association. The render refuses `default` and the ServiceAccount names of the
+  ingest edge, re-arm sweeper, native consumer, search indexer, read API, worker,
+  session analysis and ingest API.
+- **Image.** `image.repository` and `image.digest` (required). With
+  `releaseContract.unifiedServicesDigest` the digest must equal
+  `worker.image.digest`. `imagePullSecrets: null` inherits
+  `worker.imagePullSecrets`.
+- **Egress.** api.github.com, api.nango.dev (Nango source only), api.openai.com,
+  the Relaycast API, S3 in `s3.region`, cluster DNS and the Pod Identity agent.
+  `networkPolicy.enabled: true` renders a policy for this pod only that denies
+  ingress and allows egress to `dns.to` (53), `https.to` (443) and
+  `workloadIdentity.to` (80; `169.254.170.23/32`, plus `fd00:ec2::23/128` on IPv6
+  clusters). NetworkPolicy has no FQDN matcher, so `https.to` lists provider
+  CIDRs or an approved egress gateway. Every rule needs destinations.
+- No database, no migration and no schema dependency.
+
+#### PR-overlap alerts IAM
+
+From the service's S3 operations (`claim.ts`, the startup probe in
+`service.ts`):
+
+- `s3:GetObject` and `s3:PutObject` on `<bucket>/overlap-alerts/v1/*`.
+- `s3:ListBucket` on the bucket, **unconditioned**. Without it S3 answers 403
+  instead of 404 for a record that does not exist yet; the service checks this at
+  startup and refuses with `s3_missing_key_denied`.
+- With SSE-KMS on the bucket, `kms:GenerateDataKey` and `kms:Decrypt` on the
+  bucket key through S3 (`kms:ViaService`), with
+  `kms:EncryptionContext:aws:s3:arn` limited to
+  `arn:aws:s3:::<bucket>/overlap-alerts/v1/*`. With S3 Bucket Keys enabled, S3
+  uses the bucket ARN as the encryption context for every object, so the context
+  can only be limited to `arn:aws:s3:::<bucket>`; the S3 grants above are then
+  what scope the role to the prefix.
+- Nothing else: no delete, no version or other prefix access.
+
 ## Search reconcile cadence
 
 `searchIndexer.reconcile.intervalSeconds` is optional (null by default). With a
