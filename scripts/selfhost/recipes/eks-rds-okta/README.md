@@ -489,8 +489,8 @@ The script never creates IAM.
   this recipe installs leaves that login NOLOGIN with no reviewed activation
   path, so on those installs `--stage bytes` refuses.
 
-**Roll back** in reverse: `--stage api-off` (ingest API and Control handoff
-off together; fence and bytes stay), then `--stage bytes-off`. There is no
+**Roll back** in reverse: `--stage api-off` (ingest API, member own-session
+erase `ownerEnabled` and Control handoff off together; fence and bytes stay), then `--stage bytes-off`. There is no
 fence-off: once any erase exists, removing the fence can bring erased bytes
 or search rows back. Before the first erase, a failed upgrade may go back to
 the Helm revision and images the stage recorded (`$STATE_DIR/session-erase/`:

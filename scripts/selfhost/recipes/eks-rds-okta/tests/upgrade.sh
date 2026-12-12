@@ -427,6 +427,10 @@ global:
     fenceEnforced: true"; printf '%s\n' "$FENCE_LIVE" > "$W/live-manifest"; snap
 o="$(UPGRADE_CONFIRM=yes STUB_FENCE_VALUE=0 run09 2026.12.5)"; rc=$?
 expect "erase setting present but with another value in the render: refused (values are compared, not just names)" '[[ $rc != 0 ]] && grep -q "would change or drop session-erase settings" <<<"$o" && unchanged'
+reset; printf '%s\n' 'kind: Deployment
+        - { name: SESSION_ERASE_OWNER_API_ENABLED, value: "1" }' > "$W/live-manifest"; snap
+o="$(UPGRADE_CONFIRM=yes run09 2026.12.5)"; rc=$?
+expect "member own-session erase live but missing from VALUES: refused (would turn it off), nothing changed" '[[ $rc != 0 ]] && grep -q "runs now, not in the render: Deployment/? SESSION_ERASE_OWNER_API_ENABLED=1" <<<"$o" && grep -q "would turn off member own-session erase" <<<"$o" && grep -q "operatorSessionErase.api.ownerEnabled: true in VALUES by hand" <<<"$o" && unchanged'
 reset; snap
 o="$(UPGRADE_CONFIRM=yes STUB_MANIFEST_FAIL=1 run09 2026.12.5)"; rc=$?
 expect "deployed manifest unreadable: refused (the erase check cannot run), nothing changed" '[[ $rc != 0 ]] && grep -q "deployed manifest" <<<"$o" && unchanged'

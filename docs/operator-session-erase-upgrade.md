@@ -16,7 +16,18 @@ The feature has three independent controls:
   Control handoff. The umbrella requires these two switches, URL, and Secret
   references to agree.
 
-All three controls default to `false`. A default render is unchanged.
+On top of the API, `sessions-pipeline.operatorSessionErase.api.ownerEnabled`
+(`SESSION_ERASE_OWNER_API_ENABLED` on the ingest edge) adds the owner-only
+erase: a member may delete a session they own (Control reports
+`capabilities.session_delete_own`). It requires `api.enabled` and a Sessions
+image with the owner erase and its migration `20261211001000`. With the chart's
+migrate Job enabled (`worker.migrations.enabled`, the default), deploying such an
+image applies that migration, even with the flag off. Installs that disable the
+Job (native-consumer installs, which run migrations with their own driver) must
+apply it through that driver before turning the flag on; the capability stays
+false until it exists. `--stage api-off` clears it together with the API.
+
+All controls default to `false`. A default render is unchanged.
 
 Two rollout paths exist. Without fenced workers, every legacy worker is at zero
 (Roll out, step 2A). With fenced workers, a fence-aware `bob-costas` and/or
