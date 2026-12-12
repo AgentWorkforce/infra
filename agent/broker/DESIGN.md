@@ -541,9 +541,16 @@ names (`RELAY_PROFILE` in `/opt/agent-host/env`). `setup-lane.sh`:
 - `staging`: `https://cast.public-staging.agentrelay.com`, the token from its
   own parameter `relay-observer-token-staging` in its own file,
   `relay-observer-token-staging`. The production token is never sent there.
-  The staging file is removed on every run and rewritten only from that
-  parameter, and only when the installed broker enforces approver pins
-  (below); otherwise no token, and the broker refuses everything;
+  The staging file is removed on every run, before any install or role gate,
+  and rewritten only from that parameter, and only when the installed
+  broker's policy, run as a probe, refuses an unpinned human approver when a
+  pin is required (below); otherwise no token, and the broker refuses
+  everything. Staging also gets its own state directory
+  (`/var/lib/aws-cred-broker/state-staging`: run claims, pending requests,
+  used message ids, the audit chain) and audit log stream
+  (`<relay name>-staging`). Run claims match requesters by Relay name, and a
+  name on one Relaycast says nothing about the same name on another, so no
+  claim crosses between them;
 - anything else: a warning, and production.
 
 A human approver is matched by name and Relay type, and the sender must be in
@@ -567,9 +574,17 @@ their verified agent ids, per workspace:
   workspace auto-issue keep their own identity checks.
 
 To pin, on the broker host once the staging token is in place:
-`aws-cred-broker whois --name khaliq-gant --pin` prints the entry (the
-workspace id and the agent id's digest; read-only, humans only). Add it to
-`allowlist.json` in a reviewed PR, then re-pin `broker.ref` as above.
+`aws-cred-broker whois --name khaliq-gant --pin` prints the agent id and the
+entry (the workspace id and the agent id's digest; read-only, humans only).
+`whois` shows whoever holds the name now, which proves nothing on its own: the
+owner confirms that agent id against their own staging Relay session (the id
+their own client reports for itself) before the entry goes into
+`allowlist.json` in a reviewed PR, which the owner approves. Then re-pin
+`broker.ref` as above.
+
+Workspace auto-issue (`workspaceAuto`) names the production workspace, so on
+staging those requests wait for approval. Granting them on staging is a
+separate, owner-approved allowlist change.
 
 ### Seven-day owner authorizations
 

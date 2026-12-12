@@ -76,6 +76,9 @@ function principal(): Principal {
   return { name, address, kind };
 }
 
+// --pin belongs to whois alone, in any mode: never silently ignored by another command.
+if (values.pin && positionals[0] !== "whois") fail("--pin is only for whois");
+
 if (positionals[0] === "staging-summary-profile") {
   process.stdout.write(JSON.stringify(stagingSummaryProfile, null, 2) + "\n");
   process.exit(0);
@@ -146,7 +149,6 @@ else if (cmd === "verify-audit") {
     process.exit(0);
   }
   if (values.name) fail("--name is only for whois");
-  if (values.pin) fail("--pin is only for whois");
   const messageId = values["message-id"];
   if (!messageId) fail("relay mode: --message-id is required");
   if (!existsSync(tokenFile)) fail("relay mode: the Relay token file is missing, so the sender can't be verified; nothing was done");

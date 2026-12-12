@@ -562,7 +562,7 @@ test("only a human on the list approves; an agent never does, whatever its name"
 
 test("pinned human approvers: per workspace, by verified agent id; production without a pin unchanged", () => {
   const WS = "rw_staging01";
-  const KHALIQ_ID = "229221621257396224";
+  const KHALIQ_ID = "700000000000000001";
   const digest = createHash("sha256").update(KHALIQ_ID).digest("hex");
   const khaliq = (over: Partial<Principal> = {}): Principal => ({ name: "khaliq-gant", address: "khaliq-gant@desk", kind: "human", agentId: KHALIQ_ID, workspaceId: WS, ...over });
   // The shipped allowlist pins nothing (yet), and is valid.
@@ -592,14 +592,14 @@ test("pinned human approvers: per workspace, by verified agent id; production wi
   assert.ok(approverCounts(khaliq({ workspaceId: "rw_other0001" }), pinned));
   // A pinned workspace without a pin for this name: never counts.
   const two: Allowlist = { ...pinned, humanApprovers: ["khaliq-gant", "will-washburn"] };
-  assert.ok(!approverCounts({ name: "will-washburn", address: "w@x", kind: "human", agentId: "229221621257396225", workspaceId: WS }, two));
-  assert.match(humanApproverPinProblem({ name: "will-washburn", address: "w@x", kind: "human", agentId: "229221621257396225", workspaceId: WS }, two)!, /no pinned Relay agent id/);
+  assert.ok(!approverCounts({ name: "will-washburn", address: "w@x", kind: "human", agentId: "700000000000000002", workspaceId: WS }, two));
+  assert.match(humanApproverPinProblem({ name: "will-washburn", address: "w@x", kind: "human", agentId: "700000000000000002", workspaceId: WS }, two)!, /no pinned Relay agent id/);
 });
 
 test("pinned human approvers: a malformed block counts no human approval anywhere", () => {
   const WS = "rw_staging01";
-  const good = createHash("sha256").update("229221621257396224").digest("hex");
-  const khaliq: Principal = { name: "khaliq-gant", address: "khaliq-gant@desk", kind: "human", agentId: "229221621257396224", workspaceId: "rw_7ccfea89" };
+  const good = createHash("sha256").update("700000000000000001").digest("hex");
+  const khaliq: Principal = { name: "khaliq-gant", address: "khaliq-gant@desk", kind: "human", agentId: "700000000000000001", workspaceId: "rw_other0002" };
   const bad: unknown[] = [
     {},
     [],
@@ -609,7 +609,7 @@ test("pinned human approvers: a malformed block counts no human approval anywher
     { "bad ws!": { "khaliq-gant": good } },
     { [WS]: { "someone-else": good } },
     { [WS]: { "khaliq-gant": good.toUpperCase() } },
-    { [WS]: { "khaliq-gant": "229221621257396224" } },
+    { [WS]: { "khaliq-gant": "700000000000000001" } },
   ];
   for (const ids of bad) {
     const list = { ...allowlist, humanApproverIds: ids } as Allowlist;
