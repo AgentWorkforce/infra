@@ -462,8 +462,23 @@ This state sets versioning Enabled and, by default, no expiring rule.
 noncurrent-version expiry rule; set it only for an install that will never run
 session erase. Two gaps:
 
-- **Encryption:** the bucket uses SSE-KMS (`aws:kms`), which the fence-aware
-  erase refuses ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+- **Encryption:** `sessions_bucket_encryption` defaults to `"aws:kms"` (so an
+  existing state plans no change), which the fence-aware erase refuses.
+  `"AES256"` (SSE-S3) is accepted; the `dev`/`staging`/`prod` profiles set it
+  for a new environment, and it cannot be combined with `history_upload`
+  (`external-data` keeps `"aws:kms"`). On an existing bucket the switch is one
+  in-place update of the encryption configuration (plus the bucket policy's
+  added `DenySSEKMSWrites` and `DenySSECWrites`, when the policy is managed) and affects new objects
+  only: objects already written stay SSE-KMS, and the fence-aware erase refuses
+  those sessions until they are rewritten. If a customer-managed `kms_key_arn`
+  encrypted them, keep it set and its key enabled, not scheduled for deletion,
+  while any remain (with `null` they use `aws/s3`; nothing to keep). With `"AES256"` the
+  bucket policy also denies writes that explicitly request SSE-KMS or DSSE-KMS
+  (`DenySSEKMSWrites`) or SSE-C (`DenySSECWrites`); with `sessions_bucket_unmanaged = ["policy"]` this state
+  does not write it, so merge it by hand (statement in
+  [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings))
+  ([infra#730](https://github.com/AgentWorkforce/infra/issues/730),
+  [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings)).
 - **MFA delete:** this state never turns MFA delete on, but it does not turn it
   off either: `aws_s3_bucket_versioning` manages only the status. Before
   adopting an existing bucket with `sessions_bucket_import`, confirm that
@@ -498,10 +513,10 @@ requires >= 1.11). Every import ID is the bucket name:
 | `aws_s3_bucket.this` | `<bucket>` | CreateBucket on an existing name conflicts | Imported. Tags are updated in place to this environment's tags; `force_destroy = false` is state-only |
 | `aws_s3_bucket_public_access_block.this` | `<bucket>` | would otherwise plan as an extra create | Imported, then updated in place to block all four public-access settings |
 | `aws_s3_bucket_ownership_controls.this` | `<bucket>` | as above | Imported, then updated in place to `BucketOwnerEnforced`, which disables ACLs. Check that nothing relies on object ACLs |
-| `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `aws:kms` with `kms_key_arn` (bucket key off while `history_upload` is set). Only new objects are affected |
+| `aws_s3_bucket_server_side_encryption_configuration.this` | `<bucket>` | as above | Imported, then updated in place to `sessions_bucket_encryption`: `aws:kms` with `kms_key_arn` by default (bucket key off while `history_upload` is set), or `AES256`. Set it to the bucket's current algorithm unless you mean to change it. Only new objects are affected |
 | `aws_s3_bucket_versioning.this` | `<bucket>` | as above | Imported, then updated in place to `Enabled`. Once enabled, a bucket can only be suspended, never unversioned. MFA delete is left as it is: session erase needs it off (see above) |
 | `aws_s3_bucket_lifecycle_configuration.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: abort incomplete uploads after 7 days, plus a noncurrent-version expiry only when `sessions_bucket_noncurrent_version_expiration_days` is above 0 (default 0: none, see below). Existing rules not in this module are removed |
-| `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
+| `aws_s3_bucket_policy.this` | `<bucket>` | as above | Imported, then **replaced in place as a whole**: TLS-only plus the `history_upload` denies, or with `sessions_bucket_encryption = "AES256"` the `DenySSEKMSWrites` and `DenySSECWrites` denies. Existing statements are dropped unless passed as module `additional_policy_statements` |
 
 Not managed here, so they are left untouched: access logging (`access_log_bucket`
 is unset), event notifications (only `pipeline_runtime = "lambda"` manages
@@ -643,6 +658,13 @@ the exported tuple. Customer mode refuses an exported Pippen tuple. Native
 Pippen ownership tags are checked in the RDS/Aurora and Lambda phases; S3
 requests bind the expected bucket owner, and Search uses the confirmed URL and
 configuration/bootstrap ARN-to-endpoint checks rather than native tag reads.
+
+The configuration phase compares the sessions bucket's default encryption with
+`storage.sse_algorithm` and `storage.bucket_key_enabled` from the output:
+SSE-KMS with a Bucket Key by default, SSE-KMS without one with `history_upload`,
+or SSE-S3 (`sessions_bucket_encryption = "AES256"`, never a Bucket Key), in
+which case the bucket policy must also carry the exact `DenySSEKMSWrites` and
+`DenySSECWrites` denies.
 
 The closed output includes `name_prefix`, `environment_class`, nullable `pippen`,
 `postgres.identifier`/`master_username`, and `pipeline.function_name`. Every phase
@@ -792,7 +814,7 @@ exact destroy inventory and recovery proof; do not remove state to bypass them.
 | existing\_runtime\_roles | Operator-owned runtime identities. Null manages search/pipeline roles here. Otherwise supply both search roles and, only in Lambda mode, the pipeline role. Trust, policies, guards and EKS associations must already be verified outside this state. | ```object({ indexer_role_arn = string reader_role_arn = string pipeline_role_arn = optional(string) })``` | `null` | no |
 | function\_security\_group\_ids | Lambda security groups with private database/search access and egress to the required AWS services. | `list(string)` | `[]` | no |
 | history\_upload | Optional self-host direct uploads. Creates a write-only desktop role, a native ingest-edge consumer role, and a Control issuer binding (reuses desktop\_feed's binding). Does not activate Helm flags or create witness secrets. consumer\_service\_account must exactly match ingestEdge.serviceAccountName. | ```object({ key_root = optional(string, "96bulls") control_service_account = optional(string, "relay-control") consumer_service_account = string # Optional S3 ledger re-arm sweeper (chart rearmSweeper, credentials.mode # podIdentity). Its role may delete canonical object versions, so it must # use its own ServiceAccount. Null creates nothing. rearm_sweeper_service_account = optional(string) })``` | `null` | no |
-| kms\_key\_arn | Existing customer-managed key; null uses AWS-managed encryption keys. | `string` | `null` | no |
+| kms\_key\_arn | Existing customer-managed key; null uses AWS-managed encryption keys. With sessions\_bucket\_encryption = "AES256" new sessions-bucket objects use SSE-S3 instead; keep this key set, enabled and not scheduled for deletion while any bucket object is still SSE-KMS under it. | `string` | `null` | no |
 | lambda\_package | Compatible pipeline artifact when pipeline\_runtime=lambda: exactly one immutable image, versioned S3 zip, or local zip with hash. No credential values. | ```object({ image_uri = optional(string) s3_bucket = optional(string) s3_key = optional(string) s3_object_version = optional(string) filename = optional(string) source_code_hash = optional(string) })``` | `null` | no |
 | lambda\_runtime\_bindings | Non-secret configuration for an independently verified private OpenSearch/Lambda artifact with its pinned public PostgreSQL CA at assets/postgres-ca.pem. Writer and reader must share these bindings. This is not artifact, bootstrap, FGAC or caller-transition proof. | ```object({ search_index = string state_backend_id = string complete_since = string postgres_ca_sha256 = string projection_schema = optional(string, "search_index") })``` | `null` | no |
 | name\_prefix | Product prefix. prefix-environment must be at most 21 characters. For Pippen use e.g. pippen-sbx-ar. | `string` | `"agent-relay"` | no |
@@ -810,6 +832,7 @@ exact destroy inventory and recovery proof; do not remove state to bypass them.
 | search\_sessions\_bucket\_read\_enabled | Grant the search indexer and session-read roles read-only access to this environment's sessions bucket and the kms\_key\_arn that encrypts it. Defaults on: without it the indexer fails with unauthorized and the read API lists no sessions. false omits the two inline policies (for example, for one apply that enrolls an unmarked search state first). | `bool` | `true` | no |
 | search\_subnet\_ids | Existing private OpenSearch subnets, one per AZ. Production requires three. Required when enable\_search. | `list(string)` | `[]` | no |
 | service\_database\_names | Existing or reviewed new database names for HoopDb, Relaycast and optional Relayfile on the same RDS instance. This metadata does not create or rename databases. Control uses application\_database\_name. | `map(string)` | ```{ "hoopdb": "hoopdb", "relaycast": "relaycast", "relayfile": "relayfile" }``` | no |
+| sessions\_bucket\_encryption | Sessions bucket default encryption for new objects: "aws:kms" (SSE-KMS with kms\_key\_arn; the default, so existing states plan no change) or "AES256" (SSE-S3, which the fence-aware operator session erase requires). Objects already written keep their encryption: with a customer-managed kms\_key\_arn, keep that key set, enabled and not scheduled for deletion while any remain SSE-KMS. See docs/self-hosted-eks.md#sessions-bucket-settings. AES256 cannot be combined with history\_upload. | `string` | `"aws:kms"` | no |
 | sessions\_bucket\_import | Adopt the EXISTING bucket named by sessions\_bucket\_name into this state with import blocks instead of creating it. Requires sessions\_bucket\_name. Imports the bucket and its public access block, ownership controls, encryption, versioning, lifecycle and policy (each by bucket name), except those in sessions\_bucket\_import\_skip; the module's settings then apply as in-place updates. Default false: no import. Never point it at a bucket another tool manages (see the README). | `bool` | `false` | no |
 | sessions\_bucket\_import\_skip | Bucket configuration resources to create instead of import when sessions\_bucket\_import is true, because the existing bucket has none (S3 returns no bucket policy or lifecycle configuration until one is set, and importing a missing one fails). Allowed: public\_access\_block, ownership\_controls, server\_side\_encryption\_configuration, versioning, lifecycle\_configuration, policy. The bucket itself is always imported. | `set(string)` | `[]` | no |
 | sessions\_bucket\_name | Override the sessions bucket name. null (default) keeps the computed <name\_prefix>-<environment>-<account\_id>-<region>-sessions. Only for an environment whose sessions bucket already exists under another name: this state then manages that bucket, so import it first (see the README) instead of letting Terraform try to create a duplicate. | `string` | `null` | no |

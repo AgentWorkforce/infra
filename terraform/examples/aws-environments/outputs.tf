@@ -29,6 +29,9 @@ output "verification" {
       bucket   = module.sessions_bucket.bucket_name
       prefix   = local.storage_prefix
       role_arn = module.sessions_bucket.access_role_arn
+      # The default encryption the configuration phase must find on the bucket.
+      sse_algorithm      = module.sessions_bucket.sse_algorithm
+      bucket_key_enabled = module.sessions_bucket.bucket_key_enabled
     }
     search = !var.enable_search ? null : {
       url              = module.search.url

@@ -758,6 +758,10 @@ run "history_upload_has_distinct_native_and_control_bindings" {
     condition     = output.history_upload.control_values.historyUpload.mode == "off" && output.history_upload.control_values.historyUpload.keyRoot == "96bulls"
     error_message = "Provisioning upload resources must not activate the feature."
   }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "aws:kms" && output.verification.storage.bucket_key_enabled == false
+    error_message = "With history_upload the verifier must expect SSE-KMS with the Bucket Key off."
+  }
 }
 
 run "history_upload_reuses_desktop_feed_control_identity" {
@@ -806,4 +810,51 @@ run "sessions_bucket_noncurrent_expiry_is_opt_in" {
     condition     = toset(module.sessions_bucket.expiring_lifecycle_rule_ids) == toset(["expire-noncurrent-versions"])
     error_message = "A positive sessions_bucket_noncurrent_version_expiration_days adds the noncurrent expiry rule."
   }
+}
+
+# infra#730 Option A: SSE-KMS stays the default (no change for an existing
+# state); AES256 is the opt-in a new fence-aware session-erase install sets.
+run "sessions_bucket_keeps_sse_kms_by_default" {
+  command = plan
+  assert {
+    condition     = module.sessions_bucket.sse_algorithm == "aws:kms"
+    error_message = "Without sessions_bucket_encryption the sessions bucket stays SSE-KMS."
+  }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "aws:kms" && output.verification.storage.bucket_key_enabled == true
+    error_message = "The verification output tells the live verifier to expect SSE-KMS with a Bucket Key."
+  }
+}
+
+run "sessions_bucket_sse_s3_for_fence_aware_erase" {
+  command = plan
+  variables {
+    sessions_bucket_encryption = "AES256"
+  }
+  assert {
+    condition     = module.sessions_bucket.sse_algorithm == "AES256"
+    error_message = "sessions_bucket_encryption = AES256 gives the sessions bucket SSE-S3, which the fence-aware erase accepts."
+  }
+  assert {
+    condition     = output.verification.storage.sse_algorithm == "AES256" && output.verification.storage.bucket_key_enabled == false
+    error_message = "The verification output tells the live verifier to expect SSE-S3 without a Bucket Key."
+  }
+}
+
+run "sessions_bucket_encryption_is_validated" {
+  command = plan
+  variables {
+    sessions_bucket_encryption = "aws:kms:dsse"
+  }
+  expect_failures = [var.sessions_bucket_encryption]
+}
+
+run "sessions_bucket_sse_s3_refuses_history_upload" {
+  command = plan
+  variables {
+    sessions_bucket_encryption = "AES256"
+    kms_key_arn                = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-4000-8000-000000000000"
+    history_upload             = { consumer_service_account = "native-ingest-edge" }
+  }
+  expect_failures = [var.sessions_bucket_encryption]
 }

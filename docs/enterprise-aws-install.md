@@ -67,8 +67,10 @@ The customer provides:
   workers, default encryption none or SSE-S3
   ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings)).
   The AWS environment below creates the bucket with SSE-KMS (`aws:kms`), which
-  the fence-aware erase refuses
-  ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). For an
+  the fence-aware erase refuses, unless `sessions_bucket_encryption = "AES256"`
+  (the `dev`/`staging`/`prod` profiles set it for a new environment; on an
+  existing bucket it changes new objects only, see
+  [infra#730](https://github.com/AgentWorkforce/infra/issues/730)). For an
   existing bucket:
   `aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`.
 - Private app, API, Relaycast and History origins, DNS, trusted TLS certificates

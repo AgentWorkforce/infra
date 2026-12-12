@@ -46,6 +46,17 @@ variable "sessions_bucket_noncurrent_version_expiration_days" {
   }
 }
 
+variable "sessions_bucket_encryption" {
+  description = "Sessions bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn; the default, so existing states plan no change) or \"AES256\" (SSE-S3, which the fence-aware operator session erase requires). Objects already written keep their encryption: with a customer-managed kms_key_arn, keep that key set, enabled and not scheduled for deletion while any remain SSE-KMS. See docs/self-hosted-eks.md#sessions-bucket-settings."
+  type        = string
+  default     = "aws:kms"
+  nullable    = false
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.sessions_bucket_encryption)
+    error_message = "sessions_bucket_encryption must be \"aws:kms\" or \"AES256\"."
+  }
+}
+
 # Search (Amazon OpenSearch). Turn off to use PostgreSQL search instead.
 
 variable "enable_search" {
@@ -111,7 +122,7 @@ variable "search_instance_type" {
 }
 
 variable "kms_key_arn" {
-  description = "Your KMS key for the database, bucket and search. null uses AWS-managed keys."
+  description = "Your KMS key for the database, bucket and search. null uses AWS-managed keys. With sessions_bucket_encryption = \"AES256\" new sessions-bucket objects use SSE-S3 instead; keep this key set, enabled and not scheduled for deletion while any bucket object is still SSE-KMS under it."
   type        = string
   default     = null
 }

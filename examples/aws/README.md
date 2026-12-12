@@ -20,7 +20,10 @@ bucket, OpenSearch URL, org ID, org name, admin email, and `rds: true` for the
 chart-managed RDS CA. For operator session erase the bucket needs versioning
 **Enabled**, MFA delete off, no lifecycle rule that expires objects, noncurrent
 versions or delete markers under the session key root and, with the
-fence-aware workers, default encryption none or SSE-S3; for a bucket you
+fence-aware workers, default encryption none or SSE-S3 (Terraform examples:
+`sessions_bucket_encryption = "AES256"`, which changes new objects only;
+objects already written stay SSE-KMS and the erase refuses them until
+rewritten); for a bucket you
 created yourself run
 `aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled`
 ([Sessions bucket settings](../../docs/self-hosted-eks.md#sessions-bucket-settings)). The chart fills every component value that repeats one

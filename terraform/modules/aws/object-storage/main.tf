@@ -6,6 +6,10 @@ locals {
     length(var.access_role.prefixes) == 0 ? ["${local.bucket_arn}/*"] : [for p in var.access_role.prefixes : "${local.bucket_arn}/${trimsuffix(p, "*")}*"]
   ) : []
 
+  sse_kms = var.sse_algorithm == "aws:kms"
+  # A Bucket Key applies to SSE-KMS only; history_upload needs it off.
+  bucket_key_enabled = local.sse_kms ? !local.upload_enabled : false
+
   oidc_host = local.create_role && try(var.access_role.oidc_provider_arn, null) != null ? element(split("oidc-provider/", var.access_role.oidc_provider_arn), 1) : null
 }
 
@@ -33,14 +37,24 @@ resource "aws_s3_bucket_ownership_controls" "this" {
   }
 }
 
+# Default encryption for NEW objects only. Switching sse_algorithm on an existing
+# bucket is an in-place update of this resource: objects already written keep the
+# encryption they were written with (SSE-KMS stays SSE-KMS until rewritten).
 resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
   bucket = aws_s3_bucket.this.id
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm     = "aws:kms"
-      kms_master_key_id = var.kms_key_arn
+      sse_algorithm     = var.sse_algorithm
+      kms_master_key_id = local.sse_kms ? var.kms_key_arn : null
     }
-    bucket_key_enabled = !local.upload_enabled
+    bucket_key_enabled = local.bucket_key_enabled
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.sse_kms || !local.upload_enabled
+      error_message = "history_upload needs sse_algorithm = \"aws:kms\": the upload contract writes SSE-KMS objects under a customer-managed key without Bucket Keys. SSE-S3 (AES256) is for the fence-aware operator session erase, which requires direct uploads off."
+    }
   }
 }
 
@@ -138,6 +152,34 @@ locals {
       Condition = { NumericLessThan = { "s3:TlsVersion" = "1.2" } }
     },
   ]
+
+  # With SSE-S3 the bucket default only covers writes that name no encryption.
+  # Refuse writes that explicitly ask for SSE-KMS/DSSE-KMS or SSE-C (PutObject,
+  # and CopyObject/CreateMultipartUpload, which S3 authorizes as s3:PutObject),
+  # which the fence-aware session erase refuses. They constrain encryption only,
+  # not upload mode (a multipart upload never has an MD5 ETag).
+  # Writes with no header or an explicit AES256 header are unaffected. A policy
+  # deny (not the newer blocked_encryption_types) keeps every aws 6.x provider.
+  # One conditional list per statement: their Condition shapes differ.
+  sse_s3_deny_statements = concat(local.sse_kms ? [] : [
+    {
+      Sid       = "DenySSEKMSWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/*"
+      Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = ["aws:kms", "aws:kms:dsse"] } }
+    },
+    ], local.sse_kms ? [] : [
+    {
+      Sid       = "DenySSECWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${local.bucket_arn}/*"
+      Condition = { Null = { "s3:x-amz-server-side-encryption-customer-algorithm" = "false" } }
+    },
+  ])
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -145,7 +187,7 @@ resource "aws_s3_bucket_policy" "this" {
   bucket = aws_s3_bucket.this.id
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.tls_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
+    Statement = concat(local.tls_deny_statements, local.sse_s3_deny_statements, local.upload_bucket_denies, var.additional_policy_statements)
   })
 
   depends_on = [aws_s3_bucket_public_access_block.this]
@@ -194,6 +236,8 @@ locals {
       Action   = concat(["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"], var.access_role.allow_delete ? ["s3:DeleteObject"] : [])
       Resource = local.object_arns
     }] : [],
+    # Kept under sse_algorithm = "AES256" too: objects written before a switch
+    # stay SSE-KMS under this key and must remain readable.
     local.create_role && var.kms_key_arn != null ? [{
       Sid       = "UseBucketKey"
       Effect    = "Allow"
