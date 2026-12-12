@@ -1,0 +1,294 @@
+{{- /*
+PR-overlap alerts worker (relayhistory-pipeline src/session-intel/pr-overlap/service.ts, SERVICE=overlap-alerts).
+Default off: overlapAlerts.enabled=false renders nothing. Enabled, it renders one long-running Deployment (exactly one
+replica, Recreate): the GitHub reader keeps history and file lists in memory between ticks, so a CronJob would re-read
+every open pull request's files each minute. The chart sets OVERLAP_ALERTS_ENABLED=true; the service refuses any bad or
+missing setting with exit 2, so every setting the service checks at startup is checked here first.
+
+Credentials: EKS Pod Identity only (the service reads AWS_CONTAINER_CREDENTIALS_FULL_URI and nothing else), through its
+own ServiceAccount. The OpenAI key, Relaycast token and the Nango secret key (or GitHub App private key) are files from
+one precreated Secret (overlapAlerts.secret.name); the chart never holds a value. No database, no migration.
+*/ -}}
+{{- $s := .Values.overlapAlerts -}}
+{{- if not (kindIs "map" $s) }}{{ fail "overlapAlerts must be an object" }}{{ end -}}
+{{- if not (kindIs "bool" $s.enabled) }}{{ fail "overlapAlerts.enabled must be a boolean" }}{{ end -}}
+{{- if $s.enabled -}}
+{{- $name := printf "%s-overlap-alerts" .Release.Name -}}
+{{- if or (gt (len $name) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $name)) }}{{ fail "the overlap-alerts Deployment name (<release>-overlap-alerts) must be a DNS-1035 label of at most 63 characters" }}{{ end -}}
+{{- /* Image: the services image, pinned by digest. */ -}}
+{{- $si := $s.image | default dict -}}
+{{- if not (kindIs "map" $si) }}{{ fail "overlapAlerts.image must be an object" }}{{ end -}}
+{{- if not (and (kindIs "string" $si.repository) $si.repository) }}{{ fail "overlapAlerts.image.repository is required" }}{{ end -}}
+{{- if not (and (kindIs "string" $si.digest) (regexMatch "^sha256:[0-9a-f]{64}$" $si.digest)) }}{{ fail "overlapAlerts.image.digest must be sha256:<64 hex> (a services image with SERVICE=overlap-alerts)" }}{{ end -}}
+{{- if and .Values.releaseContract.unifiedServicesDigest (ne $si.digest (toString .Values.worker.image.digest)) }}{{ fail "releaseContract.unifiedServicesDigest requires overlapAlerts.image.digest to equal worker.image.digest" }}{{ end -}}
+{{- /* ServiceAccount: its own Pod Identity association, never another component's. */ -}}
+{{- if not (kindIs "bool" $s.createServiceAccount) }}{{ fail "overlapAlerts.createServiceAccount must be a boolean" }}{{ end -}}
+{{- $sa := $s.serviceAccountName -}}
+{{- if or (not (kindIs "string" $sa)) (not $sa) }}{{ fail "overlapAlerts.serviceAccountName is required: the worker authenticates only through EKS Pod Identity, bound to its own ServiceAccount" }}{{ end -}}
+{{- if or (gt (len $sa) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $sa)) }}{{ fail "overlapAlerts.serviceAccountName must be a DNS label" }}{{ end -}}
+{{- if eq $sa "default" }}{{ fail "overlapAlerts.serviceAccountName must not be the namespace default ServiceAccount" }}{{ end -}}
+{{- /* The worker, its session-analysis runner and the ingest API (alleyoop) generate their ServiceAccount names when
+none is set (release name, chart alias, nameOverride, fullnameOverride, legacyResourceNames). Resolve those EFFECTIVE
+names with the subcharts' own helpers, given the subchart's values and release, exactly as Helm renders them. An
+aliased subchart's .Chart.Name is its alias, which is also its values key here (worker, alleyoop; Chart.yaml). */ -}}
+{{- $workerCtx := dict "Values" .Values.worker "Release" .Release "Chart" (dict "Name" "worker") -}}
+{{- $ingestCtx := dict "Values" .Values.alleyoop "Release" .Release "Chart" (dict "Name" "alleyoop") -}}
+{{- $others := dict
+  "ingestEdge.serviceAccountName" (dig "serviceAccountName" "" (.Values.ingestEdge | default dict))
+  "rearmSweeper.serviceAccountName" (dig "serviceAccountName" "" (.Values.rearmSweeper | default dict))
+  "nativeConsumer.serviceAccountName" (dig "serviceAccountName" "" (.Values.nativeConsumer | default dict))
+  "searchIndexer.serviceAccount.name" (dig "serviceAccount" "name" "" (.Values.searchIndexer | default dict))
+  "sessionReadApi.serviceAccountName" (dig "serviceAccountName" "" (.Values.sessionReadApi | default dict))
+  "the worker's ServiceAccount" (include "sessions-pipeline-worker.serviceAccountName" $workerCtx | trim)
+  "the session-analysis ServiceAccount" (include "sessions-pipeline-worker.analysisServiceAccountName" $workerCtx | trim)
+  "the ingest API (alleyoop) ServiceAccount" (include "alleyoop.serviceAccountName" $ingestCtx | trim) -}}
+{{- range $path, $other := $others -}}
+{{- if and $other (eq (toString $other) $sa) }}{{ fail (printf "overlapAlerts.serviceAccountName must differ from %s (%s): the overlap worker's Pod Identity role is its own" $path $sa) }}{{ end -}}
+{{- end -}}
+{{- /* Settings, mirroring service.ts overlapServiceConfig and config.ts overlapAlertsSettings. */ -}}
+{{- $tick := $s.tickMs -}}
+{{- if not (kindIs "invalid" $tick) -}}
+{{- if or (not (regexMatch "^[0-9]+$" (toString $tick))) (lt (int64 $tick) 30000) (gt (int64 $tick) 600000) }}{{ fail "overlapAlerts.tickMs must be null or an integer from 30000 to 600000" }}{{ end -}}
+{{- end -}}
+{{- $s3 := $s.s3 | default dict -}}
+{{- if not (and (kindIs "string" $s3.bucket) (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $s3.bucket)) }}{{ fail "overlapAlerts.s3.bucket must be an S3 bucket name (the pipeline bucket; records go under overlap-alerts/v1/)" }}{{ end -}}
+{{- if not (and (kindIs "string" $s3.region) (regexMatch "^[a-z]{2}(-[a-z]+)+-[0-9]$" $s3.region)) }}{{ fail "overlapAlerts.s3.region must be an AWS region such as us-west-2" }}{{ end -}}
+{{- if not (kindIs "slice" $s.workspaces) }}{{ fail "overlapAlerts.workspaces must be a list" }}{{ end -}}
+{{- if not $s.workspaces }}{{ fail "overlapAlerts.workspaces must list at least one workspace id" }}{{ end -}}
+{{- range $w := $s.workspaces -}}
+{{- if or (not (kindIs "string" $w)) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" $w)) }}{{ fail "overlapAlerts.workspaces entries must be workspace ids (1-128 of A-Za-z0-9._-)" }}{{ end -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $s.pollWorkspace)) (not (has $s.pollWorkspace $s.workspaces)) }}{{ fail "overlapAlerts.pollWorkspace must be one of overlapAlerts.workspaces" }}{{ end -}}
+{{- if not (kindIs "slice" $s.repos) }}{{ fail "overlapAlerts.repos must be a list" }}{{ end -}}
+{{- if or (not $s.repos) (gt (len $s.repos) 12) }}{{ fail "overlapAlerts.repos must list 1 to 12 owner/name repositories" }}{{ end -}}
+{{- range $r := $s.repos -}}
+{{- if or (not (kindIs "string" $r)) (not (regexMatch "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" $r)) }}{{ fail "overlapAlerts.repos entries must be owner/name" }}{{ end -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $s.recipient)) (not (regexMatch "^[^\\s,]{1,200}$" $s.recipient)) }}{{ fail "overlapAlerts.recipient is required (the Agent Relay person who gets the warnings)" }}{{ end -}}
+{{- if or (not (kindIs "string" $s.relaycastApi)) (not (regexMatch "^https://[^/\\s?#@]+(/[^\\s?#]*)?$" $s.relaycastApi)) }}{{ fail "overlapAlerts.relaycastApi must be the https base URL of the Relaycast API" }}{{ end -}}
+{{- if not (kindIs "string" $s.model) }}{{ fail "overlapAlerts.model must be a string (empty keeps the service default)" }}{{ end -}}
+{{- if and $s.model (not (regexMatch "^[A-Za-z0-9._:-]{1,100}$" $s.model)) }}{{ fail "overlapAlerts.model must be a model id" }}{{ end -}}
+{{- /* GitHub: exactly one source. */ -}}
+{{- $gh := $s.github | default dict -}}
+{{- $nango := $gh.nango | default dict -}}
+{{- $app := $gh.app | default dict -}}
+{{- range $field, $value := dict "github.nango.connectionId" $nango.connectionId "github.nango.providerConfigKey" $nango.providerConfigKey "github.app.appId" $app.appId "github.app.installationId" $app.installationId -}}
+{{- if not (kindIs "string" $value) }}{{ fail (printf "overlapAlerts.%s must be a string (quote numeric ids)" $field) }}{{ end -}}
+{{- end -}}
+{{- $useNango := ne $nango.connectionId "" -}}
+{{- $useApp := or (ne $app.appId "") (ne $app.installationId "") -}}
+{{- if and $useNango $useApp }}{{ fail "overlapAlerts.github: set exactly one of nango.connectionId or app.appId/app.installationId" }}{{ end -}}
+{{- if not (or $useNango $useApp) }}{{ fail "overlapAlerts.github: set exactly one of nango.connectionId or app.appId/app.installationId" }}{{ end -}}
+{{- if $useNango -}}
+{{- if not (regexMatch "^[A-Za-z0-9_.:@-]{1,200}$" $nango.connectionId) }}{{ fail "overlapAlerts.github.nango.connectionId must be 1-200 of A-Za-z0-9_.:@-" }}{{ end -}}
+{{- if and $nango.providerConfigKey (not (regexMatch "^[A-Za-z0-9_.-]{1,100}$" $nango.providerConfigKey)) }}{{ fail "overlapAlerts.github.nango.providerConfigKey must be 1-100 of A-Za-z0-9_.-" }}{{ end -}}
+{{- else -}}
+{{- if not (and (regexMatch "^[0-9]+$" $app.appId) (regexMatch "^[0-9]+$" $app.installationId)) }}{{ fail "overlapAlerts.github.app.appId and app.installationId must both be numeric strings" }}{{ end -}}
+{{- if $nango.providerConfigKey }}{{ fail "overlapAlerts.github.nango.providerConfigKey needs nango.connectionId" }}{{ end -}}
+{{- end -}}
+{{- /* Secret: precreated, mounted as files; the chart names keys, never values. */ -}}
+{{- $sec := $s.secret | default dict -}}
+{{- if or (not (kindIs "string" $sec.name)) (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $sec.name)) (gt (len (toString $sec.name)) 253) }}{{ fail "overlapAlerts.secret.name is required: a precreated Secret holding the OpenAI key, Relaycast token and Nango secret key (or GitHub App key)" }}{{ end -}}
+{{- $keys := dict "openai-api-key" $sec.openaiApiKeyKey "relaycast-token" $sec.relaycastTokenKey -}}
+{{- if $useNango }}{{ $_ := set $keys "nango-secret-key" $sec.nangoSecretKeyKey }}{{ else }}{{ $_ := set $keys "github-app-key" $sec.githubAppKeyKey }}{{ end -}}
+{{- $seen := list -}}
+{{- range $path, $key := $keys -}}
+{{- if or (not (kindIs "string" $key)) (not (regexMatch "^[-._a-zA-Z0-9]{1,253}$" $key)) }}{{ fail (printf "overlapAlerts.secret: the %s key must be a Secret data key" $path) }}{{ end -}}
+{{- if has $key $seen }}{{ fail "overlapAlerts.secret keys must be distinct" }}{{ end -}}
+{{- $seen = append $seen $key -}}
+{{- end -}}
+{{- /* NetworkPolicy: an empty `to` matches every destination, so every rule must list destinations. */ -}}
+{{- $np := $s.networkPolicy | default dict -}}
+{{- if not (kindIs "bool" $np.enabled) }}{{ fail "overlapAlerts.networkPolicy.enabled must be a boolean" }}{{ end -}}
+{{- if $np.enabled -}}
+{{- range $rule := list "dns" "https" "workloadIdentity" -}}
+{{- if empty (dig "to" (list) (index $np $rule | default dict)) }}{{ fail (printf "overlapAlerts.networkPolicy.%s.to must list destinations when overlapAlerts.networkPolicy.enabled=true (an empty to would allow every destination)" $rule) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $s.imagePullSecrets) }}{{ if not (kindIs "slice" $s.imagePullSecrets) }}{{ fail "overlapAlerts.imagePullSecrets must be a list (or null to inherit worker.imagePullSecrets)" }}{{ end }}{{ end -}}
+{{- $pullSecrets := ternary .Values.worker.imagePullSecrets $s.imagePullSecrets (kindIs "invalid" $s.imagePullSecrets) -}}
+{{- if $s.createServiceAccount }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: overlap-alerts
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: overlap-alerts
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: overlap-alerts
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: overlap-alerts
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
+spec:
+  # Exactly one: the in-memory GitHub cache is per process. A second replica is safe (create-only records and leases)
+  # but doubles GitHub reads, so an upgrade stops the old pod before starting the new one.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: overlap-alerts
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: overlap-alerts
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: overlap-alerts
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: overlap-alerts
+      {{- with $s.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # A tick in progress finishes (at most its 60 s budget) before the process exits on SIGTERM.
+      terminationGracePeriodSeconds: 90
+      serviceAccountName: {{ $sa | quote }}
+      # EKS Pod Identity injects its own token volume; the Kubernetes API token is never needed.
+      automountServiceAccountToken: false
+      {{- with $pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: overlap-alerts
+          image: {{ printf "%s@%s" $si.repository $si.digest | quote }}
+          imagePullPolicy: {{ $si.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          env:
+            - { name: SERVICE, value: "overlap-alerts" }
+            - { name: OTEL_SERVICE_NAME, value: "overlap-alerts" }
+            {{- /* The image bakes a local-stack collector address; this worker exports no telemetry. */}}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "" }
+            {{- include "sessions-pipeline.scrubEngine" (dict "root" . "localName" "overlapAlerts") | nindent 12 }}
+            - { name: OVERLAP_ALERTS_ENABLED, value: "true" }
+            {{- if not (kindIs "invalid" $tick) }}
+            - { name: OVERLAP_ALERTS_TICK_MS, value: {{ int64 $tick | toString | quote }} }
+            {{- end }}
+            - { name: OVERLAP_ALERTS_S3_BUCKET, value: {{ $s3.bucket | quote }} }
+            - { name: OVERLAP_ALERTS_S3_REGION, value: {{ $s3.region | quote }} }
+            - { name: OVERLAP_ALERTS_WORKSPACES, value: {{ join "," $s.workspaces | quote }} }
+            - { name: OVERLAP_ALERTS_POLL_WORKSPACE, value: {{ $s.pollWorkspace | quote }} }
+            - { name: OVERLAP_ALERTS_REPOS, value: {{ join "," $s.repos | quote }} }
+            - { name: OVERLAP_ALERTS_RECIPIENT, value: {{ $s.recipient | quote }} }
+            - { name: OVERLAP_ALERTS_RELAYCAST_API, value: {{ $s.relaycastApi | quote }} }
+            {{- with $s.model }}
+            - { name: OVERLAP_ALERTS_MODEL, value: {{ . | quote }} }
+            {{- end }}
+            {{- if $useNango }}
+            - { name: OVERLAP_ALERTS_NANGO_CONNECTION_ID, value: {{ $nango.connectionId | quote }} }
+            {{- with $nango.providerConfigKey }}
+            - { name: OVERLAP_ALERTS_NANGO_PROVIDER_CONFIG_KEY, value: {{ . | quote }} }
+            {{- end }}
+            - { name: OVERLAP_ALERTS_NANGO_SECRET_KEY_FILE, value: /var/run/secrets/overlap-alerts/nango-secret-key }
+            {{- else }}
+            - { name: OVERLAP_ALERTS_GITHUB_APP_ID, value: {{ $app.appId | quote }} }
+            - { name: OVERLAP_ALERTS_GITHUB_INSTALLATION_ID, value: {{ $app.installationId | quote }} }
+            - { name: OVERLAP_ALERTS_GITHUB_APP_KEY_FILE, value: /var/run/secrets/overlap-alerts/github-app-key }
+            {{- end }}
+            - { name: OVERLAP_ALERTS_OPENAI_API_KEY_FILE, value: /var/run/secrets/overlap-alerts/openai-api-key }
+            - { name: OVERLAP_ALERTS_RELAYCAST_TOKEN_FILE, value: /var/run/secrets/overlap-alerts/relaycast-token }
+            - { name: WORKER_HEALTH_PORT, value: "8081" }
+          ports:
+            - { name: health, containerPort: 8081, protocol: TCP }
+          # /readyz is 200 only after the first good tick (a poll that read a repository with nothing failed), which
+          # needs GitHub, the judge and Relaycast reachable. No Service routes to the pod: readiness only reports
+          # rollout, and a deploy that waits for Ready waits for that first good tick.
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 20
+          # /healthz turns 503 after 5 failed ticks in a row (tick_failing) or when no tick ends in time (loop_stalled).
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: credentials, mountPath: /var/run/secrets/overlap-alerts, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: credentials
+          secret:
+            secretName: {{ $sec.name | quote }}
+            defaultMode: 288
+            items:
+              - { key: {{ $sec.openaiApiKeyKey | quote }}, path: openai-api-key }
+              - { key: {{ $sec.relaycastTokenKey | quote }}, path: relaycast-token }
+              {{- if $useNango }}
+              - { key: {{ $sec.nangoSecretKeyKey | quote }}, path: nango-secret-key }
+              {{- else }}
+              - { key: {{ $sec.githubAppKeyKey | quote }}, path: github-app-key }
+              {{- end }}
+{{- if $np.enabled }}
+---
+# The worker only dials out: cluster DNS, HTTPS (GitHub, Nango, OpenAI, Relaycast, S3) and the Pod Identity agent.
+# No Service selects it, so ingress stays denied (kubelet probes are not pod-to-pod traffic).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: overlap-alerts
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: overlap-alerts
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: overlap-alerts
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: overlap-alerts
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  {{- $rules := list }}
+  {{- range $rule := list "dns" "https" "workloadIdentity" }}
+  {{- $r := index $np $rule }}
+  {{- $entry := dict "to" $r.to }}
+  {{- if $r.ports }}{{ $_ := set $entry "ports" $r.ports }}{{ end }}
+  {{- $rules = append $rules $entry }}
+  {{- end }}
+  egress: {{ toYaml $rules | nindent 4 }}
+{{- end }}
+{{- end }}

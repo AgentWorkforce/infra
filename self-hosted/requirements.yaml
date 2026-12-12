@@ -272,6 +272,8 @@ ci_only_values:
   - file: ci/ingest-edge-s3-ledger-values.yaml
     why: Render-only ingest edge on the S3 upload ledger with the re-arm sweeper; synthetic identities, never install it.
       install it.
+  - file: ci/overlap-alerts-values.yaml
+    why: Render-only pod-identity-values.yaml plus the PR-overlap alerts worker (Nango source, egress policy); synthetic identities, never install it.
   - file: ci/search-indexer-values.yaml
     why: Render-only search indexer fixture with a fake image identity; never install it.
   - file: ci/azure-blob-values.yaml
@@ -473,9 +475,39 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.90
+    - id: sessions-pipeline-0.8.91
       status: unreleased
       current: true
+      charts: { sessions-pipeline: 0.8.91, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.22 }
+      depends:
+        sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.22, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Operator session erase values remain default-off and do not pin the 2026.11.2 candidate image. Runtime qualification is separate. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+        - "charts/sessions-pipeline/templates/overlap-alerts.yaml:1"
+        - "ci/sessions-pipeline-overlap-alerts/test_chart.py:1"
+      notes: 'Carries 0.8.90. Adds the default-off overlapAlerts Deployment (the relayhistory-pipeline PR-overlap alerts poll, SERVICE=overlap-alerts): one replica, Recreate, EKS Pod Identity through its own ServiceAccount only, the OpenAI key, Relaycast token and Nango secret key (or GitHub App key) as files from one precreated Secret, and an optional egress-only NetworkPolicy. It needs a services image with SERVICE=overlap-alerts (not pinned or qualified here). No database or migration. Default renders are byte-identical; images are unchanged.'
+    - id: sessions-pipeline-0.8.90
+      status: planned
       charts: { sessions-pipeline: 0.8.90, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.22 }
       depends:
         sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.22, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -3135,9 +3167,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.134
+    - id: agent-relay-0.7.135
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.135, relay-control: 0.4.34, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.91, relay-control: 0.4.34, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.134 and sessions-pipeline 0.8.91: the default-off sessions-pipeline.overlapAlerts PR-overlap alerts worker. Images, relay-control and relay-webapp pins are unchanged. No new default env, Secrets or migrations; enabling it needs its own precreated Secret, Pod Identity association and a services image with SERVICE=overlap-alerts (see sessions-pipeline 0.8.91).'
+    - id: agent-relay-0.7.134
+      status: planned
       charts: { agent-relay: 0.7.134, relay-control: 0.4.34, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -12049,3 +12095,35 @@ entries:
           - {key: secret-access-key, key_path: rearmSweeper.credentials.secretAccessKeyKey}
     verify: Render default-off (no CronJob); render enabled and confirm the derived bucket and key root, Forbid, file-mounted keys and the refusals.
     sources: ["charts/sessions-pipeline/templates/rearm-sweeper.yaml:1", "charts/sessions-pipeline/README.md:1", "ci/sessions-pipeline-s3-ledger/test_chart.py:1"]
+
+  - id: opt.sessions-pipeline-overlap-alerts
+    kind: option
+    title: PR-overlap alerts worker
+    description: |
+      Default-off Deployment (one replica, Recreate) running the relayhistory-pipeline
+      PR-overlap alerts poll (SERVICE=overlap-alerts): it reads the configured GitHub
+      repositories, judges likely overlaps with the model and sends a Relaycast DM to one
+      recipient. Records go under overlap-alerts/v1/ in the pipeline bucket. EKS Pod Identity
+      only, through its own serviceAccountName (the render refuses the other components'
+      ServiceAccounts). The OpenAI key, Relaycast token and Nango secret key (or GitHub App
+      private key) are files from one precreated Secret. Optional egress-only NetworkPolicy.
+      No database or migration. Needs a services image with SERVICE=overlap-alerts.
+    chart: sessions-pipeline
+    values: [overlapAlerts.*]
+    env: [OVERLAP_ALERTS_ENABLED, OVERLAP_ALERTS_TICK_MS, OVERLAP_ALERTS_S3_BUCKET, OVERLAP_ALERTS_S3_REGION, OVERLAP_ALERTS_WORKSPACES, OVERLAP_ALERTS_POLL_WORKSPACE, OVERLAP_ALERTS_REPOS, OVERLAP_ALERTS_RECIPIENT, OVERLAP_ALERTS_RELAYCAST_API, OVERLAP_ALERTS_MODEL, OVERLAP_ALERTS_NANGO_CONNECTION_ID, OVERLAP_ALERTS_NANGO_PROVIDER_CONFIG_KEY, OVERLAP_ALERTS_NANGO_SECRET_KEY_FILE, OVERLAP_ALERTS_GITHUB_APP_ID, OVERLAP_ALERTS_GITHUB_INSTALLATION_ID, OVERLAP_ALERTS_GITHUB_APP_KEY_FILE, OVERLAP_ALERTS_OPENAI_API_KEY_FILE, OVERLAP_ALERTS_RELAYCAST_TOKEN_FILE]
+    profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
+    status: shipped
+    provided_by: operator
+    default: false
+    choices: [{value: false}, {value: true, note: "Requires a dedicated Pod Identity role (README PR-overlap alerts IAM), a precreated Secret and a services image with SERVICE=overlap-alerts."}]
+    secrets:
+      - name: "<precreated overlap alerts Secret>"
+        name_paths: [overlapAlerts.secret.name]
+        keys:
+          - {key: openai-api-key, key_path: overlapAlerts.secret.openaiApiKeyKey}
+          - {key: relaycast-token, key_path: overlapAlerts.secret.relaycastTokenKey}
+          - {key: nango-secret-key, key_path: overlapAlerts.secret.nangoSecretKeyKey, optional: "Nango source only (github.nango.connectionId); not mounted with github.app"}
+          - {key: github-app-key, key_path: overlapAlerts.secret.githubAppKeyKey, optional: "directly held GitHub App only (github.app.*); not mounted with Nango"}
+        note: "openai-api-key and relaycast-token are always required; exactly one of nango-secret-key or github-app-key, for the chosen GitHub source"
+    verify: Render default-off (nothing, byte-identical); render enabled and confirm one Recreate replica, its own ServiceAccount, file-mounted secrets only, the egress policy and the refusals.
+    sources: ["charts/sessions-pipeline/templates/overlap-alerts.yaml:1", "charts/sessions-pipeline/README.md:1", "ci/sessions-pipeline-overlap-alerts/test_chart.py:1"]

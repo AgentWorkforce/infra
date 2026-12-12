@@ -999,6 +999,87 @@ rearmSweeper:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 512Mi }
 
+# PR-overlap alerts worker (relayhistory-pipeline src/session-intel/pr-overlap/service.ts,
+# SERVICE=overlap-alerts), default OFF: false renders nothing. Enabled, one Deployment with
+# exactly one replica (Recreate), polling GitHub every tickMs and sending a Relaycast DM to
+# `recipient` when two open pull requests overlap. README "PR-overlap alerts".
+overlapAlerts:
+  enabled: false
+  # A services image with SERVICE=overlap-alerts, pinned by digest (required when enabled).
+  # With releaseContract.unifiedServicesDigest the digest must equal worker.image.digest.
+  image:
+    repository: ghcr.io/agentworkforce/96bulls-services
+    digest: ""
+    pullPolicy: IfNotPresent
+  # null inherits worker.imagePullSecrets; a list replaces it; [] defers to the ServiceAccount.
+  imagePullSecrets: null
+  # Required. EKS Pod Identity is the only AWS credential source: bind its own association
+  # (README "PR-overlap alerts IAM") to this ServiceAccount. The render refuses the other
+  # components' ServiceAccounts and "default".
+  serviceAccountName: ""
+  createServiceAccount: false
+  # OVERLAP_ALERTS_TICK_MS: null keeps the service default (60000); 30000..600000.
+  tickMs: null
+  # The pipeline (transcripts) bucket and its region; records go under overlap-alerts/v1/ at
+  # the bucket root.
+  s3:
+    bucket: ""
+    region: ""
+  # Workspace ids allowed to warn, and the one the GitHub poll warns under (one of them).
+  workspaces: []
+  pollWorkspace: ""
+  # owner/name repositories the poll reads, 1 to 12.
+  repos: []
+  # The Agent Relay person who gets the warnings, and the https base of the Relaycast API.
+  recipient: ""
+  relaycastApi: ""
+  # OVERLAP_ALERTS_MODEL; empty keeps the service default.
+  model: ""
+  # GitHub, read only: exactly one of a Nango connection (providerConfigKey empty keeps the
+  # service default, github-relay) or a directly held GitHub App (quoted numeric ids).
+  github:
+    nango:
+      connectionId: ""
+      providerConfigKey: ""
+    app:
+      appId: ""
+      installationId: ""
+  # A precreated Secret; the chart mounts only these keys as files and never holds a value.
+  # The Nango key with github.nango, the App private key (PEM) with github.app.
+  secret:
+    name: ""
+    openaiApiKeyKey: openai-api-key
+    relaycastTokenKey: relaycast-token
+    nangoSecretKeyKey: nango-secret-key
+    githubAppKeyKey: github-app-key
+  # Optional egress policy for this pod only (ingress denied). Kubernetes NetworkPolicy has no
+  # FQDN matcher: https.to must cover api.github.com, api.nango.dev (Nango source), api.openai.com,
+  # the Relaycast API and S3 in s3.region (provider CIDRs or an approved egress gateway).
+  # workloadIdentity.to must list the EKS Pod Identity agent (169.254.170.23/32, and
+  # fd00:ec2::23/128 on IPv6 clusters). Every rule needs destinations when enabled.
+  networkPolicy:
+    enabled: false
+    dns:
+      to: []
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    https:
+      to: []
+      ports:
+        - { protocol: TCP, port: 443 }
+    workloadIdentity:
+      to: []
+      ports:
+        - { protocol: TCP, port: 80 }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 768Mi }
+
 # Canonical pointer/search consumer from merged pipeline #336, default OFF.
 # No runtime image is selected until the complete source/image/generation and
 # native PostgreSQL/TLS/Locker handoff is accepted. This does not enable reads,

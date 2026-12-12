@@ -1,0 +1,75 @@
+# The PR-overlap alerts worker (overlapAlerts) on the AWS EKS Pod Identity base
+# (pod-identity-values.yaml): Nango GitHub source, a precreated Secret and the
+# egress policy. Example identifiers only.
+global:
+  tenant:
+    orgId: org_ci
+worker:
+  migrations:
+    databaseMode: supabase
+    supabaseShim: false
+    runtimeRole: sessions_pipeline_runtime
+    runtimeRoleLogin: true
+    waitForRole:
+      enabled: false
+  existingSecret: ""
+  summaryEncryption:
+    existingSecret: sessions-pipeline-summary
+  hoopdb:
+    existingSecret: hoopdb-app
+    key: uri
+  locker:
+    endpoint: ""
+    bucket: sessions-pipeline-ci
+    region: us-west-2
+    credentials:
+      mode: podIdentity
+alleyoop:
+  existingSecret: ""
+  hoopdb:
+    existingSecret: hoopdb-app
+    key: uri
+  locker:
+    endpoint: ""
+    bucket: sessions-pipeline-ci
+    region: us-west-2
+    credentials:
+      mode: podIdentity
+  auth:
+    jwksUrl: https://relayauth.example.com/.well-known/jwks.json
+hoopdb:
+  enabled: false
+session-object-storage:
+  enabled: false
+overlapAlerts:
+  enabled: true
+  image:
+    digest: "sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2"
+  serviceAccountName: sessions-pipeline-overlap-alerts
+  createServiceAccount: true
+  tickMs: 60000
+  s3:
+    bucket: sessions-pipeline-ci
+    region: us-west-2
+  workspaces: [ws_ci_one, ws_ci_two]
+  pollWorkspace: ws_ci_one
+  repos: [example-org/service-a, example-org/service-b]
+  recipient: ci-person
+  relaycastApi: https://relaycast.example.com
+  github:
+    nango:
+      connectionId: github-relay
+  secret:
+    name: overlap-alerts-ci
+  networkPolicy:
+    enabled: true
+    dns:
+      to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+    https:
+      to:
+        - ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16] }
+    workloadIdentity:
+      to:
+        - ipBlock: { cidr: 169.254.170.23/32 }
