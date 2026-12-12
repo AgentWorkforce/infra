@@ -22,6 +22,12 @@ The full digests are in `releases/agent-relay-2026.12.12/pins.json`.
   `UseSessionBucketKmsKey` statement: `kms:GenerateDataKey` and `kms:Decrypt`
   on the key, only through S3. `update.sh --check` reports a role that lacks
   it. `support/erase-fix-v2.sh` handles it too.
+- `update.sh` now downloads its recipe kit from main `977ff73b` instead of
+  `413e68a3`. The old kit predated #745, #750, #754 and #755:
+  `--create-eraser-role` wrote an eraser IAM policy without `s3:GetObject` or
+  the KMS grant (replacing them if they had been added by hand), `--check`
+  compared against the same old policy, and the kit's `02-opensearch-roles.sh`
+  lacked the cluster scroll permission for the eraser and indexer roles.
 - The chart version moves to 0.7.135 so this release can publish. The chart's
   templates, values and renders are unchanged apart from the chart version
   labels.
