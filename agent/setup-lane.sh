@@ -215,13 +215,22 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
     fi
     rm -f "$tok_tmp"
   fi
+  # The broker verifies each request by message id in the Relaycast workspace the lead is on, so
+  # its API follows the lane's Relay profile (RELAY_PROFILE=staging on dev since kit 0.1.57).
+  # The observer token in RELAY_OBSERVER_TOKEN_PARAM must belong to that same workspace.
+  case "${RELAY_PROFILE:-}" in
+    staging) broker_relay_api=https://cast.public-staging.agentrelay.com ;;
+    '' | production) broker_relay_api=https://cast.agentrelay.com ;;
+    *) echo "setup-lane: unknown RELAY_PROFILE '${RELAY_PROFILE}'; the broker stays on production Relaycast" >&2
+       broker_relay_api=https://cast.agentrelay.com ;;
+  esac
   install -d -m 0755 -o root -g root /usr/local/libexec
   node_bin=$(command -v node)
   {
     printf '#!/bin/bash\n# Runs the AWS credential broker as credbroker (setup-lane.sh). Generated; do not edit.\nset -euo pipefail\n'
     printf 'export HOME=%s AWS_CONFIG_FILE=%s/.aws/config AWS_REGION=%s AWS_PAGER=\n' "$BROKER_HOME" "$BROKER_HOME" "$AWS_REGION"
     printf 'export BROKER_STATE_DIR=%s/state BROKER_DELIVERY_DIR=%s/creds BROKER_AWS_PROFILE=aws-cred-broker\n' "$BROKER_HOME" "$BROKER_HOME"
-    printf 'export BROKER_RELAY_TOKEN_FILE=%s/relay-observer-token BROKER_RELAY_API=https://cast.agentrelay.com BROKER_RELAY_NAME=%s\n' "$BROKER_HOME" "${RELAY_NAME:-layered-infra-ops}"
+    printf 'export BROKER_RELAY_TOKEN_FILE=%s/relay-observer-token BROKER_RELAY_API=%s BROKER_RELAY_NAME=%s\n' "$BROKER_HOME" "$broker_relay_api" "${RELAY_NAME:-layered-infra-ops}"
     printf 'export BROKER_AUDIT_LOG_GROUP=%s BROKER_AUDIT_LOG_REGION=%s BROKER_AUDIT_LOG_STREAM=%s\n' "$BROKER_AUDIT_LOG_GROUP" "$BROKER_AUDIT_LOG_REGION" "${RELAY_NAME:-layered-infra-ops}"
     if [ "$broker_shared" = true ]; then
       printf 'export BROKER_ALLOWLIST=/etc/layered-credential-broker/aws-allowlist.json BROKER_CONFIG_DIR=/etc/layered-credential-broker BROKER_RUNTIME_DIR=/run/layered-credential-broker\n'
