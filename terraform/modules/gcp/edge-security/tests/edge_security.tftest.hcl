@@ -806,6 +806,93 @@ run "client_rule_admits_by_request_header" {
     condition     = google_compute_security_policy_rule.client_ip["vendors-allow-0"].priority < google_compute_security_policy_rule.client_ip["staff-allow-0"].priority && google_compute_security_policy_rule.client_ip["staff-deny"].action == "deny(403)"
     error_message = "Vendor paths are decided before the header rule, and everyone else is denied."
   }
+  # Without hosts nothing changes: the deny matches the same paths as the allow.
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-deny"].match[0].expr[0].expression == "request.path.matches('^/')" && google_compute_security_policy_rule.client_ip["staff-deny"].description == "staff: any other client on /"
+    error_message = "A header rule without hosts denies its paths, as before."
+  }
+}
+
+# hosts on a header-only rule names where the proxy enforces the header. The
+# allow matches host, path and header; the deny matches the path on every
+# host, so a hostname missing from hosts is denied there instead of falling
+# through to the Cloudflare allowlist (priority 30000), which would admit it
+# with no header at all. Rules with cidrs keep a host-scoped deny.
+run "header_rule_with_hosts_denies_its_paths_on_every_host" {
+  command = apply
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      rate_limits     = []
+      client_ip_rules = [
+        { name = "vendors", hosts = ["api.relay.example.com"], path_prefixes = ["/mcp"], cidrs = ["192.0.2.0/24"], request_headers = ["cf-access-jwt-assertion"], rate_limit = { count = 600, interval_sec = 60 } },
+        { name = "sign-in", hosts = ["relay.example.com", "api.relay.example.com"], path_prefixes = ["/login", "/api/v1/auth"], request_headers = ["cf-access-jwt-assertion"], rate_limit = { count = 60, interval_sec = 60 } },
+        { name = "staff", hosts = ["relay.example.com", "api.relay.example.com"], path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true },
+      ]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-allow-0"].match[0].expr[0].expression == "request.headers['host'].lower().matches('^(?:relay\\\\.example\\\\.com|api\\\\.relay\\\\.example\\\\.com)(?::[0-9]+)?$') && request.path.matches('^/') && (has(request.headers['cf-access-jwt-assertion']))"
+    error_message = "The staff allow matches host, path and header."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-deny"].match[0].expr[0].expression == "request.path.matches('^/')" && !strcontains(google_compute_security_policy_rule.client_ip["staff-deny"].match[0].expr[0].expression, "host")
+    error_message = "The staff deny has no host condition: an unlisted hostname is denied on every path."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["sign-in-allow-0"].match[0].expr[0].expression == "request.headers['host'].lower().matches('^(?:relay\\\\.example\\\\.com|api\\\\.relay\\\\.example\\\\.com)(?::[0-9]+)?$') && request.path.matches('^(?:/login|/api/v1/auth)(?:/|$)') && (has(request.headers['cf-access-jwt-assertion']))" && google_compute_security_policy_rule.client_ip["sign-in-deny"].match[0].expr[0].expression == "request.path.matches('^(?:/login|/api/v1/auth)(?:/|$)')"
+    error_message = "The sign-in allow is host-scoped; its deny matches the sign-in paths on every host."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-deny"].action == "deny(403)" && google_compute_security_policy_rule.client_ip["staff-deny"].description == "staff: any other client on / (any host)" && google_compute_security_policy_rule.client_ip["staff-allow-0"].description == "staff: listed client headers on relay.example.com, api.relay.example.com, /"
+    error_message = "The descriptions say the allow is host-scoped and the deny is not."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["vendors-deny"].match[0].expr[0].expression == "request.headers['host'].lower().matches('^(?:api\\\\.relay\\\\.example\\\\.com)(?::[0-9]+)?$') && request.path.matches('^(?:/mcp)(?:/|$)')" && google_compute_security_policy_rule.client_ip["vendors-deny"].description == "vendors: any other client on api.relay.example.com, /mcp"
+    error_message = "A rule with cidrs keeps its host-scoped deny: its hosts route the path, and later rules decide it on other hosts."
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-deny"].priority < google_compute_security_policy_rule.allowlist["0"].priority
+    error_message = "The staff deny is evaluated before the Cloudflare allowlist."
+  }
+}
+
+# A header-only "/" rule with hosts now denies every path on every host, so
+# path rate_limits after it would never apply.
+run "header_rule_with_hosts_for_every_path_refuses_dead_rate_limits" {
+  command = plan
+  variables {
+    security_policy = {
+      create          = true
+      cloudflare      = { enabled = true }
+      connecting_asns = [13335]
+      client_ip_rules = [{ name = "staff", hosts = ["relay.example.com"], path_prefixes = ["/"], request_headers = ["cf-access-jwt-assertion"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  expect_failures = [google_compute_security_policy.this]
+}
+
+# A host-scoped "/" rule with cidrs still leaves other hosts to later rules,
+# so rate_limits stay reachable and the plan is accepted, as before.
+run "address_rule_with_hosts_for_every_path_keeps_rate_limits" {
+  command = plan
+  variables {
+    security_policy = {
+      create             = true
+      cloudflare         = { enabled = true }
+      secret_header_only = true
+      client_ip_rules    = [{ name = "staff", hosts = ["relay.example.com"], path_prefixes = ["/"], cidrs = ["203.0.113.0/24"], unthrottled = true }]
+    }
+    origin_secret_header = { name = "x-origin-auth", values = ["0123456789abcdef0123456789abcdef"] }
+  }
+  assert {
+    condition     = google_compute_security_policy_rule.client_ip["staff-deny"].match[0].expr[0].expression == "request.headers['host'].lower().matches('^(?:relay\\\\.example\\\\.com)(?::[0-9]+)?$') && request.path.matches('^/')"
+    error_message = "An address rule with hosts keeps its host-scoped deny."
+  }
 }
 
 run "client_rule_refuses_a_client_address_header" {

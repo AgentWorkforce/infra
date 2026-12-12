@@ -39,9 +39,14 @@ locals {
 
   # client_ip_rules: the first rule whose paths (and hosts) match decides.
   # Its clients are admitted, by a throttle when the rule has a rate_limit,
-  # and everyone else on those paths is denied. A Cloud Armor rule that admits
-  # ends evaluation, so admitted requests meet no later rule: that is why each
-  # rule states its own limit and why the secret header rule must come first.
+  # and everyone else on those paths is denied. A header-only rule (no cidrs
+  # or address_groups) with hosts admits only on those hosts but denies its
+  # paths on every host: its hosts say where the proxy enforces the header,
+  # so a host missing from them must not fall through to the allowlist of
+  # connecting addresses below, which would admit it with no header at all.
+  # A Cloud Armor rule that admits ends evaluation, so admitted requests meet
+  # no later rule: that is why each rule states its own limit and why the
+  # secret header rule must come first.
   # A rule's clients are terms: one per address group (a single subexpression
   # for the whole list) and one per CIDR. Address groups are existing project
   # resources named here; the google provider below 8.0 cannot create one with
@@ -64,8 +69,8 @@ locals {
       priority         = 10000 + i * 1000 + 999
       action           = "deny(403)"
       rate             = { count = 0, interval_sec = 0 }
-      description_full = "${r.name}: any other client on ${join(", ", concat(r.hosts, r.path_prefixes))}"
-      expression       = local.path_match[r.name]
+      description_full = local.deny_any_host[r.name] ? "${r.name}: any other client on ${join(", ", r.path_prefixes)} (any host)" : "${r.name}: any other client on ${join(", ", concat(r.hosts, r.path_prefixes))}"
+      expression       = local.deny_any_host[r.name] ? local.path_only_match[r.name] : local.path_match[r.name]
   } })]...)
   # Address lists and per-client throttling read origin.user_ip; an unthrottled header-only rule does not.
   client_rules_use_user_ip = anytrue([for r in local.sp.client_ip_rules : length(r.cidrs) + length(r.address_groups) > 0 || r.rate_limit != null])
@@ -82,10 +87,16 @@ locals {
   # group ("Capture Groups are not allowed").
   path_match = { for r in local.sp.client_ip_rules : r.name => join(" && ", compact([
     length(r.hosts) > 0 ? "request.headers['host'].lower().matches('^(?:${join("|", [for h in r.hosts : replace(h, ".", "\\\\.")])})(?::[0-9]+)?$')" : "",
-    # A prefix ends at a path segment: /mcp matches /mcp and /mcp/x, not
-    # /mcpfoo. "/" is every path.
-    contains(r.path_prefixes, "/") ? "request.path.matches('^/')" : "request.path.matches('^(?:${join("|", [for p in r.path_prefixes : replace(trimsuffix(p, "/"), ".", "\\\\.")])})(?:/|$)')",
+    local.path_only_match[r.name],
   ])) }
+  # A prefix ends at a path segment: /mcp matches /mcp and /mcp/x, not
+  # /mcpfoo. "/" is every path.
+  path_only_match = { for r in local.sp.client_ip_rules : r.name => contains(r.path_prefixes, "/") ? "request.path.matches('^/')" : "request.path.matches('^(?:${join("|", [for p in r.path_prefixes : replace(trimsuffix(p, "/"), ".", "\\\\.")])})(?:/|$)')" }
+  # Header-only rules with hosts deny their paths on every host (see client_rules).
+  # Rules with cidrs or address_groups keep a host-scoped deny: their hosts
+  # route a path to the host that serves it (vendors-api, vendors-history),
+  # and the rules after them decide the same path on other hosts.
+  deny_any_host = { for r in local.sp.client_ip_rules : r.name => length(r.hosts) > 0 && length(r.request_headers) > 0 && length(r.cidrs) + length(r.address_groups) == 0 }
 }
 
 resource "google_compute_ssl_policy" "this" {
@@ -147,8 +158,9 @@ resource "google_compute_security_policy" "this" {
       error_message = "Each client_ip_rules entry admits its clients, and admitted requests skip rate_limits. Give the rule its own rate_limit, or set unthrottled = true to accept that it has none."
     }
     precondition {
-      condition     = length(local.sp.rate_limits) == 0 || !anytrue([for r in local.sp.client_ip_rules : length(r.hosts) == 0 && contains(r.path_prefixes, "/")])
-      error_message = "A client_ip_rules entry for every path (\"/\" without hosts) decides every request, so rate_limits would never apply. Set rate_limits = [] and put the limits you want in client_ip_rules, for example a sign-in rule ahead of the closing rule."
+      # A header-only rule with hosts denies its paths on every host, so with "/" it too decides every request.
+      condition     = length(local.sp.rate_limits) == 0 || !anytrue([for r in local.sp.client_ip_rules : (length(r.hosts) == 0 || local.deny_any_host[r.name]) && contains(r.path_prefixes, "/")])
+      error_message = "A client_ip_rules entry for every path (\"/\" without hosts, or a header-only rule for \"/\" with hosts) decides every request, so rate_limits would never apply. Set rate_limits = [] and put the limits you want in client_ip_rules, for example a sign-in rule ahead of the closing rule."
     }
     precondition {
       condition     = local.client_ip_header == null || local.locked || local.secret_header
