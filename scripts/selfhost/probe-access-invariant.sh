@@ -12,7 +12,8 @@
 #        --origin-ca cloudflare-origin-ca-root.pem [--secret-header x-origin-auth]] [--vendor-ip 160.79.104.10]
 #
 # 1. staff and staff-only routes, forged header: stopped by Access (302 to
-#    https://<team>.cloudflareaccess.com/), never reaching the origin.
+#    https://<team>.cloudflareaccess.com/, or Access's own 403 block page),
+#    never reaching the origin.
 # 2. vendor routes (self-hosted/edge-routes.json), each at its own path and a
 #    child path, forged header, non-vendor source: stopped by Access too. A
 #    pass-through means the Bypass is path-wide, so the header is forgeable.
@@ -69,6 +70,16 @@ access_stops() {
   local r
   r="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 -H 'cf-access-jwt-assertion: forged' "https://$1")"
   [[ "$r" =~ $access_re ]] && return 0
+  # An Access app whose only policy is a Bypass for other sources (the vendor
+  # apps) refuses everyone else with its own 403 block page instead of a login
+  # redirect. That is still Access stopping the request, not the origin.
+  if [ "${r%% *}" = 403 ]; then
+    local resp
+    resp="$(curl -s -D - --max-time 15 -H 'cf-access-jwt-assertion: forged' "https://$1" | tr -d '\r')"
+    if grep -qi '^server: cloudflare$' <<<"$resp" && grep -q '<title>[^<]*Cloudflare Access</title>' <<<"$resp"; then
+      return 0
+    fi
+  fi
   echo "${r%% *}"; return 1
 }
 for u in "${staff[@]}"; do
