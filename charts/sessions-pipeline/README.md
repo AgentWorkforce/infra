@@ -630,7 +630,7 @@ are byte-identical.
   The key for the source not chosen is neither checked nor mounted, so the
   Secret does not need it. The chart never reads the Secret, so it cannot check
   at render time that the keys exist. A missing key stops the pod at volume mount
-  (`CreateContainerConfigError`/`FailedMount`) before the process starts. A Nango
+  (`FailedMount` event, pod stuck in `ContainerCreating`) before the process starts. A Nango
   secret key can mint tokens for every connection in its Nango environment; a
   dedicated read-only GitHub App is the narrower choice.
 - **AWS credentials.** EKS Pod Identity only: the service reads the injected
