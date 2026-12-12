@@ -55,11 +55,12 @@ run "wires_broker_to_its_owned_roles_and_matches_the_allowlist" {
     condition = toset(module.broker_role.permissions_policy.Statement[0].Resource) == toset([
       "arn:aws:iam::805532413586:role/agent-broker-sandbox-scoped",
       "arn:aws:iam::500268966557:role/agent-broker-elevated",
+      "arn:aws:iam::500268966557:role/agent-broker-layered-platform",
       "arn:aws:iam::154551280135:role/agent-broker-dev-read",
       "arn:aws:iam::786098391924:role/agent-broker-prod-read",
       "arn:aws:iam::941433935742:role/agent-broker-sessions-read",
-    ]) && length(module.broker_role.permissions_policy.Statement[0].Resource) == 5
-    error_message = "this root owns exactly its original five target ARNs, independently of additional allowlisted accounts"
+    ]) && length(module.broker_role.permissions_policy.Statement[0].Resource) == 6
+    error_message = "this root owns exactly its six target ARNs (the five originals plus the layered platform role), independently of additional allowlisted accounts"
   }
   assert {
     condition     = module.broker_role.permissions_policy.Statement[0].Sid == "VendIntoTargetRoles" && toset(module.broker_role.permissions_policy.Statement[0].Action) == toset(["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"])
