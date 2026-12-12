@@ -440,3 +440,32 @@ test("the lock: processes competing after a holder is killed never run at the sa
   }
   assert.equal(await withLock(dir, async () => "free", 1_000), "free", "released after the last run");
 });
+
+test("platform role: always pending, issued only into the platform role, only on a human's approval", async () => {
+  const { broker, calls } = setup();
+  const platformReq = req({
+    account: "500268966557", role: "platform", scope: "account", runTag: "layered-platform-1", durationMinutes: 60,
+    purpose: "apply layered-agents infra/platform.run.ts (stage dev)",
+    actions: ["iam:PutRolePolicy", "iam:CreatePolicyVersion", "s3:PutObject"],
+    resources: ["arn:aws:iam::500268966557:role/layered-agent-deploy-relay-app-dev", "arn:aws:iam::500268966557:policy/layered-agent-host-boundary-relay-app-dev", "arn:aws:s3:::alchemy-state-layered-agents-500268966557-us-west-2-an/*"],
+  });
+  const r = await broker.request(platformReq, requester);
+  assert.equal(r.outcome, "pending-approval", r.reasons.join("; "));
+  assert.equal(r.roleArn, "arn:aws:iam::500268966557:role/agent-broker-layered-platform");
+  assert.match(r.reasons.join("; "), /platform role is issued only on approval/);
+
+  const agentApprover: Principal = { name: "skip", address: "skip@ip-10-98-0-46", kind: "agent", agentId: "a-skip" };
+  assert.match((await broker.approve(r.requestId, r.policyDigest!, agentApprover)).reasons[0]!, /not an approver|platform-role request/);
+  assert.equal(calls.length, 0);
+
+  const ok = await broker.approve(r.requestId, r.policyDigest!.slice(0, 16), khaliq);
+  assert.equal(ok.outcome, "issued", ok.reasons.join("; "));
+  assert.equal(calls[0]!.roleArn, "arn:aws:iam::500268966557:role/agent-broker-layered-platform");
+
+  const delegated = await broker.request({ ...platformReq, runTag: "layered-platform-2", delegate: "skip" }, requester);
+  assert.equal(delegated.outcome, "denied");
+  assert.match(delegated.reasons.join("; "), /only by a human approver/);
+  const noRole = await broker.request({ ...platformReq, account: "111122223333", runTag: "layered-platform-3" }, requester);
+  assert.equal(noRole.outcome, "denied");
+  assert.match(noRole.reasons.join("; "), /no platform role configured/);
+});
