@@ -5075,9 +5075,15 @@ versions. Set it when the bucket is created (for an existing bucket:
 aws s3api put-bucket-versioning --bucket <bucket>
 --versioning-configuration Status=Enabled); see
 docs/self-hosted-eks.md#sessions-bucket-settings. With the fence-aware
-workers the bucket's default encryption must also be none or SSE-S3; a
-bucket from the Terraform examples uses SSE-KMS (aws:kms), which that
-erase refuses (infra#730). Helm cannot check the bucket. The EKS
+workers the bucket's default encryption must also be none or SSE-S3. A
+bucket from the Terraform examples with the default
+sessions_bucket_encryption (aws:kms) is SSE-KMS, which that erase
+refuses; sessions_bucket_encryption = "AES256" (not combinable with
+history_upload) makes it SSE-S3. On an existing bucket that changes new
+objects only: sessions already written stay SSE-KMS, and the erase
+refuses them until rewritten; if a customer-managed kms_key_arn
+encrypted them, keep it set and its key enabled, not scheduled for
+deletion, meanwhile (infra#730). Helm cannot check the bucket. The EKS
 recipe's 01-preflight.sh warns on all of these. 08-session-erase.sh
 refuses on versioning and, with the fence-aware workers, on encryption
 and an expiring lifecycle rule; it does not check MFA delete, and it

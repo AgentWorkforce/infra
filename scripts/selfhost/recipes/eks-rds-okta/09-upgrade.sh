@@ -211,7 +211,7 @@ MIGRATE_JOB_DELETE="kubectl --context $KUBE_CONTEXT -n $NAMESPACE get jobs -l ap
 erase_settings() { # manifest file -> sorted "Kind/name VAR=value" lines
   python3 - "$1" <<'PY'
 import re, sys
-names = ("SESSION_ERASE_FENCE_ENFORCED", "SESSION_ERASE_BYTES_ENABLED", "SESSION_ERASE_API_ENABLED", "SESSION_ERASE_API_URL")
+names = ("SESSION_ERASE_FENCE_ENFORCED", "SESSION_ERASE_BYTES_ENABLED", "SESSION_ERASE_API_ENABLED", "SESSION_ERASE_OWNER_API_ENABLED", "SESSION_ERASE_API_URL")
 out = set()
 for doc in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()):
     k = re.search(r"(?m)^kind:\s*(\S+)", doc); n = re.search(r"(?m)^metadata:[ \t]*\n(?:  .*\n|\s*\n)*?  name:\s*[\"']?([^\"'\s]+)", doc)
@@ -237,6 +237,10 @@ fi
 LOST="$(comm -23 "$LIVE_ERASE" "$NEW_ERASE" | grep . || true)"
 if [[ -n "$LOST" ]]; then
   while IFS= read -r l; do info "  runs now, not in the render: $l"; done <<<"$LOST"
+  # 08 never writes ownerEnabled=true (it is turned on by hand), so 08 cannot repair it.
+  if grep -q " SESSION_ERASE_OWNER_API_ENABLED=" <<<"$LOST"; then
+    die "chart $TCHART with VALUES would turn off member own-session erase, which the cluster runs (SESSION_ERASE_OWNER_API_ENABLED above). 08 does not write this key: set sessions-pipeline.operatorSessionErase.api.ownerEnabled: true in VALUES by hand (it needs api.enabled: true; if other erase settings are listed above, first run  bash 08-session-erase.sh --check  and the stage it names), then rerun 09. To turn it off instead, run  bash 08-session-erase.sh --stage api-off  (there is no owner-only off); nothing changed"
+  fi
   die "chart $TCHART with VALUES would change or drop session-erase settings the cluster runs (above; erased sessions could come back). VALUES lacks what 08 turned on: run  bash 08-session-erase.sh --check, rerun the stage it names (it writes its keys into VALUES), then rerun 09; nothing changed"
 fi
 [[ -s "$LIVE_ERASE" ]] && ok "session-erase settings the cluster runs are all in the render ($(wc -l < "$LIVE_ERASE" | tr -d ' '))"

@@ -231,7 +231,9 @@ aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Sta
 `08-session-erase.sh` checks only part of this: versioning at `--stage bytes`
 (and at `--stage fence` with the fence-aware workers), lifecycle rules and
 encryption only with the fence-aware workers, and never MFA delete.
-`bash 01-preflight.sh` checks all four, read-only (`s3api get-bucket-versioning`,
+`bash 01-preflight.sh` checks all four (and, on an SSE-S3 bucket, the
+`DenySSEKMSWrites`/`DenySSECWrites` bucket-policy statements via
+`get-bucket-policy`), read-only (`s3api get-bucket-versioning`,
 `get-bucket-encryption`, `get-bucket-lifecycle-configuration`). It takes the
 bucket and key root from the same files the install passes to Helm
 (`HELM_EXTRA_VALUES`, then `VALUES`, then the HoopDb layout overlay
@@ -239,7 +241,13 @@ bucket and key root from the same files the install passes to Helm
 deployed release, and says which. It never guesses a key root: one it can't tell is reported, and
 lifecycle rules are then checked over the whole bucket. Each setting that is
 off is a WARN with the fix and what `08` does about it; a WARN does not fail the
-preflight. A bucket from the Terraform examples uses SSE-KMS
+preflight. A bucket from the Terraform examples is SSE-KMS unless
+`sessions_bucket_encryption = "AES256"` (not combinable with `history_upload`);
+switching an existing one changes new objects only, so sessions already written
+stay SSE-KMS and the fence-aware erase cannot erase them until their objects are
+rewritten. If a customer-managed `kms_key_arn` encrypted them, keep it set and
+its key enabled, not scheduled for deletion, meanwhile (with `null` they use
+`aws/s3`; nothing to keep)
 ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)). Why each setting matters:
 [Sessions bucket settings](../../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 
@@ -395,7 +403,7 @@ done yet.
 
 | Stage | Changes | Needs first |
 |---|---|---|
-| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer; with the fence-aware workers, a Locker bucket with versioning Enabled, default encryption none or SSE-S3 (a Terraform-example bucket uses SSE-KMS) and no lifecycle rule expiring objects, versions or delete markers under the key root |
+| `--stage fence` | `global.operatorSessionErase.fenceEnforced=true`: the permanent erase fence on every read API, consumer and ingest replica (never on Jobs) | ingest edge + read API on; `admission.mode=sync`, `uploadDirect.mode=off`, `relay-control.historyUpload.mode=off` (drain first); legacy alleyoop ingest and every `worker.components.*` at zero replicas; no ClickHouse search; exactly one search consumer; with the fence-aware workers, a Locker bucket with versioning Enabled, default encryption none or SSE-S3 (a Terraform-example bucket needs `sessions_bucket_encryption = "AES256"`) and no lifecycle rule expiring objects, versions or delete markers under the key root |
 | `--stage bytes` | `sessions-pipeline.operatorSessionErase.bytes.enabled=true` + the S3 and search Secret names | fence verified; versioned Locker bucket (MFA delete must be off too, though 08 does not check it); `ingestEdge.postgres.poolMax >= 2`; the eraser's S3 key; the search eraser identity |
 | `--stage api` | `operatorSessionErase.api` and `relay-control.sessionErasureApi` together: same Secret and key, URL `http://<release>-ingest-edge.<namespace>.svc.cluster.local`; creates the API Secret (64 random hex characters) if missing | bytes verified; an ingest NetworkPolicy, if on, admits relay-control |
 
@@ -489,8 +497,8 @@ The script never creates IAM.
   this recipe installs leaves that login NOLOGIN with no reviewed activation
   path, so on those installs `--stage bytes` refuses.
 
-**Roll back** in reverse: `--stage api-off` (ingest API and Control handoff
-off together; fence and bytes stay), then `--stage bytes-off`. There is no
+**Roll back** in reverse: `--stage api-off` (ingest API, member own-session
+erase `ownerEnabled` and Control handoff off together; fence and bytes stay), then `--stage bytes-off`. There is no
 fence-off: once any erase exists, removing the fence can bring erased bytes
 or search rows back. Before the first erase, a failed upgrade may go back to
 the Helm revision and images the stage recorded (`$STATE_DIR/session-erase/`:

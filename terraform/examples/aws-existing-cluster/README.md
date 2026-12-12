@@ -24,9 +24,20 @@ lives in Secrets Manager.
 
 The sessions bucket this creates is versioned and has no lifecycle rule that
 expires objects, noncurrent versions or delete markers by default, as operator
-session erase (`08-session-erase.sh`) needs. It uses SSE-KMS (`aws:kms`)
-default encryption, which the erase refuses when the fence-aware workers are
-on ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)); see
+session erase (`08-session-erase.sh`) needs. Default encryption is
+`sessions_bucket_encryption`: `"aws:kms"` (the default, so existing states plan
+no change), which the erase refuses when the fence-aware workers are on, or
+`"AES256"` (SSE-S3), which it accepts and which `terraform.tfvars.example` sets
+for a new install. Switching an existing state updates the bucket's encryption
+configuration and bucket policy (adding denies on explicit SSE-KMS, DSSE-KMS and SSE-C writes) in
+place and affects new objects only: objects
+already written stay SSE-KMS and those sessions stay refused until rewritten.
+With `"AES256"`, `kms_key_arn` no longer encrypts new bucket objects (it still
+encrypts the database and search). If it is a customer-managed key that
+encrypted the old objects, it stays granted to the sessions role for them, so
+keep it enabled and not scheduled for deletion while any remain; with
+`kms_key_arn = null` they use `aws/s3` and there is nothing to keep
+([infra#730](https://github.com/AgentWorkforce/infra/issues/730)); see
 [Sessions bucket settings](../../../docs/self-hosted-eks.md#sessions-bucket-settings).
 `sessions_bucket_noncurrent_version_expiration_days` adds a noncurrent-version
 expiry rule; set it only for an install that never runs session erase.
@@ -104,7 +115,7 @@ the first install: see "After apply" in
 | database\_backup\_retention\_days | Days of automated database backups (point-in-time recovery). | `number` | `35` | no |
 | database\_instance\_class | RDS instance class. | `string` | `"db.r7g.large"` | no |
 | enable\_search | Create an Amazon OpenSearch domain for transcript search. | `bool` | `true` | no |
-| kms\_key\_arn | Your KMS key for the database, bucket and search. null uses AWS-managed keys. | `string` | `null` | no |
+| kms\_key\_arn | Your KMS key for the database, bucket and search. null uses AWS-managed keys. With sessions\_bucket\_encryption = "AES256" new sessions-bucket objects use SSE-S3 instead; keep this key set, enabled and not scheduled for deletion while any bucket object is still SSE-KMS under it. | `string` | `null` | no |
 | name | Prefix for every resource name. | `string` | `"agent-relay"` | no |
 | namespace | Kubernetes namespace the Helm chart installs into. | `string` | `"agent-relay"` | no |
 | release\_name | Helm release name. The chart names its ServiceAccounts after it, and Pod Identity binds to those names. | `string` | `"agent-relay"` | no |
@@ -112,6 +123,7 @@ the first install: see "After apply" in
 | search\_instance\_type | OpenSearch data node type. | `string` | `"r7g.large.search"` | no |
 | search\_security\_group\_id | Security group for OpenSearch. Allow TCP 443 from your EKS nodes or pods. | `string` | `null` | no |
 | search\_subnet\_ids | Private subnets for OpenSearch, one per Availability Zone (three recommended). | `list(string)` | `[]` | no |
+| sessions\_bucket\_encryption | Sessions bucket default encryption for new objects: "aws:kms" (SSE-KMS with kms\_key\_arn; the default, so existing states plan no change) or "AES256" (SSE-S3, which the fence-aware operator session erase requires). Objects already written keep their encryption: with a customer-managed kms\_key\_arn, keep that key set, enabled and not scheduled for deletion while any remain SSE-KMS. See docs/self-hosted-eks.md#sessions-bucket-settings. | `string` | `"aws:kms"` | no |
 | sessions\_bucket\_noncurrent\_version\_expiration\_days | Expire noncurrent object versions in the sessions bucket after this many days. Default 0: no expiry rule. Operator session erase deletes and then verifies exact object versions, so it needs no lifecycle rule that expires objects, noncurrent versions or delete markers under the session key root (08-session-erase.sh refuses one when the fence-aware workers are on; 01-preflight.sh warns). Set a value only if this install never runs session erase. | `number` | `0` | no |
 | tags | Tags added to every resource. | `map(string)` | ```{ "app": "agent-relay" }``` | no |
 

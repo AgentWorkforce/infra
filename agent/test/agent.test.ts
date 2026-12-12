@@ -4,6 +4,7 @@
  * named SSM parameter under /infra-ops/<stage>/, and the A2A card it publishes.
  */
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -166,4 +167,24 @@ test("repo stewardship: the kit's default for this repo, generated and kept out 
   for (const name of STEWARDSHIP_KIT_FILES) assert.ok(agent.files.some((f) => f.name === name && f.source === "kit"), name);
   const script = gunzipSync(Buffer.from(userDataBase64(agent, read), "base64")).toString("utf8");
   assert.ok(!script.includes(`cat > /opt/agent-host/${STEWARDSHIP_FILE}`), "stewardship never rides in user data");
+});
+
+
+test("Relay sessions: dev uses staging and prod retains the kit default", () => {
+  const configUrl = new URL("../agent.config.ts", import.meta.url).href;
+  const evaluate = `const { default: a } = await import(${JSON.stringify(configUrl)}); console.log(JSON.stringify({ relaySessions: a.input.relaySessions, envFile: a.envFile }));`;
+  for (const stage of ["dev", "prod"]) {
+    const rendered = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", evaluate], {
+      env: { ...process.env, LAYERED_AGENT_STAGE: stage },
+      encoding: "utf8",
+    })) as { relaySessions: { tokenParam: string; url?: string }; envFile: string };
+    assert.equal(rendered.relaySessions.tokenParam, `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`);
+    if (stage === "dev") {
+      assert.equal(rendered.relaySessions.url, "https://api.public-staging.agentrelay.com/cloud/api/v1/mcp/shared-sessions");
+      assert.match(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=https:\/\/api\.public-staging\.agentrelay\.com\/cloud\/api\/v1\/mcp\/shared-sessions$/m);
+    } else {
+      assert.equal(rendered.relaySessions.url, undefined, "production uses the kit's default endpoint");
+      assert.doesNotMatch(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=/m);
+    }
+  }
 });

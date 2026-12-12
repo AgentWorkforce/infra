@@ -64,6 +64,8 @@ module "sessions_bucket" {
   # Session erase needs versioning on and no version-expiring lifecycle rule (see the variable).
   versioning_enabled                 = true
   noncurrent_version_expiration_days = var.sessions_bucket_noncurrent_version_expiration_days
+  # SSE-S3 (AES256) for the fence-aware session erase; aws:kms by default (see the variable).
+  sse_algorithm = var.sessions_bucket_encryption
   access_role = {
     name                      = "${var.name}-sessions"
     pod_identity_associations = local.session_service_accounts

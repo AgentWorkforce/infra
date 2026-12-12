@@ -16,7 +16,18 @@ The feature has three independent controls:
   Control handoff. The umbrella requires these two switches, URL, and Secret
   references to agree.
 
-All three controls default to `false`. A default render is unchanged.
+On top of the API, `sessions-pipeline.operatorSessionErase.api.ownerEnabled`
+(`SESSION_ERASE_OWNER_API_ENABLED` on the ingest edge) adds the owner-only
+erase: a member may delete a session they own (Control reports
+`capabilities.session_delete_own`). It requires `api.enabled` and a Sessions
+image with the owner erase and its migration `20261211001000`. With the chart's
+migrate Job enabled (`worker.migrations.enabled`, the default), deploying such an
+image applies that migration, even with the flag off. Installs that disable the
+Job (native-consumer installs, which run migrations with their own driver) must
+apply it through that driver before turning the flag on; the capability stays
+false until it exists. `--stage api-off` clears it together with the API.
+
+All controls default to `false`. A default render is unchanged.
 
 Two rollout paths exist. Without fenced workers, every legacy worker is at zero
 (Roll out, step 2A). With fenced workers, a fence-aware `bob-costas` and/or
@@ -38,8 +49,15 @@ each worker's `eraseFence.enforced`.
    - no lifecycle rule in force that expires objects, noncurrent versions or
      delete markers under the key root;
    - with the fence-aware workers, default encryption none or SSE-S3, not
-     `aws:kms`. A bucket from the Terraform examples uses SSE-KMS
-     ([infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
+     `aws:kms`. A bucket from the Terraform examples is SSE-KMS unless
+     `sessions_bucket_encryption = "AES256"`. Switching an existing bucket
+     changes new objects only: sessions whose objects are already SSE-KMS
+     stay refused by the fence-aware erase until rewritten. If a
+     customer-managed `kms_key_arn` encrypted them, keep it set and its key
+     enabled, not scheduled for deletion, while any SSE-KMS object remains
+     (with `null` they use `aws/s3`; nothing to keep)
+     ([Sessions bucket settings](self-hosted-eks.md#sessions-bucket-settings),
+     [infra#730](https://github.com/AgentWorkforce/infra/issues/730)).
 
    Record the current image digests and Helm revision.
 2. Create a dedicated API secret of at least 32 random characters. Store it in

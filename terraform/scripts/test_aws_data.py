@@ -29,7 +29,7 @@ def fixture(mode="rds", confirmed=None):
     return {
         "account_id": i.account, "environment": i.environment, "environment_class": i.environment_class, "name_prefix": i.name_prefix, "region": i.region, "namespace": "agent-relay-" + i.environment,
         "pippen": None if i.pippen_agent is None else {"agent": i.pippen_agent, "session_id": i.pippen_session},
-        "storage": {"prefix": f"proofs/{i.environment}/", "bucket": f"{name}-{i.account}-{i.region}-sessions", "role_arn": f"arn:aws:iam::{i.account}:role/storage"},
+        "storage": {"prefix": f"proofs/{i.environment}/", "bucket": f"{name}-{i.account}-{i.region}-sessions", "role_arn": f"arn:aws:iam::{i.account}:role/storage", "sse_algorithm": "aws:kms", "bucket_key_enabled": True},
         "postgres": {"identifier": name + "-pg", "host": f"{name}-pg.abc.{i.region}.rds.amazonaws.com", "secret_arn": f"arn:aws:secretsmanager:{i.region}:{i.account}:secret:rds!db-canary-AbCd12", "resource_arn": f"arn:aws:rds:{i.region}:{i.account}:{'db' if mode == 'rds' else 'cluster'}:{name}-pg", "port": 5432, "database": "relaycontrol", "master_username": "relay_admin", "engine_mode": mode, "backup_retention_days": {"development": 7, "staging": 14, "production": 35}[i.environment_class], "deletion_protection": True},
         "search": {"url": i.search_url, "domain_arn": f"arn:aws:es:{i.region}:{i.account}:domain/{name}-search", "domain_name": name + "-search", "index_prefix": name + "-", "master_role_arn": f"arn:aws:iam::{i.account}:role/admin", "indexer_role_arn": f"arn:aws:iam::{i.account}:role/writer", "reader_role_arn": f"arn:aws:iam::{i.account}:role/reader", "lambda_role_arn": f"arn:aws:iam::{i.account}:role/external/pipeline"},
         "pipeline": {"function_name": name + "-session-pipeline", "function_arn": f"arn:aws:lambda:{i.region}:{i.account}:function:{name}-session-pipeline", "image_uri": None},
@@ -321,15 +321,17 @@ class NativeGates(unittest.TestCase):
 
 
 class S3OwnerBinding(unittest.TestCase):
-    def session(self, refuse=False):
+    def session(self, refuse=False, encryption=None, policy=None):
         calls = []; c = fixture()
+        encryption = encryption or {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}
+        policy = policy or '{"Statement":[{"Effect":"Deny","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}'
         class Client:
             def get_caller_identity(self): return {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/storage/test"}
             def operation(self, name, kwargs):
                 calls.append((name, kwargs))
                 if kwargs.get("ExpectedBucketOwner") != ACCOUNT: raise AssertionError("Every S3 operation must bind the confirmed owner")
                 if refuse: raise PermissionError("synthetic expected owner refusal")
-                return {"get_public_access_block": {"PublicAccessBlockConfiguration": {k: True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")}}, "get_bucket_versioning": {"Status": "Enabled"}, "get_bucket_encryption": {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}]}}, "get_bucket_policy": {"Policy": '{"Statement":[{"Effect":"Deny","Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}'}, "put_object": {}, "get_object": {"Body": io.BytesIO(json.dumps({"marker": RUN}).encode())}, "list_objects_v2": {"Contents": [{"Key": c["storage"]["prefix"] + RUN + "/marker.json"}]}, "delete_object": {}}[name]
+                return {"get_public_access_block": {"PublicAccessBlockConfiguration": {k: True for k in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")}}, "get_bucket_versioning": {"Status": "Enabled"}, "get_bucket_encryption": {"ServerSideEncryptionConfiguration": {"Rules": [encryption]}}, "get_bucket_policy": {"Policy": policy}, "put_object": {}, "get_object": {"Body": io.BytesIO(json.dumps({"marker": RUN}).encode())}, "list_objects_v2": {"Contents": [{"Key": c["storage"]["prefix"] + RUN + "/marker.json"}]}, "delete_object": {}}[name]
             def __getattr__(self, name): return lambda **kwargs: self.operation(name, kwargs)
         class Domain:
             def describe_domain(self, **kwargs): return {"DomainStatus": {"ARN": c["search"]["domain_arn"], "Endpoints": {"vpc": c["search"]["url"].split("//")[1]}, "VPCOptions": {"VPCId": "vpc-synthetic"}, "DomainEndpointOptions": {"EnforceHTTPS": True}, "EncryptionAtRestOptions": {"Enabled": True}, "NodeToNodeEncryptionOptions": {"Enabled": True}, "AdvancedSecurityOptions": {"Enabled": True}}}
@@ -346,6 +348,105 @@ class S3OwnerBinding(unittest.TestCase):
                 else: probe.storage(s, fixture(), RUN, installation=installation())
             self.assertTrue(calls and all(kwargs["ExpectedBucketOwner"] == ACCOUNT for _, kwargs in calls))
             self.assertFalse(any(name in ("get_object", "list_objects_v2") for name, _ in calls))
+
+
+class SessionsBucketEncryption(unittest.TestCase):
+    """configuration compares the bucket's default encryption with what the root exported."""
+    TLS = {"Effect": "Deny", "Condition": {"Bool": {"aws:SecureTransport": "false"}}}
+    BUCKET = fixture()["storage"]["bucket"]
+    KMS_DENY = {"Sid": "DenySSEKMSWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{BUCKET}/*", "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:kms:dsse"]}}}
+    SSEC_DENY = {"Sid": "DenySSECWrites", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": f"arn:aws:s3:::{BUCKET}/*", "Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}}}
+
+    def run_configuration(self, storage, rule, statements):
+        c = fixture(); c["storage"].update(storage)
+        s, _ = S3OwnerBinding.session(S3OwnerBinding(), encryption=rule, policy=json.dumps({"Statement": statements}))
+        # The phase reads the exported expectation from the target config.
+        probe.validate(c, installation(), RUN)
+        probe.configuration(s, c, installation=installation())
+
+    def test_sse_kms_with_bucket_key_passes(self):
+        self.run_configuration({}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}, [self.TLS])
+
+    def test_sse_kms_without_bucket_key_history_upload_passes(self):
+        self.run_configuration({"bucket_key_enabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": False}, [self.TLS])
+
+    def test_sse_s3_with_kms_write_deny_passes(self):
+        for rule in ({"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}):
+            with self.subTest(rule=rule):
+                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, rule, [self.TLS, self.KMS_DENY, self.SSEC_DENY])
+
+    def test_mismatches_are_refused(self):
+        aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
+        kms = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": True}
+        cases = (
+            ({"sse_algorithm": "AES256", "bucket_key_enabled": False}, kms, [self.TLS, self.KMS_DENY, self.SSEC_DENY]),   # bucket still SSE-KMS
+            ({}, aes, [self.TLS]),                                                                        # expected SSE-KMS, bucket SSE-S3
+            ({"bucket_key_enabled": False}, kms, [self.TLS]),                                             # Bucket Key differs
+            ({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS]),                  # SSE-S3 without the KMS write deny
+        )
+        for storage, rule, statements in cases:
+            with self.subTest(storage=storage, rule=rule), self.assertRaises(probe.Failed):
+                self.run_configuration(storage, rule, statements)
+
+    def test_sse_s3_accepts_aws_normalised_deny(self):
+        # AWS may return a one-item Principal as {"AWS": "*"} and lists in another order.
+        deny = dict(self.KMS_DENY, Principal={"AWS": "*"}, Action=["s3:PutObject"], Resource=[f"arn:aws:s3:::{self.BUCKET}/*"], Condition={"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms:dsse", "aws:kms"]}})
+        self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}, [self.TLS, deny, self.SSEC_DENY])
+
+    def test_sse_s3_refuses_a_narrower_or_conditional_deny(self):
+        aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
+        cond = self.KMS_DENY["Condition"]
+        narrower = (
+            {"Resource": f"arn:aws:s3:::{self.BUCKET}/archive/*"},                                        # narrower Resource
+            {"Resource": "arn:aws:s3:::other-bucket/*"},                                                  # another bucket
+            {"Principal": {"AWS": "arn:aws:iam::111111111111:role/one-writer"}},                          # non-* Principal
+            {"Condition": {**cond, "StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/legacy-*"}}},  # extra condition operator
+            {"Condition": {"StringEquals": {**cond["StringEquals"], "aws:SourceVpce": "vpce-123"}}},      # extra condition key
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms"]}}},            # misses DSSE-KMS
+            {"Effect": "Allow"},
+            {"Action": "s3:GetObject"},
+            # StringEquals is case-sensitive: these deny nothing S3 actually sends.
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["AWS:KMS", "AWS:KMS:DSSE"]}}},
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["Aws:Kms", "aws:kms:dsse"]}}},
+            {"Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": ["aws:kms", "aws:KMS:dsse"]}}},
+        )
+        for change in narrower:
+            with self.subTest(change=change), self.assertRaises(probe.Failed):
+                self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, dict(self.KMS_DENY, **change), self.SSEC_DENY])
+        notprincipal = {k: v for k, v in self.KMS_DENY.items() if k != "Principal"}
+        notprincipal["NotPrincipal"] = {"AWS": "arn:aws:iam::111111111111:role/exempt"}
+        with self.assertRaises(probe.Failed):
+            self.run_configuration({"sse_algorithm": "AES256", "bucket_key_enabled": False}, aes, [self.TLS, notprincipal, self.SSEC_DENY])
+
+    def test_sse_s3_requires_the_exact_ssec_deny(self):
+        aes = {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}
+        storage = {"sse_algorithm": "AES256", "bucket_key_enabled": False}
+        # AWS may return the Null value as a JSON boolean or a one-item list.
+        for value in (False, ["false"]):
+            with self.subTest(value=value):
+                self.run_configuration(storage, aes, [self.TLS, self.KMS_DENY, dict(self.SSEC_DENY, Condition={"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": value}})])
+        bad = (
+            None,                                                                                      # missing
+            {"Resource": f"arn:aws:s3:::{self.BUCKET}/archive/*"},
+            {"Principal": {"AWS": "arn:aws:iam::111111111111:role/one-writer"}},
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "true"}}},  # inverted
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": True}}},    # inverted, JSON boolean
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "FALSE"}}}, # only the exact forms are accepted (fails closed)
+            {"Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}, "StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/legacy-*"}}},
+        )
+        for change in bad:
+            statements = [self.TLS, self.KMS_DENY] + ([] if change is None else [dict(self.SSEC_DENY, **change)])
+            with self.subTest(change=change), self.assertRaises(probe.Failed):
+                self.run_configuration(storage, aes, statements)
+
+    def test_schema_refuses_unknown_algorithm_or_sse_s3_bucket_key(self):
+        for change in ({"sse_algorithm": "aws:kms:dsse"}, {"sse_algorithm": "AES256", "bucket_key_enabled": True}, {"bucket_key_enabled": "true"}):
+            c = fixture(); c["storage"].update(change)
+            with self.subTest(change=change), self.assertRaises(probe.Failed):
+                probe.validate(c, installation(), RUN)
+        c = fixture(); del c["storage"]["sse_algorithm"]
+        with self.assertRaises(probe.Failed):
+            probe.validate(c, installation(), RUN)
 
 
 class Acknowledgements(unittest.TestCase):

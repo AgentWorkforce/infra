@@ -9,6 +9,11 @@ database_subnet_ids        = ["subnet-aaaa", "subnet-bbbb"]
 database_security_group_id = "sg-database"
 
 sessions_bucket_name = "example-agent-relay-sessions"
+# Sessions bucket default encryption. AES256 (SSE-S3) lets operator session erase
+# with the fence-aware workers (08-session-erase.sh) accept the bucket; it refuses
+# aws:kms. The variable defaults to aws:kms so existing states plan no change:
+# an existing install that adds this line switches new objects only (infra#730).
+sessions_bucket_encryption = "AES256"
 
 search_subnet_ids        = ["subnet-aaaa", "subnet-bbbb", "subnet-cccc"]
 search_security_group_id = "sg-search"

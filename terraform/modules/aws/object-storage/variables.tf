@@ -9,9 +9,20 @@ variable "bucket_name" {
 }
 
 variable "kms_key_arn" {
-  description = "Customer managed KMS key for SSE-KMS (with an S3 Bucket Key). null uses SSE-KMS with the AWS managed aws/s3 key."
+  description = "Customer managed KMS key for SSE-KMS (with an S3 Bucket Key). null uses SSE-KMS with the AWS managed aws/s3 key. With sse_algorithm = \"AES256\" it no longer encrypts new objects, but access_role keeps its kms:Decrypt/GenerateDataKey grant on it: keep it set, and the key enabled and not scheduled for deletion, while any object in the bucket is still SSE-KMS under it."
   type        = string
   default     = null
+}
+
+variable "sse_algorithm" {
+  description = "Bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn, the default) or \"AES256\" (SSE-S3). Operator session erase with the fence-aware workers (08-session-erase.sh) accepts only none or AES256. Changing it on an existing bucket updates the encryption configuration in place and affects new objects only: existing SSE-KMS objects stay SSE-KMS until rewritten. AES256 also adds DenySSEKMSWrites and DenySSECWrites to the bucket policy (denies on PutObject that explicitly requests SSE-KMS, DSSE-KMS or SSE-C); with unmanaged \"policy\" they are not applied and must be merged by hand from bucket_policy_statements. AES256 cannot be combined with history_upload."
+  type        = string
+  default     = "aws:kms"
+  nullable    = false
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.sse_algorithm)
+    error_message = "sse_algorithm must be \"aws:kms\" or \"AES256\"."
+  }
 }
 
 variable "versioning_enabled" {

@@ -126,6 +126,21 @@ variable "sessions_bucket_noncurrent_version_expiration_days" {
   }
 }
 
+variable "sessions_bucket_encryption" {
+  description = "Sessions bucket default encryption for new objects: \"aws:kms\" (SSE-KMS with kms_key_arn; the default, so existing states plan no change) or \"AES256\" (SSE-S3, which the fence-aware operator session erase requires). Objects already written keep their encryption: with a customer-managed kms_key_arn, keep that key set, enabled and not scheduled for deletion while any remain SSE-KMS. See docs/self-hosted-eks.md#sessions-bucket-settings. AES256 cannot be combined with history_upload."
+  type        = string
+  default     = "aws:kms"
+  nullable    = false
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.sessions_bucket_encryption)
+    error_message = "sessions_bucket_encryption must be \"aws:kms\" or \"AES256\"."
+  }
+  validation {
+    condition     = var.sessions_bucket_encryption == "aws:kms" || var.history_upload == null
+    error_message = "history_upload needs sessions_bucket_encryption = \"aws:kms\": direct uploads are SSE-KMS under kms_key_arn, and the fence-aware session erase that SSE-S3 is for requires direct uploads off."
+  }
+}
+
 variable "sessions_bucket_import" {
   description = "Adopt the EXISTING bucket named by sessions_bucket_name into this state with import blocks instead of creating it. Requires sessions_bucket_name. Imports the bucket and its public access block, ownership controls, encryption, versioning, lifecycle and policy (each by bucket name), except those in sessions_bucket_import_skip; the module's settings then apply as in-place updates. Default false: no import. Never point it at a bucket another tool manages (see the README)."
   type        = bool
@@ -196,7 +211,7 @@ variable "release_name" {
 }
 
 variable "kms_key_arn" {
-  description = "Existing customer-managed key; null uses AWS-managed encryption keys."
+  description = "Existing customer-managed key; null uses AWS-managed encryption keys. With sessions_bucket_encryption = \"AES256\" new sessions-bucket objects use SSE-S3 instead; keep this key set, enabled and not scheduled for deletion while any bucket object is still SSE-KMS under it."
   type        = string
   default     = null
 }
