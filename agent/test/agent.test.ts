@@ -87,11 +87,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   assert.match(lane, /sudo -H -u credbroker env ROLE="\$CRED_BROKER_ROLE_ARN"/);
   // Relay mode is on: the wrapper names the token file and the broker's Relay identity, and the
   // token goes from SSM to a credbroker-only 0600 file (never secrets.env, never printed).
-  assert.match(lane, /export BROKER_RELAY_TOKEN_FILE=%s\/relay-observer-token BROKER_RELAY_API=%s BROKER_RELAY_NAME=%s\\n' "\$BROKER_HOME" "\$broker_relay_api"/);
-  // The broker's Relaycast API follows the lane's Relay profile: staging on the staging
-  // Relaycast, production (and an unset profile) on cast.agentrelay.com, unknown fails to production.
-  assert.match(lane, /staging\) broker_relay_api=https:\/\/cast\.public-staging\.agentrelay\.com ;;/);
-  assert.match(lane, /'' \| production\) broker_relay_api=https:\/\/cast\.agentrelay\.com ;;/);
+  assert.match(lane, /export BROKER_RELAY_TOKEN_FILE=%s\/relay-observer-token BROKER_RELAY_API=https:\/\/cast\.agentrelay\.com BROKER_RELAY_NAME=%s/);
   assert.match(lane, /--name "\$RELAY_OBSERVER_TOKEN_PARAM" --query Parameter\.Value --output text > "\$tok_tmp"/);
   assert.match(lane, /install -m 0600 -o credbroker -g credbroker "\$tok_tmp" "\$BROKER_HOME\/relay-observer-token"/);
   // Fail closed on a failed upgrade: unless current is exactly the pin, the sudo rule is removed
