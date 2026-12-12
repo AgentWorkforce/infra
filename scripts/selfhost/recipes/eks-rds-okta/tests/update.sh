@@ -601,8 +601,8 @@ expect "Deployments unreadable: said once, the upgrade is not looped, verify sti
 
 # the dated script --------------------------------------------------------------------------------
 o="$(cd "$T" && "$B" "$SK/update.sh" --version 2>&1)"; rc=$?
-expect "--version: the dated name, its date and the kit commit, no env.sh needed" '[[ $rc == 0 && "$(tail -n1 <<<"$o")" == "update-12-09-26.sh (2026-12-09), recipe kit ${C:0:12}" ]]'
-expect "the start banner names the dated script and the kit commit" 'grep -q "^==> update-12-09-26.sh (2026-12-09), recipe kit ${C:0:12}$" <<<"$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --dry-run </dev/null)"'
+expect "--version: the dated name, its date and the kit commit, no env.sh needed" '[[ $rc == 0 && "$(tail -n1 <<<"$o")" == "update-12-12-26.sh (2026-12-12), recipe kit ${C:0:12}" ]]'
+expect "the start banner names the dated script and the kit commit" 'grep -q "^==> update-12-12-26.sh (2026-12-12), recipe kit ${C:0:12}$" <<<"$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --dry-run </dev/null)"'
 expect "UPDATE_SCRIPT_DATE is a real date in update.sh" 'd="$(sed -nE "s/^UPDATE_SCRIPT_DATE=\"([0-9]{4}-[0-9]{2}-[0-9]{2})\"$/\1/p" "$KIT/update.sh")"; python3 -c "import datetime,sys; datetime.date.fromisoformat(sys.argv[1])" "$d"'
 
 # 10 arguments and an old kit ----------------------------------------------------------------------------

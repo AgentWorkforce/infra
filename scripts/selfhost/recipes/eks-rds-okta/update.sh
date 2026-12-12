@@ -112,7 +112,7 @@ set -euo pipefail
 umask 077
 # The date this script was cut for an install; the customer-facing copy is named from it
 # (update-MM-DD-YY.sh; scripts/package-customer-handoff.sh writes that copy).
-UPDATE_SCRIPT_DATE="2026-12-09"
+UPDATE_SCRIPT_DATE="2026-12-12"
 IFS=- read -r _y _m _d <<<"$UPDATE_SCRIPT_DATE"; UPDATE_SCRIPT_NAME="update-$_m-$_d-${_y:2}.sh"
 ARG_ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}"
 ORIG_ARGS=("$@")
@@ -121,28 +121,29 @@ usage() { awk 'NR > 1 && /^if \[ -z / { exit } NR > 1' "$0" | sed 's/^# \{0,1\}/
 
 # The recipe scripts this file runs: public repo, one commit, and the SHA-256
 # of each file there.
-# KIT_COMMIT is 413e68a3, a PR commit (main 1ba7ca19 + #728's additive OpenSearch role repair in
-# 02/09 + 6442d185's eraser-probe read and the 0.5.48/5ba740e8 receipt readers in 08). It is
-# fetchable from the public repository while its PR ref exists. AFTER MERGE: point it at the
-# merged main commit and recompute the pins (the file contents do not change, so the pins stay
-# the same); scripts/package-customer-handoff.sh build --mode release refuses a KIT_COMMIT
+# KIT_COMMIT is main 7e671e20, so the kit's 08 and 02 carry the eraser s3:GetObject (#750),
+# cluster scroll for the eraser and indexer (#754, #755) and the eraser KMS grant on SSE-KMS
+# buckets (#745), and lib.sh and 09 carry #765. It was 413e68a3, a PR commit that predates
+# all of them: with it, --create-eraser-role wrote a policy without them and the eraser role
+# check (check_role) compared against the same stale policy.
+# scripts/package-customer-handoff.sh build --mode release refuses a KIT_COMMIT
 # that is not an ancestor of the packaged revision. To move it, recompute the pins:
 #   for f in $(sed -n "/^kit_pins() { cat <<'PINS'$/,/^PINS$/p" update.sh | sed '1d;$d' | awk '{print $2}'); do
 #     printf '%s  %s\n' "$(git show <commit>:scripts/selfhost/recipes/eks-rds-okta/$f | shasum -a 256 | cut -d' ' -f1)" "$f"; done
 # tests/update.sh checks every pin against that commit. The SHA-256 values
 # below stay valid if those eight files land unchanged.
 KIT_REPO_RAW="${UPDATE_KIT_RAW:-https://raw.githubusercontent.com/AgentWorkforce/infra}"
-KIT_COMMIT="413e68a3b282854ea53f568bc6ff84bdf54df906"
+KIT_COMMIT="7e671e20e1ad97b2ba3c1b23c80f861b47219dd1"
 KIT_PATH="scripts/selfhost/recipes/eks-rds-okta"
 kit_pins() { cat <<'PINS'
-ec0febeb1b0e3dec2ccc16b13a2e7f035f87bc9173e4ff332a3490cebfea6c4f  lib.sh
+03225b5ea02b084907c595bd73aec426840081b8efaffff765b4a8134231f66f  lib.sh
 096ceb64a1f6311c7744ee26d55854b9c40a62a667788be2da57a4f8dbe85113  redact.py
 dc7f52068c8cb17b56cab76c1795488b7e873708faa7ee0a37a810e94a331ff7  vendor/SHA256SUMS
-a1228979d4fae343f462c61a6eb81d800a3bd4d68bb521e391cf44088428606a  02-opensearch-roles.sh
+2c3e88fc28f0f15ee5645bdb344617e2a53433a395419c36733cec992b380cc2  02-opensearch-roles.sh
 9d7e86dacbd8e0bf82d72be946d58dc71825a1519fede9de98f77541ed545115  03-install.sh
 536765492b6319d1866c8e3231b77761d27a341757f75a5b8559ed16a95353e7  07-verify.sh
-f0add78b3a182b5f60381691995f8f1093a4ba7ef2a430338f940655d83874be  08-session-erase.sh
-d4cb37967975845775b777ea047c1998c95bfff5b1d34f637b51c0fdd28409c1  09-upgrade.sh
+a37212bdd8b5406100f1a847b789e393946a9c9b895c469c1874c2db361c406b  08-session-erase.sh
+144a7d057d1eeb72ea0c491dbb431334e1268bee6ccba3970cfce8fafc94c44d  09-upgrade.sh
 PINS
 }
 # Agent Relay support can point at another commit without editing this file:
