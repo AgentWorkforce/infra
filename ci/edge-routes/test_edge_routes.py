@@ -194,15 +194,21 @@ class GeneratedDocs(unittest.TestCase):
 class Probe(unittest.TestCase):
     """The probe against a stub curl: passes only when Access stops every forged header."""
 
-    def run_probe(self, bypassed_path, redirect="https://team.cloudflareaccess.com/cdn-cgi/access/login", extra=()):
+    ACCESS_PAGE = "HTTP/2 403\\r\\nServer: cloudflare\\r\\n\\r\\n<html><head><title>Error \u30fb Cloudflare Access</title>"
+    ORIGIN_PAGE = "HTTP/2 403\\r\\nServer: Google Frontend\\r\\n\\r\\n<html><head><title>Forbidden</title>"
+
+    def run_probe(self, bypassed_path, redirect="https://team.cloudflareaccess.com/cdn-cgi/access/login", extra=(),
+                  blocked_path="/nothing-blocked", blocked_page=None):
+        page = blocked_page or self.ACCESS_PAGE
         with tempfile.TemporaryDirectory() as d:
             curl = Path(d) / "curl"
             curl.write_text("#!/usr/bin/env bash\n"
                             'url="${@: -1}"\n'
-                            f'case "$url" in *{bypassed_path}*) printf "401 ";; '
+                            'case " $* " in *" -D "*) printf "%b" "$PAGE"; exit 0;; esac\n'
+                            f'case "$url" in *{bypassed_path}*) printf "401 ";; *{blocked_path}*) printf "403 ";; '
                             f'*) printf "302 {redirect}";; esac\n')
             curl.chmod(0o755)
-            env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}")
+            env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", PAGE=page)
             return subprocess.run(
                 ["bash", str(ROOT / "scripts/selfhost/probe-access-invariant.sh"), "--app-host", "app.example.com",
                  "--api-host", "api.example.com", "--cast-host", "cast.example.com", "--history-host", "history.example.com", *extra],
@@ -227,6 +233,16 @@ class Probe(unittest.TestCase):
     def test_off_domain_redirect_fails(self):
         r = self.run_probe("/nothing-bypassed", redirect="https://evil.example/x.cloudflareaccess.com/")
         self.assertEqual(r.returncode, 1)
+
+    def test_access_block_page_counts_as_stopped(self):
+        r = self.run_probe("/nothing-bypassed", blocked_path="/v1/ingest")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok    vendor history.example.com/v1/ingest", r.stdout)
+
+    def test_origin_403_is_not_access(self):
+        r = self.run_probe("/nothing-bypassed", blocked_path="/v1/ingest", blocked_page=self.ORIGIN_PAGE)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL  vendor history.example.com/v1/ingest  -> 403", r.stdout)
 
     def test_direct_check_requires_the_secret(self):
         r = self.run_probe("/nothing-bypassed", extra=("--lb-ip", "192.0.2.1"))
