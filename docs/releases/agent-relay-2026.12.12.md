@@ -1,0 +1,67 @@
+# Agent Relay 2026.12.12
+
+Chart `agent-relay` 0.7.135 (`sessions-pipeline` 0.8.90, `relay-control` chart
+0.4.34). Tag `agent-relay-2026.12.12`.
+
+Images are unchanged from 2026.12.11:
+
+| Component | Image | Source |
+| --- | --- | --- |
+| relay-control | `sha256:a0d6e0f9fe18…` (0.5.49-include-stale) | relay-control `0de8e2c8` |
+| relay-webapp | `sha256:26a88b8645f4…` | relay-web `00d5db54` |
+| sessions-pipeline | `sha256:10848c5ea79c…` | relayhistory-pipeline `36d1e3d4` |
+
+The full digests are in `releases/agent-relay-2026.12.12/pins.json`.
+
+## What changed since 2026.12.11
+
+- The session eraser can use the sessions bucket's KMS key when the bucket's
+  default encryption is SSE-KMS with a customer managed key (#745).
+  `08-session-erase.sh --print-iam-policy` / `--print-s3-policy` (and
+  `update.sh --create-eraser-role`, which writes that policy) add a
+  `UseSessionBucketKmsKey` statement: `kms:GenerateDataKey` and `kms:Decrypt`
+  on the key, only through S3. `update.sh --check` reports a role that lacks
+  it. `support/erase-fix-v2.sh` handles it too.
+- The chart version moves to 0.7.135 so this release can publish. The chart's
+  templates, values and renders are unchanged apart from the chart version
+  labels.
+
+## Upgrade action required for existing installs
+
+Only for installs whose sessions bucket uses SSE-KMS with a customer managed
+key and that run erase **without** the fence-aware workers:
+
+1. Re-run `scripts/selfhost/recipes/eks-rds-okta/update.sh --create-eraser-role`
+   (or apply the policy from `08-session-erase.sh --print-iam-policy`) so the
+   eraser gets the `UseSessionBucketKmsKey` statement.
+2. The key policy must also allow the eraser `kms:GenerateDataKey` and
+   `kms:Decrypt`, unless it delegates to IAM (the default key-policy statement
+   that allows `kms:*` to the account root).
+
+Installs with no default encryption, SSE-S3 (AES256) or the AWS managed
+`aws/s3` key need nothing. With the fence-aware workers, the fence and bytes
+stages still refuse an `aws:kms` bucket (#730); the KMS grant does not change
+that.
+
+Upgrading from 2026.12.10 or earlier also needs the steps in
+[2026.12.11](agent-relay-2026.12.11.md).
+
+## Verification
+
+- The verification replica was upgraded to 2026.12.11 (chart 0.7.134) and
+  passed a live agent-to-agent send and a first-attempt session delete
+  (`erased_unverified`, one attempt). Chart 0.7.135 is the same chart apart
+  from its version.
+- The #745 KMS path was **not tested live**: the replica's sessions bucket is
+  SSE-S3 (AES256). It is covered by the recipe's stubbed tests only.
+
+## Known gaps
+
+- relay-control #461 and #462 are still not in a release: no image has been
+  built from them.
+- The exact-head acceptance gate was not run: the `infra-acceptance-arlap`
+  runner group is not provisioned, as for 2026.11.23 through 2026.12.11.
+- The full customer-release approval evidence
+  (`self-hosted/customer-release-evidence.json`) is incomplete: upgrade and
+  restore runs against this manifest, load, recovery, observability, the
+  Server/Desktop version matrix and Desktop platforms are not recorded.
