@@ -62,7 +62,8 @@ Do these before or during the upgrade from 2026.12.10 or earlier.
    Without `s3:GetObject`, deletes fail with `erase_step_failed/transcriptObjects`.
    Do not use this release's `update.sh --create-eraser-role` for this: its
    pinned recipe kit (`413e68a3`) predates #750, so it writes an eraser
-   policy without `s3:GetObject` and `--check` cannot see the gap. The same
+   policy without `s3:GetObject`, and its eraser role check compares against
+   the same stale policy. The same
    kit's `02-opensearch-roles.sh` predates #754 and #755 (step 1).
    Use the release checkout's `08-session-erase.sh`, or `update.sh` from
    2026.12.12, which pins a kit that has them.
@@ -71,7 +72,8 @@ Do these before or during the upgrade from 2026.12.10 or earlier.
    administrator (the RDS master on RDS profiles). The chart
    refuses to render erase together with a digest narrative model.
 5. **relay-control migration.** `0113_flow_provider_grants` is additive and
-   forward only. No new required environment or Secrets.
+   forward only. Back up the Control database before upgrading; a rollback
+   restores that backup. No new required environment or Secrets.
 
 ## Known gaps
 

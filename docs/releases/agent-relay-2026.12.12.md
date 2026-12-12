@@ -21,14 +21,20 @@ The full digests are in
   `08-session-erase.sh --print-iam-policy` / `--print-s3-policy` (and
   `update.sh --create-eraser-role`, which writes that policy) add a
   `UseSessionBucketKmsKey` statement: `kms:GenerateDataKey` and `kms:Decrypt`
-  on the key, only through S3. `update.sh --check` reports a role that lacks
-  it. `support/erase-fix-v2.sh` handles it too.
-- `update.sh` now downloads its recipe kit from main `977ff73b` instead of
-  `413e68a3`. The old kit predated #745, #750, #754 and #755:
+  on the key, only through S3. `update.sh`'s eraser role check reports a
+  role that lacks it. `support/erase-fix-v2.sh` handles it too.
+- `update.sh` now downloads its recipe kit from main `7e671e20` instead of
+  `413e68a3`. The old kit predated #745, #750, #754, #755 and #765:
   `--create-eraser-role` wrote an eraser IAM policy without `s3:GetObject` or
-  the KMS grant (replacing them if they had been added by hand), `--check`
-  compared against the same old policy, and the kit's `02-opensearch-roles.sh`
+  the KMS grant (replacing them if they had been added by hand), its eraser
+  role check compared against the same old policy, and the kit's `02-opensearch-roles.sh`
   lacked the cluster scroll permission for the eraser and indexer roles.
+- `09-upgrade.sh` refuses an upgrade that would silently turn off a live
+  member own-session erase (`ownerEnabled`) because VALUES lacks it (#765).
+- Terraform `modules/aws/object-storage` and the AWS examples gain
+  `sessions_bucket_encryption` (`aws:kms` default, or `AES256` for the
+  fence-aware erase). New installs from the example tfvars get `AES256`.
+  Existing state plans unchanged (#761).
 - The chart version moves to 0.7.135 so this release can publish. The chart's
   templates, values and renders are unchanged apart from the chart version
   labels.
@@ -41,8 +47,8 @@ encryption:
 
 1. Re-run `scripts/selfhost/recipes/eks-rds-okta/update.sh --create-eraser-role`
    from this release, so the eraser role gets `s3:GetObject` (and the KMS
-   statement where it applies). `update.sh --check` from this release then
-   compares against the current policy.
+   statement where it applies). The same run's eraser role check then
+   compares the role against the current policy.
 2. Re-run `scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh` from
    this release with `ERASER_ROLE_ARN` set, so the eraser and indexer roles
    get cluster `indices:data/read/scroll*`.
@@ -81,9 +87,10 @@ Upgrading from 2026.12.10 or earlier also needs the steps in
   fence-aware installs, so the grant applies only to SSE-KMS buckets without
   fence-aware erase. It is covered by the recipe's stubbed tests only.
 - **Replica delete outcome:** the delete ended `erased_unverified` (one
-  attempt, with the unverified outcome enabled), not verified. That matches
-  the 0.7.129 baseline. Why it does not reach verified on the replica is still
-  open.
+  attempt, with the unverified outcome enabled), not verified. That is the
+  expected outcome for this release: under the release-1 erase design every
+  erase reports `erased_unverified` with a bounded 90-day re-check, and
+  verified erase comes in a later release. It matches the 0.7.129 baseline.
 - **Member "Reset link":** the Settings > Members UI and the reset-link POST
   were not run; they need an owner's browser session. The server reports
   `password_reset_links: true`.
