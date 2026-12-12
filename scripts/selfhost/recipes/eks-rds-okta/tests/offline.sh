@@ -1057,6 +1057,7 @@ case "$*" in
   *get-bucket-encryption*) [[ -n "${SB_ENC_ERR:-}" ]] && { echo "$SB_ENC_ERR" >&2; exit 254; }; printf '%s' "${SB_ENC:-}" ;;
   *get-bucket-lifecycle-configuration*) [[ -n "${SB_LC_ERR:-}" ]] && { echo "$SB_LC_ERR" >&2; exit 254; }; printf '%s' "${SB_LC:-}" ;;
   *get-bucket-policy*) [[ -n "${SB_POL_ERR:-}" ]] && { echo "$SB_POL_ERR" >&2; exit 254; }; printf '%s' "${SB_POL:-}" ;;
+  *"kms describe-key"*) [[ -n "${SB_KMS_ERR:-}" ]] && { echo "$SB_KMS_ERR" >&2; exit 254; }; printf '%s' "${SB_KMS:-}" ;;
   *) echo "stub aws: unexpected $*" >&2; exit 9 ;;
 esac
 X
@@ -1128,6 +1129,37 @@ expect "bucket check: an unknown key root checks every rule in the bucket (never
 o="$(SB_VER_ERR='An error occurred (AccessDenied) when calling the GetBucketVersioning operation' SB_ENC_ERR='An error occurred (AccessDenied) when calling the GetBucketEncryption operation' SB_LC_ERR='An error occurred (AccessDenied) when calling the GetBucketLifecycleConfiguration operation' sbc bkt 96bulls)"
 expect "bucket check: a denied read is UNKNOWN, never OK or NO" '[[ "$(grep -c "^UNKNOWN " <<<"$o")" == 3 && "$(grep -c -E "^(OK|NO) " <<<"$o")" == 0 ]] && grep -q "AccessDenied; s3:GetBucketVersioning" <<<"$o"'
 expect "bucket check: only read-only s3api calls" '! grep -vE "^s3api get-bucket-(versioning|encryption|lifecycle-configuration|policy) " "$SB_LOG" | grep -q .'
+
+# sessions_bucket_kms_key BUCKET REGION (lib.sh, used by 08 for the eraser's KMS statement)
+sbk() { ( cd "$SK" && PATH="$T/sbbin:$PATH" KIT_NO_ENV=1 bash -c 'source ./lib.sh; sessions_bucket_kms_key "$@"' _ "$@" 2>&1 ); }
+KARN=arn:aws:kms:us-west-2:123456789012:key/1111aaaa-2222-3333-4444-555566667777
+kmsenc() { printf '{"ServerSideEncryptionConfiguration":{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"%s"%s}}]}}' "$1" "${2:+,\"KMSMasterKeyID\":\"$2\"}"; }
+: > "$SB_LOG"
+o="$(SB_ENC="$(kmsenc aws:kms "$KARN")" SB_KMS="$KARN"$'\t'CUSTOMER sbk bkt us-west-2)"
+expect "kms key: SSE-KMS by key ARN -> CMK with that ARN (describe-key in the key's region)" '[[ "$o" == "CMK $KARN key ARN" ]] && grep -q "^kms describe-key --key-id $KARN --region us-west-2 " "$SB_LOG"'
+o="$(SB_ENC="$(kmsenc aws:kms alias/session-key)" SB_KMS="$KARN"$'\t'CUSTOMER sbk bkt eu-west-1)"
+expect "kms key: SSE-KMS by alias -> resolved to its key ARN in the bucket region" '[[ "$o" == "CMK $KARN resolved from alias/session-key" ]] && grep -q "^kms describe-key --key-id alias/session-key --region eu-west-1 " "$SB_LOG"'
+expect "kms key: the encryption is read in the bucket region (not the CLI default)" 'grep -q "^s3api get-bucket-encryption --bucket bkt --region eu-west-1 " "$SB_LOG"'
+o="$(SB_ENC="$(kmsenc aws:kms:dsse arn:aws:kms:us-west-2:123456789012:alias/session-key)" SB_KMS="$KARN"$'\t'CUSTOMER sbk bkt us-west-2)"
+expect "kms key: DSSE-KMS with an alias ARN -> CMK" '[[ "$o" == "CMK $KARN resolved from arn:aws:kms:us-west-2:123456789012:alias/session-key" ]]'
+: > "$SB_LOG"
+o="$(SB_ENC="$(kmsenc aws:kms)" sbk bkt us-west-2)"
+expect "kms key: SSE-KMS with no key id (the aws/s3 managed key) -> NONE, no describe-key" '[[ "$o" == "NONE SSE-KMS with the AWS managed key aws/s3" ]] && ! grep -q describe-key "$SB_LOG"'
+o="$(SB_ENC="$(kmsenc aws:kms alias/aws/s3)" sbk bkt us-west-2)"
+expect "kms key: SSE-KMS with alias/aws/s3 -> NONE" '[[ "$o" == "NONE SSE-KMS with the AWS managed key aws/s3" ]] && ! grep -q describe-key "$SB_LOG"'
+o="$(SB_ENC="$(kmsenc aws:kms "$KARN")" SB_KMS="$KARN"$'\t'AWS sbk bkt us-west-2)"
+expect "kms key: a key ARN that DescribeKey reports AWS managed -> NONE" '[[ "$o" == "NONE SSE-KMS with an AWS managed key ($KARN)" ]]'
+o="$(SB_ENC="$S3E" sbk bkt us-west-2)"
+expect "kms key: SSE-S3 (AES256) -> NONE" '[[ "$o" == "NONE SSE-S3 (AES256)" ]]'
+o="$(SB_ENC_ERR="$NOENC" sbk bkt us-west-2)"
+expect "kms key: no default encryption -> NONE" '[[ "$o" == "NONE no default encryption" ]]'
+o="$(SB_ENC_ERR='An error occurred (AccessDenied) when calling the GetBucketEncryption operation: Access Denied' sbk bkt us-west-2)"
+expect "kms key: encryption unreadable (AccessDenied) -> UNKNOWN naming the permission" '[[ "$o" == "UNKNOWN can'"'"'t read default encryption of bucket bkt with this login (AccessDenied; s3:GetEncryptionConfiguration)" ]]'
+o="$(SB_ENC="$(kmsenc aws:kms alias/session-key)" SB_KMS_ERR='An error occurred (AccessDeniedException) when calling the DescribeKey operation' sbk bkt us-west-2)"
+expect "kms key: an alias DescribeKey can't resolve -> UNKNOWN" '[[ "$o" == "UNKNOWN bucket bkt encrypts with KMS key alias/session-key, which could not be resolved to a key ARN (AccessDeniedException; kms:DescribeKey)" ]]'
+o="$(SB_ENC="$(kmsenc aws:kms "$KARN")" SB_KMS_ERR='An error occurred (AccessDeniedException) when calling the DescribeKey operation' sbk bkt us-west-2)"
+expect "kms key: a key ARN DescribeKey can't read -> CMK with the bucket's ARN" '[[ "$o" == "CMK $KARN key ARN (kms:DescribeKey not readable with this login)" ]]'
+expect "kms key: only read-only calls (s3api get-bucket-encryption, kms describe-key)" '! grep -vE "^(s3api get-bucket-encryption|kms describe-key) " "$SB_LOG" | grep -q .'
 
 # values_sessions_bucket: the merged values files (later wins), PyYAML or the scanner
 vsb() { ( cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; values_sessions_bucket "$@"' _ "$@" 2>&1 ); }

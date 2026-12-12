@@ -612,7 +612,11 @@ needs. What EKS installs specifically need:
   Secret. The AWS admin creates a dedicated IAM user with only
   `s3:ListBucketVersions` (bucket, key root prefix) and
   `s3:DeleteObjectVersion` (`<bucket>/<keyRoot>/*`);
-  `08-session-erase.sh --print-s3-policy` prints the exact policy. The bucket
+  `08-session-erase.sh --print-s3-policy` prints the exact policy (it adds
+  the summary sentinel PutObject and GetObject and, on an SSE-KMS bucket
+  with a customer managed key, `kms:GenerateDataKey` and `kms:Decrypt` on
+  that key; see the
+  [upgrade doc](operator-session-erase-upgrade.md#prepare)). The bucket
   must be versioned, with MFA delete off, no lifecycle rule expiring objects,
   versions or delete markers under the key root and, with the fence-aware
   workers, SSE-S3 or no default encryption; a bucket from the Terraform
