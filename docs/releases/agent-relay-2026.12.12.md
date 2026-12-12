@@ -48,12 +48,23 @@ Upgrading from 2026.12.10 or earlier also needs the steps in
 
 ## Verification
 
-- The verification replica was upgraded to 2026.12.11 (chart 0.7.134) and
-  passed a live agent-to-agent send and a first-attempt session delete
-  (`erased_unverified`, one attempt). Chart 0.7.135 is the same chart apart
-  from its version.
-- The #745 KMS path was **not tested live**: the replica's sessions bucket is
-  SSE-S3 (AES256). It is covered by the recipe's stubbed tests only.
+- The verification replica was upgraded to 2026.12.11 (chart 0.7.134). A live
+  agent-to-agent send succeeded, and one session delete was accepted on its
+  first attempt. Chart 0.7.135 is the same chart apart from its version.
+
+## Not verified
+
+- **#745 KMS grant:** not exercised live. The replica's sessions bucket is
+  SSE-S3 (AES256), and `08-session-erase.sh` still refuses `aws:kms` on
+  fence-aware installs, so the grant applies only to SSE-KMS buckets without
+  fence-aware erase. It is covered by the recipe's stubbed tests only.
+- **Replica delete outcome:** the delete ended `erased_unverified` (one
+  attempt, with the unverified outcome enabled), not verified. That matches
+  the 0.7.129 baseline. Why it does not reach verified on the replica is still
+  open.
+- **Member "Reset link":** the Settings > Members UI and the reset-link POST
+  were not run; they need an owner's browser session. The server reports
+  `password_reset_links: true`.
 
 ## Known gaps
 
