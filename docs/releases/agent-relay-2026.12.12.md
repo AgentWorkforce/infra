@@ -45,8 +45,8 @@ The full digests are in
 earlier** has an eraser policy from the old kit, whatever its bucket
 encryption:
 
-1. Re-run `scripts/selfhost/recipes/eks-rds-okta/update.sh --create-eraser-role`
-   from this release, so the eraser role gets `s3:GetObject` (and the KMS
+1. Re-run `bash scripts/selfhost/recipes/eks-rds-okta/update.sh 2026.12.12 --create-eraser-role`
+   (the dated copy is `update-12-12-26.sh`), so the eraser role gets `s3:GetObject` (and the KMS
    statement where it applies). The same run's eraser role check then
    compares the role against the current policy.
 2. Re-run `scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh` from
@@ -87,9 +87,9 @@ Upgrading from 2026.12.10 or earlier also needs the steps in
   fence-aware installs, so the grant applies only to SSE-KMS buckets without
   fence-aware erase. It is covered by the recipe's stubbed tests only.
 - **Replica delete outcome:** the delete ended `erased_unverified` (one
-  attempt, with the unverified outcome enabled), not verified. That is the
-  expected outcome for this release: under the release-1 erase design every
-  erase reports `erased_unverified` with a bounded 90-day re-check, and
+  attempt), not verified. The replica runs with the unverified outcome
+  enabled (`unverifiedOutcome`), and under the release-1 erase design that
+  configuration reports `erased_unverified` with a bounded 90-day re-check;
   verified erase comes in a later release. It matches the 0.7.129 baseline.
 - **Member "Reset link":** the Settings > Members UI and the reset-link POST
   were not run; they need an owner's browser session. The server reports

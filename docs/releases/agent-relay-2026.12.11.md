@@ -51,6 +51,9 @@ Do these before or during the upgrade from 2026.12.10 or earlier.
    indexer and reader roles, not the eraser, so it is not enough on its own.
    `scripts/selfhost/support/erase-fix-v2.sh` probes both and can add the
    permission behind a y/N prompt, with an undo.
+   Both scripts work on IAM-role mappings. An install whose eraser signs in
+   to OpenSearch as a dedicated (basic-auth) user needs the OpenSearch admin
+   to add the cluster permission to the role mapped to that user.
 2. **Sessions bucket.** Versioning must be Enabled, MFA delete off, and no
    lifecycle rule may expire objects, noncurrent versions or delete markers
    under the session key root. See
@@ -72,8 +75,9 @@ Do these before or during the upgrade from 2026.12.10 or earlier.
    administrator (the RDS master on RDS profiles). The chart
    refuses to render erase together with a digest narrative model.
 5. **relay-control migration.** `0113_flow_provider_grants` is additive and
-   forward only. Back up the Control database before upgrading; a rollback
-   restores that backup. No new required environment or Secrets.
+   forward only. Back up the Control database before upgrading. A Helm rollback
+   alone leaves 0113 applied; rolling back relay-control means restoring that
+   backup into the database before the older image runs. No new required environment or Secrets.
 
 ## Known gaps
 

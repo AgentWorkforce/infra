@@ -112,7 +112,7 @@ set -euo pipefail
 umask 077
 # The date this script was cut for an install; the customer-facing copy is named from it
 # (update-MM-DD-YY.sh; scripts/package-customer-handoff.sh writes that copy).
-UPDATE_SCRIPT_DATE="2026-12-09"
+UPDATE_SCRIPT_DATE="2026-12-12"
 IFS=- read -r _y _m _d <<<"$UPDATE_SCRIPT_DATE"; UPDATE_SCRIPT_NAME="update-$_m-$_d-${_y:2}.sh"
 ARG_ERASER_ROLE_ARN="${ERASER_ROLE_ARN:-${ERASE_AWS_ROLE_ARN:-}}"
 ORIG_ARGS=("$@")
