@@ -55,7 +55,10 @@ export default defineLayeredAgent({
     // file only credbroker reads (never secrets.env). Must match layered-agents infra/agents.ts.
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
   ],
-  relaySessions: { tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops` },
+  relaySessions: {
+    tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`,
+    ...(stage === "dev" ? { url: "https://api.public-staging.agentrelay.com/cloud/api/v1/mcp/shared-sessions" } : {}),
+  },
   repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
   // Pippen is available for assigned work; its own lead retains stewardship.
   stewardship: { repos: ["AgentWorkforce/infra"] },
