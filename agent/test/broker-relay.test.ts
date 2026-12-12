@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { Broker } from "../broker/src/broker.ts";
 import { defaultDeliverer } from "../broker/src/deliver.ts";
 import type { Allowlist } from "../broker/src/policy.ts";
-import { decisionFromText, dmChannelId, relaycastApi, requestFromText, verifiedMessage, whois, type RelayAgent, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
+import { decisionFromText, dmChannelId, isProductionRelayApi, PRODUCTION_RELAY_API, relaycastApi, requestFromText, verifiedMessage, whois, whoisPin, type RelayAgent, type RelayApi, type RelayMessage } from "../broker/src/relay.ts";
 import type { StsClient } from "../broker/src/sts.ts";
 
 const base = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
@@ -56,7 +56,7 @@ const msg = (id: string, from: string, text: string, over: Partial<RelayMessage>
   ...over,
 });
 
-function setup() {
+function setup(over: { allowlist?: Allowlist; requireHumanApproverPin?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "broker-relay-"));
   const calls: { sessionName: string }[] = [];
   const sts: StsClient = {
@@ -66,7 +66,7 @@ function setup() {
     },
   };
   let n = 0;
-  const broker = new Broker({ allowlist, stateDir: join(dir, "state"), sts, deliverer: defaultDeliverer(join(dir, "creds")), now: () => NOW, newId: () => `cb-${(++n).toString(16).padStart(12, "0")}`, newNamespaceSuffix: () => "0a1b2c3d" });
+  const broker = new Broker({ allowlist: over.allowlist ?? allowlist, ...(over.requireHumanApproverPin !== undefined ? { requireHumanApproverPin: over.requireHumanApproverPin } : {}), stateDir: join(dir, "state"), sts, deliverer: defaultDeliverer(join(dir, "creds")), now: () => NOW, newId: () => `cb-${(++n).toString(16).padStart(12, "0")}`, newNamespaceSuffix: () => "0a1b2c3d" });
   return { broker, calls };
 }
 
@@ -164,6 +164,72 @@ test("approval over Relay: only the human approver's own message counts", async 
   assert.equal(calls.length, 1);
 });
 
+/** A pending prod request from tersemigrationgrok, and its approve text. */
+async function pendingProd(broker: Broker, id: string): Promise<{ requestId: string; approveText: string }> {
+  const prodReq = { ...request, account: "111122223333", actions: ["sqs:SendMessage"] };
+  const pending = await broker.requestViaRelay(fakeRelay([msg(id, "tersemigrationgrok", JSON.stringify(prodReq))]), id, BROKER);
+  assert.equal(pending.outcome, "pending-approval");
+  return { requestId: pending.requestId, approveText: `approve ${pending.requestId} ${pending.policyDigest!.slice(0, 16)}` };
+}
+const KHALIQ_DIGEST = createHash("sha256").update(agents["khaliq-gant"]!.id).digest("hex");
+
+test("staging Relaycast: with no pinned approver, Khaliq's verified DM is refused (fail closed)", async () => {
+  const { broker, calls } = setup({ requireHumanApproverPin: true });
+  const { requestId, approveText } = await pendingProd(broker, "4100001");
+  const r = await broker.decideViaRelay(fakeRelay([msg("4100002", "khaliq-gant", approveText)]), "4100002", BROKER);
+  assert.equal(r.outcome, "error");
+  assert.match(r.reasons[0]!, /not production/);
+  assert.equal(calls.length, 0);
+  // Nor can an unpinned human refuse it (the requester still can).
+  assert.match((await broker.decideViaRelay(fakeRelay([msg("4100003", "khaliq-gant", `refuse ${requestId}`)]), "4100003", BROKER)).reasons[0]!, /only an approver or the requester/);
+  assert.match(readFileSync(broker.auditPath, "utf8"), /"kind":"approval-rejected"/);
+});
+
+test("staging Relaycast: the pinned agent id approves; another khaliq-gant (a different id) is refused", async () => {
+  const pinned: Allowlist = { ...allowlist, humanApproverIds: { [WS]: { "khaliq-gant": KHALIQ_DIGEST } } };
+  const { broker, calls } = setup({ allowlist: pinned, requireHumanApproverPin: true });
+  const { approveText } = await pendingProd(broker, "4200001");
+  // A human registered as khaliq-gant with another agent id (the server resolves the name to it).
+  const impostor: RelayAgent = { id: "300000000000000077", name: "khaliq-gant", type: "human", workspaceId: WS };
+  const impostorRelay: RelayApi = {
+    message: async () => ({ ...msg("4200002", "khaliq-gant", approveText), agentId: impostor.id, channelId: dmChannelId(WS, impostor.id, agents[BROKER]!.id) }),
+    agentByName: async (name) => (name === "khaliq-gant" ? impostor : agents[name]),
+  };
+  const refused = await broker.decideViaRelay(impostorRelay, "4200002", BROKER);
+  assert.equal(refused.outcome, "error");
+  assert.match(refused.reasons[0]!, /not the Relay agent pinned/);
+  assert.equal(calls.length, 0);
+  const ok = await broker.decideViaRelay(fakeRelay([msg("4200003", "khaliq-gant", approveText)]), "4200003", BROKER);
+  assert.equal(ok.outcome, "issued", ok.reasons.join("; "));
+  assert.equal(calls.length, 1);
+});
+
+test("production Relaycast: no pin, Khaliq approves by name exactly as before", async () => {
+  for (const over of [{}, { requireHumanApproverPin: false }]) {
+    const { broker, calls } = setup(over);
+    const { approveText } = await pendingProd(broker, "4300001");
+    const ok = await broker.decideViaRelay(fakeRelay([msg("4300002", "khaliq-gant", approveText)]), "4300002", BROKER);
+    assert.equal(ok.outcome, "issued", ok.reasons.join("; "));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("only production Relaycast skips the pin requirement", () => {
+  assert.equal(PRODUCTION_RELAY_API, "https://cast.agentrelay.com");
+  for (const url of ["https://cast.agentrelay.com", "https://cast.agentrelay.com/"]) assert.ok(isProductionRelayApi(url), url);
+  for (const url of ["https://cast.public-staging.agentrelay.com", "http://cast.agentrelay.com", "https://cast.agentrelay.com.evil.example", "https://cast.agentrelay.com:8443", "https://cast.agentrelay.com/v2", "https://x@cast.agentrelay.com", "http://127.0.0.1:9", "", "not a url"]) assert.ok(!isProductionRelayApi(url), url);
+});
+
+test("whois --pin: the humanApproverIds entry for a human, never for an agent", async () => {
+  const relay = fakeRelay([]);
+  assert.deepEqual(await whoisPin(relay, "khaliq-gant"), { humanApproverIds: { [WS]: { "khaliq-gant": KHALIQ_DIGEST } } });
+  await assert.rejects(whoisPin(relay, BROKER), /not a human/);
+  await assert.rejects(whoisPin(relay, "nobody-here"), /Relay has no agent nobody-here/);
+  await assert.rejects(whoisPin(relay, "../v1/messages/1"), /bad Relay agent name/);
+  const renamed: RelayApi = { message: async () => undefined, agentByName: async () => ({ id: "229221621257396224", name: "someone-else", type: "human", workspaceId: WS }) };
+  await assert.rejects(whoisPin(renamed, "khaliq-gant"), /different agent/);
+});
+
 test("only a DM to the broker counts: a DM between other agents, or the broker's own message, is refused", async () => {
   const { broker, calls } = setup();
   const elsewhere = msg("5000001", "khaliq-gant", JSON.stringify(request), { channelId: dmChannelId(WS, agents["khaliq-gant"]!.id, agents["some-other-agent"]!.id) });
@@ -245,6 +311,7 @@ test("the CLI whois prints the public identity fields and principal digest from 
   const seen: { url: string; auth: string | undefined }[] = [];
   const server = createServer((req, res) => {
     seen.push({ url: req.url ?? "", auth: req.headers.authorization });
+    if (req.url === "/v1/agents/khaliq-gant") return void res.end(JSON.stringify({ ok: true, data: { id: "229221621257396224", name: "khaliq-gant", type: "human", workspace_id: "rw_staging01" } }));
     if (req.url === "/v1/agents/neon-exit-lead") return void res.end(JSON.stringify({ ok: true, data: { id: "248000000000000001", name: "neon-exit-lead", type: "agent", workspace_id: "rw_secretish", principal_id: principalId } }));
     res.statusCode = 404;
     res.end("{}");
@@ -273,10 +340,59 @@ test("the CLI whois prints the public identity fields and principal digest from 
     assert.match((await run(["whois", "--name", "neon-exit-lead", "--message-id", "1"])).out, /whois takes only --name/);
     assert.match((await run(["whois", "--name", "neon-exit-lead", "--from-name", "khaliq-gant"])).out, /pass only --message-id/);
     assert.match((await run(["request", "--message-id", "1", "--name", "x"])).out, /--name is only for whois/);
+    assert.match((await run(["request", "--message-id", "1", "--pin"])).out, /--pin is only for whois/);
+    const pin = await run(["whois", "--name", "khaliq-gant", "--pin"]);
+    assert.equal(pin.code, 0, pin.out);
+    assert.deepEqual(JSON.parse(pin.out), { humanApproverIds: { rw_staging01: { "khaliq-gant": createHash("sha256").update("229221621257396224").digest("hex") } } });
+    assert.match((await run(["whois", "--name", "neon-exit-lead", "--pin"])).out, /not a human/);
     assert.match((await run(["whois", "--name", "neon-exit-lead"], { BROKER_RELAY_TOKEN_FILE: join(dir, "missing") })).out, /token file is missing/);
     assert.match((await run(["whois", "--name", "neon-exit-lead"], { BROKER_RELAY_TOKEN_FILE: "" })).out, /needs relay mode/);
-    assert.equal(seen.length, 2, "only the two lookups that got that far reached the API");
+    assert.equal(seen.length, 4, "only the four lookups that got that far reached the API");
     assert.ok(!existsSync(join(dir, "state", "audit.jsonl")), "whois writes nothing to the audit log");
+  } finally {
+    server.close();
+  }
+});
+
+test("the CLI on a non-production Relaycast requires a pinned approver: Khaliq's verified DM is refused, nothing issued", async () => {
+  const ws = "rw_staging01";
+  const people: Record<string, { id: string; type: string }> = {
+    [BROKER]: { id: "246905220461514752", type: "agent" },
+    "khaliq-gant": { id: "229221621257396224", type: "human" },
+    tersemigrationgrok: { id: "300000000000000001", type: "agent" },
+  };
+  const texts: Record<string, { from: string; text: string }> = {};
+  const server = createServer((req, res) => {
+    const agent = /^\/v1\/agents\/([^/]+)$/.exec(req.url ?? "");
+    if (agent && people[agent[1]!]) return void res.end(JSON.stringify({ data: { id: people[agent[1]!]!.id, name: agent[1], type: people[agent[1]!]!.type, workspace_id: ws } }));
+    const m = /^\/v1\/messages\/([0-9]+)$/.exec(req.url ?? "");
+    const t = m ? texts[m[1]!] : undefined;
+    if (m && t) {
+      const from = people[t.from]!;
+      return void res.end(JSON.stringify({ data: { id: m[1], agent_id: from.id, agent_name: t.from, text: t.text, channel_id: dmChannelId(ws, from.id, people[BROKER]!.id), created_at: new Date().toISOString() } }));
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const dir = mkdtempSync(join(tmpdir(), "broker-staging-cli-"));
+  const tokenFile = join(dir, "token");
+  writeFileSync(tokenFile, "obs_staging_token\n");
+  const cli = new URL("../broker/src/cli.ts", import.meta.url).pathname;
+  const run = (args: string[]) =>
+    new Promise<string>((resolve) => {
+      execFile(process.execPath, ["--no-warnings", cli, ...args], { env: { ...process.env, BROKER_STATE_DIR: join(dir, "state"), BROKER_DELIVERY_DIR: join(dir, "creds"), BROKER_RELAY_TOKEN_FILE: tokenFile, BROKER_RELAY_API: `http://127.0.0.1:${port}`, BROKER_OWNER_DELEGATES_FILE: join(dir, "none.json") }, encoding: "utf8" }, (_err, stdout) => resolve(stdout));
+    });
+  try {
+    texts["5000001"] = { from: "tersemigrationgrok", text: JSON.stringify({ ...request, account: "500268966557", actions: ["sqs:SendMessage"] }) };
+    const pending = JSON.parse(await run(["request", "--message-id", "5000001"])) as { outcome: string; requestId: string; policyDigest: string };
+    assert.equal(pending.outcome, "pending-approval", JSON.stringify(pending));
+    texts["5000002"] = { from: "khaliq-gant", text: `approve ${pending.requestId} ${pending.policyDigest.slice(0, 16)}` };
+    const decided = JSON.parse(await run(["decide", "--message-id", "5000002"])) as { outcome: string; reasons: string[] };
+    assert.equal(decided.outcome, "error");
+    assert.match(decided.reasons[0]!, /not production/);
+    assert.ok(existsSync(join(dir, "state", "pending", `${pending.requestId}.json`)), "still pending: nothing issued");
   } finally {
     server.close();
   }

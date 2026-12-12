@@ -531,6 +531,46 @@ hot update):
 A failed fetch keeps the installed version. To ship a broker change, merge
 it, then set `broker.ref` to that merge commit in a second PR.
 
+### Staging Relaycast and pinned human approvers
+
+The broker verifies messages against the Relaycast its lane's Relay profile
+names (`RELAY_PROFILE` in `/opt/agent-host/env`). `setup-lane.sh`:
+- unset or `production`: `https://cast.agentrelay.com`, the token from
+  `relay-observer-token` in `/var/lib/aws-cred-broker/relay-observer-token`,
+  exactly as before;
+- `staging`: `https://cast.public-staging.agentrelay.com`, the token from its
+  own parameter `relay-observer-token-staging` in its own file,
+  `relay-observer-token-staging`. The production token is never sent there.
+  The staging file is removed on every run and rewritten only from that
+  parameter, and only when the installed broker enforces approver pins
+  (below); otherwise no token, and the broker refuses everything;
+- anything else: a warning, and production.
+
+A human approver is matched by name and Relay type, and the sender must be in
+the broker's own workspace. On another Relaycast that isn't enough: anyone
+there could register the name. So the allowlist may pin human approvers to
+their verified agent ids, per workspace:
+
+```json
+"humanApproverIds": { "<workspaceId>": { "khaliq-gant": "<sha256 of the agent id>" } }
+```
+
+- In a workspace listed there, a human approver counts only when Relay
+  verified the sender's agent id and its sha256 is the one pinned for that
+  name. A name with no pin there never counts.
+- On any Relaycast other than production (`BROKER_RELAY_API`), a workspace
+  with no pins counts no human approval at all (fail closed). On production,
+  a workspace with no pins keeps the name match, so production is unchanged
+  until a production pin is added.
+- A malformed block counts no human approval anywhere.
+- Delegated approvers, owner delegates, the full owner delegate and
+  workspace auto-issue keep their own identity checks.
+
+To pin, on the broker host once the staging token is in place:
+`aws-cred-broker whois --name khaliq-gant --pin` prints the entry (the
+workspace id and the agent id's digest; read-only, humans only). Add it to
+`allowlist.json` in a reviewed PR, then re-pin `broker.ref` as above.
+
 ### Seven-day owner authorizations
 
 The legacy installer records the activation time for each reviewed owner

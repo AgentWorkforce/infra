@@ -4,8 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { approvalScope, approverCounts, decide as decideWith, globsIntersect, ownNamedResources, RUN_NAMESPACE_RE, RUN_TAG_RE, sessionName, SESSION_POLICY_MAX_CHARS, TAG_ACTIONS, UNTAG_ACTIONS, type Allowlist, type CredentialRequest, type PolicyStatement, type Principal, type SessionPolicy } from "../broker/src/policy.ts";
+import { approvalScope, approverCounts, humanApproverIdsProblems, humanApproverPinProblem, decide as decideWith, globsIntersect, ownNamedResources, RUN_NAMESPACE_RE, RUN_TAG_RE, sessionName, SESSION_POLICY_MAX_CHARS, TAG_ACTIONS, UNTAG_ACTIONS, type Allowlist, type CredentialRequest, type PolicyStatement, type Principal, type SessionPolicy } from "../broker/src/policy.ts";
 
 const allowlist = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
 const SANDBOX = "805532413586";
@@ -557,6 +558,66 @@ test("only a human on the list approves; an agent never does, whatever its name"
   assert.ok(approverCounts({ name: "khaliq-gant", address: "khaliq-gant@finn-mac-mini", kind: "human" }, allowlist));
   assert.ok(!approverCounts({ name: "khaliq-gant", address: "khaliq-gant@linuyc-desktop", kind: "agent" }, allowlist));
   assert.ok(!approverCounts({ name: "someone-else", address: "x@y", kind: "human" }, allowlist));
+});
+
+test("pinned human approvers: per workspace, by verified agent id; production without a pin unchanged", () => {
+  const WS = "rw_staging01";
+  const KHALIQ_ID = "229221621257396224";
+  const digest = createHash("sha256").update(KHALIQ_ID).digest("hex");
+  const khaliq = (over: Partial<Principal> = {}): Principal => ({ name: "khaliq-gant", address: "khaliq-gant@desk", kind: "human", agentId: KHALIQ_ID, workspaceId: WS, ...over });
+  // The shipped allowlist pins nothing (yet), and is valid.
+  assert.equal(allowlist.humanApproverIds, undefined);
+  assert.deepEqual(humanApproverIdsProblems(allowlist), []);
+  // Production (no pin required), no pins anywhere: the name match, exactly as before, in any workspace or none.
+  assert.ok(approverCounts(khaliq(), allowlist));
+  assert.ok(approverCounts(khaliq({ agentId: undefined, workspaceId: undefined }), allowlist));
+  // A non-production Relaycast with no pins: no human approval counts (fail closed).
+  assert.ok(!approverCounts(khaliq(), allowlist, true));
+  assert.match(humanApproverPinProblem(khaliq(), allowlist, true)!, /not production/);
+  const pinned: Allowlist = { ...allowlist, humanApproverIds: { [WS]: { "khaliq-gant": digest } } };
+  assert.deepEqual(humanApproverIdsProblems(pinned), []);
+  // The pinned id in its workspace counts, on staging and production alike.
+  assert.ok(approverCounts(khaliq(), pinned, true));
+  assert.ok(approverCounts(khaliq(), pinned));
+  // Another agent id under the same name: refused, with or without requirePin.
+  for (const requirePin of [true, false]) {
+    assert.ok(!approverCounts(khaliq({ agentId: "300000000000000009" }), pinned, requirePin), `another id, requirePin=${requirePin}`);
+    assert.ok(!approverCounts(khaliq({ agentId: undefined }), pinned, requirePin), `unverified, requirePin=${requirePin}`);
+  }
+  assert.match(humanApproverPinProblem(khaliq({ agentId: "300000000000000009" }), pinned)!, /not the Relay agent pinned/);
+  // An agent never counts, even holding the pinned id.
+  assert.ok(!approverCounts(khaliq({ kind: "agent" }), pinned, true));
+  // Another workspace: no pin there, so refused on staging; the name match on production.
+  assert.ok(!approverCounts(khaliq({ workspaceId: "rw_other0001" }), pinned, true));
+  assert.ok(approverCounts(khaliq({ workspaceId: "rw_other0001" }), pinned));
+  // A pinned workspace without a pin for this name: never counts.
+  const two: Allowlist = { ...pinned, humanApprovers: ["khaliq-gant", "will-washburn"] };
+  assert.ok(!approverCounts({ name: "will-washburn", address: "w@x", kind: "human", agentId: "229221621257396225", workspaceId: WS }, two));
+  assert.match(humanApproverPinProblem({ name: "will-washburn", address: "w@x", kind: "human", agentId: "229221621257396225", workspaceId: WS }, two)!, /no pinned Relay agent id/);
+});
+
+test("pinned human approvers: a malformed block counts no human approval anywhere", () => {
+  const WS = "rw_staging01";
+  const good = createHash("sha256").update("229221621257396224").digest("hex");
+  const khaliq: Principal = { name: "khaliq-gant", address: "khaliq-gant@desk", kind: "human", agentId: "229221621257396224", workspaceId: "rw_7ccfea89" };
+  const bad: unknown[] = [
+    {},
+    [],
+    "x",
+    { [WS]: {} },
+    { [WS]: [] },
+    { "bad ws!": { "khaliq-gant": good } },
+    { [WS]: { "someone-else": good } },
+    { [WS]: { "khaliq-gant": good.toUpperCase() } },
+    { [WS]: { "khaliq-gant": "229221621257396224" } },
+  ];
+  for (const ids of bad) {
+    const list = { ...allowlist, humanApproverIds: ids } as Allowlist;
+    assert.ok(humanApproverIdsProblems(list).length > 0, JSON.stringify(ids));
+    assert.ok(!approverCounts(khaliq, list), `production too: ${JSON.stringify(ids)}`);
+  }
+  const dup = { ...allowlist, humanApprovers: ["khaliq-gant", "will-washburn"], humanApproverIds: { [WS]: { "khaliq-gant": good, "will-washburn": good } } } as Allowlist;
+  assert.match(humanApproverIdsProblems(dup).join("; "), /pinned for two names/);
 });
 
 test("session name is the agent name, in STS's character set", () => {

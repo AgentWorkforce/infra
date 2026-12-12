@@ -100,6 +100,30 @@ BROKER_HOME=/var/lib/aws-cred-broker
 # its region: var.region, not this host's region).
 BROKER_AUDIT_LOG_GROUP=/aws-cred-broker/audit
 BROKER_AUDIT_LOG_REGION=us-east-1
+# The broker's Relaycast follows the lane's Relay profile (RELAY_PROFILE in
+# /opt/agent-host/env, from the kit). Each Relaycast has its own observer
+# token: its own SSM parameter and its own credbroker-only file, so the
+# production token is never sent to staging. Staging also requires a broker
+# that pins human approvers to verified Relay agent ids
+# (broker/src/policy.ts humanApproverIds). An unknown profile warns and stays
+# on production.
+# broker-relay-profile:begin
+broker_relay_profile=production
+case "${RELAY_PROFILE:-}" in
+  "" | production) ;;
+  staging) broker_relay_profile=staging ;;
+  *) echo "setup-lane: unknown RELAY_PROFILE; the credential broker stays on production Relaycast" >&2 ;;
+esac
+if [ "$broker_relay_profile" = staging ]; then
+  broker_relay_api=https://cast.public-staging.agentrelay.com
+  broker_token_param=${RELAY_OBSERVER_TOKEN_STAGING_PARAM:-}
+  broker_token_file=$BROKER_HOME/relay-observer-token-staging
+else
+  broker_relay_api=https://cast.agentrelay.com
+  broker_token_param=${RELAY_OBSERVER_TOKEN_PARAM:-}
+  broker_token_file=$BROKER_HOME/relay-observer-token
+fi
+# broker-relay-profile:end
 broker_engine_ref=$(tr -d '[:space:]' < /opt/agent-host/broker-engine.ref 2>/dev/null || true)
 broker_ref=$(tr -d '[:space:]' < /opt/agent-host/broker.ref 2>/dev/null || true)
 broker_dest="/opt/aws-cred-broker/$broker_ref"
@@ -206,22 +230,35 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
   # The observer token, from SSM straight into a credbroker-only file: never
   # printed, never on a command line, never in secrets.env. Refreshed on
   # every lane setup (boot and each hot update).
-  if [ -n "${RELAY_OBSERVER_TOKEN_PARAM:-}" ]; then
+  # broker-relay-token:begin
+  if [ "$broker_relay_profile" = staging ]; then
+    # Staging: this run's token or none (a stale one never outlives its
+    # parameter), and only for a broker that enforces approver pins.
+    rm -f "$broker_token_file"
+    if [ "$broker_shared" = true ] || ! grep -q 'requireHumanApproverPin' "$broker_dest/src/broker.ts" 2>/dev/null; then
+      echo "setup-lane: the pinned credential broker can't pin human approvers; no staging Relay token, so it refuses requests" >&2
+      broker_token_param=
+    elif [ -z "$broker_token_param" ]; then
+      echo "setup-lane: no staging Relay observer token parameter; the credential broker refuses requests" >&2
+    fi
+  fi
+  if [ -n "$broker_token_param" ]; then
     tok_tmp=$(mktemp)
-    if aws ssm get-parameter --region "$AWS_REGION" --with-decryption --name "$RELAY_OBSERVER_TOKEN_PARAM" --query Parameter.Value --output text > "$tok_tmp" 2>/dev/null && [ -s "$tok_tmp" ]; then
-      install -m 0600 -o credbroker -g credbroker "$tok_tmp" "$BROKER_HOME/relay-observer-token"
+    if aws ssm get-parameter --region "$AWS_REGION" --with-decryption --name "$broker_token_param" --query Parameter.Value --output text > "$tok_tmp" 2>/dev/null && [ -s "$tok_tmp" ]; then
+      install -m 0600 -o credbroker -g credbroker "$tok_tmp" "$broker_token_file"
     else
       echo "setup-lane: no Relay observer token; the credential broker refuses requests until it is set" >&2
     fi
     rm -f "$tok_tmp"
   fi
+  # broker-relay-token:end
   install -d -m 0755 -o root -g root /usr/local/libexec
   node_bin=$(command -v node)
   {
     printf '#!/bin/bash\n# Runs the AWS credential broker as credbroker (setup-lane.sh). Generated; do not edit.\nset -euo pipefail\n'
     printf 'export HOME=%s AWS_CONFIG_FILE=%s/.aws/config AWS_REGION=%s AWS_PAGER=\n' "$BROKER_HOME" "$BROKER_HOME" "$AWS_REGION"
     printf 'export BROKER_STATE_DIR=%s/state BROKER_DELIVERY_DIR=%s/creds BROKER_AWS_PROFILE=aws-cred-broker\n' "$BROKER_HOME" "$BROKER_HOME"
-    printf 'export BROKER_RELAY_TOKEN_FILE=%s/relay-observer-token BROKER_RELAY_API=https://cast.agentrelay.com BROKER_RELAY_NAME=%s\n' "$BROKER_HOME" "${RELAY_NAME:-layered-infra-ops}"
+    printf 'export BROKER_RELAY_TOKEN_FILE=%s BROKER_RELAY_API=%s BROKER_RELAY_NAME=%s\n' "$broker_token_file" "$broker_relay_api" "${RELAY_NAME:-layered-infra-ops}"
     printf 'export BROKER_AUDIT_LOG_GROUP=%s BROKER_AUDIT_LOG_REGION=%s BROKER_AUDIT_LOG_STREAM=%s\n' "$BROKER_AUDIT_LOG_GROUP" "$BROKER_AUDIT_LOG_REGION" "${RELAY_NAME:-layered-infra-ops}"
     if [ "$broker_shared" = true ]; then
       printf 'export BROKER_ALLOWLIST=/etc/layered-credential-broker/aws-allowlist.json BROKER_CONFIG_DIR=/etc/layered-credential-broker BROKER_RUNTIME_DIR=/run/layered-credential-broker\n'

@@ -54,6 +54,10 @@ export default defineLayeredAgent({
     // The credential broker's read-only Relaycast observer token: setup-lane.sh writes it to a
     // file only credbroker reads (never secrets.env). Must match layered-agents infra/agents.ts.
     { envVar: "RELAY_OBSERVER_TOKEN_PARAM", param: "relay-observer-token" },
+    // Its own token for staging Relaycast (RELAY_PROFILE=staging): setup-lane.sh never sends the
+    // production token there, and without this one the broker refuses everything. Same handling.
+    // Must match layered-agents infra/agents.ts (INFRA_OPS_SECRETS), or the host can't read it.
+    { envVar: "RELAY_OBSERVER_TOKEN_STAGING_PARAM", param: "relay-observer-token-staging" },
   ],
   relaySessions: {
     tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`,
