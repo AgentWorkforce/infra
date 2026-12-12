@@ -29,6 +29,8 @@ interface Run {
   tokenFile: string;
   stateDir: string;
   auditStream: string;
+  inactiveStateDir: string;
+  inactiveAuditStream: string;
   /** The token files in BROKER_HOME after the run, by name. */
   files: Record<string, string>;
   /** Every parameter the stubbed aws CLI was asked for. */
@@ -60,17 +62,17 @@ function runLane(opts: { env: Record<string, string>; params?: Record<string, st
     'install() { cp "${@: -2:1}" "${@: -1}"; }',
     block("broker-relay-profile"),
     block("broker-relay-token"),
-    `printf '%s\\n%s\\n%s\\n%s\\n' "$broker_relay_api" "$broker_token_file" "$broker_state_dir" "$broker_audit_stream" > ${JSON.stringify(join(dir, "out"))}`,
+    `printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' "$broker_relay_api" "$broker_token_file" "$broker_state_dir" "$broker_audit_stream" "$broker_inactive_state_dir" "$broker_inactive_audit_stream" > ${JSON.stringify(join(dir, "out"))}`,
   ].join("\n");
   const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", ...opts.env };
   const r = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  const [api, tokenFile, stateDir, auditStream] = readFileSync(join(dir, "out"), "utf8").trim().split("\n") as [string, string, string, string];
+  const [api, tokenFile, stateDir, auditStream, inactiveStateDir, inactiveAuditStream] = readFileSync(join(dir, "out"), "utf8").trim().split("\n") as [string, string, string, string, string, string];
   const files: Record<string, string> = {};
   for (const name of ["relay-observer-token", "relay-observer-token-staging"]) if (existsSync(join(home, name))) files[name] = readFileSync(join(home, name), "utf8").trim();
   const callsPath = join(dir, "aws-calls");
   const awsCalls = existsSync(callsPath) ? readFileSync(callsPath, "utf8").trim().split("\n") : [];
-  return { api, tokenFile: tokenFile.slice(home.length + 1), stateDir: stateDir.slice(home.length + 1), auditStream, files, awsCalls, stderr: r.stderr };
+  return { api, tokenFile: tokenFile.slice(home.length + 1), stateDir: stateDir.slice(home.length + 1), auditStream, inactiveStateDir: inactiveStateDir.slice(home.length + 1), inactiveAuditStream, files, awsCalls, stderr: r.stderr };
 }
 
 const lanes = { RELAY_OBSERVER_TOKEN_PARAM: PROD_PARAM, RELAY_OBSERVER_TOKEN_STAGING_PARAM: STAGING_PARAM };
@@ -83,6 +85,8 @@ test("production (unset or explicit): cast.agentrelay.com and the production tok
     assert.equal(r.tokenFile, "relay-observer-token");
     assert.equal(r.stateDir, "state", "the production state directory, as before");
     assert.equal(r.auditStream, "layered-infra-ops");
+    assert.equal(r.inactiveStateDir, "state-staging");
+    assert.equal(r.inactiveAuditStream, "layered-infra-ops-staging");
     assert.deepEqual(r.files, { "relay-observer-token": "obs_production" });
     assert.deepEqual(r.awsCalls, [PROD_PARAM], "the staging parameter is never read");
     assert.doesNotMatch(r.stderr, /setup-lane:/, "no warning");
@@ -101,6 +105,8 @@ test("staging: the staging Relaycast and its own token, in its own file; the pro
   assert.equal(r.tokenFile, "relay-observer-token-staging");
   assert.equal(r.stateDir, "state-staging", "run claims, pending requests and used message ids never cross Relaycasts");
   assert.equal(r.auditStream, "layered-infra-ops-staging", "its own audit chain, in its own stream");
+  assert.equal(r.inactiveStateDir, "state", "production's state is still maintained");
+  assert.equal(r.inactiveAuditStream, "layered-infra-ops");
   assert.equal(r.files["relay-observer-token-staging"], "obs_staging");
   assert.deepEqual(r.awsCalls, [STAGING_PARAM]);
   assert.equal(r.files["relay-observer-token"], "obs_production_old", "the production file is left alone, and the wrapper never names it");
@@ -140,6 +146,20 @@ test("the stale staging token goes before any gate: a failed broker install or a
   assert.ok(profile.includes('rm -f "$BROKER_HOME/relay-observer-token-staging"\n'), "removed in the profile block, unconditionally");
   assert.ok(lane.indexOf("# broker-relay-profile:end") < lane.indexOf('if [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_pin_valid" = true ]'), "before the role and pin gates");
   assert.ok(lane.indexOf("# broker-relay-profile:end") < token);
+});
+
+test("the inactive profile's state is still maintained: swept and shipped, to its own stream, with no Relay token", () => {
+  const svc = lane.split("\n").find((l) => l.includes("aws-cred-broker-ship-audit.service") && l.includes("ExecStart"))!;
+  assert.match(svc, /ExecStart=\/usr\/local\/libexec\/aws-cred-broker ship-audit\\nExecStart=-\/usr\/local\/libexec\/aws-cred-broker-inactive ship-audit\\nExecStart=-\/usr\/local\/libexec\/aws-cred-broker-inactive sweep\\n/);
+  const gen = lane.slice(lane.indexOf("  # The other Relaycast's state"), lane.indexOf("> /usr/local/libexec/aws-cred-broker-inactive.new"));
+  assert.match(gen, /case "\$\{1:-\}" in sweep \| ship-audit\) ;; \*\) echo "only sweep and ship-audit" >&2; exit 2 ;; esac/);
+  assert.match(gen, /\[ -d %q \] \|\| exit 0\\n' "\$broker_inactive_state_dir"/);
+  assert.match(gen, /BROKER_STATE_DIR=%s BROKER_DELIVERY_DIR=%s\/creds BROKER_AWS_PROFILE=aws-cred-broker\\n' "\$broker_inactive_state_dir"/);
+  assert.match(gen, /BROKER_AUDIT_LOG_STREAM=%s\\n' "\$BROKER_AUDIT_LOG_GROUP" "\$BROKER_AUDIT_LOG_REGION" "\$broker_inactive_audit_stream"/);
+  assert.match(gen, /unset BROKER_RELAY_TOKEN_FILE BROKER_RELAY_API/);
+  assert.doesNotMatch(gen, /relay-observer-token/);
+  const sudoers = lane.split("\n").find((l) => l.includes("NOPASSWD"))!;
+  assert.doesNotMatch(sudoers, /inactive/, "never callable by the agent user");
 });
 
 test("an unknown profile warns and stays on production", () => {

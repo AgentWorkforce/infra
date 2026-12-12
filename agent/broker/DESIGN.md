@@ -550,7 +550,10 @@ names (`RELAY_PROFILE` in `/opt/agent-host/env`). `setup-lane.sh`:
   used message ids, the audit chain) and audit log stream
   (`<relay name>-staging`). Run claims match requesters by Relay name, and a
   name on one Relaycast says nothing about the same name on another, so no
-  claim crosses between them;
+  claim crosses between them. The other profile's state, once it exists, is still maintained
+  by the audit timer (`aws-cred-broker-inactive`: only `sweep` and
+  `ship-audit`, to that profile's own stream, with no Relay token), so a
+  switch leaves no undelivered audit lines or unswept deliveries;
 - anything else: a warning, and production.
 
 A human approver is matched by name and Relay type, and the sender must be in

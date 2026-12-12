@@ -123,12 +123,16 @@ if [ "$broker_relay_profile" = staging ]; then
   broker_token_file=$BROKER_HOME/relay-observer-token-staging
   broker_state_dir=$BROKER_HOME/state-staging
   broker_audit_stream=${RELAY_NAME:-layered-infra-ops}-staging
+  broker_inactive_state_dir=$BROKER_HOME/state
+  broker_inactive_audit_stream=${RELAY_NAME:-layered-infra-ops}
 else
   broker_relay_api=https://cast.agentrelay.com
   broker_token_param=${RELAY_OBSERVER_TOKEN_PARAM:-}
   broker_token_file=$BROKER_HOME/relay-observer-token
   broker_state_dir=$BROKER_HOME/state
   broker_audit_stream=${RELAY_NAME:-layered-infra-ops}
+  broker_inactive_state_dir=$BROKER_HOME/state-staging
+  broker_inactive_audit_stream=${RELAY_NAME:-layered-infra-ops}-staging
 fi
 rm -f "$BROKER_HOME/relay-observer-token-staging"
 # broker-relay-profile:end
@@ -280,6 +284,28 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
     printf 'exec %q --experimental-strip-types --no-warnings %q "$@"\n' "$node_bin" "$broker_cli"
   } > /usr/local/libexec/aws-cred-broker.new
   install -m 0755 -o root -g root /usr/local/libexec/aws-cred-broker.new /usr/local/libexec/aws-cred-broker && rm -f /usr/local/libexec/aws-cred-broker.new
+  # The other Relaycast's state, left by a profile switch, is still maintained:
+  # expired deliveries swept and pending audit lines shipped (to its own
+  # stream), by the timer below. Only sweep and ship-audit, no Relay token, and
+  # nothing at all until that state exists. Not in sudoers.
+  {
+    printf '#!/bin/bash\n# Maintains the inactive Relay profile'"'"'s broker state (setup-lane.sh). Generated; do not edit.\nset -euo pipefail\n'
+    # shellcheck disable=SC2016 # expanded by the generated script
+    printf 'case "${1:-}" in sweep | ship-audit) ;; *) echo "only sweep and ship-audit" >&2; exit 2 ;; esac\n[ "$#" = 1 ] || exit 2\n'
+    printf '[ -d %q ] || exit 0\n' "$broker_inactive_state_dir"
+    printf 'export HOME=%s AWS_CONFIG_FILE=%s/.aws/config AWS_REGION=%s AWS_PAGER=\n' "$BROKER_HOME" "$BROKER_HOME" "$AWS_REGION"
+    printf 'export BROKER_STATE_DIR=%s BROKER_DELIVERY_DIR=%s/creds BROKER_AWS_PROFILE=aws-cred-broker\n' "$broker_inactive_state_dir" "$BROKER_HOME"
+    printf 'export BROKER_AUDIT_LOG_GROUP=%s BROKER_AUDIT_LOG_REGION=%s BROKER_AUDIT_LOG_STREAM=%s\n' "$BROKER_AUDIT_LOG_GROUP" "$BROKER_AUDIT_LOG_REGION" "$broker_inactive_audit_stream"
+    printf 'unset BROKER_RELAY_TOKEN_FILE BROKER_RELAY_API\n'
+    if [ "$broker_shared" = true ]; then
+      printf 'export BROKER_ALLOWLIST=/etc/layered-credential-broker/aws-allowlist.json BROKER_CONFIG_DIR=/etc/layered-credential-broker BROKER_RUNTIME_DIR=/run/layered-credential-broker\n'
+    else
+      printf 'export BROKER_ALLOWLIST=/opt/aws-cred-broker/current/allowlist.json\n'
+    fi
+    # shellcheck disable=SC2016 # expanded by the generated script
+    printf 'exec %q --experimental-strip-types --no-warnings %q "$1"\n' "$node_bin" "$broker_cli"
+  } > /usr/local/libexec/aws-cred-broker-inactive.new
+  install -m 0755 -o root -g root /usr/local/libexec/aws-cred-broker-inactive.new /usr/local/libexec/aws-cred-broker-inactive && rm -f /usr/local/libexec/aws-cred-broker-inactive.new
   printf '#!/bin/bash\nexec sudo -n -u credbroker /usr/local/libexec/aws-cred-broker "$@"\n' > /usr/local/bin/aws-cred-broker.new
   install -m 0755 -o root -g root /usr/local/bin/aws-cred-broker.new /usr/local/bin/aws-cred-broker && rm -f /usr/local/bin/aws-cred-broker.new
   b=/usr/local/libexec/aws-cred-broker
@@ -299,7 +325,7 @@ elif [ -n "${CRED_BROKER_ROLE_ARN:-}" ] && [ "$broker_install_ok" = true ]; then
   # may write there (broker/terraform/sandbox, applied with Khaliq's OK), a run
   # fails with AccessDenied in the journal and ships nothing; requests are
   # unaffected.
-  printf '[Unit]\nDescription=Ship the AWS credential broker audit log to CloudWatch\n\n[Service]\nType=oneshot\nUser=credbroker\nGroup=credbroker\nExecStart=/usr/local/libexec/aws-cred-broker ship-audit\nTimeoutStartSec=300\nNoNewPrivileges=yes\n' > /etc/systemd/system/aws-cred-broker-ship-audit.service
+  printf '[Unit]\nDescription=Ship the AWS credential broker audit log to CloudWatch\n\n[Service]\nType=oneshot\nUser=credbroker\nGroup=credbroker\nExecStart=/usr/local/libexec/aws-cred-broker ship-audit\nExecStart=-/usr/local/libexec/aws-cred-broker-inactive ship-audit\nExecStart=-/usr/local/libexec/aws-cred-broker-inactive sweep\nTimeoutStartSec=300\nNoNewPrivileges=yes\n' > /etc/systemd/system/aws-cred-broker-ship-audit.service
   printf '[Unit]\nDescription=Ship the AWS credential broker audit log every minute\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=1min\nAccuracySec=10s\n\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/aws-cred-broker-ship-audit.timer
   systemctl daemon-reload
   systemctl enable --now aws-cred-broker-ship-audit.timer >/dev/null 2>&1 || echo "setup-lane: could not start the audit shipping timer" >&2
