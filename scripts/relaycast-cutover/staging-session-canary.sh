@@ -74,10 +74,11 @@ PY
 # socket registration into injectable-agents.json, and kit-renamed rows keep
 # their name under alias.name, so the local store is only a cross-check.
 check_credential_workspace() {
-  python3 - "$HOME/.local/share/com.agentrelay.desktop.alpha/injectable-agents.json" "$1" <<'PY'
+  python3 - "$HOME/.local/share/com.agentrelay.desktop.alpha/injectable-agents.json" "$1" "${2:-}" <<'PY'
 import json, pathlib, sys, urllib.error, urllib.parse, urllib.request
 store = json.loads(pathlib.Path(sys.argv[1]).read_text())
 name = sys.argv[2]
+expected_address = sys.argv[3]
 cloud = store.get("cloud") or {}
 base = "https://cast.public-staging.agentrelay.com"
 target = "250889182081146880"
@@ -107,6 +108,10 @@ agent = get("/v1/agents/" + urllib.parse.quote(name, safe=""))
 agent_id = agent.get("id")
 if agent.get("name") != name or agent.get("workspace_id") != target or not agent_id:
     raise SystemExit("Canary registration is not in the target staging Relaycast workspace")
+# A same-named record left by an earlier run or another host must not pass:
+# the staging record has to be the one this session's socket reports.
+if not expected_address or agent.get("address") != expected_address:
+    raise SystemExit("Staging Relaycast record is not this session's registration")
 def local_name(r):
     alias = r.get("alias") if isinstance(r.get("alias"), dict) else {}
     return r.get("name") if r.get("name") == name else alias.get("name")
@@ -148,7 +153,12 @@ if ! "$probe" register --socket "$socket" --name "$canary_name" --mcp none --jso
   exit 77
 fi
 who=$("$probe" whoami --socket "$socket" --json)
-check_credential_workspace "$canary_name" || exit 77
+who_address=$(printf '%s' "$who" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print((d.get("data") or {}).get("address") or "")
+')
+check_credential_workspace "$canary_name" "$who_address" || exit 77
 printf '%s' "$who" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
