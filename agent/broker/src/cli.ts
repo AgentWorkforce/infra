@@ -12,6 +12,7 @@
  *   cli.ts verify-audit
  *   cli.ts ship-audit                 copy new audit lines to CloudWatch (ship.ts); a systemd timer runs it every minute
  *   cli.ts whois   --name N          read-only: N's Relay agent id, type, and stable principal and digest when available
+ *   cli.ts whois   --name N --pin    read-only: the allowlist humanApproverIds entry for human N (workspace, agent id digest)
  * Either mode:
  *   cli.ts owner-delegates            read-only: how many owner-delegate grants are live, and what is wrong with the source
  * Identity flags (--from-*), stdin requests and the bare approve/refuse
@@ -25,7 +26,8 @@
  *
  * Prints one JSON reply: safe to paste into a Relay message (no credential).
  * Env: BROKER_STATE_DIR, BROKER_DELIVERY_DIR, BROKER_ALLOWLIST, BROKER_AWS_PROFILE,
- * BROKER_RELAY_TOKEN_FILE, BROKER_RELAY_API (default https://cast.agentrelay.com),
+ * BROKER_RELAY_TOKEN_FILE, BROKER_RELAY_API (default https://cast.agentrelay.com; any other
+ * Relaycast requires pinned human approvers, allowlist humanApproverIds),
  * BROKER_RELAY_NAME (the broker's Relay identity; default layered-infra-ops),
  * BROKER_OWNER_DELEGATES_FILE (the owner's grant file, owner-delegates.ts; default /etc/aws-cred-broker/owner-delegates.json),
  * BROKER_AUDIT_LOG_GROUP (CloudWatch group; unset: shipping off), BROKER_AUDIT_LOG_REGION (the group's
@@ -42,7 +44,7 @@ import { Broker } from "./broker.ts";
 import { defaultDeliverer } from "./deliver.ts";
 import { DEFAULT_OWNER_DELEGATES_FILE, hostFileSource } from "./owner-delegates.ts";
 import type { Allowlist, CredentialRequest, Principal } from "./policy.ts";
-import { relaycastApi, RelayVerificationError, whois } from "./relay.ts";
+import { isProductionRelayApi, PRODUCTION_RELAY_API, relaycastApi, RelayVerificationError, whois, whoisPin } from "./relay.ts";
 import { awsCliLogs, shipAudit, shipDir, type ShipResult } from "./ship.ts";
 import { awsCliSts } from "./sts.ts";
 import { ACTIVATION_DIR, installedGrantActivation } from "./temporary-grants.ts";
@@ -57,6 +59,7 @@ const { positionals, values } = parseArgs({
     "request-id": { type: "string" },
     digest: { type: "string" },
     name: { type: "string" },
+    pin: { type: "boolean" },
   },
 });
 
@@ -73,6 +76,9 @@ function principal(): Principal {
   return { name, address, kind };
 }
 
+// --pin belongs to whois alone, in any mode: never silently ignored by another command.
+if (values.pin && positionals[0] !== "whois") fail("--pin is only for whois");
+
 if (positionals[0] === "staging-summary-profile") {
   process.stdout.write(JSON.stringify(stagingSummaryProfile, null, 2) + "\n");
   process.exit(0);
@@ -82,6 +88,7 @@ const stateDir = process.env.BROKER_STATE_DIR ?? join(homedir(), ".local", "stat
 const allowlistPath = process.env.BROKER_ALLOWLIST ?? fileURLToPath(new URL("../allowlist.json", import.meta.url));
 const allowlist = JSON.parse(readFileSync(allowlistPath, "utf8")) as Allowlist;
 const tokenFile = process.env.BROKER_RELAY_TOKEN_FILE;
+const relayApiUrl = process.env.BROKER_RELAY_API ?? PRODUCTION_RELAY_API;
 const ownerDelegates = hostFileSource(process.env.BROKER_OWNER_DELEGATES_FILE ?? DEFAULT_OWNER_DELEGATES_FILE, allowlist);
 if (positionals[0] === "owner-delegates") {
   // Read-only: no state, audit or Relay call. Each grant reports its stored
@@ -95,6 +102,8 @@ const broker = new Broker({
   stateDir,
   ownerDelegates,
   grantActivation: (grantId) => installedGrantActivation(ACTIVATION_DIR, grantId),
+  // Any Relaycast but production: a human approver's name is never enough (allowlist humanApproverIds).
+  requireHumanApproverPin: !isProductionRelayApi(relayApiUrl),
   sts: awsCliSts(),
   deliverer: defaultDeliverer(process.env.BROKER_DELIVERY_DIR ?? join(homedir(), ".aws-broker", "creds")),
 });
@@ -131,9 +140,9 @@ else if (cmd === "verify-audit") {
     const name = values.name;
     if (!name) fail("whois: --name is required");
     if (!existsSync(tokenFile)) fail("relay mode: the Relay token file is missing; nothing was done");
-    const api = relaycastApi(process.env.BROKER_RELAY_API ?? "https://cast.agentrelay.com", readFileSync(tokenFile, "utf8").trim());
+    const api = relaycastApi(relayApiUrl, readFileSync(tokenFile, "utf8").trim());
     try {
-      process.stdout.write(JSON.stringify(await whois(api, name), null, 2) + "\n");
+      process.stdout.write(JSON.stringify(values.pin ? await whoisPin(api, name) : await whois(api, name), null, 2) + "\n");
     } catch (e) {
       fail(e instanceof RelayVerificationError ? e.message : `whois: ${(e as Error).message}`);
     }
@@ -143,7 +152,7 @@ else if (cmd === "verify-audit") {
   const messageId = values["message-id"];
   if (!messageId) fail("relay mode: --message-id is required");
   if (!existsSync(tokenFile)) fail("relay mode: the Relay token file is missing, so the sender can't be verified; nothing was done");
-  const api = relaycastApi(process.env.BROKER_RELAY_API ?? "https://cast.agentrelay.com", readFileSync(tokenFile, "utf8").trim());
+  const api = relaycastApi(relayApiUrl, readFileSync(tokenFile, "utf8").trim());
   const brokerName = process.env.BROKER_RELAY_NAME ?? "layered-infra-ops";
   if (cmd === "request") out = await broker.requestViaRelay(api, messageId, brokerName);
   else if (cmd === "decide") out = await broker.decideViaRelay(api, messageId, brokerName);

@@ -531,6 +531,64 @@ hot update):
 A failed fetch keeps the installed version. To ship a broker change, merge
 it, then set `broker.ref` to that merge commit in a second PR.
 
+### Staging Relaycast and pinned human approvers
+
+The broker verifies messages against the Relaycast its lane's Relay profile
+names (`RELAY_PROFILE` in `/opt/agent-host/env`). `setup-lane.sh`:
+- unset or `production`: `https://cast.agentrelay.com`, the token from
+  `relay-observer-token` in `/var/lib/aws-cred-broker/relay-observer-token`,
+  exactly as before;
+- `staging`: `https://cast.public-staging.agentrelay.com`, the token from its
+  own parameter `relay-observer-token-staging` in its own file,
+  `relay-observer-token-staging`. The production token is never sent there.
+  The staging file is removed on every run, before any install or role gate,
+  and rewritten only from that parameter, and only when the installed
+  broker's policy, run as a probe, refuses an unpinned human approver when a
+  pin is required (below); otherwise no token, and the broker refuses
+  everything. Staging also gets its own state directory
+  (`/var/lib/aws-cred-broker/state-staging`: run claims, pending requests,
+  used message ids, the audit chain) and audit log stream
+  (`<relay name>-staging`). Run claims match requesters by Relay name, and a
+  name on one Relaycast says nothing about the same name on another, so no
+  claim crosses between them. The other profile's state, once it exists, is still maintained
+  by the audit timer (`aws-cred-broker-inactive`: only `sweep` and
+  `ship-audit`, to that profile's own stream, with no Relay token), so a
+  switch leaves no undelivered audit lines or unswept deliveries;
+- anything else: a warning, and production.
+
+A human approver is matched by name and Relay type, and the sender must be in
+the broker's own workspace. On another Relaycast that isn't enough: anyone
+there could register the name. So the allowlist may pin human approvers to
+their verified agent ids, per workspace:
+
+```json
+"humanApproverIds": { "<workspaceId>": { "khaliq-gant": "<sha256 of the agent id>" } }
+```
+
+- In a workspace listed there, a human approver counts only when Relay
+  verified the sender's agent id and its sha256 is the one pinned for that
+  name. A name with no pin there never counts.
+- On any Relaycast other than production (`BROKER_RELAY_API`), a workspace
+  with no pins counts no human approval at all (fail closed). On production,
+  a workspace with no pins keeps the name match, so production is unchanged
+  until a production pin is added.
+- A malformed block counts no human approval anywhere.
+- Delegated approvers, owner delegates, the full owner delegate and
+  workspace auto-issue keep their own identity checks.
+
+To pin, on the broker host once the staging token is in place:
+`aws-cred-broker whois --name khaliq-gant --pin` prints the agent id and the
+entry (the workspace id and the agent id's digest; read-only, humans only).
+`whois` shows whoever holds the name now, which proves nothing on its own: the
+owner confirms that agent id against their own staging Relay session (the id
+their own client reports for itself) before the entry goes into
+`allowlist.json` in a reviewed PR, which the owner approves. Then re-pin
+`broker.ref` as above.
+
+Workspace auto-issue (`workspaceAuto`) names the production workspace, so on
+staging those requests wait for approval. Granting them on staging is a
+separate, owner-approved allowlist change.
+
 ### Seven-day owner authorizations
 
 The legacy installer records the activation time for each reviewed owner

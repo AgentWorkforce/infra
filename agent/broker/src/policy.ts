@@ -8,6 +8,7 @@
  * tests can pin every tier.
  */
 
+import { createHash } from "node:crypto";
 import { isRelayAgentId, isRelayPrincipalId } from "./relay.ts";
 import { stagingSummaryProfile } from "./staging-summary-profile.ts";
 import type { FullOwnerDelegate, RunTagRenewal } from "./temporary-grants.ts";
@@ -67,6 +68,18 @@ export interface Allowlist {
   ownerDelegates?: OwnerDelegates;
   runTagRenewal?: RunTagRenewal;
   fullOwnerDelegate?: FullOwnerDelegate;
+  /**
+   * Human approvers pinned to their verified Relay agent ids, per Relaycast
+   * workspace: { "<workspaceId>": { "<humanApprovers name>": "<sha256 of the
+   * agent id>" } } (`whois --name N --pin` prints an entry). In a workspace
+   * listed here a human approver counts only when the Relay server verified
+   * the sender's agent id and its digest is the one pinned for that name; a
+   * name without a pin there never counts. A workspace not listed: the name
+   * alone, as before, except where the broker requires a pin (any Relaycast
+   * other than production: BrokerDeps.requireHumanApproverPin), where no
+   * human approval counts. A malformed block counts no human approval at all.
+   */
+  humanApproverIds?: Record<string, Record<string, string>>;
 }
 
 /**
@@ -648,9 +661,55 @@ export function newNamespace(runTag: string, random: () => string): string {
   return `${runTag}-${random()}`;
 }
 
-/** Is this principal one whose approval counts? Humans on the list only; an agent never. */
-export function approverCounts(p: Principal, list: Allowlist): boolean {
-  return p.kind === "human" && list.humanApprovers.includes(p.name);
+/**
+ * Is this principal one whose approval counts? Humans on the list only; an
+ * agent never. With humanApproverIds, only the pinned Relay agent id in its
+ * own workspace; with requirePin (a non-production Relaycast), only a pinned
+ * one at all.
+ */
+export function approverCounts(p: Principal, list: Allowlist, requirePin = false): boolean {
+  if (p.kind !== "human" || !list.humanApprovers.includes(p.name)) return false;
+  return humanApproverPinProblem(p, list, requirePin) === undefined;
+}
+
+/** Why a human on humanApprovers doesn't count here (humanApproverIds), or undefined when it does. */
+export function humanApproverPinProblem(p: Principal, list: Allowlist, requirePin = false): string | undefined {
+  const ids = list.humanApproverIds;
+  if (ids === undefined) return requirePin ? "this broker's Relaycast is not production, and human approvers must be pinned (humanApproverIds), but none is" : undefined;
+  if (humanApproverIdsProblems(list).length) return "the allowlist's humanApproverIds block is malformed, so no human approval counts";
+  const pins = p.workspaceId !== undefined && Object.hasOwn(ids, p.workspaceId) ? ids[p.workspaceId]! : undefined;
+  if (pins === undefined) return requirePin ? "this broker's Relaycast is not production, and this Relay workspace has no pinned human approvers (humanApproverIds)" : undefined;
+  const pin = Object.hasOwn(pins, p.name) ? pins[p.name] : undefined;
+  if (pin === undefined) return `${p.name} has no pinned Relay agent id in this workspace (humanApproverIds)`;
+  if (!isRelayAgentId(p.agentId) || createHash("sha256").update(p.agentId).digest("hex") !== pin) return `${p.name} is not the Relay agent pinned for that name in this workspace (agent id ${p.agentId ?? "unverified"})`;
+  return undefined;
+}
+
+const WORKSPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const PIN_DIGEST_RE = /^[0-9a-f]{64}$/;
+
+/** Problems with humanApproverIds. Any problem means no human approval counts (approverCounts). */
+export function humanApproverIdsProblems(list: Allowlist): string[] {
+  const ids: unknown = list.humanApproverIds;
+  if (ids === undefined) return [];
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  if (!isObject(ids) || Object.keys(ids).length === 0) return ["humanApproverIds must map Relay workspace ids to pins"];
+  const problems: string[] = [];
+  for (const [ws, pins] of Object.entries(ids)) {
+    if (!WORKSPACE_ID_RE.test(ws)) problems.push(`humanApproverIds: ${JSON.stringify(ws)} is not a Relay workspace id`);
+    if (!isObject(pins) || Object.keys(pins).length === 0) {
+      problems.push(`humanApproverIds.${ws}: must map human approver names to agent id digests`);
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const [name, digest] of Object.entries(pins)) {
+      if (!list.humanApprovers.includes(name)) problems.push(`humanApproverIds.${ws}: ${JSON.stringify(name)} is not on humanApprovers`);
+      if (typeof digest !== "string" || !PIN_DIGEST_RE.test(digest)) problems.push(`humanApproverIds.${ws}.${name}: must be the sha256 (lowercase hex) of the Relay agent id`);
+      else if (seen.has(digest)) problems.push(`humanApproverIds.${ws}.${name}: the same agent id is pinned for two names`);
+      else seen.add(digest);
+    }
+  }
+  return problems;
 }
 
 // ---------------------------------------------------------------------------

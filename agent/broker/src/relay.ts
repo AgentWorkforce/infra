@@ -148,6 +148,37 @@ export async function whois(api: RelayApi, name: string): Promise<{ name: string
   };
 }
 
+/**
+ * A pin for allowlist humanApproverIds: the human approver's workspace and the
+ * sha256 of its agent id, as the entry to paste, with the agent id itself.
+ * Read-only, like whois; only for a human (an agent is never a human
+ * approver). It names whoever holds the name now: the owner confirms the
+ * agent id against their own Relay session before the pin is reviewed.
+ */
+export async function whoisPin(api: RelayApi, name: string): Promise<{ agentId: string; humanApproverIds: Record<string, Record<string, string>> }> {
+  if (!AGENT_NAME_RE.test(name)) throw new RelayVerificationError(`bad Relay agent name ${JSON.stringify(name)}`);
+  const a = await api.agentByName(name);
+  if (!a || !a.id) throw new RelayVerificationError(`Relay has no agent ${name}`);
+  if (a.name !== name) throw new RelayVerificationError(`Relay returned a different agent for ${name}`);
+  if (a.type !== "human") throw new RelayVerificationError(`${name} is a Relay ${a.type || "agent"}, not a human: only humans are pinned as approvers`);
+  if (!isRelayAgentId(a.id) || !a.workspaceId) throw new RelayVerificationError(`Relay returned no verifiable agent id or workspace for ${name}`);
+  // The agent id too: the owner checks it against their own session before pinning (whois
+  // shows whoever holds the name now, which proves nothing about who that is).
+  return { agentId: a.id, humanApproverIds: { [a.workspaceId]: { [a.name]: createHash("sha256").update(a.id).digest("hex") } } };
+}
+
+/** Production Relaycast. Any other BROKER_RELAY_API (staging, a test server) requires pinned human approvers. */
+export const PRODUCTION_RELAY_API = "https://cast.agentrelay.com";
+
+export function isProductionRelayApi(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.origin === PRODUCTION_RELAY_API && (u.pathname === "/" || u.pathname === "") && !u.search && !u.hash && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
 /** A named client: the API edge rejects some default library User-Agents (Cloudflare 1010). */
 export const USER_AGENT = "aws-cred-broker/1 (AgentWorkforce layered-infra-ops)";
 

@@ -21,7 +21,7 @@ import type { Deliverer, DeliveryRef } from "./deliver.ts";
 import { withLock } from "./lock.ts";
 import { decisionFromText, RelayVerificationError, requestFromText, verifiedMessage, type Decision as RelayDecision, type RelayApi, type Verified } from "./relay.ts";
 import { noOwnerDelegates, type OwnerDelegateSource } from "./owner-delegates.ts";
-import { approverCounts, capabilityGuards, checkDelegatedApproval, checkOwnerDelegateApproval, checkWorkspaceAuto, delegationIdentityMatches, ownerDelegableProblem, ownerDelegatesProblems, sameRelayIdentity, SESSION_POLICY_MAX_CHARS, WORKSPACE_GUARD_PREFIX, workspaceAutoProblems, decide, NAMESPACE_TAG_KEY, newNamespace, sessionName, type Allowlist, type CredentialRequest, type Decision, type OwnerDelegateGrant, type Principal, type RunClaim, type SessionPolicy } from "./policy.ts";
+import { approverCounts, humanApproverPinProblem, capabilityGuards, checkDelegatedApproval, checkOwnerDelegateApproval, checkWorkspaceAuto, delegationIdentityMatches, ownerDelegableProblem, ownerDelegatesProblems, sameRelayIdentity, SESSION_POLICY_MAX_CHARS, WORKSPACE_GUARD_PREFIX, workspaceAutoProblems, decide, NAMESPACE_TAG_KEY, newNamespace, sessionName, type Allowlist, type CredentialRequest, type Decision, type OwnerDelegateGrant, type Principal, type RunClaim, type SessionPolicy } from "./policy.ts";
 import type { StsClient } from "./sts.ts";
 import { fullOwnerConflict, fullOwnerDelegateProblems, fullOwnerIdMatches, grantExpiry, sha256, SHA256_RE, type FullOwnerDelegate } from "./temporary-grants.ts";
 
@@ -40,6 +40,12 @@ export interface BrokerDeps {
   ownerDelegates?: OwnerDelegateSource;
   /** First deployment of a temporary grant, recorded by the broker installer. */
   grantActivation?: (grantId: string) => number | undefined;
+  /**
+   * A human approval counts only when pinned (allowlist humanApproverIds) for
+   * the sender's workspace. The CLI sets it for any Relaycast other than
+   * production (relay.ts isProductionRelayApi); unset, production behaviour.
+   */
+  requireHumanApproverPin?: boolean;
 }
 
 /** What the broker sends back over Relay. Never a credential: a pointer, the expiry and ids for CloudTrail. */
@@ -114,7 +120,7 @@ export class Broker {
   readonly deps: Required<BrokerDeps>;
 
   constructor(deps: BrokerDeps) {
-    this.deps = { now: () => new Date(), newId: newRequestId, newNamespaceSuffix: () => randomBytes(4).toString("hex"), ownerDelegates: noOwnerDelegates, grantActivation: () => undefined, ...deps };
+    this.deps = { now: () => new Date(), newId: newRequestId, newNamespaceSuffix: () => randomBytes(4).toString("hex"), ownerDelegates: noOwnerDelegates, grantActivation: () => undefined, ...deps, requireHumanApproverPin: deps.requireHumanApproverPin === true };
     for (const d of ["", "pending", "issued", "consumed"]) mkdirSync(join(deps.stateDir, d), { recursive: true, mode: 0o700 });
   }
 
@@ -401,7 +407,13 @@ export class Broker {
       // Owner delegates may use a host grant or the temporary full owner grant.
       let owner: (OwnerDelegateGrant & { agentId: string }) | undefined;
       const full = this.configuredFullOwnerDelegate();
-      if (!approverCounts(approver, this.deps.allowlist)) {
+      const requirePin = this.deps.requireHumanApproverPin;
+      if (approver.kind === "human" && this.deps.allowlist.humanApprovers.includes(approver.name)) {
+        // A human approver's name is never enough where pins apply: no delegate path for it either.
+        const pinProblem = humanApproverPinProblem(approver, this.deps.allowlist, requirePin);
+        if (pinProblem) return reject(pinProblem, p);
+      }
+      if (!approverCounts(approver, this.deps.allowlist, requirePin)) {
         if (full && approver.agentId && fullOwnerIdMatches(full, approver)) {
           if (!brokerName || !once || approver.kind !== "agent" || approver.name === brokerName) return reject("a full owner delegate must approve from its own verified Relay DM", p);
           const conflict = fullOwnerConflict(p.request, p.requester, full, approver);
@@ -484,7 +496,7 @@ export class Broker {
       const path = join(this.deps.stateDir, "pending", `${safeId(requestId)}.json`);
       if (!existsSync(path)) return { requestId, outcome: "error", reasons: ["no pending request with that id"] };
       const p = readJson<Pending>(path, undefined as unknown as Pending);
-      if (!approverCounts(by, this.deps.allowlist) && by.name !== p.requester.name) return { requestId, outcome: "error", reasons: ["only an approver or the requester can refuse a pending request"] };
+      if (!approverCounts(by, this.deps.allowlist, this.deps.requireHumanApproverPin) && by.name !== p.requester.name) return { requestId, outcome: "error", reasons: ["only an approver or the requester can refuse a pending request"] };
       renameSync(path, join(this.deps.stateDir, "consumed", `${p.requestId}.json`));
       this.audit({ kind: "refused", requestId, approver: { name: by.name, address: by.address, kind: by.kind }, ...(relayMessageId ? { relayMessageId } : {}), account: p.request.account });
       return { requestId, outcome: "denied", reasons: [`refused by ${by.name}`] };

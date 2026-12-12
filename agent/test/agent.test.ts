@@ -87,15 +87,25 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   assert.match(lane, /sudo -H -u credbroker env ROLE="\$CRED_BROKER_ROLE_ARN"/);
   // Relay mode is on: the wrapper names the token file and the broker's Relay identity, and the
   // token goes from SSM to a credbroker-only 0600 file (never secrets.env, never printed).
-  assert.match(lane, /export BROKER_RELAY_TOKEN_FILE=%s\/relay-observer-token BROKER_RELAY_API=https:\/\/cast\.agentrelay\.com BROKER_RELAY_NAME=%s/);
-  assert.match(lane, /--name "\$RELAY_OBSERVER_TOKEN_PARAM" --query Parameter\.Value --output text > "\$tok_tmp"/);
-  assert.match(lane, /install -m 0600 -o credbroker -g credbroker "\$tok_tmp" "\$BROKER_HOME\/relay-observer-token"/);
+  // The Relaycast and its token follow the Relay profile (test/setup-lane-relay-profile.test.ts runs each arm).
+  assert.match(lane, /export BROKER_RELAY_TOKEN_FILE=%s BROKER_RELAY_API=%s BROKER_RELAY_NAME=%s\\n' "\$broker_token_file" "\$broker_relay_api"/);
+  assert.match(lane, /^  broker_relay_api=https:\/\/cast\.agentrelay\.com\n  broker_token_param=\$\{RELAY_OBSERVER_TOKEN_PARAM:-\}\n  broker_token_file=\$BROKER_HOME\/relay-observer-token$/m);
+  assert.match(lane, /^  broker_relay_api=https:\/\/cast\.public-staging\.agentrelay\.com\n  broker_token_param=\$\{RELAY_OBSERVER_TOKEN_STAGING_PARAM:-\}\n  broker_token_file=\$BROKER_HOME\/relay-observer-token-staging$/m);
+  assert.match(lane, /--name "\$broker_token_param" --query Parameter\.Value --output text > "\$tok_tmp"/);
+  assert.match(lane, /install -m 0600 -o credbroker -g credbroker "\$tok_tmp" "\$broker_token_file"/);
   // Fail closed on a failed upgrade: unless current is exactly the pin, the sudo rule is removed
   // (an older broker that predates Relay verification is never reachable).
   assert.match(lane, /\[ "\$broker_install_ok" != true \] \|\| \[ "\$\(readlink \/opt\/aws-cred-broker\/current 2>\/dev\/null\)" != "\$broker_dest" \]/);
   const token = agent.secrets.find((s) => s.envVar === "RELAY_OBSERVER_TOKEN_PARAM")!;
   assert.ok(token, "the observer token is a lane secret");
   assert.equal(token.exportAs, undefined, "never exported to secrets.env");
+  // Staging Relaycast has its own token parameter, never the production one (layered-agents
+  // infra/agents.ts INFRA_OPS_SECRETS must list it too, or the host boundary denies the read).
+  const staging = agent.secrets.find((s) => s.envVar === "RELAY_OBSERVER_TOKEN_STAGING_PARAM")!;
+  assert.ok(staging, "the staging observer token is a lane secret");
+  assert.equal(staging.exportAs, undefined, "never exported to secrets.env");
+  assert.match(staging.param, /(^|\/)relay-observer-token-staging$/);
+  assert.notEqual(staging.param, token.param);
   // The lead passes only the message id; it never builds identity flags or approves itself.
   const prompt = readFileSync(new URL("../lead-prompt.md", import.meta.url), "utf8");
   assert.match(prompt, /aws-cred-broker request --message-id ID/);
