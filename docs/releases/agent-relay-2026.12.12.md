@@ -11,7 +11,8 @@ Images are unchanged from 2026.12.11:
 | relay-webapp | `sha256:26a88b8645f4…` | relay-web `00d5db54` |
 | sessions-pipeline | `sha256:10848c5ea79c…` | relayhistory-pipeline `36d1e3d4` |
 
-The full digests are in `releases/agent-relay-2026.12.12/pins.json`.
+The full digests are in
+[`releases/agent-relay-2026.12.12/pins.json`](../../releases/agent-relay-2026.12.12/pins.json).
 
 ## What changed since 2026.12.11
 
@@ -34,20 +35,35 @@ The full digests are in `releases/agent-relay-2026.12.12/pins.json`.
 
 ## Upgrade action required for existing installs
 
-Only for installs whose sessions bucket uses SSE-KMS with a customer managed
-key and that run erase **without** the fence-aware workers:
+**Any install that ran `update.sh --create-eraser-role` from 2026.12.11 or
+earlier** has an eraser policy from the old kit, whatever its bucket
+encryption:
 
 1. Re-run `scripts/selfhost/recipes/eks-rds-okta/update.sh --create-eraser-role`
-   (or apply the policy from `08-session-erase.sh --print-iam-policy`) so the
-   eraser gets the `UseSessionBucketKmsKey` statement.
-2. The key policy must also allow the eraser `kms:GenerateDataKey` and
-   `kms:Decrypt`, unless it delegates to IAM (the default key-policy statement
-   that allows `kms:*` to the account root).
+   from this release, so the eraser role gets `s3:GetObject` (and the KMS
+   statement where it applies). `update.sh --check` from this release then
+   compares against the current policy.
+2. Re-run `scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh` from
+   this release with `ERASER_ROLE_ARN` set, so the eraser and indexer roles
+   get cluster `indices:data/read/scroll*`.
 
-Installs with no default encryption, SSE-S3 (AES256) or the AWS managed
-`aws/s3` key need nothing. With the fence-aware workers, the fence and bytes
-stages still refuse an `aws:kms` bucket (#730); the KMS grant does not change
-that.
+**SSE-KMS sessions bucket with a customer managed key, erase without the
+fence-aware workers:**
+
+3. Role installs (EKS Pod Identity): step 1 adds the `UseSessionBucketKmsKey`
+   statement (`kms:GenerateDataKey`, `kms:Decrypt`, through S3 only). Without
+   `update.sh`, apply the policy from `08-session-erase.sh --print-iam-policy`.
+4. Static-key installs: the eraser uses an IAM user's access key, not a role.
+   The AWS admin applies the policy from `08-session-erase.sh --print-s3-policy`
+   to that IAM user.
+5. The key policy must also allow the eraser's role or IAM user
+   `kms:GenerateDataKey` and `kms:Decrypt`, unless it delegates to IAM (the
+   default key-policy statement that allows `kms:*` to the account root).
+
+Buckets with no default encryption, SSE-S3 (AES256) or the AWS managed
+`aws/s3` key need no KMS step. With the fence-aware workers, the fence and
+bytes stages still refuse an `aws:kms` bucket (#730); the KMS grant does not
+change that.
 
 Upgrading from 2026.12.10 or earlier also needs the steps in
 [2026.12.11](agent-relay-2026.12.11.md).

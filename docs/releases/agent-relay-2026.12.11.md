@@ -9,7 +9,8 @@ Chart `agent-relay` 0.7.134 (`sessions-pipeline` 0.8.90, `relay-control` chart
 | relay-webapp | `sha256:26a88b8645f4…` | relay-web `00d5db54` |
 | sessions-pipeline | `sha256:10848c5ea79c…` (unchanged from 2026.12.10) | relayhistory-pipeline `36d1e3d4` |
 
-The full digests are in `releases/agent-relay-2026.12.11/pins.json`.
+The full digests are in
+[`releases/agent-relay-2026.12.11/pins.json`](../../releases/agent-relay-2026.12.11/pins.json).
 
 ## What changed since 2026.12.10
 
@@ -26,8 +27,11 @@ The full digests are in `releases/agent-relay-2026.12.11/pins.json`.
   a cluster permission.
 - The session eraser's S3 policy now grants `s3:GetObject` for its conditional
   sentinel writes, plus the bucket checks it runs (#750).
-- Operator session erase is no longer blocked by a `bulls96_digest_narrative`
-  role that can log in. The role is provisioned NOLOGIN by default (#739).
+- Operator session erase refuses deletes while `bulls96_digest_narrative` can
+  log in. The kit's `rds-setup.sh`, `configure-rds.sh` and db-repair now
+  provision it NOLOGIN (#739), but `configure-rds.sh` still downloads the
+  `rds-setup.sh` pinned at `agent-relay-2026.11.18`, which creates it with
+  LOGIN. Run step 4 on RDS installs, new or existing.
 - The sessions bucket requirement is stated and checked before the upgrade
   (#729). `update.sh` no longer reports PASS on kept stale pins (#736).
 - New read-only diagnostic `agent-relay-doctor.sh` (#746).
@@ -39,11 +43,12 @@ The full digests are in `releases/agent-relay-2026.12.11/pins.json`.
 
 Do these before or during the upgrade from 2026.12.10 or earlier.
 
-1. **OpenSearch roles.** Re-run `scripts/selfhost/opensearch-roles.sh` (or
-   `scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh` with
-   `ERASER_ROLE_ARN` set). It adds
-   cluster permission `indices:data/read/scroll*` to `relayhistory_indexer`
-   and `relayhistory_eraser` and keeps everything else.
+1. **OpenSearch roles.** Both `relayhistory_indexer` and
+   `relayhistory_eraser` need cluster permission `indices:data/read/scroll*`.
+   Run `scripts/selfhost/recipes/eks-rds-okta/02-opensearch-roles.sh` from
+   this release with `ERASER_ROLE_ARN` set: it updates both and keeps
+   everything else. `scripts/selfhost/opensearch-roles.sh` updates only the
+   indexer and reader roles, not the eraser, so it is not enough on its own.
    `scripts/selfhost/support/erase-fix-v2.sh` probes both and can add the
    permission behind a y/N prompt, with an undo.
 2. **Sessions bucket.** Versioning must be Enabled, MFA delete off, and no
@@ -62,7 +67,8 @@ Do these before or during the upgrade from 2026.12.10 or earlier.
    Use the release checkout's `08-session-erase.sh`, or `update.sh` from
    2026.12.12, which pins a kit that has them.
 4. **Digest role.** With operator session erase on, run
-   `ALTER ROLE bulls96_digest_narrative NOLOGIN;` as the RDS master. The chart
+   `ALTER ROLE bulls96_digest_narrative NOLOGIN;` as the Sessions database
+   administrator (the RDS master on RDS profiles). The chart
    refuses to render erase together with a digest narrative model.
 5. **relay-control migration.** `0113_flow_provider_grants` is additive and
    forward only. No new required environment or Secrets.
