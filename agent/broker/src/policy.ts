@@ -34,7 +34,14 @@ export interface AutoRule {
 
 export interface AccountPolicy {
   label: string;
-  tier: "sandbox" | "prod";
+  /**
+   * sandbox: allowlisted actions on the run tag issue automatically (scoped role).
+   * dev: a lower environment (Khaliq, 2026-12-13): a request that needs approval only because of the
+   * account's tier, the auto allowlist or account scope issues automatically into the elevated role.
+   * IAM/identity/audit actions, wildcards, another owner's run tag, over-long sessions and the
+   * platform role still go to approval. prod: everything outside the sandbox rules needs approval.
+   */
+  tier: "sandbox" | "dev" | "prod";
   regions?: string[];
   /** platform: the layered-agents platform apply role (IAM on layered-agent-* only). Issued only to a request with role "platform", always on approval. */
   roles: { scoped?: string; elevated?: string; platform?: string };
@@ -618,12 +625,15 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
 
   const needs: string[] = [];
   if (account.tier !== "sandbox") needs.push(`${account.label} is a ${account.tier} account`);
+  // What still needs a human in a dev account: everything below except the tier, the auto allowlist and account scope.
+  const hardNeeds: string[] = [];
   for (const a of req.actions) {
-    if (a.includes("*")) needs.push(`${a} is a wildcard`);
-    else if (list.approvalOnly.some((p) => globsIntersect(a, p))) needs.push(`${a} needs approval (IAM, identity or audit control)`);
+    if (a.includes("*")) hardNeeds.push(`${a} is a wildcard`);
+    else if (list.approvalOnly.some((p) => globsIntersect(a, p))) hardNeeds.push(`${a} needs approval (IAM, identity or audit control)`);
   }
-  if (req.durationMinutes > list.duration.autoMaxMinutes) needs.push(`${req.durationMinutes} minutes is over the ${list.duration.autoMaxMinutes}-minute auto limit`);
-  if (runTagOwner && runTagOwner !== requester.name) needs.push(`run tag ${req.runTag} belongs to ${runTagOwner}`);
+  if (req.durationMinutes > list.duration.autoMaxMinutes) hardNeeds.push(`${req.durationMinutes} minutes is over the ${list.duration.autoMaxMinutes}-minute auto limit`);
+  if (runTagOwner && runTagOwner !== requester.name) hardNeeds.push(`run tag ${req.runTag} belongs to ${runTagOwner}`);
+  needs.push(...hardNeeds);
 
   const auto = autoStatements(req, list, namespace, true);
   const accountWide = (req.scope ?? "run-tag") === "account";
@@ -647,6 +657,13 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
     const size = JSON.stringify(policy).length;
     if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
     return { outcome: "auto", roleArn: account.roles.scoped, sessionPolicy: policy, durationSeconds, reasons: [`${account.label}: allowlisted actions on run tag ${req.runTag}`] };
+  }
+  if (account.tier === "dev" && hardNeeds.length === 0 && account.roles.elevated) {
+    const allows = approvalStatements(req, list, namespace);
+    const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
+    const size = JSON.stringify(policy).length;
+    if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
+    return { outcome: "auto", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: [`${account.label} is a dev account: issued without approval (no IAM, identity, audit or wildcard action)`] };
   }
   if (needs.length === 0) needs.push(`${account.label} has no scoped role for automatic issue`);
   if (!account.roles.elevated) return { outcome: "deny", reasons: [...needs, `${account.label} has no approval-tier role configured, so this cannot be issued even with approval`] };

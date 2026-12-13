@@ -93,12 +93,12 @@ test("the shipped allowlist: auto only in the sandbox, the agent-hosts account a
   assert.equal(allowlist.accounts[SANDBOX]!.roles.elevated, undefined, "no approval-tier role in the sandbox");
   // The broker's own account (the agent hosts'): no automatic issue at all, only Khaliq-approved sessions.
   const hosts = allowlist.accounts["500268966557"]!;
-  assert.equal(hosts.tier, "prod");
+  assert.equal(hosts.tier, "dev", "a lower environment: no approval hop outside IAM, identity, audit, wildcards and the platform role");
   // platform: the approval-only layered-agents platform apply role (role: "platform" requests only).
   assert.deepEqual(hosts.roles, { elevated: "arn:aws:iam::500268966557:role/agent-broker-elevated", platform: "arn:aws:iam::500268966557:role/agent-broker-layered-platform" });
   // The dev account: approval-tier role only, us-west-2 only (the role itself is read-only, terraform/dev).
   const dev = allowlist.accounts["154551280135"]!;
-  assert.equal(dev.tier, "prod");
+  assert.equal(dev.tier, "dev");
   assert.deepEqual(dev.regions, ["us-west-2"]);
   assert.deepEqual(dev.roles, { elevated: "arn:aws:iam::154551280135:role/agent-broker-dev-read" });
   // The prod account: approval-tier role only, us-west-2 only; the role itself can describe one cluster and nothing else (terraform/prod).
@@ -354,7 +354,7 @@ test("approved account-wide sessions: the requested resources, no tag condition,
   assert.deepEqual(guard.Action, ["sqs:TagQueue"], "only the guard actions the session could otherwise use");
 });
 
-test("a runner request in the agent-hosts account: approval only, named resources, wildcard-only reads apart, at most 60 minutes", () => {
+test("a runner request in the agent-hosts (dev) account: issued without approval into the elevated role, named resources, wildcard-only reads apart, at most 60 minutes", () => {
   // Fake identifiers (CONTRIBUTING.md): the shape of legacy-copy's request.
   const RES = [
     "arn:aws:secretsmanager:us-east-1:500268966557:secret:example/runner-secret-AbCdEf",
@@ -375,8 +375,8 @@ test("a runner request in the agent-hosts account: approval only, named resource
     ...over,
   });
   const d = decide(runner(), agent, allowlist);
-  assert.equal(d.outcome, "approval", d.reasons.join("; "));
-  if (d.outcome !== "approval") return;
+  assert.equal(d.outcome, "auto", d.reasons.join("; "));
+  if (d.outcome !== "auto") return;
   assert.equal(d.roleArn, "arn:aws:iam::500268966557:role/agent-broker-elevated");
   const by = (sid: string) => d.sessionPolicy.Statement.find((s) => s.Sid === sid)!;
   // The secret write only on the secret; the session and commands only on the runner, document and sessions: one statement per service.
@@ -389,16 +389,35 @@ test("a runner request in the agent-hosts account: approval only, named resource
   assert.deepEqual(by("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeSessions"]);
   assert.equal(by("ApprovedWithoutResourceLevelPermissions").Resource, "*");
   assert.deepEqual(by("DenyOutsideRegions").Condition, { StringNotEquals: { "aws:RequestedRegion": ["us-east-1"] } });
-  assert.match(d.reasons.join("; "), /agent-hosts is a prod account/);
+  assert.match(d.reasons.join("; "), /agent-hosts is a dev account: issued without approval/);
   assert.equal(decide(runner({ durationMinutes: 720 }), agent, allowlist).outcome, "deny", "12 h is refused: at most 60 minutes per request");
   // IAM matches actions case-insensitively, so a differently capitalised read still lands on "*".
   const mixed = decide(runner({ actions: ["ssm:SendCommand", "ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"] }), agent, allowlist);
-  assert.equal(mixed.outcome, "approval", mixed.reasons.join("; "));
-  if (mixed.outcome !== "approval") return;
+  assert.equal(mixed.outcome, "auto", mixed.reasons.join("; "));
+  if (mixed.outcome !== "auto") return;
   const mixedBy = (sid: string) => mixed.sessionPolicy.Statement.find((s) => s.Sid === sid)!;
   assert.deepEqual(mixedBy("ApprovedAccountWide").Action, ["ssm:SendCommand"]);
   assert.deepEqual(mixedBy("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"]);
   assert.equal(mixedBy("ApprovedWithoutResourceLevelPermissions").Resource, "*");
+});
+
+test("dev tier: IAM, identity and audit actions, wildcards, another owner's run tag and the platform role still go to approval", () => {
+  const base: CredentialRequest = {
+    account: "500268966557", purpose: "dev change", actions: ["ssm:SendCommand"], durationMinutes: 30, runTag: "example-dev", scope: "account",
+    resources: ["arn:aws:ec2:us-west-2:500268966557:instance/i-0123456789abcdef0"], regions: ["us-west-2"],
+    delivery: { kind: "encrypted", publicKey: Buffer.alloc(32, 9).toString("base64") },
+  };
+  assert.equal(decide(base, agent, allowlist).outcome, "auto");
+  const dev = decide({ ...base, account: "154551280135", resources: ["arn:aws:ec2:us-west-2:154551280135:instance/i-0123456789abcdef0"] }, agent, allowlist);
+  assert.equal(dev.outcome, "auto", "agentrelay-dev is dev too: " + dev.reasons.join("; "));
+  const iam = decide({ ...base, actions: ["iam:PassRole"], resources: ["arn:aws:iam::500268966557:role/example"] }, agent, allowlist);
+  assert.equal(iam.outcome, "approval", iam.reasons.join("; "));
+  const wild = decide({ ...base, actions: ["ssm:*"] }, agent, allowlist);
+  assert.equal(wild.outcome, "approval", wild.reasons.join("; "));
+  const platform = decide({ ...base, role: "platform" }, agent, allowlist);
+  assert.equal(platform.outcome, "approval", platform.reasons.join("; "));
+  const prod = decide({ ...base, account: "786098391924", resources: ["arn:aws:ec2:us-west-2:786098391924:instance/i-0123456789abcdef0"] }, agent, allowlist);
+  assert.equal(prod.outcome, "approval", "a prod account is unchanged: " + prod.reasons.join("; "));
 });
 
 test("the session pipeline Lambda in the sessions account: approval only, its configuration and its log group, nothing else", () => {
