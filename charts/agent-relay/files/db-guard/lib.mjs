@@ -196,7 +196,7 @@ async function checkTarget(t, opts = {}) {
     const failed = result.checks.filter((k) => !k.ok && (t.relaycast || SERVICE_CHECKS.has(k.name)));
     if (failed.length === 0) return { label, status: "ok", login: c.user, detail: t.relaycast ? `relaycast ${mode} identity` : "dedicated service login" };
     if (t.allowMaster && failed.every((k) => MASTER_CHECKS.has(k.name)))
-      return { label, status: "ok", login: c.user, detail: "administrator login (legacy master-owner HoopDb layout)" };
+      return { label, status: "ok", login: c.user, detail: "administrator login (HoopDb owner)" };
     const attrs = failed.filter((k) => MASTER_CHECKS.has(k.name) && k.name !== "no_privileged_memberships")
       .map((k) => k.detail.replace(/^role has /, ""));
     const reach = failed.find((k) => k.name === "no_privileged_memberships");
