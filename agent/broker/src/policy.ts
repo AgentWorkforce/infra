@@ -61,6 +61,13 @@ export interface Allowlist {
   accounts: Record<string, AccountPolicy>;
   neverIssue: string[];
   approvalOnly: string[];
+  /**
+   * dev tier: the only actions a dev account issues without approval (exact names, any letter case).
+   * An allowlist, not a denylist: the elevated roles are broad (PowerUser), and indirect execution
+   * (State Manager associations, Automation, maintenance windows), delete-capable batch writes and
+   * tagging APIs can't be fenced by action-name patterns. Absent or empty: no dev auto-issue.
+   */
+  devAutoActions?: string[];
   autoRules: AutoRule[];
   /** Agents Khaliq lets approve a narrow slice of requests until a hard expiry. Absent: only humanApprovers approve. */
   delegatedApprovers?: DelegatedApprover[];
@@ -645,6 +652,8 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   if (!req.resources?.length) devHold.push("dev auto-issue needs named resources");
   for (const r of req.resources ?? []) if (/[*?]/.test(r)) devHold.push(`${r} is a wildcard resource`);
   for (const a of req.actions) if (/^[^:]+:\w*(Delete|Terminate|Remove|Destroy|Purge|Deregister|Disable|Revoke|Detach)/i.test(a)) devHold.push(`${a} is destructive`);
+  const devAuto = new Set((list.devAutoActions ?? []).map((x) => x.toLowerCase()));
+  for (const a of req.actions) if (!devAuto.has(a.toLowerCase())) devHold.push(`${a} is not on the dev auto-issue list`);
 
   const auto = autoStatements(req, list, namespace, true);
   const accountWide = (req.scope ?? "run-tag") === "account";
@@ -682,7 +691,7 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
   const size = JSON.stringify(policy).length;
   if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
-  return { outcome: "approval", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: needs };
+  return { outcome: "approval", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: account.tier === "dev" ? [...needs, ...devHold] : needs };
 }
 
 /**

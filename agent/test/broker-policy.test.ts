@@ -424,6 +424,21 @@ test("dev tier: IAM, identity and audit actions, wildcards, another owner's run 
     [["*"], { StringEquals: { "aws:ResourceTag/layered-agent:name": ["infra-ops"] } }],
     [["ssm:*"], { StringEquals: { "ssm:resourceTag/layered-agent:name": ["infra-ops"] } }],
   ], "a dev auto session can never touch the broker host, and cannot retag it");
+  // Review on #776: only the dev auto-issue list issues without approval; indirect execution,
+  // delete-capable batch writes and tagging APIs stay on approval.
+  for (const [action, resource] of [
+    ["ssm:UpdateAssociation", "arn:aws:ssm:us-west-2:500268966557:association/0123456789abcdef0"],
+    ["ssm:CreateAssociation", "arn:aws:ssm:us-west-2::document/AWS-RunShellScript"],
+    ["ssm:StartAutomationExecution", "arn:aws:ssm:us-west-2::automation-definition/AWS-RunShellScript:$DEFAULT"],
+    ["dynamodb:BatchWriteItem", "arn:aws:dynamodb:us-west-2:500268966557:table/example"],
+    ["ecr:TagResource", "arn:aws:ecr:us-west-2:500268966557:repository/example"],
+    ["ec2:ModifyInstanceAttribute", "arn:aws:ec2:us-west-2:500268966557:instance/i-0123456789abcdef0"],
+  ]) {
+    const held = decide({ ...base, actions: [action!], resources: [resource!] }, agent, allowlist);
+    assert.equal(held.outcome, "approval", `${action} is not on the dev auto-issue list: ` + held.reasons.join("; "));
+    assert.match(held.reasons.join("; "), /not on the dev auto-issue list/);
+  }
+  assert.ok(allowlist.devAutoActions!.every((a) => !allowlist.approvalOnly.some((p) => a.toLowerCase() === p.toLowerCase())), "nothing approval-only is on the dev list");
   const human = decide(base, { name: "someone", address: "someone@example", kind: "human" }, allowlist);
   assert.equal(human.outcome, "approval", "a human requester (not an approver) still goes to approval: " + human.reasons.join("; "));
   const wildRes = decide({ ...base, resources: ["arn:aws:ec2:us-west-2:500268966557:instance/*"] }, agent, allowlist);
