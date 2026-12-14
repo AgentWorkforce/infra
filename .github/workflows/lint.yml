@@ -369,7 +369,7 @@ jobs:
   # install, and the pre-install privilege hook (an unnamed administrator, a
   # wrong password, the correct logins over verify-full, upgrade regression).
   db-guard-kind:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -398,7 +398,6 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         run: |
           scripts/selfhost/helm-deps.sh
-          ci/agent-relay/db-guard/gke-upgrade.sh
           KEEP_CLUSTER=1 ci/agent-relay/db-guard/kind.sh
 
   # Live install of charts/relaycast on kind against the pinned image:

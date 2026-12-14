@@ -1,0 +1,24 @@
+name: GKE database guard
+
+on:
+  pull_request:
+    paths:
+      - 'charts/agent-relay/**'
+      - 'charts/sessions-pipeline/**'
+      - 'charts/sessions-pipeline-worker/**'
+      - 'ci/agent-relay/db-guard/gke-upgrade.sh'
+      - '.github/workflows/chart-gke-db-guard.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cloudsql-upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.1
+      - run: scripts/selfhost/helm-deps.sh
+      - run: ci/agent-relay/db-guard/gke-upgrade.sh
