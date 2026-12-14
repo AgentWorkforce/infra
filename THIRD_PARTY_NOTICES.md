@@ -2,9 +2,10 @@
 
 This file records source and license evidence for software bundled as chart dependencies
 or referenced by this Helm chart repository. AgentWorkforce-authored material
-in this repository, including first-party Helm chart code, is licensed under
-BUSL-1.1 from the first release after this change under the root [`LICENSE`](LICENSE) (Apache License 2.0 before
-release agent-relay-2026.11.2; see [`NOTICE`](NOTICE)). Third-party components
+including first-party Helm chart code follows the root [`LICENSE`](LICENSE).
+BUSL-1.1 applies from the first release after this change. FSL-1.1-ALv2
+applied from agent-relay-2026.11.2 until this change, and Apache-2.0 applied
+before that release (see [`NOTICE`](NOTICE)). Third-party components
 retain their own licenses and notices; this file does not relicense them and
 is not legal advice.
 
@@ -20,7 +21,11 @@ fetched at build or release time, pinned by name, version, and the
 
 The `artifacthub.io/license` annotation in each first-party
 `Chart.yaml` identifies the license of the AgentWorkforce-authored chart
-content. Earlier chart releases retain their original licenses. It does not apply that license to bundled chart dependencies, referenced
+content. Existing chart versions keep their published annotations. At each
+chart's next version bump, set this annotation to `BUSL-1.1` and include
+the root LICENSE and NOTICE in the chart archive. Check the archive against
+the same source revision before distribution. The annotation does not
+apply to bundled chart dependencies, referenced
 container images, or application source code maintained in other repositories.
 Those materials remain subject to their respective license terms and the
 redistribution limits recorded below.

@@ -15,7 +15,7 @@ description: >
   scripts/support/diagnose-install.py --only search.
   Requires the CloudNativePG operator when hoopdb.enabled (see deps/PINS.md).
 annotations:
-  artifacthub.io/license: BUSL-1.1
+  artifacthub.io/license: Apache-2.0
   agentworkforce.dev/license-scope: "First-party chart code only; dependencies and images retain their own licenses."
 home: https://github.com/AgentWorkforce/sessions-pipeline
 keywords: [sessions-pipeline, sessions, pipeline, agentworkforce]
