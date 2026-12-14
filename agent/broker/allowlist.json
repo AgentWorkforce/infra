@@ -193,7 +193,6 @@
     "ssm:GetCommandInvocation",
     "ssm:DescribeInstanceInformation",
     "ec2:DescribeInstances",
-    "ec2:DescribeInstanceStatus",
     "ec2:RebootInstances",
     "logs:GetLogEvents",
     "logs:FilterLogEvents",
