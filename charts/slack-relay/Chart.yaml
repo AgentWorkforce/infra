@@ -9,7 +9,7 @@ description: >-
   per-thread agents through a ledger, a Claude orchestrator for new threads,
   and an agent host that runs the agents on the relay.
 annotations:
-  artifacthub.io/license: Apache-2.0
+  artifacthub.io/license: BUSL-1.1
   agentworkforce.dev/license-scope: "First-party chart code only; dependencies and images retain their own licenses."
 home: https://github.com/AgentWorkforce/infra
 keywords: [slack, agents, agent-relay, relaycast]

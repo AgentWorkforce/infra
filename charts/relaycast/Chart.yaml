@@ -6,7 +6,7 @@ version: 0.3.19
 appVersion: "12.15.0"
 kubeVersion: ">=1.22.0-0"
 annotations:
-  artifacthub.io/license: Apache-2.0
+  artifacthub.io/license: BUSL-1.1
   agentworkforce.dev/license-scope: "First-party chart code only; dependencies and images retain their own licenses."
 home: https://github.com/AgentWorkforce/relaycast
 keywords:
