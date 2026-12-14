@@ -634,6 +634,12 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   if (req.durationMinutes > list.duration.autoMaxMinutes) hardNeeds.push(`${req.durationMinutes} minutes is over the ${list.duration.autoMaxMinutes}-minute auto limit`);
   if (runTagOwner && runTagOwner !== requester.name) hardNeeds.push(`run tag ${req.runTag} belongs to ${runTagOwner}`);
   needs.push(...hardNeeds);
+  // Only for the dev tier's automatic issue (review on #776): an agent requester, named non-wildcard resources, no deletes.
+  const devHold: string[] = [];
+  if (requester.kind !== "agent") devHold.push("only agents get dev credentials without approval");
+  if (!req.resources?.length) devHold.push("dev auto-issue needs named resources");
+  for (const r of req.resources ?? []) if (/[*?]/.test(r)) devHold.push(`${r} is a wildcard resource`);
+  for (const a of req.actions) if (/^[^:]+:(Delete|Terminate|Remove|Destroy|Purge|Deregister|Disable|Revoke|Detach)/i.test(a)) devHold.push(`${a} is destructive`);
 
   const auto = autoStatements(req, list, namespace, true);
   const accountWide = (req.scope ?? "run-tag") === "account";
@@ -658,7 +664,7 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
     if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
     return { outcome: "auto", roleArn: account.roles.scoped, sessionPolicy: policy, durationSeconds, reasons: [`${account.label}: allowlisted actions on run tag ${req.runTag}`] };
   }
-  if (account.tier === "dev" && hardNeeds.length === 0 && account.roles.elevated) {
+  if (account.tier === "dev" && hardNeeds.length === 0 && devHold.length === 0 && account.roles.elevated) {
     const allows = approvalStatements(req, list, namespace);
     const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
     const size = JSON.stringify(policy).length;

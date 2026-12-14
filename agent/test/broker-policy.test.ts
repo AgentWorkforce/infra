@@ -354,7 +354,7 @@ test("approved account-wide sessions: the requested resources, no tag condition,
   assert.deepEqual(guard.Action, ["sqs:TagQueue"], "only the guard actions the session could otherwise use");
 });
 
-test("a runner request in the agent-hosts (dev) account: issued without approval into the elevated role, named resources, wildcard-only reads apart, at most 60 minutes", () => {
+test("a runner request in the agent-hosts (dev) account: a wildcard session ARN and TerminateSession keep it on approval, named resources, wildcard-only reads apart, at most 60 minutes", () => {
   // Fake identifiers (CONTRIBUTING.md): the shape of legacy-copy's request.
   const RES = [
     "arn:aws:secretsmanager:us-east-1:500268966557:secret:example/runner-secret-AbCdEf",
@@ -375,8 +375,8 @@ test("a runner request in the agent-hosts (dev) account: issued without approval
     ...over,
   });
   const d = decide(runner(), agent, allowlist);
-  assert.equal(d.outcome, "auto", d.reasons.join("; "));
-  if (d.outcome !== "auto") return;
+  assert.equal(d.outcome, "approval", d.reasons.join("; "));
+  if (d.outcome !== "approval") return;
   assert.equal(d.roleArn, "arn:aws:iam::500268966557:role/agent-broker-elevated");
   const by = (sid: string) => d.sessionPolicy.Statement.find((s) => s.Sid === sid)!;
   // The secret write only on the secret; the session and commands only on the runner, document and sessions: one statement per service.
@@ -389,12 +389,12 @@ test("a runner request in the agent-hosts (dev) account: issued without approval
   assert.deepEqual(by("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeSessions"]);
   assert.equal(by("ApprovedWithoutResourceLevelPermissions").Resource, "*");
   assert.deepEqual(by("DenyOutsideRegions").Condition, { StringNotEquals: { "aws:RequestedRegion": ["us-east-1"] } });
-  assert.match(d.reasons.join("; "), /agent-hosts is a dev account: issued without approval/);
+  assert.match(d.reasons.join("; "), /agent-hosts is a dev account/);
   assert.equal(decide(runner({ durationMinutes: 720 }), agent, allowlist).outcome, "deny", "12 h is refused: at most 60 minutes per request");
   // IAM matches actions case-insensitively, so a differently capitalised read still lands on "*".
   const mixed = decide(runner({ actions: ["ssm:SendCommand", "ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"] }), agent, allowlist);
-  assert.equal(mixed.outcome, "auto", mixed.reasons.join("; "));
-  if (mixed.outcome !== "auto") return;
+  assert.equal(mixed.outcome, "approval", mixed.reasons.join("; "));
+  if (mixed.outcome !== "approval") return;
   const mixedBy = (sid: string) => mixed.sessionPolicy.Statement.find((s) => s.Sid === sid)!;
   assert.deepEqual(mixedBy("ApprovedAccountWide").Action, ["ssm:SendCommand"]);
   assert.deepEqual(mixedBy("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"]);
@@ -416,6 +416,14 @@ test("dev tier: IAM, identity and audit actions, wildcards, another owner's run 
   assert.equal(wild.outcome, "approval", wild.reasons.join("; "));
   const platform = decide({ ...base, role: "platform" }, agent, allowlist);
   assert.equal(platform.outcome, "approval", platform.reasons.join("; "));
+  const human = decide(base, { name: "someone", address: "someone@example", kind: "human" }, allowlist);
+  assert.equal(human.outcome, "approval", "a human requester (not an approver) still goes to approval: " + human.reasons.join("; "));
+  const wildRes = decide({ ...base, resources: ["arn:aws:ec2:us-west-2:500268966557:instance/*"] }, agent, allowlist);
+  assert.equal(wildRes.outcome, "approval", "a wildcard resource goes to approval: " + wildRes.reasons.join("; "));
+  const noRes = decide({ ...base, resources: undefined }, agent, allowlist);
+  assert.equal(noRes.outcome, "approval", "no named resources goes to approval: " + noRes.reasons.join("; "));
+  const del = decide({ ...base, actions: ["ecr:BatchDeleteImage", "ecr:DeleteRepository"], resources: ["arn:aws:ecr:us-west-2:500268966557:repository/example"] }, agent, allowlist);
+  assert.equal(del.outcome, "approval", "deletes go to approval: " + del.reasons.join("; "));
   const prod = decide({ ...base, account: "786098391924", resources: ["arn:aws:ec2:us-west-2:786098391924:instance/i-0123456789abcdef0"] }, agent, allowlist);
   assert.equal(prod.outcome, "approval", "a prod account is unchanged: " + prod.reasons.join("; "));
 });
