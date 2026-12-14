@@ -191,11 +191,8 @@
   "devAutoActions": [
     "ssm:SendCommand",
     "ssm:GetCommandInvocation",
-    "ssm:ListCommandInvocations",
-    "ssm:ListCommands",
     "ssm:DescribeInstanceInformation",
     "ec2:DescribeInstances",
-    "ec2:DescribeInstanceStatus",
     "ec2:RebootInstances",
     "logs:GetLogEvents",
     "logs:FilterLogEvents",

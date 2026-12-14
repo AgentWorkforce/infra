@@ -542,6 +542,7 @@ export const RESOURCE_WILDCARD_ONLY = new Set([
   "ssm:DescribeSessions",
   "ssm:DescribeInstanceInformation",
   "ec2:DescribeInstances",
+  "ec2:DescribeInstanceStatus",
   "secretsmanager:ListSecrets",
 ]);
 const RESOURCE_WILDCARD_ONLY_LOWER = new Set([...RESOURCE_WILDCARD_ONLY].map((a) => a.toLowerCase()));
