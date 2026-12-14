@@ -140,6 +140,11 @@
       "roles": {
         "elevated": "arn:aws:iam::500268966557:role/agent-broker-elevated",
         "platform": "arn:aws:iam::500268966557:role/agent-broker-layered-platform"
+      },
+      "protectedTags": {
+        "layered-agent:name": [
+          "infra-ops"
+        ]
       }
     },
     "154551280135": {

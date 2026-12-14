@@ -45,6 +45,11 @@ export interface AccountPolicy {
   regions?: string[];
   /** platform: the layered-agents platform apply role (IAM on layered-agent-* only). Issued only to a request with role "platform", always on approval. */
   roles: { scoped?: string; elevated?: string; platform?: string };
+  /**
+   * dev tier: resources a dev auto-issued session may never touch, by tag (tag key to values).
+   * agent-hosts protects the broker's own host: root there means the broker role and every approval.
+   */
+  protectedTags?: Record<string, string[]>;
 }
 
 export interface Allowlist {
@@ -666,7 +671,7 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   }
   if (account.tier === "dev" && hardNeeds.length === 0 && devHold.length === 0 && account.roles.elevated) {
     const allows = approvalStatements(req, list, namespace);
-    const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
+    const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list), ...protectedTagDenies(account.protectedTags)] };
     const size = JSON.stringify(policy).length;
     if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
     return { outcome: "auto", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: [`${account.label} is a dev account: issued without approval (no IAM, identity, audit or wildcard action)`] };
@@ -678,6 +683,19 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   const size = JSON.stringify(policy).length;
   if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
   return { outcome: "approval", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: needs };
+}
+
+/**
+ * Deny everything on a protected resource, by its tag: aws:ResourceTag for most services and
+ * ssm:resourceTag, which SSM evaluates for a managed instance (SendCommand, StartSession). The
+ * deny is on the existing tag, so CreateTags/DeleteTags on the resource are denied too and the
+ * tag cannot be changed to escape it.
+ */
+export function protectedTagDenies(tags: Record<string, string[]> | undefined): PolicyStatement[] {
+  return Object.entries(tags ?? {}).flatMap(([key, values], i) => [
+    { Sid: `DenyProtectedResource${i}`, Effect: "Deny" as const, Action: ["*"], Resource: "*", Condition: { StringEquals: { [`aws:ResourceTag/${key}`]: values } } },
+    { Sid: `DenyProtectedInstanceSsm${i}`, Effect: "Deny" as const, Action: ["ssm:*"], Resource: "*", Condition: { StringEquals: { [`ssm:resourceTag/${key}`]: values } } },
+  ]);
 }
 
 /** A new run namespace: "<runTag>-<8 random hex>". */

@@ -416,6 +416,14 @@ test("dev tier: IAM, identity and audit actions, wildcards, another owner's run 
   assert.equal(wild.outcome, "approval", wild.reasons.join("; "));
   const platform = decide({ ...base, role: "platform" }, agent, allowlist);
   assert.equal(platform.outcome, "approval", platform.reasons.join("; "));
+  const issued = decide(base, agent, allowlist);
+  if (issued.outcome !== "auto") return assert.fail(issued.reasons.join("; "));
+  const deny = issued.sessionPolicy.Statement.filter((s) => s.Sid.startsWith("DenyProtected"));
+  assert.deepEqual(allowlist.accounts["500268966557"]!.protectedTags, { "layered-agent:name": ["infra-ops"] }, "the broker's own host is protected");
+  assert.deepEqual(deny.map((s) => [s.Action, s.Condition]), [
+    [["*"], { StringEquals: { "aws:ResourceTag/layered-agent:name": ["infra-ops"] } }],
+    [["ssm:*"], { StringEquals: { "ssm:resourceTag/layered-agent:name": ["infra-ops"] } }],
+  ], "a dev auto session can never touch the broker host, and cannot retag it");
   const human = decide(base, { name: "someone", address: "someone@example", kind: "human" }, allowlist);
   assert.equal(human.outcome, "approval", "a human requester (not an approver) still goes to approval: " + human.reasons.join("; "));
   const wildRes = decide({ ...base, resources: ["arn:aws:ec2:us-west-2:500268966557:instance/*"] }, agent, allowlist);
