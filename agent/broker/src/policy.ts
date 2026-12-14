@@ -36,7 +36,8 @@ export interface AccountPolicy {
   label: string;
   tier: "sandbox" | "prod";
   regions?: string[];
-  roles: { scoped?: string; elevated?: string };
+  /** platform: the layered-agents platform apply role (IAM on layered-agent-* only). Issued only to a request with role "platform", always on approval. */
+  roles: { scoped?: string; elevated?: string; platform?: string };
 }
 
 export interface Allowlist {
@@ -224,6 +225,8 @@ export interface CredentialRequest {
   delegate?: string;
   /** Verified requester's declaration of every other agent that built or coordinated this request. Required for a full owner delegate. */
   involvedAgentIds?: string[];
+  /** "platform": issue into the account's platform role (layered-agents platform apply). Always needs approval; IAM is never delegable, so the approver is a human approver. */
+  role?: "platform";
 }
 
 export type Delivery = { kind: "file" } | { kind: "1password"; vault: string } | { kind: "encrypted"; publicKey: string };
@@ -329,6 +332,8 @@ export function validate(req: CredentialRequest, list: Allowlist): string[] {
     problems.push(`durationMinutes must be a whole number from ${list.duration.minMinutes} to ${list.duration.maxMinutes}`);
   }
   if (req.scope !== undefined && req.scope !== "run-tag" && req.scope !== "account") problems.push("scope must be run-tag or account");
+  if (req.role !== undefined && req.role !== "platform") problems.push("role, when given, must be platform");
+  if (req.role === "platform" && req.delegate !== undefined) problems.push("a platform-role request is approved only by a human approver, never a delegate");
   for (const r of req.resources ?? []) if (typeof r !== "string" || !ARN_RE.test(r)) problems.push(`resource ${JSON.stringify(r)} is not an ARN`);
   if (req.regions !== undefined && (!Array.isArray(req.regions) || req.regions.length === 0)) problems.push("regions, when given, must list at least one region");
   for (const r of req.regions ?? []) if (typeof r !== "string" || !REGION_RE.test(r)) problems.push(`region ${JSON.stringify(r)} is not a region`);
@@ -628,6 +633,15 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   }
   for (const a of auto.unmatched) if (!a.includes("*") && !list.approvalOnly.some((p) => globsIntersect(a, p))) needs.push(`${a} is not on the auto allowlist`);
 
+  if (req.role === "platform") {
+    if (!account.roles.platform) return { outcome: "deny", reasons: [`${account.label} has no platform role configured`] };
+    needs.push("the platform role is issued only on approval");
+    const allows = approvalStatements(req, list, namespace);
+    const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
+    const size = JSON.stringify(policy).length;
+    if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
+    return { outcome: "approval", roleArn: account.roles.platform, sessionPolicy: policy, durationSeconds, reasons: needs };
+  }
   if (needs.length === 0 && account.roles.scoped) {
     const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...auto.statements, ...guardStatements(list.tagKey, req.runTag, namespace, auto.statements), ...regionStatement(regions)] };
     const size = JSON.stringify(policy).length;

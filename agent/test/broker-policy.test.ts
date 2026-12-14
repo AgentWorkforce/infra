@@ -94,7 +94,8 @@ test("the shipped allowlist: auto only in the sandbox, the agent-hosts account a
   // The broker's own account (the agent hosts'): no automatic issue at all, only Khaliq-approved sessions.
   const hosts = allowlist.accounts["500268966557"]!;
   assert.equal(hosts.tier, "prod");
-  assert.deepEqual(hosts.roles, { elevated: "arn:aws:iam::500268966557:role/agent-broker-elevated" });
+  // platform: the approval-only layered-agents platform apply role (role: "platform" requests only).
+  assert.deepEqual(hosts.roles, { elevated: "arn:aws:iam::500268966557:role/agent-broker-elevated", platform: "arn:aws:iam::500268966557:role/agent-broker-layered-platform" });
   // The dev account: approval-tier role only, us-west-2 only (the role itself is read-only, terraform/dev).
   const dev = allowlist.accounts["154551280135"]!;
   assert.equal(dev.tier, "prod");

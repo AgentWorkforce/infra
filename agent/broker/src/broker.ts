@@ -246,7 +246,9 @@ export class Broker {
         return { requestId, outcome: "denied", reasons: decision.reasons, account: String(req.account) };
       }
       const digest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: decision.sessionPolicy, durationSeconds: decision.durationSeconds });
-      if (once && decision.outcome === "approval") {
+      // The platform role is issued only on a human approver's approval: no renewal, workspace or other automatic path.
+      const humanOnly = req.role === "platform";
+      if (once && decision.outcome === "approval" && !humanOnly) {
         const renewal = this.checkRunTagRenewal(req, requester, run, decision.roleArn);
         if (renewal) {
           const autoDigest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: renewal.policy, durationSeconds: decision.durationSeconds });
@@ -261,7 +263,7 @@ export class Broker {
       // the capability's IAM tag guards before the check, and is issued exactly as checked.
       let autoMiss: string | undefined;
       const wa = this.deps.allowlist.workspaceAuto;
-      if (decision.outcome === "approval" && once && wa) {
+      if (decision.outcome === "approval" && once && wa && !humanOnly) {
         // Validate the config before building anything from it: a malformed entry falls back to approval, never crashes.
         const problems = workspaceAutoProblems(this.deps.allowlist);
         const guarded: SessionPolicy = problems.length ? decision.sessionPolicy : { ...decision.sessionPolicy, Statement: [...decision.sessionPolicy.Statement, ...capabilityGuards(req, wa.capabilities, WORKSPACE_GUARD_PREFIX)] };
@@ -373,7 +375,7 @@ export class Broker {
   /** Could an owner delegate approve this pending request right now? False unless the config is sound, a grant is live, the requester is Relay-verified and nothing in it is beyond an owner delegate. */
   private ownerDelegable(p: Pending): boolean {
     const list = this.deps.allowlist;
-    if (ownerDelegatesProblems(list).length || !p.requester.agentId) return false;
+    if (p.request.role === "platform" || ownerDelegatesProblems(list).length || !p.requester.agentId) return false;
     const hasDelegate = this.deps.ownerDelegates.load(this.deps.now()).grants.some((g) =>
       !delegationIdentityMatches(g, p.requester) && (g.principalId === undefined || !!p.requester.principalId));
     return hasDelegate && ownerDelegableProblem(p, list) === undefined;
@@ -402,6 +404,8 @@ export class Broker {
       let owner: (OwnerDelegateGrant & { agentId: string }) | undefined;
       const full = this.configuredFullOwnerDelegate();
       if (!approverCounts(approver, this.deps.allowlist)) {
+        // The platform role changes IAM: only a human on humanApprovers approves it, never a delegate of any kind.
+        if (p.request.role === "platform") return reject(`${approver.name} (${approver.kind}) cannot approve a platform-role request: only a human on humanApprovers can`, p);
         if (full && approver.agentId && fullOwnerIdMatches(full, approver)) {
           if (!brokerName || !once || approver.kind !== "agent" || approver.name === brokerName) return reject("a full owner delegate must approve from its own verified Relay DM", p);
           const conflict = fullOwnerConflict(p.request, p.requester, full, approver);
