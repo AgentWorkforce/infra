@@ -438,6 +438,11 @@ test("dev tier: IAM, identity and audit actions, wildcards, another owner's run 
     assert.equal(held.outcome, "approval", `${action} is not on the dev auto-issue list: ` + held.reasons.join("; "));
     assert.match(held.reasons.join("; "), /not on the dev auto-issue list/);
   }
+  // Review on #778: no browsing of SSM command history (those reads are "*" only, past every instance deny).
+  for (const a of ["ssm:ListCommandInvocations", "ssm:ListCommands"]) assert.ok(!allowlist.devAutoActions!.includes(a), `${a} is not on the dev list`);
+  const status = decide({ ...base, actions: ["ec2:DescribeInstanceStatus"] }, agent, allowlist);
+  if (status.outcome !== "auto") return assert.fail(status.reasons.join("; "));
+  assert.ok(status.sessionPolicy.Statement.some((s) => s.Action?.includes("ec2:DescribeInstanceStatus") && s.Resource === "*"), "DescribeInstanceStatus is granted on *, the only resource EC2 accepts");
   assert.ok(allowlist.devAutoActions!.every((a) => !allowlist.approvalOnly.some((p) => a.toLowerCase() === p.toLowerCase())), "nothing approval-only is on the dev list");
   const human = decide(base, { name: "someone", address: "someone@example", kind: "human" }, allowlist);
   assert.equal(human.outcome, "approval", "a human requester (not an approver) still goes to approval: " + human.reasons.join("; "));
