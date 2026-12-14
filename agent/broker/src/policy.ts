@@ -34,10 +34,22 @@ export interface AutoRule {
 
 export interface AccountPolicy {
   label: string;
-  tier: "sandbox" | "prod";
+  /**
+   * sandbox: allowlisted actions on the run tag issue automatically (scoped role).
+   * dev: a lower environment (Khaliq, 2026-12-13): a request that needs approval only because of the
+   * account's tier, the auto allowlist or account scope issues automatically into the elevated role.
+   * IAM/identity/audit actions, wildcards, another owner's run tag, over-long sessions and the
+   * platform role still go to approval. prod: everything outside the sandbox rules needs approval.
+   */
+  tier: "sandbox" | "dev" | "prod";
   regions?: string[];
   /** platform: the layered-agents platform apply role (IAM on layered-agent-* only). Issued only to a request with role "platform", always on approval. */
   roles: { scoped?: string; elevated?: string; platform?: string };
+  /**
+   * dev tier: resources a dev auto-issued session may never touch, by tag (tag key to values).
+   * agent-hosts protects the broker's own host: root there means the broker role and every approval.
+   */
+  protectedTags?: Record<string, string[]>;
 }
 
 export interface Allowlist {
@@ -49,6 +61,13 @@ export interface Allowlist {
   accounts: Record<string, AccountPolicy>;
   neverIssue: string[];
   approvalOnly: string[];
+  /**
+   * dev tier: the only actions a dev account issues without approval (exact names, any letter case).
+   * An allowlist, not a denylist: the elevated roles are broad (PowerUser), and indirect execution
+   * (State Manager associations, Automation, maintenance windows), delete-capable batch writes and
+   * tagging APIs can't be fenced by action-name patterns. Absent or empty: no dev auto-issue.
+   */
+  devAutoActions?: string[];
   autoRules: AutoRule[];
   /** Agents Khaliq lets approve a narrow slice of requests until a hard expiry. Absent: only humanApprovers approve. */
   delegatedApprovers?: DelegatedApprover[];
@@ -618,12 +637,23 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
 
   const needs: string[] = [];
   if (account.tier !== "sandbox") needs.push(`${account.label} is a ${account.tier} account`);
+  // What still needs a human in a dev account: everything below except the tier, the auto allowlist and account scope.
+  const hardNeeds: string[] = [];
   for (const a of req.actions) {
-    if (a.includes("*")) needs.push(`${a} is a wildcard`);
-    else if (list.approvalOnly.some((p) => globsIntersect(a, p))) needs.push(`${a} needs approval (IAM, identity or audit control)`);
+    if (a.includes("*")) hardNeeds.push(`${a} is a wildcard`);
+    else if (list.approvalOnly.some((p) => globsIntersect(a, p))) hardNeeds.push(`${a} needs approval (IAM, identity or audit control)`);
   }
-  if (req.durationMinutes > list.duration.autoMaxMinutes) needs.push(`${req.durationMinutes} minutes is over the ${list.duration.autoMaxMinutes}-minute auto limit`);
-  if (runTagOwner && runTagOwner !== requester.name) needs.push(`run tag ${req.runTag} belongs to ${runTagOwner}`);
+  if (req.durationMinutes > list.duration.autoMaxMinutes) hardNeeds.push(`${req.durationMinutes} minutes is over the ${list.duration.autoMaxMinutes}-minute auto limit`);
+  if (runTagOwner && runTagOwner !== requester.name) hardNeeds.push(`run tag ${req.runTag} belongs to ${runTagOwner}`);
+  needs.push(...hardNeeds);
+  // Only for the dev tier's automatic issue (review on #776): an agent requester, named non-wildcard resources, no deletes.
+  const devHold: string[] = [];
+  if (requester.kind !== "agent") devHold.push("only agents get dev credentials without approval");
+  if (!req.resources?.length) devHold.push("dev auto-issue needs named resources");
+  for (const r of req.resources ?? []) if (/[*?]/.test(r)) devHold.push(`${r} is a wildcard resource`);
+  for (const a of req.actions) if (/^[^:]+:\w*(Delete|Terminate|Remove|Destroy|Purge|Deregister|Disable|Revoke|Detach)/i.test(a)) devHold.push(`${a} is destructive`);
+  const devAuto = new Set((list.devAutoActions ?? []).map((x) => x.toLowerCase()));
+  for (const a of req.actions) if (!devAuto.has(a.toLowerCase())) devHold.push(`${a} is not on the dev auto-issue list`);
 
   const auto = autoStatements(req, list, namespace, true);
   const accountWide = (req.scope ?? "run-tag") === "account";
@@ -648,13 +678,33 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
     if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
     return { outcome: "auto", roleArn: account.roles.scoped, sessionPolicy: policy, durationSeconds, reasons: [`${account.label}: allowlisted actions on run tag ${req.runTag}`] };
   }
+  if (account.tier === "dev" && hardNeeds.length === 0 && devHold.length === 0 && account.roles.elevated) {
+    const allows = approvalStatements(req, list, namespace);
+    const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list), ...protectedTagDenies(account.protectedTags)] };
+    const size = JSON.stringify(policy).length;
+    if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
+    return { outcome: "auto", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: [`${account.label} is a dev account: issued without approval (no IAM, identity, audit or wildcard action)`] };
+  }
   if (needs.length === 0) needs.push(`${account.label} has no scoped role for automatic issue`);
   if (!account.roles.elevated) return { outcome: "deny", reasons: [...needs, `${account.label} has no approval-tier role configured, so this cannot be issued even with approval`] };
   const allows = approvalStatements(req, list, namespace);
   const policy: SessionPolicy = { Version: "2012-10-17", Statement: [...allows, ...guardStatements(list.tagKey, req.runTag, namespace, allows), ...regionStatement(regions), ...delegateGuards(req, list)] };
   const size = JSON.stringify(policy).length;
   if (size > SESSION_POLICY_MAX_CHARS) return { outcome: "deny", reasons: [`session policy is ${size} characters, over AWS's ${SESSION_POLICY_MAX_CHARS}: split the request`] };
-  return { outcome: "approval", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: needs };
+  return { outcome: "approval", roleArn: account.roles.elevated, sessionPolicy: policy, durationSeconds, reasons: account.tier === "dev" ? [...needs, ...devHold] : needs };
+}
+
+/**
+ * Deny everything on a protected resource, by its tag: aws:ResourceTag for most services and
+ * ssm:resourceTag, which SSM evaluates for a managed instance (SendCommand, StartSession). The
+ * deny is on the existing tag, so CreateTags/DeleteTags on the resource are denied too and the
+ * tag cannot be changed to escape it.
+ */
+export function protectedTagDenies(tags: Record<string, string[]> | undefined): PolicyStatement[] {
+  return Object.entries(tags ?? {}).flatMap(([key, values], i) => [
+    { Sid: `DenyProtectedResource${i}`, Effect: "Deny" as const, Action: ["*"], Resource: "*", Condition: { StringEquals: { [`aws:ResourceTag/${key}`]: values } } },
+    { Sid: `DenyProtectedInstanceSsm${i}`, Effect: "Deny" as const, Action: ["ssm:*"], Resource: "*", Condition: { StringEquals: { [`ssm:resourceTag/${key}`]: values } } },
+  ]);
 }
 
 /** A new run namespace: "<runTag>-<8 random hex>". */

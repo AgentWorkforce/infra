@@ -132,7 +132,7 @@
     },
     "500268966557": {
       "label": "agent-hosts",
-      "tier": "prod",
+      "tier": "dev",
       "regions": [
         "us-east-1",
         "us-west-2"
@@ -140,11 +140,16 @@
       "roles": {
         "elevated": "arn:aws:iam::500268966557:role/agent-broker-elevated",
         "platform": "arn:aws:iam::500268966557:role/agent-broker-layered-platform"
+      },
+      "protectedTags": {
+        "layered-agent:name": [
+          "infra-ops"
+        ]
       }
     },
     "154551280135": {
       "label": "agentrelay-dev",
-      "tier": "prod",
+      "tier": "dev",
       "regions": [
         "us-west-2"
       ],
@@ -182,6 +187,20 @@
     "iam:CreateAccessKey",
     "iam:CreateLoginProfile",
     "iam:UpdateLoginProfile"
+  ],
+  "devAutoActions": [
+    "ssm:SendCommand",
+    "ssm:GetCommandInvocation",
+    "ssm:ListCommandInvocations",
+    "ssm:ListCommands",
+    "ssm:DescribeInstanceInformation",
+    "ec2:DescribeInstances",
+    "ec2:DescribeInstanceStatus",
+    "ec2:RebootInstances",
+    "logs:GetLogEvents",
+    "logs:FilterLogEvents",
+    "logs:DescribeLogStreams",
+    "cloudwatch:GetMetricData"
   ],
   "approvalOnly": [
     "iam:*",

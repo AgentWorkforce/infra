@@ -43,8 +43,8 @@ run "wires_broker_to_its_owned_roles_and_matches_the_allowlist" {
     error_message = "the allowlist's elevated role for the broker account is the one this creates"
   }
   assert {
-    condition     = jsondecode(file("${path.module}/../../allowlist.json")).accounts["500268966557"].tier == "prod"
-    error_message = "the broker account is approval-tier only: no automatic issue"
+    condition     = jsondecode(file("${path.module}/../../allowlist.json")).accounts["500268966557"].tier == "dev"
+    error_message = "the broker account is dev-tier: automatic issue into the elevated role, IAM and the platform role on approval"
   }
   # Not just the mocked ARN: the role actually planned matches the allowlist.
   assert {

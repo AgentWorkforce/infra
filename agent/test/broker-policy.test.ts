@@ -93,12 +93,12 @@ test("the shipped allowlist: auto only in the sandbox, the agent-hosts account a
   assert.equal(allowlist.accounts[SANDBOX]!.roles.elevated, undefined, "no approval-tier role in the sandbox");
   // The broker's own account (the agent hosts'): no automatic issue at all, only Khaliq-approved sessions.
   const hosts = allowlist.accounts["500268966557"]!;
-  assert.equal(hosts.tier, "prod");
+  assert.equal(hosts.tier, "dev", "a lower environment: no approval hop outside IAM, identity, audit, wildcards and the platform role");
   // platform: the approval-only layered-agents platform apply role (role: "platform" requests only).
   assert.deepEqual(hosts.roles, { elevated: "arn:aws:iam::500268966557:role/agent-broker-elevated", platform: "arn:aws:iam::500268966557:role/agent-broker-layered-platform" });
   // The dev account: approval-tier role only, us-west-2 only (the role itself is read-only, terraform/dev).
   const dev = allowlist.accounts["154551280135"]!;
-  assert.equal(dev.tier, "prod");
+  assert.equal(dev.tier, "dev");
   assert.deepEqual(dev.regions, ["us-west-2"]);
   assert.deepEqual(dev.roles, { elevated: "arn:aws:iam::154551280135:role/agent-broker-dev-read" });
   // The prod account: approval-tier role only, us-west-2 only; the role itself can describe one cluster and nothing else (terraform/prod).
@@ -354,7 +354,7 @@ test("approved account-wide sessions: the requested resources, no tag condition,
   assert.deepEqual(guard.Action, ["sqs:TagQueue"], "only the guard actions the session could otherwise use");
 });
 
-test("a runner request in the agent-hosts account: approval only, named resources, wildcard-only reads apart, at most 60 minutes", () => {
+test("a runner request in the agent-hosts (dev) account: a wildcard session ARN and TerminateSession keep it on approval, named resources, wildcard-only reads apart, at most 60 minutes", () => {
   // Fake identifiers (CONTRIBUTING.md): the shape of legacy-copy's request.
   const RES = [
     "arn:aws:secretsmanager:us-east-1:500268966557:secret:example/runner-secret-AbCdEf",
@@ -389,7 +389,7 @@ test("a runner request in the agent-hosts account: approval only, named resource
   assert.deepEqual(by("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeSessions"]);
   assert.equal(by("ApprovedWithoutResourceLevelPermissions").Resource, "*");
   assert.deepEqual(by("DenyOutsideRegions").Condition, { StringNotEquals: { "aws:RequestedRegion": ["us-east-1"] } });
-  assert.match(d.reasons.join("; "), /agent-hosts is a prod account/);
+  assert.match(d.reasons.join("; "), /agent-hosts is a dev account/);
   assert.equal(decide(runner({ durationMinutes: 720 }), agent, allowlist).outcome, "deny", "12 h is refused: at most 60 minutes per request");
   // IAM matches actions case-insensitively, so a differently capitalised read still lands on "*".
   const mixed = decide(runner({ actions: ["ssm:SendCommand", "ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"] }), agent, allowlist);
@@ -399,6 +399,60 @@ test("a runner request in the agent-hosts account: approval only, named resource
   assert.deepEqual(mixedBy("ApprovedAccountWide").Action, ["ssm:SendCommand"]);
   assert.deepEqual(mixedBy("ApprovedWithoutResourceLevelPermissions").Action, ["ssm:getcommandinvocation", "ssm:DESCRIBESESSIONS"]);
   assert.equal(mixedBy("ApprovedWithoutResourceLevelPermissions").Resource, "*");
+});
+
+test("dev tier: IAM, identity and audit actions, wildcards, another owner's run tag and the platform role still go to approval", () => {
+  const base: CredentialRequest = {
+    account: "500268966557", purpose: "dev change", actions: ["ssm:SendCommand"], durationMinutes: 30, runTag: "example-dev", scope: "account",
+    resources: ["arn:aws:ec2:us-west-2:500268966557:instance/i-0123456789abcdef0"], regions: ["us-west-2"],
+    delivery: { kind: "encrypted", publicKey: Buffer.alloc(32, 9).toString("base64") },
+  };
+  assert.equal(decide(base, agent, allowlist).outcome, "auto");
+  const dev = decide({ ...base, account: "154551280135", resources: ["arn:aws:ec2:us-west-2:154551280135:instance/i-0123456789abcdef0"] }, agent, allowlist);
+  assert.equal(dev.outcome, "auto", "agentrelay-dev is dev too: " + dev.reasons.join("; "));
+  const iam = decide({ ...base, actions: ["iam:PassRole"], resources: ["arn:aws:iam::500268966557:role/example"] }, agent, allowlist);
+  assert.equal(iam.outcome, "approval", iam.reasons.join("; "));
+  const wild = decide({ ...base, actions: ["ssm:*"] }, agent, allowlist);
+  assert.equal(wild.outcome, "approval", wild.reasons.join("; "));
+  const platform = decide({ ...base, role: "platform" }, agent, allowlist);
+  assert.equal(platform.outcome, "approval", platform.reasons.join("; "));
+  const issued = decide(base, agent, allowlist);
+  if (issued.outcome !== "auto") return assert.fail(issued.reasons.join("; "));
+  const deny = issued.sessionPolicy.Statement.filter((s) => s.Sid.startsWith("DenyProtected"));
+  assert.deepEqual(allowlist.accounts["500268966557"]!.protectedTags, { "layered-agent:name": ["infra-ops"] }, "the broker's own host is protected");
+  assert.deepEqual(deny.map((s) => [s.Action, s.Condition]), [
+    [["*"], { StringEquals: { "aws:ResourceTag/layered-agent:name": ["infra-ops"] } }],
+    [["ssm:*"], { StringEquals: { "ssm:resourceTag/layered-agent:name": ["infra-ops"] } }],
+  ], "a dev auto session can never touch the broker host, and cannot retag it");
+  // Review on #776: only the dev auto-issue list issues without approval; indirect execution,
+  // delete-capable batch writes and tagging APIs stay on approval.
+  for (const [action, resource] of [
+    ["ssm:UpdateAssociation", "arn:aws:ssm:us-west-2:500268966557:association/0123456789abcdef0"],
+    ["ssm:CreateAssociation", "arn:aws:ssm:us-west-2::document/AWS-RunShellScript"],
+    ["ssm:StartAutomationExecution", "arn:aws:ssm:us-west-2::automation-definition/AWS-RunShellScript:$DEFAULT"],
+    ["dynamodb:BatchWriteItem", "arn:aws:dynamodb:us-west-2:500268966557:table/example"],
+    ["ecr:TagResource", "arn:aws:ecr:us-west-2:500268966557:repository/example"],
+    ["ec2:ModifyInstanceAttribute", "arn:aws:ec2:us-west-2:500268966557:instance/i-0123456789abcdef0"],
+  ]) {
+    const held = decide({ ...base, actions: [action!], resources: [resource!] }, agent, allowlist);
+    assert.equal(held.outcome, "approval", `${action} is not on the dev auto-issue list: ` + held.reasons.join("; "));
+    assert.match(held.reasons.join("; "), /not on the dev auto-issue list/);
+  }
+  assert.ok(allowlist.devAutoActions!.every((a) => !allowlist.approvalOnly.some((p) => a.toLowerCase() === p.toLowerCase())), "nothing approval-only is on the dev list");
+  const human = decide(base, { name: "someone", address: "someone@example", kind: "human" }, allowlist);
+  assert.equal(human.outcome, "approval", "a human requester (not an approver) still goes to approval: " + human.reasons.join("; "));
+  const wildRes = decide({ ...base, resources: ["arn:aws:ec2:us-west-2:500268966557:instance/*"] }, agent, allowlist);
+  assert.equal(wildRes.outcome, "approval", "a wildcard resource goes to approval: " + wildRes.reasons.join("; "));
+  const noRes = decide({ ...base, resources: undefined }, agent, allowlist);
+  assert.equal(noRes.outcome, "approval", "no named resources goes to approval: " + noRes.reasons.join("; "));
+  for (const action of ["ecr:BatchDeleteImage", "ecr:DeleteRepository", "s3:DeleteObject", "ec2:TerminateInstances", "ssm:DeregisterManagedInstance"]) {
+    const one = decide({ ...base, actions: [action], resources: ["arn:aws:ecr:us-west-2:500268966557:repository/example"] }, agent, allowlist);
+    assert.equal(one.outcome, "approval", `${action} alone goes to approval: ` + one.reasons.join("; "));
+  }
+  const del = decide({ ...base, actions: ["ecr:BatchDeleteImage", "ecr:DeleteRepository"], resources: ["arn:aws:ecr:us-west-2:500268966557:repository/example"] }, agent, allowlist);
+  assert.equal(del.outcome, "approval", "deletes go to approval: " + del.reasons.join("; "));
+  const prod = decide({ ...base, account: "786098391924", resources: ["arn:aws:ec2:us-west-2:786098391924:instance/i-0123456789abcdef0"] }, agent, allowlist);
+  assert.equal(prod.outcome, "approval", "a prod account is unchanged: " + prod.reasons.join("; "));
 });
 
 test("the session pipeline Lambda in the sessions account: approval only, its configuration and its log group, nothing else", () => {

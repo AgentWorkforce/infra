@@ -17,6 +17,10 @@ import { dmChannelId, type RelayAgent, type RelayApi, type RelayMessage } from "
 import type { StsClient } from "../broker/src/sts.ts";
 
 const shipped = JSON.parse(readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8")) as Allowlist;
+// These tests drive the approval and delegation path; the shipped agent-hosts account is
+// dev-tier (auto-issue), so pin it back to prod here to keep exercising approval.
+shipped.accounts["500268966557"]!.tier = "prod";
+shipped.accounts["154551280135"]!.tier = "prod"; // the workspaceAuto capabilities are exercised against a prod-tier dev account
 const HOSTS = "500268966557";
 const NOW = new Date("2026-11-16T12:00:00Z");
 const WS = shipped.workspaceAuto!.workspaceId;

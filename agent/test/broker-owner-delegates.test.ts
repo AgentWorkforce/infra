@@ -23,6 +23,9 @@ import type { StsClient } from "../broker/src/sts.ts";
 
 const shippedText = readFileSync(new URL("../broker/allowlist.json", import.meta.url), "utf8");
 const shipped = JSON.parse(shippedText) as Allowlist;
+// These tests drive the approval and delegation path; the shipped agent-hosts account is
+// dev-tier (auto-issue), so pin it back to prod here to keep exercising approval.
+shipped.accounts["500268966557"]!.tier = "prod";
 const example = JSON.parse(readFileSync(new URL("../broker/owner-delegates.example.json", import.meta.url), "utf8")) as { version: number; grantedBy: string; delegates: Record<string, unknown>[] };
 
 const HOSTS = "500268966557";
