@@ -430,6 +430,10 @@ test("dev tier: IAM, identity and audit actions, wildcards, another owner's run 
   assert.equal(wildRes.outcome, "approval", "a wildcard resource goes to approval: " + wildRes.reasons.join("; "));
   const noRes = decide({ ...base, resources: undefined }, agent, allowlist);
   assert.equal(noRes.outcome, "approval", "no named resources goes to approval: " + noRes.reasons.join("; "));
+  for (const action of ["ecr:BatchDeleteImage", "ecr:DeleteRepository", "s3:DeleteObject", "ec2:TerminateInstances", "ssm:DeregisterManagedInstance"]) {
+    const one = decide({ ...base, actions: [action], resources: ["arn:aws:ecr:us-west-2:500268966557:repository/example"] }, agent, allowlist);
+    assert.equal(one.outcome, "approval", `${action} alone goes to approval: ` + one.reasons.join("; "));
+  }
   const del = decide({ ...base, actions: ["ecr:BatchDeleteImage", "ecr:DeleteRepository"], resources: ["arn:aws:ecr:us-west-2:500268966557:repository/example"] }, agent, allowlist);
   assert.equal(del.outcome, "approval", "deletes go to approval: " + del.reasons.join("; "));
   const prod = decide({ ...base, account: "786098391924", resources: ["arn:aws:ec2:us-west-2:786098391924:instance/i-0123456789abcdef0"] }, agent, allowlist);

@@ -644,7 +644,7 @@ export function decide(req: CredentialRequest, requester: Principal, list: Allow
   if (requester.kind !== "agent") devHold.push("only agents get dev credentials without approval");
   if (!req.resources?.length) devHold.push("dev auto-issue needs named resources");
   for (const r of req.resources ?? []) if (/[*?]/.test(r)) devHold.push(`${r} is a wildcard resource`);
-  for (const a of req.actions) if (/^[^:]+:(Delete|Terminate|Remove|Destroy|Purge|Deregister|Disable|Revoke|Detach)/i.test(a)) devHold.push(`${a} is destructive`);
+  for (const a of req.actions) if (/^[^:]+:\w*(Delete|Terminate|Remove|Destroy|Purge|Deregister|Disable|Revoke|Detach)/i.test(a)) devHold.push(`${a} is destructive`);
 
   const auto = autoStatements(req, list, namespace, true);
   const accountWide = (req.scope ?? "run-tag") === "account";
