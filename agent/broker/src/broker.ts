@@ -246,7 +246,9 @@ export class Broker {
         return { requestId, outcome: "denied", reasons: decision.reasons, account: String(req.account) };
       }
       const digest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: decision.sessionPolicy, durationSeconds: decision.durationSeconds });
-      if (once && decision.outcome === "approval") {
+      // The platform role is issued only on a human approver's approval: no renewal, workspace or other automatic path.
+      const humanOnly = req.role === "platform";
+      if (once && decision.outcome === "approval" && !humanOnly) {
         const renewal = this.checkRunTagRenewal(req, requester, run, decision.roleArn);
         if (renewal) {
           const autoDigest = requestDigest({ request: req, requester, roleArn: decision.roleArn, sessionPolicy: renewal.policy, durationSeconds: decision.durationSeconds });
@@ -261,7 +263,7 @@ export class Broker {
       // the capability's IAM tag guards before the check, and is issued exactly as checked.
       let autoMiss: string | undefined;
       const wa = this.deps.allowlist.workspaceAuto;
-      if (decision.outcome === "approval" && once && wa) {
+      if (decision.outcome === "approval" && once && wa && !humanOnly) {
         // Validate the config before building anything from it: a malformed entry falls back to approval, never crashes.
         const problems = workspaceAutoProblems(this.deps.allowlist);
         const guarded: SessionPolicy = problems.length ? decision.sessionPolicy : { ...decision.sessionPolicy, Statement: [...decision.sessionPolicy.Statement, ...capabilityGuards(req, wa.capabilities, WORKSPACE_GUARD_PREFIX)] };

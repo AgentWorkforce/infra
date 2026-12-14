@@ -88,6 +88,15 @@ test("a verified workspace agent gets project secrets with no approval; audited 
   assert.deepEqual(lines.map((l) => l.kind), ["requested", "approved", "issued"]);
 });
 
+test("the platform role never goes through workspace auto-issue: a request inside a capability with role platform stays pending for a human", async () => {
+  const { broker, calls } = setup();
+  const r = await broker.requestViaRelay(relay([msg("7000099", AGENT, JSON.stringify({ ...req(), role: "platform" }))]), "7000099", BROKER);
+  assert.equal(r.outcome, "pending-approval", r.reasons.join("; "));
+  assert.equal(r.roleArn, "arn:aws:iam::500268966557:role/agent-broker-layered-platform");
+  assert.equal(calls.length, 0, "nothing is issued");
+  assert.doesNotMatch(r.reasons.join("; "), /issued without approval/);
+});
+
 test("SSM on the runner is issued too, with the IAM tag guard in the policy it gets", async () => {
   const { broker, calls } = setup();
   const ssm = req({ actions: ["ssm:StartSession", "ssm:SendCommand", "ssm:GetCommandInvocation"], resources: [RUNNER, SHELL_DOC] });

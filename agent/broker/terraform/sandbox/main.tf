@@ -49,7 +49,7 @@ locals {
   # profile) must be added here deliberately in its own reviewed change.
   # The layered-agents platform apply role (approval only; created with the
   # AWS CLI on Khaliq's direct instruction, 2026-12-12).
-  agent_hosts_platform_role_arn = "arn:aws:iam::${var.broker_account_id}:role/agent-broker-layered-platform"
+  agent_hosts_platform_role_arn = one([for a in values(local.accounts) : a.roles.platform if a.label == "agent-hosts"])
   root_target_role_arns = [
     local.scoped_role_arn,
     local.agent_hosts_elevated_role_arn,

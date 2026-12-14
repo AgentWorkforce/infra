@@ -55,7 +55,7 @@ run "wires_broker_to_its_owned_roles_and_matches_the_allowlist" {
     condition = toset(module.broker_role.permissions_policy.Statement[0].Resource) == toset([
       "arn:aws:iam::805532413586:role/agent-broker-sandbox-scoped",
       "arn:aws:iam::500268966557:role/agent-broker-elevated",
-      "arn:aws:iam::500268966557:role/agent-broker-layered-platform",
+      jsondecode(file("${path.module}/../../allowlist.json")).accounts["500268966557"].roles.platform,
       "arn:aws:iam::154551280135:role/agent-broker-dev-read",
       "arn:aws:iam::786098391924:role/agent-broker-prod-read",
       "arn:aws:iam::941433935742:role/agent-broker-sessions-read",
