@@ -91,6 +91,7 @@ def run(host):
             status(host, "ready")
             name, data = mint(host)
             ssh.stdin.write(data + b"\n")
+            ssh.stdin.flush()
             # Keep stdin open as a lifetime signal until the guest exits.
             del data
             signal.alarm(0)
