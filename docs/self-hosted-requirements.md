@@ -1482,7 +1482,7 @@ chart `agent-relay` · values [`values-gcp-proof.yaml`](../charts/agent-relay/va
 | shipped | [Chart-managed Amazon RDS CA (global.rdsCa)](#opt-rds-ca-managed) | `""`, `<aws-region>`, `global` | `""` | values `global.rdsCa.bundle`, `global.rdsCa.bundleSha256` |
 | shipped | [Control deployment default session-sharing mode](#opt-relay-control-sharing-mode) | (no default), `all`, `new`, `selected` | (no default) | values `sharing.defaultMode`, `sharing.overrideRoles`; env `SELFHOST_DEFAULT_SHARING_MODE`, `SELFHOST_SHARING_MODE_OVERRIDE_ROLES` |
 | shipped | [Control capture policy check on the direct-upload credentials ask](#opt-relay-control-capture-policy-uploads) | (no default), `report`, `enforce` | (no default) | values `capturePolicyUploads`; env `SELFHOST_CAPTURE_POLICY_UPLOADS` |
-| shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
+| shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
 | shipped | [Control hosted MCP Relay message wake-ups (relay-events)](#opt-relay-control-mcp-events) | `false`, `true` | `false` | values `mcpEvents.enabled`, `mcpEvents.pump.enabled`, `secretKeys.mcpProviderEventsToken`; env `SELFHOST_MCP_EVENTS`, `SELFHOST_MCP_EVENTS_PUMP`, `SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE` |
 | shipped | [Control collector analytics adapter](#opt-relay-control-collector-analytics) | `false`, `true` | `false` | values `analytics.*`; env `SELFHOST_ANALYTICS_DESTINATION`, `SELFHOST_ANALYTICS_PROFILE`, `SELFHOST_ANALYTICS_DEPLOYMENT_ID`, `SELFHOST_ANALYTICS_COLLECTOR_URL`, `SELFHOST_ANALYTICS_COLLECTOR_TOKEN_FILE`, `SELFHOST_ANALYTICS_COLLECTOR_CA_FILE`; Secret `<Control component-bound analytics producer Secret>` keys `token` |
 | shipped | [Control advertises relaygate under gate-only](#opt-relay-control-relaygate-public-url) | `off`, `on` | `off` | values `services.relaycastPublicUrl`; env `SELFHOST_RELAYGATE_PUBLIC_URL` |
@@ -1808,7 +1808,7 @@ chart `agent-relay` · values [`values-eks.yaml`](../charts/agent-relay/values-e
 | shipped | [CA bundle for verifying the Postgres server certificate (postgresCa)](#opt-postgres-ca-bundle) | `false`, `true` | `true` | values `worker.postgresCa.*`, `alleyoop.postgresCa.*`, `relay-control:postgresCa.*`, `relaychief-control:postgresCa.*`, `relayfile-control:postgresCa.*`; env `NODE_EXTRA_CA_CERTS`, `PGSSLROOTCERT` |
 | shipped | [Control deployment default session-sharing mode](#opt-relay-control-sharing-mode) | (no default), `all`, `new`, `selected` | (no default) | values `sharing.defaultMode`, `sharing.overrideRoles`; env `SELFHOST_DEFAULT_SHARING_MODE`, `SELFHOST_SHARING_MODE_OVERRIDE_ROLES` |
 | shipped | [Control capture policy check on the direct-upload credentials ask](#opt-relay-control-capture-policy-uploads) | (no default), `report`, `enforce` | (no default) | values `capturePolicyUploads`; env `SELFHOST_CAPTURE_POLICY_UPLOADS` |
-| shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
+| shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
 | shipped | [Control hosted MCP Relay message wake-ups (relay-events)](#opt-relay-control-mcp-events) | `false`, `true` | `false` | values `mcpEvents.enabled`, `mcpEvents.pump.enabled`, `secretKeys.mcpProviderEventsToken`; env `SELFHOST_MCP_EVENTS`, `SELFHOST_MCP_EVENTS_PUMP`, `SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE` |
 | shipped | [Control collector analytics adapter](#opt-relay-control-collector-analytics) | `false`, `true` | `false` | values `analytics.*`; env `SELFHOST_ANALYTICS_DESTINATION`, `SELFHOST_ANALYTICS_PROFILE`, `SELFHOST_ANALYTICS_DEPLOYMENT_ID`, `SELFHOST_ANALYTICS_COLLECTOR_URL`, `SELFHOST_ANALYTICS_COLLECTOR_TOKEN_FILE`, `SELFHOST_ANALYTICS_COLLECTOR_CA_FILE`; Secret `<Control component-bound analytics producer Secret>` keys `token` |
 | shipped | [Control advertises relaygate under gate-only](#opt-relay-control-relaygate-public-url) | `off`, `on` | `off` | values `services.relaycastPublicUrl`; env `SELFHOST_RELAYGATE_PUBLIC_URL` |
@@ -3564,9 +3564,12 @@ ingestEdge.capturePolicyUploads.
 
 **Control delegation signing key** · shipped · chart `relay-control` · profiles relay-control, agent-relay, agent-relay-aks-native
 
-Set secretKeys.delegationSigningKey to a dedicated data key in existingSecret
-to sign delegated owner approvals. Only the API container receives this
-reference. Both the raw and file environment names are reserved from extraEnv.
+For standalone Control, set `secretKeys.delegationSigningKey` to a dedicated
+data key in `existingSecret` to sign delegated owner approvals. For the
+`agent-relay` and `agent-relay-aks-native` profiles, use
+`relay-control.secretKeys.delegationSigningKey` and `relay-control.existingSecret`.
+Only the API container receives this reference. Both the raw and file
+environment names are reserved from extraEnv.
 
 - Default: `""`
 - Choices: `""`: No delegation signing key reference.; `Secret data key`: Sets SELFHOST_DELEGATION_SIGNING_KEY on the API only. The file alias is reserved.

@@ -16,6 +16,7 @@
 #   chart        the chart (or list) whose values/templates the entry maps to
 #   values       chart value paths. Umbrella paths (chart sessions-pipeline) under worker./alleyoop.
 #                are the subcharts' paths. A trailing .* covers every path below it.
+#   values_prefix  optional subchart prefix by profile for the generated values column
 #   env          env vars the charts render for it
 #   secrets      [{name, name_paths, keys: [{key, key_path}], note}]; name/key may be a
 #                map by profile (default: the fallback). name_paths/key_path are resolved
@@ -7545,10 +7546,14 @@ entries:
     title: Control delegation signing key
     chart: relay-control
     description: |
-      Set secretKeys.delegationSigningKey to a dedicated data key in existingSecret
-      to sign delegated owner approvals. Only the API container receives this
-      reference. Both the raw and file environment names are reserved from extraEnv.
+      For standalone Control, set `secretKeys.delegationSigningKey` to a dedicated
+      data key in `existingSecret` to sign delegated owner approvals. For the
+      `agent-relay` and `agent-relay-aks-native` profiles, use
+      `relay-control.secretKeys.delegationSigningKey` and `relay-control.existingSecret`.
+      Only the API container receives this reference. Both the raw and file
+      environment names are reserved from extraEnv.
     values: [secretKeys.delegationSigningKey]
+    values_prefix: { agent-relay: relay-control, agent-relay-aks-native: relay-control }
     env: [SELFHOST_DELEGATION_SIGNING_KEY, SELFHOST_DELEGATION_SIGNING_KEY_FILE]
     profiles: [relay-control, agent-relay, agent-relay-aks-native]
     provided_by: operator
