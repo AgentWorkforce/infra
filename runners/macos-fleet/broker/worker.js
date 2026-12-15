@@ -1,4 +1,4 @@
-// fleet-runner-jit: one endpoint, POST /mint. A Mac authenticates with its
+// fleet-runner-jit: POST /mint and GET /idle/cloud. A Mac authenticates with its
 // own key (Authorization: Bearer <key>); the sha256 of that key selects the
 // repo, installation and runner name it may mint for. The Worker then signs
 // a GitHub App JWT, takes a short installation token scoped to that one repo
@@ -66,16 +66,40 @@ async function mint(env, machine, slot) {
   return { name, config: jit.encoded_jit_config };
 }
 
+// The Cloud workflow has a separate read capability. Never accept a
+// caller-supplied repository, runner name or GitHub permission here.
+async function cloudIdle(env) {
+  const jwt = await appJwt(env);
+  const repo = "/repos/AgentWorkforce/cloud";
+  const { id } = await gh(repo + "/installation", jwt);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid installation");
+  const { token } = await gh(`/app/installations/${id}/access_tokens`, jwt,
+    { repositories: ["cloud"], permissions: { administration: "read" } });
+  const { runners, total_count } = await gh(repo + "/actions/runners?per_page=100", token);
+  if (!Array.isArray(runners) || runners.length !== total_count) return false;
+  const live = runners.filter(r => r.status === "online" &&
+    r.labels.some(label => label.name === "dogpatch-mini-cloud"));
+  return live.length === 1 && live[0].busy === false &&
+    /^dogpatch-mini-cloud-[a-z0-9]+$/.test(live[0].name);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") return text(200, "ok\n");
-    if (url.pathname !== "/mint" || request.method !== "POST") return text(404, "not found\n");
+    const idle = url.pathname === "/idle/cloud" && request.method === "GET";
+    if (!idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
 
     const auth = request.headers.get("authorization") || "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth);
     if (!m) return text(401, "unauthorized\n");
     const keyId = await sha256Hex(m[1]);
+    if (idle) {
+      if (keyId !== env.CLOUD_IDLE_READ_SHA256) return text(403, "forbidden");
+      try { return text(200, await cloudIdle(env) ? "idle" : "unavailable"); }
+      catch { return text(503, "unavailable"); }
+    }
+    if (keyId === env.CLOUD_IDLE_READ_SHA256) return text(403, "forbidden");
     let machines = {};
     try { machines = JSON.parse(env.MACHINE_KEYS || "{}"); } catch { return text(500, "MACHINE_KEYS is not JSON\n"); }
     // Keep the original fleet mapping independent. Each new binding can

@@ -30,6 +30,17 @@ class SlotTest(unittest.TestCase):
         for f in ("runner.tgz", "source.tgz"):
             (self.s.INPUT / f).touch()
 
+    def test_no_nat_fallback(self):
+        self.s.SOFTNET = self.s.INPUT / "softnet"
+        with self.assertRaises(FileNotFoundError):
+            self.s.boot("listen")
+        self.s.SOFTNET.touch()
+        with self.assertRaises(RuntimeError):
+            self.s.boot("listen")
+        self.s.tart.assert_not_called()
+        self.assertIn("out @host", self.s.BLOCKED)
+        self.assertIn("out 100.64.0.0/10", self.s.BLOCKED)
+
     def test_stale_job(self):
         self.s.DISK.mkdir()
 

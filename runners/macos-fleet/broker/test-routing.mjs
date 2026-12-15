@@ -36,3 +36,27 @@ for (const [key,slot,repo,label] of [
   assert.equal(url,"https://api.github.com/repos/AgentWorkforce/"+repo+"/actions/runners/generate-jitconfig");
   assert.deepEqual(body.labels,[label]);
 }
+
+env.CLOUD_IDLE_READ_SHA256 = hash("reader");
+const idle = key => broker.fetch(new Request("https://example.org/idle/cloud", {
+  headers: {authorization:"Bearer "+key}
+}), env);
+assert.equal((await request("reader","cloud")).status,403);
+assert.equal((await idle("dp")).status,403);
+const row = {name:"dogpatch-mini-cloud-test",status:"online",busy:false,labels:[{name:"dogpatch-mini-cloud"}]};
+let registrations = [row];
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith("/repos/AgentWorkforce/cloud/installation")) return Response.json({id:456});
+  if (url.endsWith("/app/installations/456/access_tokens")) {
+    assert.deepEqual(JSON.parse(init.body), {repositories:["cloud"], permissions:{administration:"read"}});
+    return Response.json({token:"fixture"});
+  }
+  assert.equal(url,"https://api.github.com/repos/AgentWorkforce/cloud/actions/runners?per_page=100");
+  return Response.json({runners:registrations,total_count:registrations.length});
+};
+assert.equal(await (await idle("reader")).text(),"idle");
+for (registrations of [[],[row,row],[{...row,busy:true}],[{...row,status:"offline"}],[{...row,name:"other"}]]) {
+  assert.equal(await (await idle("reader")).text(),"unavailable");
+}
+globalThis.fetch = async () => { throw new Error("test outage"); };
+assert.equal((await idle("reader")).status,503);

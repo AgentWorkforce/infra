@@ -4,11 +4,13 @@
 import contextlib
 import fcntl
 import getpass
+import grp
 import hashlib
 import os
 import select
 import shutil
 import signal
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -79,7 +81,34 @@ def guest(command, **kwargs):
     return tart("exec", "-i", VM, "/bin/bash", "-ec", command, **kwargs)
 
 
+SOFTNET = Path("/Library/PrivilegedHelperTools/com.agentworkforce.relayci/softnet")
+SOFTNET_SHA = "2ea5572268f814317bc3944d1352032f1f4dafe00bfe453eefc64e9dc32627a3"
+# Explicitly block the vmnet gateway as well as private and tailnet addresses.
+BLOCKED = "out @host,in 0.0.0.0/0,out 10.0.0.0/8,out 172.16.0.0/12,out 192.168.0.0/16,out 169.254.0.0/16,out 100.64.0.0/10"
+
+
+def network():
+    helper = SOFTNET.stat()
+    parent = SOFTNET.parent.stat()
+    if (
+        SOFTNET.resolve() != SOFTNET
+        or not stat.S_ISREG(helper.st_mode)
+        or parent.st_uid != 0
+        or parent.st_mode & 0o022
+        or helper.st_uid != 0
+        or stat.S_IMODE(helper.st_mode) != 0o4750
+        or helper.st_gid != grp.getgrnam("relayci_net").gr_gid
+        or not os.access(SOFTNET, os.X_OK)
+    ):
+        raise RuntimeError("Unsafe or inaccessible Softnet installation")
+    with SOFTNET.open("rb") as src:
+        if hashlib.file_digest(src, "sha256").hexdigest() != SOFTNET_SHA:
+            raise RuntimeError("Unexpected Softnet digest")
+    return dict(os.environ, PATH=f"{SOFTNET.parent}:/usr/bin:/bin:/usr/sbin:/sbin")
+
+
 def boot(mode):
+    env = network()
     INPUT.mkdir(mode=0o700)
     os.link(ARCHIVE, INPUT / "runner.tgz")
     if mode == "build":
@@ -93,7 +122,18 @@ def boot(mode):
     tart("set", VM, "--cpu", "4", "--memory", str(MEMORY))
     with (ROOT / "boot.log").open("wb") as out:
         proc = sp.Popen(
-            [TART, "run", *FLAGS, "--dir", f"input:{INPUT}:ro", VM],
+            [
+                TART,
+                "run",
+                *FLAGS,
+                "--net-softnet",
+                "--net-softnet-block",
+                BLOCKED,
+                "--dir",
+                f"input:{INPUT}:ro",
+                VM,
+            ],
+            env=env,
             stdin=sp.DEVNULL,
             stdout=out,
             stderr=out,

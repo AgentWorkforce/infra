@@ -28,8 +28,10 @@ than 100 GiB free prevents startup. A process lock prevents overlapping
 jobs. The only mount into the guest is a read-only input directory with
 the verified runner archive. For local build tests it also contains a
 git archive of tracked files. There is no checkout, home, or credential
-mount. Clipboard, audio and USB passthrough are disabled. Default NAT
-allows outbound network access including reachable private services.
+mount. Clipboard, audio and USB passthrough are disabled. The VM launcher requires the
+pinned Softnet helper and refuses to fall back to shared NAT. Host gateway,
+private IPv4, link-local and tailnet destinations are blocked. Verify
+network policy on each host before enabling automatic routes.
 Do not enable untrusted pull requests, signing or releases.
 
 Each VM handles one job. Normal exit, errors and catchable termination
@@ -41,7 +43,14 @@ previous workspace or dependency tree is copied to the next VM.
 
 ## Provisioning and checks
 
-1. Run setup-vm.sh on each mini as its operator with Homebrew Python 3.11+
+1. On macOS 26+ download Softnet 0.26.0 from the upstream release into
+   isolation/ beside install-isolation.sh. Verify the tarball SHA-256
+   `8469759f9cdfaaba52a150b629877985129308461702bc074c3ad7727837db82`
+   before extracting. With local administrator approval run install-isolation.sh
+   as the operator. It checks the executable hash, creates the relayci_net
+   group and installs a root-owned mode 4750 helper restricted to that group.
+   Softnet can adjust the host DHCP lease time. Reconnect after installation.
+   Run setup-vm.sh on each mini as its operator with Homebrew Python 3.11+
    and a mounted external drive. It verifies the pinned Tart and runner
    downloads. Keep vm-job.py and test-vm-cleanup.sh together under
    ~/.local/share/relay-ci-1215. Only Dogpatch needs the template step.
@@ -64,7 +73,8 @@ previous workspace or dependency tree is copied to the next VM.
    --install. Run install-idle-reporter.sh --install once. Verify with
    report-idle.sh and GitHub Actions runner status. The authenticated gh
    session and the SSH key must be available to user launchd.
-5. To drain, stop publishing with install-idle-reporter.sh --stop, wait
+5. For Cloud, disable CI_MINI_ROUTE_ENABLED and drain assigned jobs first.
+   To drain SF, stop publishing with install-idle-reporter.sh --stop, wait
    for the 120-second observation window to expire, and verify no queued
    or active jobs for the label. Run install-vm-controller.sh HOST --stop.
    If the SSH session disappeared, check the remote job lock before
@@ -80,3 +90,14 @@ reporter uses --publish --prune to remove older IDs only when the controller's
 current runner is the sole online match for its prefix and label. It checks
 the old ID again and skips busy or online registrations. Run clean-offline.py
 without arguments to preview candidates.
+
+
+## Cloud status
+
+Only SF uses the operator heartbeat variable. Cloud asks the broker for
+GET /idle/cloud using a dedicated read capability. Provision its SHA-256
+digest as CLOUD_IDLE_READ_SHA256 and the matching Cloud Actions secret as
+DOGPATCH_IDLE_READ. Rotate them together with routing disabled. This key
+cannot mint runners. The broker restricts the temporary installation token
+to Cloud with administration read and returns only idle or unavailable.
+The operator still uses gh to prune offline runner registrations.

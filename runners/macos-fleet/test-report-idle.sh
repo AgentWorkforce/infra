@@ -21,7 +21,7 @@ chmod +x "$d/gh"
 if grep -q '^variable ' "$d/dry"; then exit 1; fi
 ./report-idle.sh --publish >"$d/log"
 grep -Eq '^variable set CI_MINI_IDLE_AT --repo AgentWorkforce/relay-app --body [0-9]{10}$' "$d/log"
-grep -qx 'variable delete CI_MINI_IDLE_AT --repo AgentWorkforce/cloud' "$d/log"
+if grep -q 'AgentWorkforce/cloud' "$d/log"; then exit 1; fi
 echo "idle report checks passed"
 if FAIL_SF=1 ./report-idle.sh --publish >"$d/partial"; then exit 1; fi
-grep -qx 'variable delete CI_MINI_IDLE_AT --repo AgentWorkforce/cloud' "$d/partial"
+if grep -q 'AgentWorkforce/cloud' "$d/partial"; then exit 1; fi

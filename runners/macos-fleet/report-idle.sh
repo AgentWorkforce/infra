@@ -5,6 +5,8 @@ set -euo pipefail
 case ${1:-} in ''|--publish) ;; *) exit 64 ;; esac
 failed=0
 for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
+  # Cloud queries the broker directly. Never write Cloud variables here.
+  if [[ ${1:-} == --publish && $repo == AgentWorkforce/cloud ]]; then continue; fi
   case "$repo" in
     AgentWorkforce/relay-app) label=sf-mini-relay ;;
     AgentWorkforce/cloud) label=dogpatch-mini-cloud ;;
