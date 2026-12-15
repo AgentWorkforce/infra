@@ -73,10 +73,11 @@ agent ──Relay DM──▶ layered-infra-ops (broker)
           deny ◀──────┼──────▶ auto (sandbox, own run tag)
                       │                    │
                       ▼                    ▼
-        pending: DM khaliq-gant      host role ─▶ agent-cred-broker ─▶ target role
-        "approve <id> <digest>"      (AssumeRole, session policy, tags, SourceIdentity)
-                      │                    │
-     Khaliq (human) ──┘                    ▼
+        pending: infra-ops files      host role ─▶ agent-cred-broker ─▶ target role
+        request_owner_approval        (AssumeRole, session policy, tags, SourceIdentity)
+        and reads the decision              │
+        (broker integration gap:             ▼
+         leave pending until usable)
                                out-of-band delivery (file 0600 | 1Password item)
                                            │
 agent ◀──Relay reply: request id, pointer, expiry, access key id (no secret)
@@ -89,7 +90,7 @@ agent ◀──Relay reply: request id, pointer, expiry, access key id (no secre
 | Never | `sts:*`, `organizations:*`, `account:*`, billing, `iam:CreateAccessKey` / login profiles, `*`, or any wildcard that overlaps them; an account not on the allowlist; a bad shape (duration outside 15 to 60 min, run tag, region) | Refused, audited, STS never called |
 | Auto | Sandbox account `805532413586`, every action literal and on an `autoRules` entry, scope `run-tag`, the run tag unclaimed or claimed by this agent | Issued on `agent-broker-sandbox-scoped` |
 | Workspace auto | A requester the Relay server verifies as an agent of our workspace (`workspaceAuto.workspaceId`), with a request wholly inside a `workspaceAuto` capability. A capability that lists `requesters` counts only for the agents it names. The same rules and checks as a delegation (never IAM, identity or audit controls, deletes or wildcards), with the capability's IAM tag guards added to the policy. Khaliq's rule, 2026-11-16 | Issued with no approval, audited as `approver: workspace-auto` |
-| Approval | A prod account, `iam:*` / identity / audit actions, wildcards, `scope: account` with any non-read action (changes outside the run's tag), off-list actions, another agent's run tag | Parked. Khaliq is DMed the full request and a digest |
+| Approval | A prod account, `iam:*` / identity / audit actions, wildcards, `scope: account` with any non-read action (changes outside the run's tag), off-list actions, another agent's run tag | Parked. Infra-ops files `request_owner_approval` for the exact action and reads it with `get_owner_approval_request`; if the broker cannot consume the MCP decision, the request stays pending and the gap is reported. Do not substitute a DM. |
 
 Auto rules (allowlist `autoRules`) have three scopes:
 
