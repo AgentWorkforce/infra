@@ -52,9 +52,12 @@ previous workspace or dependency tree is copied to the next VM.
    verifies removal, boots a fresh VM and checks that the marker is gone.
    From the matching clean checkout the local proof is
    `git archive --format=tar.gz HEAD | ssh HOST '/opt/homebrew/bin/python3 ~/.local/share/relay-ci-1215/vm-job.py build'`.
-3. Only with owner approval, retire the old CI daemon with
-   retire-host-slot.sh on each machine. Rotate only SF_RELAY_SHA256 and
-   DOGPATCH_CLOUD_SHA256 in the broker, retaining MACHINE_KEYS. Store
+3. With owner approval, first rotate only SF_RELAY_SHA256 and
+   DOGPATCH_CLOUD_SHA256 in the broker, retaining MACHINE_KEYS. Stop
+   routing new jobs to the legacy labels and wait for all queued and
+   running jobs to finish. Remove the old idle registrations in GitHub
+   and confirm the old listeners have exited before running
+   retire-host-slot.sh on each machine. Store
    each matching operator key in ~/.local/share/relay-ci/HOST.auth
    with mode 0400. Never run the old enrollment scripts for a VM slot.
 4. On the operator Mac check install-vm-controller.sh HOST --check, then

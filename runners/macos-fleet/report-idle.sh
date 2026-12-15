@@ -3,6 +3,7 @@
 # Default is read-only. No GitHub credentials are copied to the runners.
 set -euo pipefail
 case ${1:-} in ''|--publish) ;; *) exit 64 ;; esac
+failed=0
 for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
   case "$repo" in
     AgentWorkforce/relay-app) label=sf-mini-relay ;;
@@ -17,9 +18,15 @@ for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
   echo "$repo idle=$n"
   if [ "${1:-}" = --publish ]; then
     if [ "$n" -gt 0 ]; then
-      gh variable set CI_MINI_IDLE_AT --repo "$repo" --body "$observed"
+      if ! gh variable set CI_MINI_IDLE_AT --repo "$repo" --body "$observed"; then
+        echo "$repo idle publication failed" >&2
+        failed=1
+      fi
     elif gh variable list --repo "$repo" --json name --jq '.[].name' | grep -qx CI_MINI_IDLE_AT; then
-      gh variable delete CI_MINI_IDLE_AT --repo "$repo"
+      if ! gh variable delete CI_MINI_IDLE_AT --repo "$repo"; then
+        echo "$repo idle removal failed" >&2
+        failed=1
+      fi
     fi
   fi
 done
@@ -27,3 +34,4 @@ done
 if [ "${1:-}" = --publish ] && [ "${2:-}" = --prune ]; then
   "$(dirname "$0")/clean-offline.py" --apply
 fi
+exit "$failed"

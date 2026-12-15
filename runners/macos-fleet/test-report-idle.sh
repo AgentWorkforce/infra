@@ -7,6 +7,7 @@ export PATH="$d:$PATH"
 cat > "$d/gh" <<'MOCK'
 #!/bin/bash
 set -eu
+if [[ ${FAIL_SF:-} == 1 && "$*" == "variable set "* ]]; then exit 1; fi
 case "$*" in
   'api repos/AgentWorkforce/cloud/'*) echo 0 ;;
   'api repos/AgentWorkforce/relay-app/'*) echo 1 ;;
@@ -22,3 +23,5 @@ if grep -q '^variable ' "$d/dry"; then exit 1; fi
 grep -Eq '^variable set CI_MINI_IDLE_AT --repo AgentWorkforce/relay-app --body [0-9]{10}$' "$d/log"
 grep -qx 'variable delete CI_MINI_IDLE_AT --repo AgentWorkforce/cloud' "$d/log"
 echo "idle report checks passed"
+if FAIL_SF=1 ./report-idle.sh --publish >"$d/partial"; then exit 1; fi
+grep -qx 'variable delete CI_MINI_IDLE_AT --repo AgentWorkforce/cloud' "$d/partial"

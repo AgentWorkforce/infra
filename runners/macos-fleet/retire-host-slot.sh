@@ -7,10 +7,10 @@ case "$(scutil --get LocalHostName)" in
   *) exit 64 ;;
 esac
 service="system/com.agentworkforce.fleet-runner.$slot"
-# After revocation and drain, a Listener can still be waiting for work.
+# Retire only after revocation and removal of the idle registration.
 # Refuse retirement on an active Worker or a failed process query.
-if pgrep -u "ghrunner-$slot" -f '(^|/)Runner[.]Worker([[:space:]]|$)' >/dev/null; then
-  echo 'Runner busy. Drain it first.' >&2
+if pgrep -u "ghrunner-$slot" -f '(^|/)Runner[.](Listener|Worker)([[:space:]]|$)' >/dev/null; then
+  echo 'Revoke and drain the legacy runner first.' >&2
   exit 1
 else
   [[ $? == 1 ]] || exit 1

@@ -8,5 +8,6 @@ export PATH="$HOME/$version/bin:$PATH" CI=true
 node -v
 npm ci --no-audit --no-fund
 npm run -w @cloud/core build
-test -d packages/platform/dist && test -d packages/core/dist
+test -d packages/platform/dist
+test -d packages/core/dist
 echo 'Cloud core/platform build passed'
