@@ -110,7 +110,8 @@ so it needs gate-only and SESSION_READ_API_URL on relaygate's Sessions listener.
 {{- $url := include "relay-control.sessionReadApiUrl" . -}}
 {{- if or (not (dig "relaygate" "gateOnly" "enabled" false (.Values.global | default dict))) (not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?-sessions\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.svc\\.cluster\\.local:[0-9]+$" $url)) }}{{ fail (printf "services.sessionReadMintIncludeReaderKind=true needs global.relaygate.gateOnly.enabled and SESSION_READ_API_URL on relaygate's Sessions listener (http://<relaygate>-sessions.<ns>.svc.cluster.local:<port>), got %q: the read API refuses mint bodies that carry reader_kind" $url) }}{{ end -}}
 {{- end }}
-{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" "mcpProviderEventsToken" -}}
+{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" "mcpProviderEventsToken" "delegationSigningKey" -}}
+{{- if not (kindIs "string" .Values.secretKeys.delegationSigningKey) }}{{ fail "secretKeys.delegationSigningKey must be a Secret data key string" }}{{ end -}}
 {{- if and .Values.secretKeys.passwordPepper (eq (toString .Values.secretKeys.passwordPepper) (toString .Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "secretKeys.passwordPepper must not name secretKeys.databaseMigrationsUrl" }}{{ end -}}
 {{- if not .Values.services.relayauthEnabled }}{{ $optionalSecretKeys = append $optionalSecretKeys "relayauthApiKey" }}{{ end -}}
 {{- range $name, $key := .Values.secretKeys }}{{ if and (has $name $optionalSecretKeys) (empty $key) }}{{ continue }}{{ end }}{{ if not (regexMatch "^[A-Za-z0-9._-]+$" (toString $key)) }}{{ fail (printf "secretKeys.%s must be a Kubernetes Secret data key" $name) }}{{ end }}{{ end -}}
@@ -169,6 +170,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_PASSWORD_PEPPER_FILE" "SELFHOST_SETUP_KEY_FILE" "SELFHOST_SIGNIN_METHODS" "SELFHOST_TRUSTED_PROXIES"
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"
   "SESSION_READ_API_URL" "SESSION_READ_API_PUBLIC_URL" "SESSION_READ_API_MCP_READS" "SELFHOST_INTROSPECT_AUDIENCES" "SELFHOST_RELAYGATE_PUBLIC_URL" "SELFHOST_RELAYGATE_ADMIN_URL" "SELFHOST_RELAYGATE_ADMIN_TOKEN" "SELFHOST_RELAYGATE_POLICY_SECRET"
+  "SELFHOST_DELEGATION_SIGNING_KEY_FILE"
   "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) }}{{ $managed = append $managed "SELFHOST_FEATURES" }}{{ end -}}
 {{- if .Values.services.sessionReadMintIncludeRole }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_ROLE" }}{{ end -}}
@@ -217,6 +219,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if and (eq $fromKey "fieldRef") (or (not (kindIs "string" $src.fieldPath)) (not $src.fieldPath)) }}{{ fail "extraEnv valueFrom.fieldRef requires a non-empty string fieldPath" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (or (not (kindIs "string" $src.resource)) (not $src.resource)) }}{{ fail "extraEnv valueFrom.resourceFieldRef requires a non-empty string resource" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (hasKey $src "containerName") }}{{ fail "extraEnv resourceFieldRef.containerName is not supported because api and migrate share these settings" }}{{ end -}}
+{{- if and (eq $fromKey "secretKeyRef") $.Values.secretKeys.delegationSigningKey (eq $src.name $.Values.existingSecret) (eq $src.key $.Values.secretKeys.delegationSigningKey) }}{{ fail "extraEnv must not reference the API-only secretKeys.delegationSigningKey" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") (eq (toString $src.name) (toString $.Values.existingSecret)) (eq (toString $src.key) (toString $.Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "extraEnv must not reference the migration credential secretKeys.databaseMigrationsUrl" }}{{ end -}}
 {{- end -}}
 {{- $managed = append $managed (toString .name) -}}

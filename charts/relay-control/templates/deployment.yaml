@@ -100,6 +100,13 @@ spec:
             {{- end }}
             {{- include "relay-control.runtimeEnv" . | nindent 12 }}
             {{- include "relay-control.secretEnv" . | nindent 12 }}
+            {{- with .Values.secretKeys.delegationSigningKey }}
+            - name: SELFHOST_DELEGATION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
             {{- if .Values.sessionErasureApi.enabled }}
             {{- include "relay-control.sessionErasureApiEnv" . | nindent 12 }}
             {{- end }}
