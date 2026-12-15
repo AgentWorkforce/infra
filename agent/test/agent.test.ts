@@ -100,6 +100,7 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   const prompt = readFileSync(new URL("../lead-prompt.md", import.meta.url), "utf8");
   assert.match(prompt, /aws-cred-broker request --message-id ID/);
   assert.match(prompt, /file `request_owner_approval` under your own Agent Relay identity/);
+  assert.match(prompt, /When the requester sends `refuse <id>`, run `aws-cred-broker decide --message-id ID` with the id of the requester's withdrawal message/);
   // Every agent's how-to exists and the card points at it.
   const howto = readFileSync(new URL("../broker/AGENTS.md", import.meta.url), "utf8");
   assert.match(howto, /client\.ts keygen --name/);
