@@ -152,6 +152,12 @@ A run tag is claimed by the first agent that receives credentials for it
 
 ### Approval
 
+The broker details below describe its existing verification and audit model.
+They do not authorize using a DM as a new owner-approval route. Infra-ops files
+outstanding owner approvals with `request_owner_approval` and reads the result
+with `get_owner_approval_request`. Until the broker can consume that decision,
+leave its request pending and report the integration gap.
+
 - Only principals in `humanApprovers` (`khaliq-gant`) whose Relay envelope
   says `kind: human` count, plus the delegated approvers below within their
   capability. Any other agent's approval never counts, even under a human's
@@ -262,9 +268,9 @@ A run tag is claimed by the first agent that receives credentials for it
     has no signed record of that (AgentWorkforce/relay#2246 is a design).
     So the checks are after the fact. The `approved` audit line carries
     `ownerDelegation: {agentId, grantedBy, expiresAt, source}` next to the
-    approver's verified name. The `decide` reply carries `ownerNotice`, one
-    line the lead DMs to the owner verbatim: the request id, the requester,
-    the account, the delegate and when the credentials expire. An approval
+    approver's verified name. The legacy `decide` reply carries `ownerNotice`
+    with the request id, requester, account, delegate and credential expiry;
+    it is audit data, not an instruction to DM the owner. An approval
     the owner doesn't recognize means the delegate was wrong or
     prompt-injected: remove its entry.
   - **The risk, and what `notDelegable` does about it.** With no
@@ -273,7 +279,9 @@ A run tag is claimed by the first agent that receives credentials for it
     account on the allowlist. `notDelegable` takes out the direct routes to
     a shell on a host: an SSM command, session, automation or association,
     EC2 Instance Connect, and changing an instance's attributes (its user
-    data). Those need Khaliq's own DM, on the broker host as on any other.
+    data). Those need Khaliq's own scoped direct go or an approved
+    `request_owner_approval` decision; a broker that cannot consume the MCP
+    decision leaves the request pending.
     It does not close the indirect routes. A grant is still about as strong
     as the account's broker role minus IAM, deletes and this list: writing
     a parameter, a secret or an object that a host reads at start is still
