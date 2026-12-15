@@ -25,9 +25,14 @@ sessions account that it can assume.
 
 Nobody without approval. The account's tier is `prod` and no `workspaceAuto`
 capability and no delegated approver names it, so every request is
-`pending-approval` and waits for the approver's `approve <id> <digest>`. The
-approval prompt shows the session policy, which the broker narrows to the
-actions and resources the request names.
+`pending-approval`. layered-infra-ops files the exact credential action with
+`request_owner_approval` under its own Relay identity and reads the decision
+with `get_owner_approval_request`. The broker must still verify the exact
+request, digest, current policy, approver authority and expiry before issuance.
+If it cannot consume the approved MCP decision, the request stays parked;
+do not substitute a pasted `approve <id> <digest>` line or a DM. The approval
+request shows the session policy, which the broker narrows to the actions and
+resources the request names.
 
 A no-approval path would need new grant kinds in `src/policy.ts` (there is
 none for Lambda functions or log groups); that is a separate change.

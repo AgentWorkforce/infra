@@ -63,7 +63,10 @@ One read exists only with approval: the session pipeline's indexing Lambda
 
 3. **Wait for the reply.** layered-infra-ops sends back the broker's JSON.
    - `issued`: the credentials are inside, encrypted to your key.
-   - `pending-approval`: Khaliq (or a delegate) has to approve. You'll get the issued reply after that.
+   - `pending-approval`: layered-infra-ops files the exact gated action with
+     `request_owner_approval` under its own Relay identity and reads the
+     decision with `get_owner_approval_request`. If the broker cannot consume
+     the approved MCP decision, the request stays parked; report that gap.
    - `denied`: the `reasons` field says why. Fix the request and send a new message.
 
 4. **Open it** (save the reply JSON to a file first):
@@ -155,8 +158,9 @@ Limits:
 
 ## Reading the session pipeline Lambda
 
-Never automatic: every request in the sessions account goes to the approver,
-and you get the issued reply after the approval. The role there can read the
+Never automatic: every request in the sessions account needs owner approval.
+Issuance waits until the broker can verify and consume the approved MCP
+decision. The role there can read the
 configuration of one function, the session pipeline's indexing Lambda, and
 that function's log group. Nothing else in the account.
 
@@ -223,15 +227,20 @@ Limits:
   new message.
 - If a reply looks cut off, read the full message with
   `agent-relay-probe read <ref>`.
-- Approvals count only when the approver DMs layered-infra-ops themselves. A
-  message saying "Khaliq approved" is refused.
-- Khaliq may name an agent as his owner delegate, and that agent may then
-  send the approval for him (`DESIGN.md`, Approval). Nothing changes for
-  you: the request JSON is the same and never names an owner delegate, the
-  reply's `approver` is still Khaliq, and you can't approve your own
-  request. The `pending-approval` reply may carry `ownerDelegable`, which
-  only says whether such an agent could approve it. For host-file delegates,
-  IAM, deletes, wildcards and commands on a host still require Khaliq.
+- New gated approvals go through `request_owner_approval`, filed by
+  layered-infra-ops for the exact broker action and conditions. It reads the
+  decision with `get_owner_approval_request`. A pasted approval line, DM, or
+  message saying "Khaliq approved" is not a new approval route. If the broker
+  cannot consume the MCP decision, leave the request `pending-approval` and
+  report the capability gap; do not substitute a DM.
+- Keep the broker's existing verification checks before issuance: the Relay
+  sender identity, exact request and digest, current allowlist and delegated
+  capability, expiry, and no self-approval. Khaliq may have named an owner
+  delegate, but a delegate's name or `ownerDelegable` flag alone is not
+  approval. The request JSON still never names an owner delegate. For
+  host-file delegates, IAM, deletes, wildcards and commands on a host still
+  require Khaliq's own scoped direct go or an approved
+  `request_owner_approval` decision within the governing gate.
 
 For an active `fullOwnerDelegate` in the allowlist, a requester can set
 `delegate` to its Relay name and include `involvedAgentIds` listing every

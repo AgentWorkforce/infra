@@ -96,10 +96,10 @@ test("the credential broker ships pinned: broker.ref is one exact commit, instal
   const token = agent.secrets.find((s) => s.envVar === "RELAY_OBSERVER_TOKEN_PARAM")!;
   assert.ok(token, "the observer token is a lane secret");
   assert.equal(token.exportAs, undefined, "never exported to secrets.env");
-  // The lead passes only the message id; it never builds identity flags or approves itself.
+  // The lead passes only the message id and files gated approval through the owner-inbox MCP tool.
   const prompt = readFileSync(new URL("../lead-prompt.md", import.meta.url), "utf8");
   assert.match(prompt, /aws-cred-broker request --message-id ID/);
-  assert.match(prompt, /aws-cred-broker decide --message-id ID/);
+  assert.match(prompt, /file `request_owner_approval` under your own Agent Relay identity/);
   // Every agent's how-to exists and the card points at it.
   const howto = readFileSync(new URL("../broker/AGENTS.md", import.meta.url), "utf8");
   assert.match(howto, /client\.ts keygen --name/);

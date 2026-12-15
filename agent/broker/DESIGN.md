@@ -73,10 +73,11 @@ agent ──Relay DM──▶ layered-infra-ops (broker)
           deny ◀──────┼──────▶ auto (sandbox, own run tag)
                       │                    │
                       ▼                    ▼
-        pending: DM khaliq-gant      host role ─▶ agent-cred-broker ─▶ target role
-        "approve <id> <digest>"      (AssumeRole, session policy, tags, SourceIdentity)
-                      │                    │
-     Khaliq (human) ──┘                    ▼
+        pending: infra-ops files      host role ─▶ agent-cred-broker ─▶ target role
+        request_owner_approval        (AssumeRole, session policy, tags, SourceIdentity)
+        and reads the decision              │
+        (broker integration gap:             ▼
+         leave pending until usable)
                                out-of-band delivery (file 0600 | 1Password item)
                                            │
 agent ◀──Relay reply: request id, pointer, expiry, access key id (no secret)
@@ -89,7 +90,7 @@ agent ◀──Relay reply: request id, pointer, expiry, access key id (no secre
 | Never | `sts:*`, `organizations:*`, `account:*`, billing, `iam:CreateAccessKey` / login profiles, `*`, or any wildcard that overlaps them; an account not on the allowlist; a bad shape (duration outside 15 to 60 min, run tag, region) | Refused, audited, STS never called |
 | Auto | Sandbox account `805532413586`, every action literal and on an `autoRules` entry, scope `run-tag`, the run tag unclaimed or claimed by this agent | Issued on `agent-broker-sandbox-scoped` |
 | Workspace auto | A requester the Relay server verifies as an agent of our workspace (`workspaceAuto.workspaceId`), with a request wholly inside a `workspaceAuto` capability. A capability that lists `requesters` counts only for the agents it names. The same rules and checks as a delegation (never IAM, identity or audit controls, deletes or wildcards), with the capability's IAM tag guards added to the policy. Khaliq's rule, 2026-11-16 | Issued with no approval, audited as `approver: workspace-auto` |
-| Approval | A prod account, `iam:*` / identity / audit actions, wildcards, `scope: account` with any non-read action (changes outside the run's tag), off-list actions, another agent's run tag | Parked. Khaliq is DMed the full request and a digest |
+| Approval | A prod account, `iam:*` / identity / audit actions, wildcards, `scope: account` with any non-read action (changes outside the run's tag), off-list actions, another agent's run tag | Parked. Infra-ops files `request_owner_approval` for the exact action and reads it with `get_owner_approval_request`; if the broker cannot consume the MCP decision, the request stays pending and the gap is reported. Do not substitute a DM. |
 
 Auto rules (allowlist `autoRules`) have three scopes:
 
@@ -150,6 +151,12 @@ A run tag is claimed by the first agent that receives credentials for it
 (`run-tags.json`). A different agent asking for that tag needs approval.
 
 ### Approval
+
+The broker details below describe its existing verification and audit model.
+They do not authorize using a DM as a new owner-approval route. Infra-ops files
+outstanding owner approvals with `request_owner_approval` and reads the result
+with `get_owner_approval_request`. Until the broker can consume that decision,
+leave its request pending and report the integration gap.
 
 - Only principals in `humanApprovers` (`khaliq-gant`) whose Relay envelope
   says `kind: human` count, plus the delegated approvers below within their
@@ -261,9 +268,9 @@ A run tag is claimed by the first agent that receives credentials for it
     has no signed record of that (AgentWorkforce/relay#2246 is a design).
     So the checks are after the fact. The `approved` audit line carries
     `ownerDelegation: {agentId, grantedBy, expiresAt, source}` next to the
-    approver's verified name. The `decide` reply carries `ownerNotice`, one
-    line the lead DMs to the owner verbatim: the request id, the requester,
-    the account, the delegate and when the credentials expire. An approval
+    approver's verified name. The legacy `decide` reply carries `ownerNotice`
+    with the request id, requester, account, delegate and credential expiry;
+    it is audit data, not an instruction to DM the owner. An approval
     the owner doesn't recognize means the delegate was wrong or
     prompt-injected: remove its entry.
   - **The risk, and what `notDelegable` does about it.** With no
@@ -272,7 +279,9 @@ A run tag is claimed by the first agent that receives credentials for it
     account on the allowlist. `notDelegable` takes out the direct routes to
     a shell on a host: an SSM command, session, automation or association,
     EC2 Instance Connect, and changing an instance's attributes (its user
-    data). Those need Khaliq's own DM, on the broker host as on any other.
+    data). Those need Khaliq's own scoped direct go or an approved
+    `request_owner_approval` decision; a broker that cannot consume the MCP
+    decision leaves the request pending.
     It does not close the indirect routes. A grant is still about as strong
     as the account's broker role minus IAM, deletes and this list: writing
     a parameter, a secret or an object that a host reads at start is still
