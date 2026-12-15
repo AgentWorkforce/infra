@@ -9,8 +9,8 @@ workloads read from a Secret, one entry per Secret key:
   field         the JSON field holding the URL (format json)
   role          the login's job; two different roles must not share a login
   relaycast     owner or runtime: relaycast's own identity check applies in full
-  allowMaster   true only for the HoopDb owner on a legacy administrator-owned
-                install (sessions-pipeline.worker.migrations.rdsLayout=master-owner)
+  allowMaster   true only for the HoopDb owner on Cloud SQL or legacy
+                master-owner RDS installs
   external      the Secret comes from this release's ExternalSecrets, so it may
                 not exist before the install
   ca            the CA the component itself verifies TLS with ({kind, name,
@@ -73,7 +73,8 @@ tlsCa: root, pg (a postgres TLS block), path, want -> {configMap, key}. */ -}}
 {{- end -}}
 {{- $sp := index $v "sessions-pipeline" | default dict -}}
 {{- if and (dig "sessionsPipeline" true $components) (not (dig "hoopdb" "enabled" true $sp)) -}}
-{{- $legacy := eq (dig "worker" "migrations" "rdsLayout" "" $sp | toString) "master-owner" -}}
+{{- $migrations := dig "worker" "migrations" dict $sp -}}
+{{- $allowMaster := or (eq $migrations.databaseMode "cloudsql") (eq $migrations.rdsLayout "master-owner") -}}
 {{- $workerCa := include "agent-relay.dbGuard.caRef" (include "agent-relay.dbGuard.pgCa" (dict "root" $ "ca" (dig "worker" "postgresCa" dict $sp) "path" "worker.postgresCa") | fromJson) | fromJson -}}
 {{- $runtime := dig "worker" "hoopdb" dict $sp | default dict -}}
 {{- if $runtime.existingSecret -}}
@@ -81,7 +82,7 @@ tlsCa: root, pg (a postgres TLS block), path, want -> {configMap, key}. */ -}}
 {{- end -}}
 {{- $mig := dig "worker" "migrations" "hoopdb" dict $sp | default dict -}}
 {{- if and $mig.existingSecret $mig.key -}}
-{{- $out = append $out (dict "secret" $mig.existingSecret "key" $mig.key "format" "url" "role" "HoopDb owner" "allowMaster" $legacy "ca" $workerCa) -}}
+{{- $out = append $out (dict "secret" $mig.existingSecret "key" $mig.key "format" "url" "role" "HoopDb owner" "allowMaster" $allowMaster "ca" $workerCa) -}}
 {{- end -}}
 {{- $read := $sp.sessionReadApi | default dict -}}
 {{- if and $read.enabled (dig "config" "existingSecret" "" $read) -}}
@@ -99,7 +100,7 @@ tlsCa: root, pg (a postgres TLS block), path, want -> {configMap, key}. */ -}}
 {{- $out = append $out (dict "secret" $search.config.existingSecret "key" ($search.config.key | default "RELAYHISTORY_PIPELINE_CONSUMER_SECRET") "format" "json" "field" "hoopdb_url" "role" "search indexer runtime" "ca" $searchCa) -}}
 {{- end -}}
 {{- if and (dig "bootstrap" "enabled" false $search) (dig "bootstrap" "existingSecret" "" $search) -}}
-{{- $out = append $out (dict "secret" $search.bootstrap.existingSecret "key" ($search.bootstrap.key | default "RELAYHISTORY_PIPELINE_CONSUMER_SECRET") "format" "json" "field" "hoopdb_url" "role" "HoopDb owner" "allowMaster" $legacy "ca" $searchCa) -}}
+{{- $out = append $out (dict "secret" $search.bootstrap.existingSecret "key" ($search.bootstrap.key | default "RELAYHISTORY_PIPELINE_CONSUMER_SECRET") "format" "json" "field" "hoopdb_url" "role" "HoopDb owner" "allowMaster" $allowMaster "ca" $searchCa) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

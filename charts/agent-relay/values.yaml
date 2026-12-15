@@ -54,8 +54,8 @@ databaseGuard:
   # installs whatever the Secrets hold and the migrate Jobs fail instead.
   enabled: true
   # Logins no service may use: the cloud database master/administrator users.
-  # Add your master user's name if it is something else. The HoopDb owner of
-  # a legacy administrator-owned install (rdsLayout master-owner) is exempt.
+  # Add your master user's name if it is something else. Only the HoopDb owner is
+  # exempt on Cloud SQL and legacy RDS installs (rdsLayout master-owner).
   masterLogins: [postgres, rdsadmin, rds_superuser, admin, root, master, cloudsqladmin, cloudsqlsuperuser, azure_superuser, azuresu]
   privilegeCheck:
     # Runs when relaycast uses PostgreSQL (its image runs the check and its
