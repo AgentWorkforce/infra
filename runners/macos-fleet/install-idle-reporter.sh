@@ -17,12 +17,12 @@ esac
 [ "$(id -u)" != 0 ]
 gh auth status --hostname github.com >/dev/null
 mkdir -p "$dir" "$HOME/Library/LaunchAgents"
-install -m 700 report-idle.sh "$dir/report-idle.sh"
+install -m 700 report-idle.sh clean-offline.py "$dir/"
 python3 - "$label" "$dir" "$(dirname "$(command -v gh)")" "$plist" <<'PY'
 import plistlib,sys
 label,d,bin_dir,plist=sys.argv[1:]
 with open(plist,"wb") as f:
-    plistlib.dump(dict(Label=label, ProgramArguments=[d+"/report-idle.sh","--publish"],
+    plistlib.dump(dict(Label=label, ProgramArguments=[d+"/report-idle.sh","--publish","--prune"],
         WorkingDirectory=d, StartInterval=60, RunAtLoad=True,
         EnvironmentVariables=dict(PATH=bin_dir+":/usr/bin:/bin:/usr/sbin:/sbin",
                                   GH_PROMPT_DISABLED="1")),f)

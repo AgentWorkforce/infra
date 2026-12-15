@@ -23,3 +23,7 @@ for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
     fi
   fi
 done
+# Run after both observations so an API error cannot suppress capacity.
+if [ "${1:-}" = --publish ] && [ "${2:-}" = --prune ]; then
+  "$(dirname "$0")/clean-offline.py" --apply
+fi

@@ -94,3 +94,42 @@ class OperatorTest(unittest.TestCase):
             auth.chmod(0o644)
             with self.assertRaises(RuntimeError):
                 c.mint("sf-mini")
+
+
+class OfflineTest(unittest.TestCase):
+    def test_superseded(self):
+        c = module("clean-offline")
+
+        def row(n, status="offline", busy=False):
+            return {
+                "name": f"sf-mini-a-{n}",
+                "id": n,
+                "status": status,
+                "busy": busy,
+                "labels": [{"name": "sf-mini-relay"}],
+            }
+
+        rows = [
+            row(1),
+            row(2, busy=True),
+            row(3, "online"),
+            row(4),
+            dict(row(0), name="other"),
+        ]
+        with patch.object(c, "api") as api:
+            api.side_effect = [
+                c.json.dumps({"runners": rows}),
+                c.json.dumps(rows[0]),
+                "",
+            ]
+            c.clean(c.SLOTS[0], "sf-mini-a-3", True)
+            api.assert_called_with(
+                "repos/AgentWorkforce/relay-app/actions/runners/1", "--method", "DELETE"
+            )
+            self.assertEqual(api.call_count, 3)
+            api.side_effect = [
+                c.json.dumps({"runners": rows}),
+                c.json.dumps(row(1, "online")),
+            ]
+            c.clean(c.SLOTS[0], "sf-mini-a-3", True)
+            self.assertEqual(api.call_count, 5)

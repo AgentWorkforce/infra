@@ -71,3 +71,9 @@ The controller runs at operator login. Losing this Mac can interrupt
 availability. A stale or absent readiness signal leaves new eligible jobs
 hosted. Already assigned jobs do not move automatically. Verify a real
 job and a new registration on each label before widening routing.
+
+An interrupted idle VM can leave an offline registration. The operator
+reporter uses --publish --prune to remove older IDs only when the controller's
+current runner is the sole online match for its prefix and label. It checks
+the old ID again and skips busy or online registrations. Run clean-offline.py
+without arguments to preview candidates.
