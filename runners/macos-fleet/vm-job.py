@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run one disposable local Tart guest, always deleting the job clone."""
 
+import contextlib
 import fcntl
 import getpass
 import hashlib
@@ -10,6 +11,7 @@ import shutil
 import signal
 import subprocess as sp
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -176,6 +178,31 @@ def build():
     )
 
 
+def record_failure(code):
+    # Keep one private, bounded event summary. Never copy raw guest logs.
+    events = (
+        "Listening for Jobs",
+        "Running job",
+        "Job completed",
+        "Unauthorized",
+        "Forbidden",
+        "Connection refused",
+        "timed out",
+    )
+    seen = []
+    with contextlib.suppress(OSError, sp.SubprocessError):
+        result = guest(
+            'cd "$HOME/fleet-runner/_diag"; tail -c 65536 Runner_*.log | tail -c 65536',
+            timeout=10,
+            stdout=sp.PIPE,
+            stderr=sp.DEVNULL,
+        )
+        seen = [event for event in events if event.encode() in result.stdout]
+    with tempfile.NamedTemporaryFile(dir=ROOT, delete=False, mode="w") as out:
+        print(int(time.time()), "listener exit", code, *seen, file=out)
+    os.replace(out.name, ROOT / "last-listener-failure.log")
+
+
 def listen():
     print("READY", flush=True)
     if not select.select([sys.stdin.buffer], [], [], 90)[0]:
@@ -203,6 +230,7 @@ def listen():
                 if select.select([sys.stdin.buffer], [], [], 2)[0]:
                     raise RuntimeError("Controller disconnected")
             if runner.returncode:
+                record_failure(runner.returncode)
                 raise RuntimeError(
                     f"Guest listener exited with status {runner.returncode}"
                 )

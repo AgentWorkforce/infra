@@ -60,6 +60,15 @@ class SlotTest(unittest.TestCase):
             self.s.clean()
         self.s.tart.assert_not_called()
 
+    def test_private_failure_summary(self):
+        self.s.ROOT = self.s.INPUT.parent
+        self.s.tart.return_value.stdout = b"Unauthorized fixture-private-data"
+        self.s.record_failure(1)
+        path = self.s.ROOT / "last-listener-failure.log"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertIn("Unauthorized", path.read_text())
+        self.assertNotIn("fixture", path.read_text())
+
     def test_one_shot_input(self):
         config = b"fixture\n"
         with (
