@@ -1,7 +1,7 @@
 # Disposable runners on SF and Dogpatch
 
 Use these slots only for trusted code. Each slot serves one repository.
-The GitHub App stays in the broker. The operator Mac holds a dedicated key
+The GitHub App stays in the broker. The controller host holds a dedicated key
 for each slot and sends a single-use registration over SSH after guest
 readiness. SSH agent forwarding is disabled. The runner receives its
 registration on standard input. Nothing on a GitHub Actions command line
@@ -69,21 +69,46 @@ previous workspace or dependency tree is copied to the next VM.
    retire-host-slot.sh on each machine. Store
    each matching operator key in ~/.local/share/relay-ci/HOST.auth
    with mode 0400. Never run the old enrollment scripts for a VM slot.
-4. On the operator Mac check install-vm-controller.sh HOST --check, then
-   --install. Run install-idle-reporter.sh --install once. Verify with
-   report-idle.sh and GitHub Actions runner status. The authenticated gh
-   session and the SSH key must be available to user launchd.
-5. For Cloud, disable CI_MINI_ROUTE_ENABLED and drain assigned jobs first.
-   To drain SF, stop publishing with install-idle-reporter.sh --stop, wait
-   for the 120-second observation window to expire, and verify no queued
-   or active jobs for the label. Run install-vm-controller.sh HOST --stop.
-   If the SSH session disappeared, check the remote job lock before
-   running vm-job.py clean. A busy lock must be left alone.
+4. Run the Linux controller below. The launchd installers are an
+   alternative for a Mac controller. Never run both for the same slot.
+5. Disable CI_MINI_ROUTE_ENABLED before draining Cloud. To drain SF,
+   stop the reporter timer and wait at least 120 seconds after its last
+   successful publication. Verify that the corresponding GitHub runner
+   has no assigned or queued work. Stop that controller before moving it.
+   If the SSH connection disappeared, check the remote job lock before
+   running vm-job.py clean. Leave a busy lock alone.
 
-The controller runs at operator login. Losing this Mac can interrupt
-availability. A stale or absent readiness signal leaves new eligible jobs
-hosted. Already assigned jobs do not move automatically. Verify a real
-job and a new registration on each label before widening routing.
+## Linux controller
+
+Use a dedicated operator account with Python 3.11+, systemd 254+ user
+services, GitHub CLI and noninteractive SSH to both minis. Verify the
+host keys before starting. The SSH client must work without agent forwarding
+or a desktop login. Confirm that loginctl shows Linger=yes for the account.
+GitHub CLI runs under the same user for SF capacity and offline cleanup.
+
+From this directory, after provisioning the two slot files above and
+draining any previous controller, install the code and units:
+
+```sh
+state="$HOME/.local/share/relay-ci"
+units="$HOME/.config/systemd/user"
+install -d -m 700 "$state"
+mkdir -p "$units"
+install -m 700 vm-controller.py report-idle.sh clean-offline.py "$state/"
+install -m 644 systemd/relay-ci-* "$units/"
+systemctl --user daemon-reload
+systemctl --user enable --now relay-ci-vm@dogpatch-mini.service
+systemctl --user enable --now relay-ci-vm@sf-mini.service
+systemctl --user enable --now relay-ci-idle.timer
+```
+
+Verify the name in each HOST.state file against the online GitHub runner.
+Check the timer with `systemctl --user list-timers relay-ci-idle.timer`.
+Use `systemctl --user disable --now relay-ci-vm@HOST.service` for a drained
+slot. A normal job exit also restarts its controller, creating a clean
+VM and a new registration. A controller outage can interrupt an active job.
+Already assigned jobs do not move automatically. Verify a real job and a
+new registration on each label before widening routing.
 
 An interrupted idle VM can leave an offline registration. The operator
 reporter uses --publish --prune to remove older IDs only when the controller's
