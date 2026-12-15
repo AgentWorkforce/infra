@@ -75,7 +75,7 @@ def run(host):
                 "-oConnectTimeout=15",
                 "-oServerAliveInterval=30",
                 "-oServerAliveCountMax=3",
-                host,
+                "sf-mac-mini" if host == "sf-mini" else host,
                 COMMAND,
             ],
             stdin=sp.PIPE,

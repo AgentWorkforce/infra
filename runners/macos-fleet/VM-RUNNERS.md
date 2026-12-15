@@ -12,6 +12,9 @@ contains the key or registration.
 | sf-mini | relay-app arm64 core | Sequoia, Xcode 16.4 | 4 CPUs, 8 GiB |
 | dogpatch-mini | cloud promotion core/platform | Ubuntu 24.04 ARM64 | 4 CPUs, 6 GiB |
 
+The controller slot sf-mini connects through the SSH alias sf-mac-mini.
+Use that SSH alias for manual checks and sf-mini for controller commands.
+
 The worker fixes the SF key to slot a, label sf-mini-relay, and relay-app.
 Dogpatch is fixed to slot cloud, label dogpatch-mini-cloud, and cloud.
 Keep restricted fork approval on the public repository. These labels
