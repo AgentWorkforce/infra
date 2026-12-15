@@ -32,7 +32,8 @@ def clean(slot, current, apply=False):
             item["name"] == label for item in row["labels"]
         )
 
-    rows = json.loads(api(base + "?per_page=100"))["runners"]
+    pages = json.loads(api(base + "?per_page=100", "--paginate", "--slurp"))
+    rows = [row for page in pages for row in page["runners"]]
     active = [r for r in rows if belongs(r) and r["status"] == "online"]
     if len(active) != 1 or active[0]["name"] != current:
         return

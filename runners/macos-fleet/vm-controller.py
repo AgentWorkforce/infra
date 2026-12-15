@@ -91,11 +91,11 @@ def run(host):
             status(host, "ready")
             name, data = mint(host)
             ssh.stdin.write(data + b"\n")
-            ssh.stdin.close()
+            # Keep stdin open as a lifetime signal until the guest exits.
             del data
             signal.alarm(0)
             status(host, "minted " + name)
-            if ssh.wait(timeout=7800):
+            if ssh.wait():
                 raise RuntimeError("Guest session ended abnormally")
         finally:
             signal.alarm(0)

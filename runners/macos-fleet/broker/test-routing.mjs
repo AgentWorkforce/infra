@@ -9,6 +9,10 @@ const env = {
 };
 const calls = [];
 globalThis.fetch = async (url, init) => {
+  if (init.method === "GET") {
+    assert.match(url, /^https:\/\/api[.]github[.]com\/repos\/AgentWorkforce\/(relay-app|cloud)\/installation$/);
+    return Response.json({id:456});
+  }
   calls.push([url,JSON.parse(init.body)]);
   return Response.json({token:"fixture",encoded_jit_config:"fixture"});
 };
@@ -25,7 +29,9 @@ for (const [key,slot,repo,label] of [
   ["dp","cloud","cloud","dogpatch-mini-cloud"]
 ]) {
   assert.equal((await request(key,slot)).status,200);
-  assert.deepEqual(calls.shift()[1].repositories,[repo]);
+  const [endpoint,scope]=calls.shift();
+  assert.equal(endpoint,"https://api.github.com/app/installations/"+(key==="legacy"?123:456)+"/access_tokens");
+  assert.deepEqual(scope.repositories,[repo]);
   const [url,body]=calls.shift();
   assert.equal(url,"https://api.github.com/repos/AgentWorkforce/"+repo+"/actions/runners/generate-jitconfig");
   assert.deepEqual(body.labels,[label]);

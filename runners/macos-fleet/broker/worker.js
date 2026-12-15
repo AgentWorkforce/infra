@@ -55,7 +55,10 @@ async function gh(path, token, body) {
 
 async function mint(env, machine, slot) {
   const [owner, repo] = machine.repo.split("/");
-  const inst = await gh(`/app/installations/${machine.installation_id}/access_tokens`, await appJwt(env),
+  const jwt = await appJwt(env);
+  const id = machine.installation_id ?? (await gh(`/repos/${owner}/${repo}/installation`, jwt)).id;
+  if (!/^[1-9][0-9]*$/.test(String(id))) throw new Error("Invalid installation");
+  const inst = await gh(`/app/installations/${id}/access_tokens`, jwt,
     { repositories: [repo], permissions: { administration: "write" } });
   const name = `${machine.name}-${slot}-${Date.now().toString(36)}`;
   const jit = await gh(`/repos/${owner}/${repo}/actions/runners/generate-jitconfig`, inst.token,
@@ -79,9 +82,9 @@ export default {
     // be revoked separately, and neither the host nor the request picks a repo.
     let machine = machines[keyId];
     if (keyId === env.SF_RELAY_SHA256) {
-      machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app", installation_id: 182805787 };
+      machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app" };
     } else if (keyId === env.DOGPATCH_CLOUD_SHA256) {
-      machine = { name: "dogpatch-mini", slot: "cloud", label: "dogpatch-mini-cloud", repo: "AgentWorkforce/cloud", installation_id: 182805787 };
+      machine = { name: "dogpatch-mini", slot: "cloud", label: "dogpatch-mini-cloud", repo: "AgentWorkforce/cloud" };
     }
     const audit = { t: new Date().toISOString(), key: keyId.slice(0, 12), ip: request.headers.get("cf-connecting-ip") };
     if (!machine) { console.log(JSON.stringify({ ...audit, ok: false, why: "unknown key" })); return text(403, "forbidden\n"); }

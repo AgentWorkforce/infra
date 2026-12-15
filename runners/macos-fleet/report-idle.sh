@@ -9,8 +9,8 @@ for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
     AgentWorkforce/cloud) label=dogpatch-mini-cloud ;;
   esac
   observed=$(date +%s)
-  if ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --jq \
-      '[.runners[] | select(.status == "online" and .busy == false and any(.labels[]; .name == "'"$label"'"))] | length'); then
+  if ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --paginate --jq \
+      '[.runners[] | select(.status == "online" and .busy == false and any(.labels[]; .name == "'"$label"'"))] | length' | awk '{n += $1} END {print n+0}'); then
     echo "$repo unavailable, letting last observation expire" >&2
     continue
   fi

@@ -183,14 +183,32 @@ def listen():
     config = sys.stdin.buffer.readline(131072)
     if not config.strip() or not config.endswith(b"\n"):
         raise RuntimeError("Missing JIT config")
-    guest(
+    # GitHub enforces each workflow's job timeout from assignment. Idle
+    # time must never eat into that budget. SSH EOF means the slot stopped.
+    command = (
         'cd "$HOME/fleet-runner"; IFS= read -r config; test -n "$config"; '
-        'ACTIONS_RUNNER_INPUT_JITCONFIG="$config" exec ./run.sh </dev/null',
-        input=config,
-        timeout=7200,
+        'ACTIONS_RUNNER_INPUT_JITCONFIG="$config" exec ./run.sh </dev/null'
+    )
+    with sp.Popen(
+        [TART, "exec", "-i", VM, "/bin/bash", "-ec", command],
+        stdin=sp.PIPE,
         stdout=sp.DEVNULL,
         stderr=sp.DEVNULL,
-    )
+    ) as runner:
+        try:
+            runner.stdin.write(config)
+            runner.stdin.close()
+            del config
+            while runner.poll() is None:
+                if select.select([sys.stdin.buffer], [], [], 2)[0]:
+                    raise RuntimeError("Controller disconnected")
+            if runner.returncode:
+                raise RuntimeError(
+                    f"Guest listener exited with status {runner.returncode}"
+                )
+        finally:
+            if runner.poll() is None:
+                runner.kill()
 
 
 def interrupt(*_):

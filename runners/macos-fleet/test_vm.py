@@ -63,14 +63,22 @@ class SlotTest(unittest.TestCase):
     def test_one_shot_input(self):
         config = b"fixture\n"
         with (
-            patch.object(self.s, "guest") as call,
+            patch("subprocess.Popen") as call,
             patch("select.select", return_value=([1], [], [])),
             patch("sys.stdin") as stdin,
         ):
             stdin.buffer.readline.return_value = config
+            runner = call.return_value.__enter__.return_value
+            runner.returncode = 0
+            runner.poll.return_value = 0
             self.s.listen()
             self.assertNotIn("fixture", call.call_args.args[0])
-            self.assertEqual(call.call_args.kwargs["input"], config)
+            runner.stdin.write.assert_called_once_with(config)
+            runner.stdin.close.assert_called_once()
+            runner.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "Controller disconnected"):
+                self.s.listen()
+            runner.kill.assert_called_once()
 
 
 class OperatorTest(unittest.TestCase):
@@ -118,7 +126,7 @@ class OfflineTest(unittest.TestCase):
         ]
         with patch.object(c, "api") as api:
             api.side_effect = [
-                c.json.dumps({"runners": rows}),
+                c.json.dumps([{"runners": rows[:2]}, {"runners": rows[2:]}]),
                 c.json.dumps(rows[0]),
                 "",
             ]
@@ -128,7 +136,7 @@ class OfflineTest(unittest.TestCase):
             )
             self.assertEqual(api.call_count, 3)
             api.side_effect = [
-                c.json.dumps({"runners": rows}),
+                c.json.dumps([{"runners": rows[:2]}, {"runners": rows[2:]}]),
                 c.json.dumps(row(1, "online")),
             ]
             c.clean(c.SLOTS[0], "sf-mini-a-3", True)
