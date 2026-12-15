@@ -59,7 +59,7 @@ async function mint(env, machine, slot) {
     { repositories: [repo], permissions: { administration: "write" } });
   const name = `${machine.name}-${slot}-${Date.now().toString(36)}`;
   const jit = await gh(`/repos/${owner}/${repo}/actions/runners/generate-jitconfig`, inst.token,
-    { name, runner_group_id: RUNNER_GROUP_ID, labels: LABELS, work_folder: "_work" });
+    { name, runner_group_id: RUNNER_GROUP_ID, labels: machine.label ? [machine.label] : LABELS, work_folder: "_work" });
   return { name, config: jit.encoded_jit_config };
 }
 
@@ -75,12 +75,20 @@ export default {
     const keyId = await sha256Hex(m[1]);
     let machines = {};
     try { machines = JSON.parse(env.MACHINE_KEYS || "{}"); } catch { return text(500, "MACHINE_KEYS is not JSON\n"); }
-    const machine = machines[keyId];
+    // Keep the original fleet mapping independent. Each new binding can
+    // be revoked separately, and neither the host nor the request picks a repo.
+    let machine = machines[keyId];
+    if (keyId === env.SF_RELAY_SHA256) {
+      machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app", installation_id: 182805787 };
+    } else if (keyId === env.DOGPATCH_CLOUD_SHA256) {
+      machine = { name: "dogpatch-mini", slot: "cloud", label: "dogpatch-mini-cloud", repo: "AgentWorkforce/cloud", installation_id: 182805787 };
+    }
     const audit = { t: new Date().toISOString(), key: keyId.slice(0, 12), ip: request.headers.get("cf-connecting-ip") };
     if (!machine) { console.log(JSON.stringify({ ...audit, ok: false, why: "unknown key" })); return text(403, "forbidden\n"); }
 
     let slot = "a";
     try { const b = await request.json(); if (typeof b.slot === "string" && /^[a-z0-9]{1,8}$/.test(b.slot)) slot = b.slot; } catch { /* body optional */ }
+    if (machine.slot && machine.slot !== slot) return text(403, "forbidden\n");
     try {
       const { name, config } = await mint(env, machine, slot);
       console.log(JSON.stringify({ ...audit, ok: true, repo: machine.repo, runner: name }));

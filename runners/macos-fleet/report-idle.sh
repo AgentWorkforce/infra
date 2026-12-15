@@ -1,0 +1,25 @@
+#!/bin/bash
+# Run every minute from the trusted operator machine, never inside CI.
+# Default is read-only. No GitHub credentials are copied to the runners.
+set -euo pipefail
+case ${1:-} in ''|--publish) ;; *) exit 64 ;; esac
+for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
+  case "$repo" in
+    AgentWorkforce/relay-app) label=sf-mini-relay ;;
+    AgentWorkforce/cloud) label=dogpatch-mini-cloud ;;
+  esac
+  observed=$(date +%s)
+  if ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --jq \
+      '[.runners[] | select(.status == "online" and .busy == false and any(.labels[]; .name == "'"$label"'"))] | length'); then
+    echo "$repo unavailable, letting last observation expire" >&2
+    continue
+  fi
+  echo "$repo idle=$n"
+  if [ "${1:-}" = --publish ]; then
+    if [ "$n" -gt 0 ]; then
+      gh variable set CI_MINI_IDLE_AT --repo "$repo" --body "$observed"
+    elif gh variable list --repo "$repo" --json name --jq '.[].name' | grep -qx CI_MINI_IDLE_AT; then
+      gh variable delete CI_MINI_IDLE_AT --repo "$repo"
+    fi
+  fi
+done

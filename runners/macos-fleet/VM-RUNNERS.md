@@ -1,0 +1,70 @@
+# Disposable runners on SF and Dogpatch
+
+Use these slots only for trusted code. Each slot serves one repository.
+The GitHub App stays in the broker. The operator Mac holds a dedicated key
+for each slot and sends a single-use registration over SSH after guest
+readiness. SSH agent forwarding is disabled. The runner receives its
+registration on standard input. Nothing on a GitHub Actions command line
+contains the key or registration.
+
+| Mac | Job | Guest | Resources |
+| --- | --- | --- | --- |
+| sf-mini | relay-app arm64 core | Sequoia, Xcode 16.4 | 4 CPUs, 8 GiB |
+| dogpatch-mini | cloud promotion core/platform | Ubuntu 24.04 ARM64 | 4 CPUs, 6 GiB |
+
+The worker fixes the SF key to slot a, label sf-mini-relay, and relay-app.
+Dogpatch is fixed to slot cloud, label dogpatch-mini-cloud, and cloud.
+Keep restricted fork approval on the public repository. These labels
+do not themselves restrict who can submit jobs.
+
+## Storage and cleanup
+
+Tart, pinned runner archives, base disks, and clones live under
+/Volumes/T7/RelayWork/$USER/ci-vm on each host. A missing drive or less
+than 100 GiB free prevents startup. A process lock prevents overlapping
+jobs. The only mount into the guest is a read-only input directory with
+the verified runner archive. For local build tests it also contains a
+git archive of tracked files. There is no checkout, home, or credential
+mount. Clipboard, audio and USB passthrough are disabled. Default NAT
+allows outbound network access including reachable private services.
+Do not enable untrusted pull requests, signing or releases.
+
+Each VM handles one job. Normal exit, errors and catchable termination
+signals stop and delete the clone and remove its staged inputs. On power
+loss or a forced kill, the next invocation repeats cleanup before boot.
+Failure to delete a previous clone blocks registration. The clean
+base, tool image and pinned downloads are deliberately retained. No
+previous workspace or dependency tree is copied to the next VM.
+
+## Provisioning and checks
+
+1. Run setup-vm.sh on each mini as its operator with Homebrew Python 3.11+
+   and a mounted external drive. It verifies the pinned Tart and runner
+   downloads. Keep vm-job.py and test-vm-cleanup.sh together under
+   ~/.local/share/relay-ci-1215. Only Dogpatch needs the template step.
+   Run /opt/homebrew/bin/python3 vm-job.py template once there. This
+   installs the compiler and unzip on a clean Ubuntu clone before any
+   source or credentials have entered it.
+2. Run test-vm-cleanup.sh on an idle slot. It terminates a marked test VM,
+   verifies removal, boots a fresh VM and checks that the marker is gone.
+   From the matching clean checkout the local proof is
+   `git archive --format=tar.gz HEAD | ssh HOST '/opt/homebrew/bin/python3 ~/.local/share/relay-ci-1215/vm-job.py build'`.
+3. Only with owner approval, retire the old CI daemon with
+   retire-host-slot.sh on each machine. Rotate only SF_RELAY_SHA256 and
+   DOGPATCH_CLOUD_SHA256 in the broker, retaining MACHINE_KEYS. Store
+   each matching operator key in ~/.local/share/relay-ci/HOST.auth
+   with mode 0400. Never run the old enrollment scripts for a VM slot.
+4. On the operator Mac check install-vm-controller.sh HOST --check, then
+   --install. Run install-idle-reporter.sh --install once. Verify with
+   report-idle.sh and GitHub Actions runner status. The authenticated gh
+   session and the SSH key must be available to user launchd.
+5. To drain, stop publishing with install-idle-reporter.sh --stop, wait
+   for the 120-second observation window to expire, and verify no queued
+   or active jobs for the label. Run install-vm-controller.sh HOST --stop.
+   If the SSH session disappeared, check the remote job lock before
+   running vm-job.py clean. A busy lock must be left alone.
+
+The controller runs at operator login. Losing this Mac can interrupt
+availability. A stale or absent readiness signal leaves new eligible jobs
+hosted. Already assigned jobs do not move automatically. Verify a real
+job and a new registration on each label before widening routing.
