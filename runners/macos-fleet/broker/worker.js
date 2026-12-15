@@ -75,8 +75,23 @@ async function cloudIdle(env) {
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid installation");
   const { token } = await gh(`/app/installations/${id}/access_tokens`, jwt,
     { repositories: ["cloud"], permissions: { administration: "read" } });
-  const { runners, total_count } = await gh(repo + "/actions/runners?per_page=100", token);
-  if (!Array.isArray(runners) || runners.length !== total_count) return false;
+  const runners = [];
+  const ids = new Set();
+  let total;
+  // Bound GitHub calls and fail closed on incomplete or shifting pages.
+  for (let page = 1; page <= 10; page++) {
+    const data = await gh(repo + "/actions/runners?per_page=100&page=" + page, token);
+    total ??= data.total_count;
+    if (!Number.isSafeInteger(total) || total < 1 || total > 1000 ||
+        total !== data.total_count || !Array.isArray(data.runners) || !data.runners.length) return false;
+    for (const runner of data.runners) {
+      if (!Number.isSafeInteger(runner.id) || ids.has(runner.id)) return false;
+      ids.add(runner.id);
+      runners.push(runner);
+    }
+    if (runners.length >= total) break;
+  }
+  if (runners.length !== total) return false;
   const live = runners.filter(r => r.status === "online" &&
     r.labels.some(label => label.name === "dogpatch-mini-cloud"));
   return live.length === 1 && live[0].busy === false &&

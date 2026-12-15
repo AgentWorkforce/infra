@@ -155,11 +155,24 @@ def boot(mode):
                 == 0
             ):
                 time.sleep(6)
-                return proc
+                break
         except sp.TimeoutExpired:
             pass
         time.sleep(2)
-    raise RuntimeError("Guest boot timed out")
+    else:
+        raise RuntimeError("Guest boot timed out")
+    # The gateway DNS proxy is unreachable by design. Configure DNS only
+    # in the disposable guest, leaving the host resolver untouched.
+    if OS == "linux":
+        guest(
+            'sudo rm -f /etc/resolv.conf; printf "nameserver 1.1.1.1\\nnameserver 1.0.0.1\\n" | sudo tee /etc/resolv.conf >/dev/null'
+        )
+    else:
+        guest("sudo /usr/sbin/networksetup -setdnsservers Ethernet 1.1.1.1 1.0.0.1")
+    guest(
+        "curl -fsS --retry 2 --connect-timeout 7 --max-time 15 https://github.com/robots.txt >/dev/null"
+    )
+    return proc
 
 
 def share():

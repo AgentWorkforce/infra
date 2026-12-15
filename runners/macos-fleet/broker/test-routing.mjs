@@ -43,7 +43,7 @@ const idle = key => broker.fetch(new Request("https://example.org/idle/cloud", {
 }), env);
 assert.equal((await request("reader","cloud")).status,403);
 assert.equal((await idle("dp")).status,403);
-const row = {name:"dogpatch-mini-cloud-test",status:"online",busy:false,labels:[{name:"dogpatch-mini-cloud"}]};
+const row = {id:1001,name:"dogpatch-mini-cloud-test",status:"online",busy:false,labels:[{name:"dogpatch-mini-cloud"}]};
 let registrations = [row];
 globalThis.fetch = async (url, init) => {
   if (url.endsWith("/repos/AgentWorkforce/cloud/installation")) return Response.json({id:456});
@@ -51,11 +51,14 @@ globalThis.fetch = async (url, init) => {
     assert.deepEqual(JSON.parse(init.body), {repositories:["cloud"], permissions:{administration:"read"}});
     return Response.json({token:"fixture"});
   }
-  assert.equal(url,"https://api.github.com/repos/AgentWorkforce/cloud/actions/runners?per_page=100");
-  return Response.json({runners:registrations,total_count:registrations.length});
+  const page=Number(new URL(url).searchParams.get("page"));
+  assert.equal(url,"https://api.github.com/repos/AgentWorkforce/cloud/actions/runners?per_page=100&page="+page);
+  return Response.json({runners:registrations.slice((page-1)*100,page*100),total_count:registrations.length});
 };
 assert.equal(await (await idle("reader")).text(),"idle");
-for (registrations of [[],[row,row],[{...row,busy:true}],[{...row,status:"offline"}],[{...row,name:"other"}]]) {
+registrations=[...Array.from({length:100},(_,id)=>({...row,id,status:"offline"})),row];
+assert.equal(await (await idle("reader")).text(),"idle");
+for (registrations of [[],[row,row],[row,{...row,id:1002}],[{...row,busy:true}],[{...row,status:"offline"}],[{...row,name:"other"}]]) {
   assert.equal(await (await idle("reader")).text(),"unavailable");
 }
 globalThis.fetch = async () => { throw new Error("test outage"); };
