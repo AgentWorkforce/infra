@@ -341,6 +341,12 @@ are derived from the parent of `runtime.apiBasePath` (default `/cloud`);
 the Share and Connect public routes keep their fixed paths.
 With `/api` at the root, only named root discovery prefixes are routed;
 the broad `/.well-known` route is omitted.
+If `relay-webapp.runtime.appPath` is `/connect`, `/cloud/connect`,
+`/cloud/shared` or a child of one of those paths, that matching public route
+stays with the dashboard while its feature is off. The umbrella chart refuses
+to enable Share or Connect with an overlapping dashboard mount. Share and
+Connect are checked separately, so a Share mount does not block Connect and
+a Connect mount does not block Share.
 
 The public `/cloud/shared/{token}` page uses Control on the dashboard host.
 The route does not cover `/dashboard/shared`. Share remains off by default via
@@ -389,7 +395,8 @@ for these reviewed renders. Check the live ALB quota, controller output and any
 other Ingresses sharing the ALB before rollout.
 
 An operator-pinned `eksIngress.controlPaths` or `traefikIngress.controlPaths`
-list overrides chart defaults. The chart now refuses Share or Connect enablement
+list overrides chart defaults and is rendered as written, including paths that
+overlap a dashboard mount. The chart refuses Share or Connect enablement
 when that list omits the corresponding public routes. For Share, the list must
 include `/cloud/shared` to serve `/cloud/shared/{token}` links under
 `/cloud/shared/`. In particular, the install must add `/connect` and

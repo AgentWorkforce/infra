@@ -5,6 +5,7 @@
 {{- range $old, $new := dict "cloudApi" "control" "dashboard" "webapp" }}
 {{- if hasKey ($.Values.components | default dict) $old }}{{ fail (printf "components.%s was renamed to components.%s; translate overrides explicitly before upgrading (docs/control-webapp-chart-rename.md)" $old $new) }}{{ end }}
 {{- end }}
+{{- include "agent-relay.validatePublicMountOverlap" . -}}
 {{- if and (dig "relaycast" true (.Values.components | default dict)) (eq (dig "credentials" "authority" "" (.Values.relaycast | default dict)) "relayauth") (not (dig "relayauth" true (.Values.components | default dict))) }}
 {{- fail "relaycast.credentials.authority=relayauth requires components.relayauth=true: RelayAuth is the ar_ credential authority that pushes ar_ws_ keys into Relaycast" }}
 {{- end }}
@@ -365,6 +366,53 @@ normal defaults and the missing/null-key fallback, with Chief off and on. */ -}}
   "/.well-known/oauth-authorization-server"
   "/.well-known/openid-configuration"
   "/cloud/.well-known" "/cloud/oauth" "/cloud/shared" "/connect" "/cloud/connect" | toJson -}}
+{{- end -}}
+
+{{- /* Preserve a pre-existing dashboard mount inside a reserved public path
+while that feature is off. The feature-on conflict is checked above for every
+umbrella edge, so removing only this path never hides an enabled feature. */ -}}
+{{- /* Keep this segment check in step with relay-webapp.appInsidePublicPath.
+The webapp dependency can be disabled in an umbrella render. */ -}}
+{{- define "agent-relay.appInsidePublicPath" -}}
+{{- $app := trimSuffix "/" .appPath -}}
+{{- if and $app (or (eq $app .path) (hasPrefix (printf "%s/" .path) $app)) }}true{{ end -}}
+{{- end -}}
+{{- define "agent-relay.mountAwareControlPaths" -}}
+{{- $app := dig "runtime" "appPath" "/" (index .root.Values "relay-webapp" | default dict) -}}
+{{- $paths := list -}}
+{{- range $path := .paths -}}
+{{- if not (and (has $path (list "/cloud/shared" "/connect" "/cloud/connect")) (include "agent-relay.appInsidePublicPath" (dict "appPath" $app "path" $path))) -}}
+{{- $paths = append $paths $path -}}
+{{- end -}}
+{{- end -}}
+{{- $paths | toJson -}}
+{{- end -}}
+
+{{- define "agent-relay.validatePublicMountOverlap" -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $app := dig "runtime" "appPath" "/" (index .Values "relay-webapp" | default dict) -}}
+{{- if and (get ($control.sessionShares | default dict) "enabled") (include "agent-relay.appInsidePublicPath" (dict "appPath" $app "path" "/cloud/shared")) -}}
+{{- fail (printf "relay-webapp.runtime.appPath=%s overlaps /cloud/shared; disable relay-control.sessionShares.enabled or move the dashboard mount before enabling Share" $app) -}}
+{{- end -}}
+{{- $connectOverlap := or (include "agent-relay.appInsidePublicPath" (dict "appPath" $app "path" "/connect")) (include "agent-relay.appInsidePublicPath" (dict "appPath" $app "path" "/cloud/connect")) -}}
+{{- if $connectOverlap -}}
+{{- $features := dig "selectedFeatures" list $control | default list -}}
+{{- $connect := and (kindIs "slice" $features) (has "connect" $features) -}}
+{{- $opaque := false -}}
+{{- range $e := ($control.extraEnv | default list) -}}
+{{- if and (kindIs "map" $e) (eq (toString (get $e "name")) "SELFHOST_FEATURES") -}}
+{{- if not (hasKey $e "value") -}}
+{{- $opaque = true -}}
+{{- else -}}
+{{- range $feature := splitList "," (toString $e.value) -}}
+{{- if eq (lower (trim $feature)) "connect" }}{{ $connect = true }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $opaque }}{{ fail (printf "relay-webapp.runtime.appPath=%s overlaps a Connect public path and relay-control.extraEnv SELFHOST_FEATURES comes from valueFrom; use relay-control.selectedFeatures or move the dashboard mount" $app) }}{{ end -}}
+{{- if $connect }}{{ fail (printf "relay-webapp.runtime.appPath=%s overlaps a Connect public path; remove connect from relay-control.selectedFeatures or move the dashboard mount before enabling Connect" $app) }}{{ end -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* An explicitly pinned ingress list can predate a new public feature.

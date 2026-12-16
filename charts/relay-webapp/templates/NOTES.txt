@@ -7,3 +7,10 @@ relay-webapp {{ include "relay-webapp.fullname" . }} is configured as one static
             {{ .Values.runtime.loginPath }}{{ if include "relay-webapp.singleHost" . }} and /api{{ end }} to {{ .Values.api.serviceName }}:{{ .Values.api.servicePort }},
             and / to this Service.
 {{- end }}
+{{- if .Values.ingress.enabled }}
+{{- range $public := list "/cloud/shared" "/connect" "/cloud/connect" }}
+{{- if include "relay-webapp.appInsidePublicPath" (dict "appPath" $.Values.runtime.appPath "path" $public) }}
+  Warning: {{ $.Values.runtime.appPath }} keeps {{ $public }} on the dashboard. Links for that feature will not reach Control; move runtime.appPath before enabling it.
+{{- end }}
+{{- end }}
+{{- end }}

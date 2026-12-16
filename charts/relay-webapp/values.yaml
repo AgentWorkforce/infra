@@ -20,6 +20,10 @@ service:
 # empty in single-host mode: it is derived as https://<global.singleHost.host>.
 runtime:
   publicUrl: ""
+  # The leaf Ingress computes its Control paths and cannot read Control's
+  # feature switches. If this mount is at or below /connect, /cloud/connect or
+  # /cloud/shared, the matching path stays on the dashboard; links for that
+  # feature cannot reach Control. Move the mount before enabling that feature.
   appPath: /
   apiBasePath: /cloud/api
   loginPath: /login
