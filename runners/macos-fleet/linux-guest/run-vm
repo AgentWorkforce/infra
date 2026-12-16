@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$HOME/.local/share/relay-ci/linux-guest"
+exec 9>vm.lock
+flock -n 9 || exit 75
+"$HOME/.local/bin/fleet-storage" --check >&2
+test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -gt 33554432
+name=linuyc-ephemeral-relay-${1:-relay-app}
+trap 'docker rm -f "$name" >/dev/null 2>&1 || :' EXIT
+docker run -i --mount type=bind,src="$PWD/init.disk",dst=/init.sh,readonly --rm --name "$name" --read-only -e TMPDIR=/tmp --tmpfs /var/tmp:rw,size=16g,mode=1777 --device /dev/kvm --cap-drop ALL --security-opt no-new-privileges --cpus=8 --memory=30g --pids-limit=512 linuyc-ci:1 timeout 65m qemu-system-x86_64 -nodefaults -no-reboot -display none -serial stdio -enable-kvm -cpu host -smp 8 -m 12288 -kernel /kernel -initrd /initrd -append 'root=/dev/vda rw console=ttyS0 panic=1 net.ifnames=0 quiet init=/bin/bash -- /dev/vdb' -drive file=/root.qcow2,format=qcow2,if=virtio,snapshot=on -drive file=/init.sh,format=raw,if=virtio,readonly=on -netdev user,id=n,restrict=on,ipv6=off,guestfwd=tcp:10.0.2.100:3128-cmd:/usr/local/bin/relay-proxy -device virtio-net-pci,netdev=n

@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+import os, sys, subprocess as sp, shutil, json, time, plistlib, socket, platform
+from pathlib import Path
+os.umask(0o077)
+home=Path.home()
+state=home/'.local/state/fleet-storage'
+state.mkdir(mode=0o700,parents=True,exist_ok=True)
+mac=sys.platform=='darwin'
+host=socket.gethostname().split('.')[0]
+now=int(time.time())
+G=2**30
+def run(args):
+    return sp.check_output(args,timeout=15,stderr=sp.DEVNULL)
+def read(name,default):
+    try: return json.loads((state/name).read_text())
+    except (ValueError,OSError): return default
+def save(name,data):
+    tmp=state/(name+'.'+str(os.getpid()))
+    tmp.write_text(json.dumps(data,indent=1)+'\n')
+    tmp.replace(state/name)
+def classify(free,limit,prev,drop):
+    return free<limit, prev-free>=drop
+if '--test' in sys.argv:
+    assert classify(39,40,39,10)==(True,False)
+    assert classify(40,40,50,10)==(False,True)
+    assert classify(205,200,210,50)==(False,False)
+    print('threshold tests passed')
+    sys.exit()
+hist=[v for v in read('history.json',[]) if 0<=now-v['time']<=3600]
+metrics={'time':now}
+alerts=[]
+block=[]
+def check(name,path,warn,stop,drop):
+    free=round(shutil.disk_usage(path).free/G,2)
+    metrics[name]=free
+    high=max([v.get(name,free) for v in hist]+[free])
+    low,rapid=classify(free,warn,high,drop)
+    if low: alerts.append(f'{name} {free:.1f} GiB free')
+    if rapid: alerts.append(f'{name} lost {high-free:.1f} GiB within an hour')
+    if free<stop: block.append(name)
+check('internal',home,40 if mac else 300,20 if mac else 200,10 if mac else 50)
+if mac:
+    cfg=read('volume.json',{})
+    try:
+        v=Path(cfg['path'])
+        info=plistlib.loads(run(['/usr/sbin/diskutil','info','-plist',str(v)]))
+        if info.get('VolumeUUID')!=cfg['uuid'] or info.get('MountPoint')!=str(v) or not (home/'Projects').is_dir() or (home/'Projects').stat().st_dev!=v.stat().st_dev:
+            raise ValueError()
+        check('external',v,200,120,50)
+    except Exception:
+        alerts.append('External project drive unavailable or changed')
+        block.append('external')
+else:
+    try:
+        usage=run(['/usr/bin/btrfs','filesystem','usage','-b','/']).decode()
+        raw=int(next(line.split(':')[1] for line in usage.splitlines() if 'Device unallocated:' in line))/G
+        metrics['unallocated']=round(raw,2)
+        if raw<80: alerts.append('Btrfs unallocated below 80 GiB')
+        if raw<64: block.append('Btrfs')
+    except Exception: alerts.append('Cannot read Btrfs allocation'); block.append('Btrfs')
+    for r in ('relay-app','cloud','infra'):
+        repo=home/'Projects/AgentWorkforce'/r/'.git/worktrees'
+        count=sum(1 for x in repo.iterdir() if x.is_dir()) if repo.is_dir() else 0
+        metrics[r]=count
+        if count>=30: alerts.append(f'{r} has {count} linked worktrees')
+metrics['alerts']=alerts
+metrics['hold']=block
+print(json.dumps(metrics))
+if '--check' in sys.argv: sys.exit(75 if block else 0)
+save('history.json',(hist+[metrics])[-16:])
+save('status.json',metrics)
+last=read('last.json',{})
+if alerts and (now-last.get('time',0)>3600 or block!=last.get('hold')):
+    msg=host+' • '+', '.join(alerts)
+    cmd=['/usr/bin/osascript','-e','display notification '+json.dumps(msg,ensure_ascii=False)+' with title "Fleet storage"'] if mac else ['/usr/bin/notify-send','-u','critical','Fleet storage',msg]
+    sp.run(['/usr/bin/logger','-t','fleet-storage',msg],timeout=5)
+    if sp.run(cmd,timeout=10).returncode==0: save('last.json',metrics)
+elif not alerts and last: save('last.json',{})

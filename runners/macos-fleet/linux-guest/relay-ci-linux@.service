@@ -1,0 +1,11 @@
+[Unit]
+Description=One disposable KVM guest for unsigned %i CI
+[Service]
+Type=exec
+UMask=0077
+WorkingDirectory=%h/.local/share/relay-ci/linux-guest
+ExecStart=/usr/bin/python3 -I %h/.local/share/relay-ci/linux-guest/controller.py %i
+ExecStopPost=-/usr/bin/docker rm -f linuyc-ephemeral-relay-%i
+RuntimeMaxSec=70min
+TimeoutStopSec=35s
+Restart=no

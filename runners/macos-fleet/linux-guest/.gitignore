@@ -1,0 +1,4 @@
+init.disk
+*.log
+*.lock
+__pycache__/

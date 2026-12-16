@@ -1,0 +1,33 @@
+#!/usr/bin/python3 -I
+import socket,sys,re,ipaddress,select,os
+def handle():
+    data=b''
+    while b'\r\n\r\n' not in data:
+        part=os.read(0,4096)
+        if not part or len(data)>16384: return
+        data+=part
+    match=re.fullmatch(rb'CONNECT ([a-zA-Z0-9.-]{1,253}):443 HTTP/1\.[01]',data.split(b'\r\n')[0])
+    if not match:return
+    name=match[1].decode().lower()
+    if not any(name==s or name.endswith('.'+s) for s in ('github.com','githubusercontent.com','actions.githubusercontent.com','blob.core.windows.net','crates.io','static.rust-lang.org')):
+        os.write(1,b'HTTP/1.1 403 Forbidden\r\n\r\n')
+        return
+    ip=socket.gethostbyname(name)
+    if not ipaddress.ip_address(ip).is_global:return
+    with socket.create_connection((ip,443),15) as remote:
+        os.write(1,b'HTTP/1.1 200 Connection established\r\n\r\n')
+        remote.sendall(data.split(b'\r\n\r\n',1)[1])
+        while True:
+            ready,_,_=select.select([0,remote],[],[],180)
+            if not ready:return
+            for f in ready:
+                if f==0:
+                    chunk=os.read(0,65536)
+                    if not chunk:return
+                    remote.sendall(chunk)
+                else:
+                    chunk=remote.recv(65536)
+                    if not chunk:return
+                    while chunk:chunk=chunk[os.write(1,chunk):]
+try: handle()
+except OSError:pass

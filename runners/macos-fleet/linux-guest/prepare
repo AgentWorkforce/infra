@@ -1,0 +1,13 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+# QEMU presents the init script as a sector-aligned read-only disk.
+cp init.sh init.disk
+python3 - <<'PY'
+from pathlib import Path
+p=Path('init.disk')
+v=p.read_bytes().rstrip()+b'\n'
+p.write_bytes(v+b'\n'*(-len(v)%512))
+PY
+chmod 644 init.disk
+docker build -t linuyc-ci:1 .

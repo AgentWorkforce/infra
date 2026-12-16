@@ -1,0 +1,6 @@
+[Unit]
+Description=Match queued trusted unsigned checks on public GitHub repositories
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/share/relay-ci/linux-guest/pickup.py
+TimeoutStartSec=80

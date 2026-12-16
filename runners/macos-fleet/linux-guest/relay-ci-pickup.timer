@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for approved Linux CI runs every five minutes
+[Timer]
+OnStartupSec=3min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
