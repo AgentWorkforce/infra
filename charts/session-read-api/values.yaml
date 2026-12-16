@@ -100,6 +100,16 @@ digest:
 sessionListFilters:
   enabled: false
 
+# GET /v1/sessions/{id}/share-transcript. Runtime implementation is not yet
+# released. Keep off until migration 20261216060000, a qualified read API image,
+# and an operator review of every listed workspace's historical upload identity.
+# Works with the S3 ingest ledger; do not change the ledger for this route.
+sessionShareTranscript:
+  enabled: false
+  # Exact, comma-separated <org id>/<workspace id> pairs. Empty refuses every
+  # Share read. Wildcards are forbidden; verify uploader identity for each pair.
+  verifiedWorkspaces: ""
+
 summaries:
   # READ_API_LIST_SHORT_SUMMARY_ENABLED: GET /v1/sessions serves the opt-in
   # includeShortSummary=recorded (each row's recorded short summary, at most
@@ -286,7 +296,10 @@ networkPolicy:
 # values belong in Secret key refs, not literal extraEnv values. LOCKER_BUCKET
 # requires a nonempty literal plus literal PIPELINE_ORG_FROM_PREFIX=true and
 # PIPELINE_KEY_PREFIX=96bulls (bare root); these three layout inputs cannot use
-# valueFrom, because admission must see them.
+# valueFrom, because admission must see them. With Share transcript enabled in
+# a sessions-pipeline release, set literal INGEST_LEDGER and PIPELINE_KEY_PREFIX
+# here to the resolved ingestEdge.ledger and ingestEdge.keyRoot. The parent
+# chart checks equality and an immutable ConfigMap guards changes while on.
 extraEnv: []
 extraVolumes: []
 extraVolumeMounts: []

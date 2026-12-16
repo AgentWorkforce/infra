@@ -114,6 +114,26 @@ class OperatorSessionErase(unittest.TestCase):
             for container in job["spec"]["template"]["spec"].get("containers", []):
                 self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(container))
 
+    def test_share_transcript_renders_with_each_erase_mode(self):
+        for api, bytes_ in ((True, False), (False, True), (True, True)):
+            with self.subTest(api=api, bytes_=bytes_):
+                values = self.pipeline_values()
+                self.enable_pipeline(values, api=api, bytes_=bytes_)
+                reader = values["sessionReadApi"]
+                reader["sessionShareTranscript"] = {
+                    "enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"}
+                reader.setdefault("resources", {}).setdefault("limits", {})["memory"] = "1536Mi"
+                reader["extraEnv"].append({"name": "INGEST_LEDGER", "value": "sql"})
+                docs = self.render("sessions-pipeline", values)
+                share_guard = next(d for d in docs if d.get("kind") == "ConfigMap" and
+                                   d["metadata"]["name"] == "test-share-read")
+                self.assertIs(share_guard["immutable"], True)
+                read_api = next(d for d in self.deployments(docs) if
+                                d["metadata"]["labels"].get("app.kubernetes.io/component") == "read-api")
+                env = self.env(read_api["spec"]["template"]["spec"]["containers"][0])
+                self.assertEqual(env["INGEST_LEDGER"]["value"], "sql")
+                self.assertEqual(env["PIPELINE_KEY_PREFIX"]["value"], values["ingestEdge"]["keyRoot"])
+
     def test_owner_erase_is_default_off_and_requires_the_api(self):
         values = self.pipeline_values()
         self.enable_pipeline(values)

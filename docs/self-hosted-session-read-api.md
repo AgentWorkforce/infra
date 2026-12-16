@@ -35,6 +35,51 @@ services image from relayhistory-pipeline `fe62ed80` or a reviewed successor and
 migration `20261105047000_coordination_fact_readers`. The Dashboard view remains
 separately default off.
 
+`sessionShareTranscript.enabled` is also default off. It is chart wiring for
+Pipeline's proposed `GET /v1/sessions/{id}/share-transcript`, not an available
+runtime feature. No released image includes this route yet; keep it off.
+When eventually enabled, the chart renders `READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED=true` and
+`READ_API_SHARE_VERIFIED_WORKSPACES` only on the read API. The latter is a
+comma-separated list of exact `<org id>/<workspace id>` pairs whose full
+uploader identity history an operator verified. Workspace-only entries,
+wildcards and an empty enabled list are refused. The route needs `LOCKER_BUCKET`
+in the existing canonical `extraEnv` layout, migration `20261216060000` applied
+with separate approval, and the workspace in `directoryWorkspaces`.
+
+Enable the route only through the `sessions-pipeline` release with
+`ingestEdge.enabled=true`. Set literal `sessionReadApi.extraEnv` entries for
+`INGEST_LEDGER` and `PIPELINE_KEY_PREFIX` equal to the resolved
+`ingestEdge.ledger` and `ingestEdge.keyRoot`. The chart refuses missing,
+nonliteral or mismatched entries. The read API pod uses these literals, so
+changing either one changes its pod template and rolls the pods. A standalone
+read API cannot prove the ingest match and refuses the route. This supports
+both SQL and S3 ledgers without changing either. The release also generates
+an immutable ConfigMap as an upgrade guard; pods do not read it. To change
+ledger or key root, first upgrade with Share off and wait for the read API
+rollout to finish with no old pod left. Then change the ingest setting and
+upgrade, and finally enable Share in another upgrade. With either ledger, the
+read API needs `s3:GetObject` for
+`<key root>/.admission-inbox/*/upload-fences.json` in `LOCKER_BUCKET`, plus
+`s3:ListBucket` for that prefix so a missing record can be distinguished from
+access denial. The optional Terraform read role grants broader bucket read and
+list permissions, but the effective deployed policy is not verified. Review
+permissions before enablement; do not change IAM as part of this chart PR.
+
+With the default 32 MiB `READ_API_CANONICAL_SCOPE_BYTES`, the chart requires
+`resources.limits.memory` of at least 1536Mi (1.5 GiB). An explicit 16 MiB
+scope permits a 1Gi limit. The chart's default 512Mi limit cannot serve this
+route. Pipeline measured two concurrent Share reads on a laptop, not in a pod;
+measure pod memory in a test environment. Set
+`canonical.pinLaggingPointer=true` for reads during uploads. Leave the feature
+off until the implementation, image, migration, workspace proof, fence
+record permissions and memory sizing pass review.
+
+Relaygate does not proxy the share-transcript read. On a gate-only install
+(`global.relaygate.gateOnly.enabled=true`), the chart refuses both Control's
+`sessionShares.enabled` and the read API's `sessionShareTranscript.enabled`,
+including the sessions-only gate scope. Keep Share off on those installs until
+Relaygate implements and reviews the route.
+
 On a fresh install the migration builds its two partial indexes directly on
 empty tables. On a populated database, prebuild the exact indexes with
 `CREATE INDEX CONCURRENTLY`, one statement at a time and outside a transaction:

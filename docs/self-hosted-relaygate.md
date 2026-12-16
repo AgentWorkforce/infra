@@ -461,6 +461,11 @@ default, gates Relaycast and Sessions; `scope: sessions` is
 render while any part of it is missing, rather than leaving a door open. It is
 off by default; with it off every render is unchanged.
 
+Relaygate does not proxy `GET /v1/sessions/{id}/share-transcript`. The umbrella
+and read API charts refuse Share enablement with gate-only in either scope:
+`relay-control.sessionShares.enabled` and
+`sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled` must stay off.
+
 Why it exists: a workspace member can mint their own Sessions read token
 (`rth_at_read_`, from Control's `POST /api/v1/workspaces/<ws>/session-read/session`)
 and read a pit session directly at `https://history.<domain>/v1/sessions/<id>/events`.

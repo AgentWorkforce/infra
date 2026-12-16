@@ -93,6 +93,8 @@ than leaving a direct path open or a client cut off silently. */ -}}
 {{- $gate := .Values.relaygate | default dict -}}
 {{- $pipeline := index .Values "sessions-pipeline" | default dict -}}
 {{- $control := index .Values "relay-control" | default dict -}}
+{{- if dig "sessionShares" "enabled" false $control }}{{ fail "relay-control.sessionShares.enabled cannot run with global.relaygate.gateOnly.enabled: relaygate does not proxy Share transcript reads" }}{{ end -}}
+{{- if dig "sessionReadApi" "sessionShareTranscript" "enabled" false $pipeline }}{{ fail "sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled cannot run with global.relaygate.gateOnly.enabled: relaygate does not proxy Share transcript reads" }}{{ end -}}
 {{- $relaycast := .Values.relaycast | default dict -}}
 {{- $g := .Values.global.relaygate.gateOnly -}}
 {{- $scope := include "agent-relay.gateScope" . -}}
