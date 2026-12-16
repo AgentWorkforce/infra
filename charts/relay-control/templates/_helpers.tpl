@@ -149,6 +149,18 @@ settings. */ -}}
 {{- if and $portToken (or (lt (int (trimPrefix ":" $portToken)) 1) (gt (int (trimPrefix ":" $portToken)) 65535)) }}{{ fail (printf "services.%s port must be between 1 and 65535" $name) }}{{ end -}}
 {{- end -}}
 {{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.allowAllEgress) (empty .Values.networkPolicy.additionalEgress) }}{{ fail "networkPolicy.enabled with allowAllEgress=false requires networkPolicy.additionalEgress: restricted egress allows only same-namespace pods and DNS, which blocks the external PostgreSQL database and any RelayAuth, Relaycast or Relay History URL outside the namespace" }}{{ end -}}
+{{- $skipCidrs := .Values.networkPolicy.skipChatCidrs -}}
+{{- if and (not (kindIs "invalid" $skipCidrs)) (not (kindIs "slice" $skipCidrs)) }}
+  {{- fail "networkPolicy.skipChatCidrs must be a list of provider CIDRs" }}
+{{- end }}
+{{- if and $skipChatKey .Values.networkPolicy.enabled (not .Values.networkPolicy.allowAllEgress) (empty $skipCidrs) }}
+  {{- fail "networkPolicy.skipChatCidrs is required for Skip chat under restricted egress (api.anthropic.com TCP 443)" }}
+{{- end }}
+{{- range $cidr := $skipCidrs }}
+  {{- if or (not (kindIs "string" $cidr)) (not (regexMatch "^([0-9.]+/([1-9]|[12][0-9]|3[0-2])|[0-9a-fA-F]*:[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$" $cidr)) }}
+    {{- fail "networkPolicy.skipChatCidrs requires explicit IP ranges with nonzero prefixes" }}
+  {{- end }}
+{{- end }}
 {{- range .Values.networkPolicy.additionalEgress }}{{ if empty .to }}{{ fail "every networkPolicy.additionalEgress rule needs a non-empty to (an empty to matches every destination; use ipBlock 0.0.0.0/0 to allow any destination explicitly)" }}{{ end }}{{ end -}}
 {{- range $key, $_ := include "relay-control.selectorLabels" . | fromYaml }}{{ if hasKey ($.Values.podLabels | default dict) $key }}{{ fail (printf "podLabels must not set selector label %s: the Deployment selector would no longer match its pods" $key) }}{{ end }}{{ end -}}
 {{- if ne .Values.service.type "ClusterIP" }}{{ fail "service.type must be ClusterIP" }}{{ end -}}

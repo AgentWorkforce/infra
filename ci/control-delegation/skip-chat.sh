@@ -36,3 +36,24 @@ for name in SELFHOST_SKIP_CHAT_KEY SELFHOST_SKIP_CHAT_KEY_FILE; do
 done
 if out=$(render --set "$key" --set 'extraEnv[0].name=ALIAS,extraEnv[0].valueFrom.secretKeyRef.name=relay-cloud-api,extraEnv[0].valueFrom.secretKeyRef.key=skip-chat-key' 2>&1); then exit 1; fi
 grep -q 'must not reference the API-only' <<<"$out"
+
+# The shared database rule stays intact. Only the API gets provider HTTPS.
+restricted=(--set networkPolicy.allowAllEgress=false --set 'networkPolicy.additionalEgress[0].to[0].ipBlock.cidr=192.0.2.8/32')
+before=$(render "${restricted[@]}")
+if out=$(render "${restricted[@]}" --set "$key" 2>&1); then exit 1; fi
+grep -q networkPolicy.skipChatCidrs <<<"$out"
+for invalid in '[]' '["0.0.0.0/0"]' '["::/0"]' '[""]' '["api.anthropic.com"]' '[{}]' '"bad"'; do
+  if out=$(render "${restricted[@]}" --set "$key" --set-json "networkPolicy.skipChatCidrs=$invalid" 2>&1); then exit 1; fi
+  grep -q 'networkPolicy.skipChatCidrs' <<<"$out"
+done
+provider=(--set-json 'networkPolicy.skipChatCidrs=["198.51.100.10/32","2001:db8::/64"]')
+[[ $(render "${restricted[@]}" "${provider[@]}") == "$before" ]]
+[[ $(render --set "$key" "${provider[@]}") == "$on" ]]
+after=$(render "${restricted[@]}" --set "$key" "${provider[@]}")
+migration() { yq 'select(.kind == "Job" or (.kind == "NetworkPolicy" and .spec.podSelector.matchLabels."app.kubernetes.io/component" == "migration"))' ; }
+[[ $(migration <<<"$before") == "$(migration <<<"$after")" ]]
+[[ $(migration <<<"$after" | grep -c '^kind:') == 2 ]]
+api_rules() { yq -o=json -I=0 'select(.kind == "NetworkPolicy" and .spec.podSelector.matchLabels."app.kubernetes.io/component" == "api") | .spec.egress'; }
+jq -e --argjson before "$(api_rules <<<"$before")" '
+  . == ($before + [{"to":[{"ipBlock":{"cidr":"198.51.100.10/32"}},{"ipBlock":{"cidr":"2001:db8::/64"}}],
+                     "ports":[{"protocol":"TCP","port":443}]}])' <<<"$(api_rules <<<"$after")" >/dev/null

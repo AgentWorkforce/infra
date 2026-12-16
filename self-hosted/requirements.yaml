@@ -7590,7 +7590,11 @@ entries:
       `relay-control.secretKeys.skipChatKey` and `relay-control.existingSecret`.
       Only the API container receives this reference. Both the raw and file
       environment names are reserved from extraEnv.
-    values: [secretKeys.skipChatKey]
+      Allow HTTPS to `api.anthropic.com`. Under restricted egress, set
+      `networkPolicy.skipChatCidrs` to the approved provider ranges and keep
+      them current. Kubernetes NetworkPolicy cannot follow DNS changes.
+      This rule permits TCP 443 only on the API pods.
+    values: [secretKeys.skipChatKey, networkPolicy.skipChatCidrs]
     values_prefix: { agent-relay: relay-control, agent-relay-aks-native: relay-control }
     env: [SELFHOST_SKIP_CHAT_KEY, SELFHOST_SKIP_CHAT_KEY_FILE]
     profiles: [relay-control, agent-relay, agent-relay-aks-native]
@@ -7599,8 +7603,8 @@ entries:
     choices:
       - { value: "", note: No Skip chat provider key reference. }
       - { value: "Secret data key", note: Sets SELFHOST_SKIP_CHAT_KEY on the API only. The file alias is reserved. }
-    verify: Compare Helm renders with and without the key. Only the API environment should change.
-    sources: ["charts/relay-control/templates/deployment.yaml:1"]
+    verify: Compare Helm renders with and without the key. Verify API-only HTTPS under restricted egress and unchanged migration policy and Job.
+    sources: ["charts/relay-control/templates/deployment.yaml:1", "charts/relay-control/templates/networkpolicy.yaml:1", "ci/control-delegation/skip-chat.sh:1"]
 
   - id: opt.relay-control.mcp-events
     kind: option

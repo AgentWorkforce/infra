@@ -1429,7 +1429,7 @@ chart `relay-control` · values [`ci/default-values.yaml`](../charts/relay-contr
 | shipped | [Control deployment default session-sharing mode](#opt-relay-control-sharing-mode) | (no default), `all`, `new`, `selected` | (no default) | values `sharing.defaultMode`, `sharing.overrideRoles`; env `SELFHOST_DEFAULT_SHARING_MODE`, `SELFHOST_SHARING_MODE_OVERRIDE_ROLES` |
 | shipped | [Control capture policy check on the direct-upload credentials ask](#opt-relay-control-capture-policy-uploads) | (no default), `report`, `enforce` | (no default) | values `capturePolicyUploads`; env `SELFHOST_CAPTURE_POLICY_UPLOADS` |
 | shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
-| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `secretKeys.skipChatKey`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
+| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `secretKeys.skipChatKey`, `networkPolicy.skipChatCidrs`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
 | shipped | [Control hosted MCP Relay message wake-ups (relay-events)](#opt-relay-control-mcp-events) | `false`, `true` | `false` | values `mcpEvents.enabled`, `mcpEvents.pump.enabled`, `secretKeys.mcpProviderEventsToken`; env `SELFHOST_MCP_EVENTS`, `SELFHOST_MCP_EVENTS_PUMP`, `SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE` |
 | shipped | [Control collector analytics adapter](#opt-relay-control-collector-analytics) | `false`, `true` | `false` | values `analytics.*`; env `SELFHOST_ANALYTICS_DESTINATION`, `SELFHOST_ANALYTICS_PROFILE`, `SELFHOST_ANALYTICS_DEPLOYMENT_ID`, `SELFHOST_ANALYTICS_COLLECTOR_URL`, `SELFHOST_ANALYTICS_COLLECTOR_TOKEN_FILE`, `SELFHOST_ANALYTICS_COLLECTOR_CA_FILE`; Secret `<Control component-bound analytics producer Secret>` keys `token` |
 | shipped | [Control advertises relaygate under gate-only](#opt-relay-control-relaygate-public-url) | `off`, `on` | `off` | values `services.relaycastPublicUrl`; env `SELFHOST_RELAYGATE_PUBLIC_URL` |
@@ -1485,7 +1485,7 @@ chart `agent-relay` · values [`values-gcp-proof.yaml`](../charts/agent-relay/va
 | shipped | [Control deployment default session-sharing mode](#opt-relay-control-sharing-mode) | (no default), `all`, `new`, `selected` | (no default) | values `sharing.defaultMode`, `sharing.overrideRoles`; env `SELFHOST_DEFAULT_SHARING_MODE`, `SELFHOST_SHARING_MODE_OVERRIDE_ROLES` |
 | shipped | [Control capture policy check on the direct-upload credentials ask](#opt-relay-control-capture-policy-uploads) | (no default), `report`, `enforce` | (no default) | values `capturePolicyUploads`; env `SELFHOST_CAPTURE_POLICY_UPLOADS` |
 | shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
-| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.skipChatKey`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
+| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.skipChatKey`, `relay-control.networkPolicy.skipChatCidrs`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
 | shipped | [Control hosted MCP Relay message wake-ups (relay-events)](#opt-relay-control-mcp-events) | `false`, `true` | `false` | values `mcpEvents.enabled`, `mcpEvents.pump.enabled`, `secretKeys.mcpProviderEventsToken`; env `SELFHOST_MCP_EVENTS`, `SELFHOST_MCP_EVENTS_PUMP`, `SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE` |
 | shipped | [Control collector analytics adapter](#opt-relay-control-collector-analytics) | `false`, `true` | `false` | values `analytics.*`; env `SELFHOST_ANALYTICS_DESTINATION`, `SELFHOST_ANALYTICS_PROFILE`, `SELFHOST_ANALYTICS_DEPLOYMENT_ID`, `SELFHOST_ANALYTICS_COLLECTOR_URL`, `SELFHOST_ANALYTICS_COLLECTOR_TOKEN_FILE`, `SELFHOST_ANALYTICS_COLLECTOR_CA_FILE`; Secret `<Control component-bound analytics producer Secret>` keys `token` |
 | shipped | [Control advertises relaygate under gate-only](#opt-relay-control-relaygate-public-url) | `off`, `on` | `off` | values `services.relaycastPublicUrl`; env `SELFHOST_RELAYGATE_PUBLIC_URL` |
@@ -1812,7 +1812,7 @@ chart `agent-relay` · values [`values-eks.yaml`](../charts/agent-relay/values-e
 | shipped | [Control deployment default session-sharing mode](#opt-relay-control-sharing-mode) | (no default), `all`, `new`, `selected` | (no default) | values `sharing.defaultMode`, `sharing.overrideRoles`; env `SELFHOST_DEFAULT_SHARING_MODE`, `SELFHOST_SHARING_MODE_OVERRIDE_ROLES` |
 | shipped | [Control capture policy check on the direct-upload credentials ask](#opt-relay-control-capture-policy-uploads) | (no default), `report`, `enforce` | (no default) | values `capturePolicyUploads`; env `SELFHOST_CAPTURE_POLICY_UPLOADS` |
 | shipped | [Control delegation signing key](#opt-relay-control-delegation-signing-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.delegationSigningKey`; env `SELFHOST_DELEGATION_SIGNING_KEY`, `SELFHOST_DELEGATION_SIGNING_KEY_FILE` |
-| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.skipChatKey`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
+| shipped | [Control Skip chat provider key](#opt-relay-control-skip-chat-key) | `""`, `Secret data key` | `""` | values `relay-control.secretKeys.skipChatKey`, `relay-control.networkPolicy.skipChatCidrs`; env `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE` |
 | shipped | [Control hosted MCP Relay message wake-ups (relay-events)](#opt-relay-control-mcp-events) | `false`, `true` | `false` | values `mcpEvents.enabled`, `mcpEvents.pump.enabled`, `secretKeys.mcpProviderEventsToken`; env `SELFHOST_MCP_EVENTS`, `SELFHOST_MCP_EVENTS_PUMP`, `SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE` |
 | shipped | [Control collector analytics adapter](#opt-relay-control-collector-analytics) | `false`, `true` | `false` | values `analytics.*`; env `SELFHOST_ANALYTICS_DESTINATION`, `SELFHOST_ANALYTICS_PROFILE`, `SELFHOST_ANALYTICS_DEPLOYMENT_ID`, `SELFHOST_ANALYTICS_COLLECTOR_URL`, `SELFHOST_ANALYTICS_COLLECTOR_TOKEN_FILE`, `SELFHOST_ANALYTICS_COLLECTOR_CA_FILE`; Secret `<Control component-bound analytics producer Secret>` keys `token` |
 | shipped | [Control advertises relaygate under gate-only](#opt-relay-control-relaygate-public-url) | `off`, `on` | `off` | values `services.relaycastPublicUrl`; env `SELFHOST_RELAYGATE_PUBLIC_URL` |
@@ -3595,14 +3595,18 @@ data key in `existingSecret` to enable workspace Skip chat. For the
 `relay-control.secretKeys.skipChatKey` and `relay-control.existingSecret`.
 Only the API container receives this reference. Both the raw and file
 environment names are reserved from extraEnv.
+Allow HTTPS to `api.anthropic.com`. Under restricted egress, set
+`networkPolicy.skipChatCidrs` to the approved provider ranges and keep
+them current. Kubernetes NetworkPolicy cannot follow DNS changes.
+This rule permits TCP 443 only on the API pods.
 
 - Default: `""`
 - Choices: `""`: No Skip chat provider key reference.; `Secret data key`: Sets SELFHOST_SKIP_CHAT_KEY on the API only. The file alias is reserved.
 - Provided by: operator
-- Values: `secretKeys.skipChatKey`
+- Values: `secretKeys.skipChatKey`, `networkPolicy.skipChatCidrs`
 - Env: `SELFHOST_SKIP_CHAT_KEY`, `SELFHOST_SKIP_CHAT_KEY_FILE`
-- Verify: Compare Helm renders with and without the key. Only the API environment should change.
-- Sources: [`charts/relay-control/templates/deployment.yaml:1`](../charts/relay-control/templates/deployment.yaml#L1)
+- Verify: Compare Helm renders with and without the key. Verify API-only HTTPS under restricted egress and unchanged migration policy and Job.
+- Sources: [`charts/relay-control/templates/deployment.yaml:1`](../charts/relay-control/templates/deployment.yaml#L1), [`charts/relay-control/templates/networkpolicy.yaml:1`](../charts/relay-control/templates/networkpolicy.yaml#L1), [`ci/control-delegation/skip-chat.sh:1`](../ci/control-delegation/skip-chat.sh#L1)
 
 #### opt.relay-control.mcp-events
 
