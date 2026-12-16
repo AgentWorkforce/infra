@@ -16,9 +16,12 @@ LEGACY_READ_ASSUMPTIONS = ROOT / "ci/sessions-pipeline-read-api/fixtures/2026.11
 
 
 class ReadApi(unittest.TestCase):
-    def render(self, *args, fail=False, overlay=None, fixture=True):
+    def render(self, *args, fail=False, overlay=None, fixture=True, ingest=False):
         with tempfile.TemporaryDirectory(prefix="read-api-render-") as directory:
             values = yaml.safe_load(FIXTURE.read_text())
+            if ingest:
+                ingest_values = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-values.yaml").read_text())
+                values["ingestEdge"] = ingest_values["ingestEdge"]
             if not fixture:
                 values.pop("sessionReadApi", None)
             base = Path(directory) / "base.yaml"
@@ -46,6 +49,117 @@ class ReadApi(unittest.TestCase):
         self.assertEqual({d["metadata"]["name"] for d in docs}, {"solo-read-api"})
         check = subprocess.run(["kubeconform", "-strict", "-summary"], input=yaml.safe_dump_all(docs), text=True, capture_output=True)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_share_transcript_is_off_by_default_and_requires_proven_inputs(self):
+        names = ("READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED", "READ_API_SHARE_VERIFIED_WORKSPACES")
+        for overlay in ({}, {"sessionShareTranscript": None}):
+            env = self.env_of(self.render(overlay=overlay))
+            for name in names:
+                self.assertNotIn(name, env)
+
+        selected = {"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"},
+                    "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "1536Mi"}},
+                    "extraEnv": [{"name": "LOCKER_BUCKET", "value": "pilot-sessions"},
+                                 {"name": "PIPELINE_ORG_FROM_PREFIX", "value": "true"},
+                                 {"name": "INGEST_LEDGER", "value": "sql"},
+                                 {"name": "PIPELINE_KEY_PREFIX", "value": "96bulls"}]}
+        docs = self.render(overlay=selected, ingest=True)
+        env = self.env_of(docs)
+        self.assertEqual(env[names[0]]["value"], "true")
+        self.assertEqual(env[names[1]]["value"], "org_ci/render-workspace")
+        self.assertNotIn("READ_API_SESSION_SHARE_CHECK_ENABLED", env)
+        self.assertEqual(env["INGEST_LEDGER"]["value"], "sql")
+        self.assertEqual(env["PIPELINE_KEY_PREFIX"]["value"], "96bulls")
+        sql_pod = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]
+        root_selected = {**selected, "extraEnv": [
+            {**e, "value": "share-ci-root"} if e["name"] == "PIPELINE_KEY_PREFIX" else e
+            for e in selected["extraEnv"]]}
+        root_docs = self.render("--set", "ingestEdge.keyRoot=share-ci-root", overlay=root_selected, ingest=True)
+        self.assertNotEqual(sql_pod, next(d for d in root_docs if d["kind"] == "Deployment")["spec"]["template"])
+        ledger_selected = {**selected, "extraEnv": [
+            {**e, "value": "s3"} if e["name"] == "INGEST_LEDGER" else e
+            for e in selected["extraEnv"]]}
+        ledger_docs = self.render("--set", "ingestEdge.ledger=s3", overlay=ledger_selected, ingest=True)
+        self.assertNotEqual(sql_pod, next(d for d in ledger_docs if d["kind"] == "Deployment")["spec"]["template"])
+        s3_selected = {**selected, "extraEnv": [
+            {**e, "value": {"INGEST_LEDGER": "s3", "PIPELINE_KEY_PREFIX": "share-ci-root"}.get(e["name"], e["value"])}
+            for e in selected["extraEnv"]]}
+        s3_docs = self.render("--set", "ingestEdge.ledger=s3", "--set", "ingestEdge.keyRoot=share-ci-root",
+                              overlay=s3_selected, ingest=True)
+        s3_pod = next(d for d in s3_docs if d["kind"] == "Deployment")["spec"]["template"]
+        self.assertNotEqual(sql_pod, s3_pod)
+        self.assertEqual(self.env_of(s3_docs)["PIPELINE_KEY_PREFIX"]["value"], "share-ci-root")
+        with tempfile.TemporaryDirectory() as directory:
+            values = yaml.safe_load(FIXTURE.read_text())
+            ingest_values = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-values.yaml").read_text())
+            values["ingestEdge"] = ingest_values["ingestEdge"]
+            values["ingestEdge"]["ledger"] = "s3"
+            values["ingestEdge"]["keyRoot"] = "share-ci-root"
+            values["sessionReadApi"].update(s3_selected)
+            path = Path(directory) / "values.yaml"
+            path.write_text(yaml.safe_dump(values))
+            result = subprocess.run(["helm", "template", "test", str(ROOT / "charts/sessions-pipeline"), "-n", "ci", "-f", str(path)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = next(d for d in yaml.safe_load_all(result.stdout) if d and d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "test-share-read")
+            self.assertIs(config["immutable"], True)
+            self.assertEqual(config["data"], {"INGEST_LEDGER": "s3", "PIPELINE_KEY_PREFIX": "share-ci-root"})
+
+        for bad, reason in (
+            ({"sessionShareTranscript": {"enabled": True}}, "requires a verified workspace"),
+            ({"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "*"}}, "without wildcards"),
+            ({"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "render-workspace"}}, "<org id>/<workspace id>"),
+            ({"sessionShareTranscript": {"enabled": "true"}}, "want boolean"),
+            ({"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"}}, "requires LOCKER_BUCKET"),
+            ({**selected, "extraEnv": [e for e in selected["extraEnv"] if e["name"] != "INGEST_LEDGER"]}, "literal extraEnv INGEST_LEDGER"),
+            ({**selected, "extraEnv": [e for e in selected["extraEnv"] if e["name"] != "PIPELINE_KEY_PREFIX"]}, "literal nonempty extraEnv PIPELINE_KEY_PREFIX"),
+            ({**selected, "extraEnv": [dict(e, value="s3") if e["name"] == "INGEST_LEDGER" else e for e in selected["extraEnv"]]}, "INGEST_LEDGER matching ingestEdge.ledger"),
+            ({**selected, "extraEnv": [dict(e, value="wrong-root") if e["name"] == "PIPELINE_KEY_PREFIX" else e for e in selected["extraEnv"]]}, "PIPELINE_KEY_PREFIX matching ingestEdge.keyRoot"),
+            ({**selected, "extraEnv": selected["extraEnv"] +
+             [{"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "64MiB"}]}, "at 16 or 32 MiB"),
+            ({**selected, "extraEnv": [{"name": "INGEST_LEDGER", "valueFrom": {"configMapKeyRef": {"name": "wrong", "key": "INGEST_LEDGER"}}} if e["name"] == "INGEST_LEDGER" else e for e in selected["extraEnv"]]}, "literal extraEnv INGEST_LEDGER"),
+            ({**selected, "resources": {"limits": {"memory": "1Gi"}}}, "at least 1536 MiB"),
+            ({"extraEnv": [{"name": names[0], "value": "true"}]}, "managed"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertIn(reason, self.render(overlay=bad, fail=True, ingest=True))
+        compact = {**selected, "resources": {"limits": {"memory": "1Gi"}},
+                   "extraEnv": selected["extraEnv"] + [{"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "16MiB"}]}
+        self.assertEqual(self.env_of(self.render(overlay=compact, ingest=True))["READ_API_CANONICAL_SCOPE_BYTES"]["value"], "16MiB")
+        gib = {**selected, "resources": {"limits": {"memory": "1.5Gi"}}}
+        self.assertEqual(self.env_of(self.render(overlay=gib, ingest=True))[names[0]]["value"], "true")
+        standalone = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"), "-n", "ci",
+                                     "-f", str(ROOT / "charts/session-read-api/ci/default-values.yaml"),
+                                     "--set", "global.shareTranscriptConfigFromIngest=true",
+                                     "--set", "sessionShareTranscript.enabled=true",
+                                     "--set", "sessionShareTranscript.verifiedWorkspaces=org_ci/render-workspace"],
+                                    capture_output=True, text=True)
+        self.assertNotEqual(standalone.returncode, 0)
+        self.assertIn("requires the sessions-pipeline release", standalone.stderr)
+
+    def test_share_is_refused_when_relaygate_fronts_history(self):
+        chart = ROOT / "charts/agent-relay"
+        base = ["helm", "template", "test", str(chart), "-n", "ci",
+                "-f", str(chart / "values-gcp-proof.yaml"),
+                "-f", str(chart / "ci/gate-only-values.yaml")]
+        for setting, path in (
+            ("relay-control.sessionShares.enabled=true", "relay-control.sessionShares.enabled"),
+            ("sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled=true",
+             "sessionShareTranscript.enabled"),
+        ):
+            with self.subTest(setting=setting):
+                result = subprocess.run([*base, "--set", setting], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+                self.assertIn("global.relaygate.gateOnly.enabled", result.stderr)
+                self.assertIn("relaygate does not proxy Share transcript reads", result.stderr)
+
+        standalone = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"),
+                                     "-n", "ci", "-f", str(ROOT / "charts/session-read-api/ci/default-values.yaml"),
+                                     "--set", "global.relaygate.gateOnly.enabled=true",
+                                     "--set", "sessionShareTranscript.enabled=true"],
+                                    capture_output=True, text=True)
+        self.assertNotEqual(standalone.returncode, 0)
+        self.assertIn("relaygate does not proxy Share transcript reads", standalone.stderr)
 
     def test_new_store_defaults_to_epoch_and_partial_import_floor_survives(self):
         # The fixtures explicitly set epoch: remove it so they cannot mask a

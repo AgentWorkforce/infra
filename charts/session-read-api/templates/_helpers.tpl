@@ -72,6 +72,23 @@ is checked below unchanged. In place, so the Deployment renders the fixed URL. *
 {{- end -}}
 {{- include "session-read-api.analytics.validate" .Values.analytics -}}
 {{- $c := .Values -}}
+{{- $share := $c.sessionShareTranscript | default dict -}}
+{{- if not (kindIs "map" $share) }}{{ fail "session-read-api: sessionShareTranscript must be an object" }}{{ end -}}
+{{- $shareEnabled := get $share "enabled" | default false -}}
+{{- if not (kindIs "bool" $shareEnabled) }}{{ fail "session-read-api: sessionShareTranscript.enabled must be a boolean" }}{{ end -}}
+{{- if and $shareEnabled (include "session-read-api.gateOnly" .) }}{{ fail "session-read-api: sessionShareTranscript.enabled cannot run with global.relaygate.gateOnly.enabled: relaygate does not proxy Share transcript reads" }}{{ end -}}
+{{- $verified := get $share "verifiedWorkspaces" | default "" -}}
+{{- if not (kindIs "string" $verified) }}{{ fail "session-read-api: sessionShareTranscript.verifiedWorkspaces must be a string" }}{{ end -}}
+{{- $hasVerified := false -}}
+{{- range $pair := splitList "," $verified -}}
+{{- if $pair -}}
+{{- if not (regexMatch "^[^/*[:space:]]+/[^/*[:space:]]+$" $pair) }}{{ fail "session-read-api: sessionShareTranscript.verifiedWorkspaces requires exact <org id>/<workspace id> pairs without wildcards" }}{{ end -}}
+{{- $hasVerified = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and $shareEnabled (not $hasVerified) }}{{ fail "session-read-api: sessionShareTranscript.enabled requires a verified workspace" }}{{ end -}}
+{{- if and $shareEnabled (not (dig "shareTranscriptConfigFromIngest" false (.Values.global | default dict))) }}{{ fail "session-read-api: sessionShareTranscript.enabled requires the sessions-pipeline release to supply ingest ledger and key root" }}{{ end -}}
+{{- if and $shareEnabled (not (hasSuffix "sessions-pipeline/charts/sessionReadApi/templates" .Template.BasePath)) }}{{ fail "session-read-api: sessionShareTranscript.enabled requires the sessions-pipeline release, not a standalone reader" }}{{ end -}}
 {{- if include "session-read-api.gateOnly" . -}}
 {{- if not $c.networkPolicy.enabled }}{{ fail "session-read-api: global.relaygate.gateOnly.enabled requires networkPolicy.enabled=true; without it every pod can read sessions without relaygate" }}{{ end -}}
 {{- if $c.ingress.enabled }}{{ fail "session-read-api: global.relaygate.gateOnly.enabled routes the history host to relaygate; set ingress.enabled=false" }}{{ end -}}
@@ -268,10 +285,11 @@ workspace is not on a static list, and its reads would answer 501. */ -}}
 {{- end -}}
 {{- end -}}
 {{- /* extraEnv: nothing managed above can be overridden or hidden here. */ -}}
-{{- $reserved := list "SERVICE" "SCRUB_ENGINE" "SCRUB_ENGINE_REQUIRED" "READER_MAX_RULESET" "RELAYHISTORY_SELFHOST_READ_API" "RELAYHISTORY_READ_API_PORT" "RELAYHISTORY_READ_API_SECRET" "READ_API_ORIGIN" "READ_API_AUTH_MODE" "READ_API_COMPLETE_SINCE" "READ_API_DIRECTORY_WORKSPACES" "READ_API_CORS_ALLOWED_ORIGINS" "RELAYHISTORY_SELFHOST_LOGIN_ADVERTISES_SYNC" "READ_API_TURNS_ASSUME_NO_LEGACY" "READ_API_TIMING_ASSUME_NO_TURNS" "READ_API_CANONICAL_PIN_LAGGING_POINTER" "READ_API_COORDINATION_OVERLAPS_ENABLED" "READ_API_COORDINATION_OVERLAPS_BACKEND" "READ_API_OUTPUT_ENABLED" "READ_API_OUTPUT_BACKEND" "READ_API_DIGEST_ENABLED" "READ_API_DIGEST_BACKEND" "READ_API_DIGEST_NARRATIVE_MODEL" "READ_API_DIGEST_NARRATIVE_DB_URL" "SEARCH_INDEX_POSTGRES_BACKEND_ID" "SEARCH_INDEX_OPENSEARCH_URL" "SEARCH_INDEX_OPENSEARCH_AUTH" "SEARCH_INDEX_OPENSEARCH_AWS_REGION" "SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX" "SEARCH_INDEX_OPENSEARCH_INDEX_VERSION" "READ_API_INTERNAL_SECRET" "READ_API_INTERNAL_SECRET_PREVIOUS" "READ_API_ACCESS_TOKEN_TTL_SECONDS" "READ_API_EVENT_MESSAGE_IDS" "READ_API_LIST_SHORT_SUMMARY_ENABLED" "READ_API_SUMMARY_SEARCH_BACKEND" "READ_API_SESSION_PARTIAL_RETRYABLE" "READ_API_SESSION_LIST_FILTERS" "SEARCH_INDEX_BACKEND" "ALLOW_IN_CLUSTER_HTTP" "RELAYAUTH_JWKS_URL" "RELAYAUTH_ISSUER" "RELAYHISTORY_ACCEPT_RELAYCONTROL_TOKENS" "RELAYCONTROL_INTROSPECT_URL" "RELAYCONTROL_INTROSPECT_SECRET" "SESSION_POSTGRES_TLS_PROFILE" "SESSION_POSTGRES_CA_FILE" "SESSION_POSTGRES_CA_SHA256" -}}
+{{- $reserved := list "SERVICE" "SCRUB_ENGINE" "SCRUB_ENGINE_REQUIRED" "READER_MAX_RULESET" "RELAYHISTORY_SELFHOST_READ_API" "RELAYHISTORY_READ_API_PORT" "RELAYHISTORY_READ_API_SECRET" "READ_API_ORIGIN" "READ_API_AUTH_MODE" "READ_API_COMPLETE_SINCE" "READ_API_DIRECTORY_WORKSPACES" "READ_API_CORS_ALLOWED_ORIGINS" "RELAYHISTORY_SELFHOST_LOGIN_ADVERTISES_SYNC" "READ_API_TURNS_ASSUME_NO_LEGACY" "READ_API_TIMING_ASSUME_NO_TURNS" "READ_API_CANONICAL_PIN_LAGGING_POINTER" "READ_API_COORDINATION_OVERLAPS_ENABLED" "READ_API_COORDINATION_OVERLAPS_BACKEND" "READ_API_OUTPUT_ENABLED" "READ_API_OUTPUT_BACKEND" "READ_API_DIGEST_ENABLED" "READ_API_DIGEST_BACKEND" "READ_API_DIGEST_NARRATIVE_MODEL" "READ_API_DIGEST_NARRATIVE_DB_URL" "SEARCH_INDEX_POSTGRES_BACKEND_ID" "SEARCH_INDEX_OPENSEARCH_URL" "SEARCH_INDEX_OPENSEARCH_AUTH" "SEARCH_INDEX_OPENSEARCH_AWS_REGION" "SEARCH_INDEX_OPENSEARCH_INDEX_PREFIX" "SEARCH_INDEX_OPENSEARCH_INDEX_VERSION" "READ_API_INTERNAL_SECRET" "READ_API_INTERNAL_SECRET_PREVIOUS" "READ_API_ACCESS_TOKEN_TTL_SECONDS" "READ_API_EVENT_MESSAGE_IDS" "READ_API_LIST_SHORT_SUMMARY_ENABLED" "READ_API_SUMMARY_SEARCH_BACKEND" "READ_API_SESSION_PARTIAL_RETRYABLE" "READ_API_SESSION_LIST_FILTERS" "READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED" "READ_API_SHARE_VERIFIED_WORKSPACES" "SEARCH_INDEX_BACKEND" "ALLOW_IN_CLUSTER_HTTP" "RELAYAUTH_JWKS_URL" "RELAYAUTH_ISSUER" "RELAYHISTORY_ACCEPT_RELAYCONTROL_TOKENS" "RELAYCONTROL_INTROSPECT_URL" "RELAYCONTROL_INTROSPECT_SECRET" "SESSION_POSTGRES_TLS_PROFILE" "SESSION_POSTGRES_CA_FILE" "SESSION_POSTGRES_CA_SHA256" -}}
 {{- if $narrative.model }}{{ $reserved = concat $reserved (list "OPENAI_API_KEY" "OPENAI_BASE_URL") }}{{ end -}}
 {{- $seen := dict -}}
 {{- $canonical := dict -}}
+{{- $shareInputs := dict -}}
 {{- $legacyBoolNames := list "READ_API_TIMING_ASSUME_NO_TURNS" "READ_API_CANONICAL_PIN_LAGGING_POINTER" -}}
 {{- range $e := $c.extraEnv -}}
 {{- $envName := required "session-read-api: extraEnv entries require name" $e.name -}}
@@ -294,8 +312,31 @@ extraEnv entry must never weaken or replace it (e.g. MODE=off after enforce). */
 {{- end -}}
 {{- $_ := set $seen $envName true -}}
 {{- if has $envName (list "LOCKER_BUCKET" "PIPELINE_ORG_FROM_PREFIX" "PIPELINE_KEY_PREFIX") }}{{ $_ := set $canonical $envName $e }}{{ end -}}
+{{- if has $envName (list "INGEST_LEDGER" "PIPELINE_KEY_PREFIX") }}{{ $_ := set $shareInputs $envName $e }}{{ end -}}
 {{- end -}}
 {{- if and $c.events.messageIds (not (hasKey $canonical "LOCKER_BUCKET")) }}{{ fail "session-read-api: events.messageIds=true requires LOCKER_BUCKET in extraEnv; the service serves message ids only from the canonical store" }}{{ end -}}
+{{- if and $shareEnabled (not (hasKey $canonical "LOCKER_BUCKET")) }}{{ fail "session-read-api: sessionShareTranscript.enabled requires LOCKER_BUCKET in extraEnv" }}{{ end -}}
+{{- if $shareEnabled -}}
+{{- $ledger := get $shareInputs "INGEST_LEDGER" | default dict -}}
+{{- if or (not (hasKey $ledger "value")) (not (kindIs "string" $ledger.value)) (not (has $ledger.value (list "sql" "s3"))) }}{{ fail "session-read-api: Share transcript requires literal extraEnv INGEST_LEDGER=sql or s3" }}{{ end -}}
+{{- $prefix := get $shareInputs "PIPELINE_KEY_PREFIX" | default dict -}}
+{{- if or (not (hasKey $prefix "value")) (not (kindIs "string" $prefix.value)) (not $prefix.value) (ne (trim $prefix.value) $prefix.value) }}{{ fail "session-read-api: Share transcript requires literal nonempty extraEnv PIPELINE_KEY_PREFIX" }}{{ end -}}
+{{- end -}}
+{{- $shareScopeMi := 32 -}}
+{{- if $shareEnabled -}}
+{{- range $e := $c.extraEnv -}}
+{{- if eq (toString (get $e "name")) "READ_API_CANONICAL_SCOPE_BYTES" -}}
+{{- if not (hasKey $e "value") }}{{ fail "session-read-api: Share transcript requires a literal READ_API_CANONICAL_SCOPE_BYTES of 16 or 32 MiB" }}{{ end -}}
+{{- if has (toString $e.value) (list "16MiB" "16777216") }}{{ $shareScopeMi = 16 }}{{ else if not (has (toString $e.value) (list "32MiB" "33554432")) }}{{ fail "session-read-api: Share transcript requires READ_API_CANONICAL_SCOPE_BYTES at 16 or 32 MiB" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $memory := toString (dig "limits" "memory" "" ($c.resources | default dict)) -}}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Mi|Gi)$" $memory) }}{{ fail "session-read-api: Share transcript requires a memory limit in Mi or Gi" }}{{ end -}}
+{{- $memoryNumber := float64 (regexReplaceAll "(Mi|Gi)$" $memory "") -}}
+{{- $memoryMi := ternary (mulf $memoryNumber 1024) $memoryNumber (hasSuffix "Gi" $memory) -}}
+{{- $requiredMi := ternary 1024.0 1536.0 (eq $shareScopeMi 16) -}}
+{{- if lt $memoryMi $requiredMi }}{{ fail (printf "session-read-api: Share transcript requires at least %.0f MiB memory limit for %d MiB canonical scope" $requiredMi $shareScopeMi) }}{{ end -}}
+{{- end -}}
 {{- if hasKey $canonical "LOCKER_BUCKET" -}}
 {{- $bucket := index $canonical "LOCKER_BUCKET" -}}
 {{- if or (not (hasKey $bucket "value")) (not (kindIs "string" $bucket.value)) }}{{ fail "session-read-api: LOCKER_BUCKET requires an explicit nonempty literal value for canonical layout admission" }}{{ end -}}
@@ -303,6 +344,6 @@ extraEnv entry must never weaken or replace it (e.g. MODE=off after enforce). */
 {{- $orgPrefix := index $canonical "PIPELINE_ORG_FROM_PREFIX" | default dict -}}
 {{- if or (not (hasKey $orgPrefix "value")) (ne (toString $orgPrefix.value) "true") }}{{ fail "session-read-api: LOCKER_BUCKET requires literal PIPELINE_ORG_FROM_PREFIX=true" }}{{ end -}}
 {{- $keyPrefix := index $canonical "PIPELINE_KEY_PREFIX" | default dict -}}
-{{- if or (not (hasKey $keyPrefix "value")) (ne (toString $keyPrefix.value) "96bulls") }}{{ fail "session-read-api: LOCKER_BUCKET requires literal PIPELINE_KEY_PREFIX=96bulls (the bare INGEST_KEY_ROOT, without an org suffix)" }}{{ end -}}
+{{- if and (not $shareEnabled) (or (not (hasKey $keyPrefix "value")) (ne (toString $keyPrefix.value) "96bulls")) }}{{ fail "session-read-api: LOCKER_BUCKET requires literal PIPELINE_KEY_PREFIX=96bulls (the bare INGEST_KEY_ROOT, without an org suffix)" }}{{ end -}}
 {{- end -}}
 {{- end -}}

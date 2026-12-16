@@ -17,6 +17,15 @@
         }
       },
       "additionalProperties": false
+    },
+    "sessionShareTranscript": {
+      "type": "object",
+      "required": ["enabled", "verifiedWorkspaces"],
+      "properties": {
+        "enabled": {"type": "boolean", "description": "Default false omits READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED."},
+        "verifiedWorkspaces": {"type": "string", "description": "Exact comma-separated <org id>/<workspace id> pairs; empty refuses every Share read, wildcards are forbidden."}
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": true

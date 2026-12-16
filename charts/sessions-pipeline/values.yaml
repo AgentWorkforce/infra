@@ -11,6 +11,10 @@
 ## session-object-storage, otel-collector) so the app charts can address them.
 
 global:
+  # The read API dependency validates literal Share ledger and key root against
+  # ingestEdge in this release. An immutable ConfigMap guards upgrades while on.
+  # Standalone readers cannot assert that relationship and cannot enable it.
+  shareTranscriptConfigFromIngest: true
   # Upstream verification (set in the agent-relay umbrella,
   # global.relaygate.upstreamAuth.verify; these are only the key defaults):
   # log or enforce makes this service verify relaygate's Ed25519 assertions.

@@ -1,0 +1,28 @@
+{{- $read := .Values.sessionReadApi | default dict -}}
+{{- $share := $read.sessionShareTranscript | default dict -}}
+{{- if $share.enabled -}}
+{{- if not $read.enabled }}{{ fail "sessionReadApi.sessionShareTranscript.enabled requires sessionReadApi.enabled=true" }}{{ end -}}
+{{- if not .Values.ingestEdge.enabled }}{{ fail "sessionReadApi.sessionShareTranscript.enabled requires ingestEdge.enabled=true in the same release" }}{{ end -}}
+{{- $ledger := include "sessions-pipeline.ingestEdge.ledger" . -}}
+{{- $root := required "sessionReadApi.sessionShareTranscript.enabled requires ingestEdge.keyRoot" .Values.ingestEdge.keyRoot -}}
+{{- $readEnv := dict -}}
+{{- range $entry := $read.extraEnv -}}
+{{- if has $entry.name (list "INGEST_LEDGER" "PIPELINE_KEY_PREFIX") }}{{ $_ := set $readEnv $entry.name $entry }}{{ end -}}
+{{- end -}}
+{{- $readLedger := get $readEnv "INGEST_LEDGER" | default dict -}}
+{{- if or (not (hasKey $readLedger "value")) (not (kindIs "string" $readLedger.value)) (ne $readLedger.value $ledger) }}{{ fail "Share transcript requires literal sessionReadApi.extraEnv INGEST_LEDGER matching ingestEdge.ledger" }}{{ end -}}
+{{- $readRoot := get $readEnv "PIPELINE_KEY_PREFIX" | default dict -}}
+{{- if or (not (hasKey $readRoot "value")) (not (kindIs "string" $readRoot.value)) (ne $readRoot.value $root) }}{{ fail "Share transcript requires literal sessionReadApi.extraEnv PIPELINE_KEY_PREFIX matching ingestEdge.keyRoot" }}{{ end -}}
+{{- /* This immutable object guards upgrades; pods read the validated literals in extraEnv. */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-share-read" .Release.Name | trunc 63 | trimSuffix "-" | quote }}
+  labels:
+    app.kubernetes.io/name: sessions-pipeline
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+immutable: true
+data:
+  INGEST_LEDGER: {{ $ledger | quote }}
+  PIPELINE_KEY_PREFIX: {{ $root | quote }}
+{{- end -}}
