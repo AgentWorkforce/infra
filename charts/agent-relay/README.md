@@ -821,6 +821,12 @@ default: with `gateOnly.enabled=false` every render is unchanged.
 `/v1/coordination` to relaygate; set it to `false` for an external relaygate on
 an image older than relaygate #49 that does not proxy them.
 
+Share on a gate-only install needs a relaygate image with the exact Share
+transcript route (version 0.1.4 or later). Pin its qualified digest and set
+`global.relaygate.gateOnly.relaygateImageVersion` to the source version of that
+digest. The chart refuses Share with an older version or its default 0.1.3
+digest. Both Share switches stay off by default.
+
 | Edge | History host with the gate on | Cast host with `scope: all` |
 | --- | --- | --- |
 | `gkeIngress` | `<gkeIngress.name>-gate` NEG Service (relaygate pods, `/healthz`) | the same edge Service |

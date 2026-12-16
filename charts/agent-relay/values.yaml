@@ -291,6 +291,10 @@ global:
   relaygate:
     gateOnly:
       enabled: false
+      # Required when Share is selected on a gate-only install. Declare the
+      # source version of relaygate.image.digest, after verifying that digest's
+      # release provenance. The Share route requires relaygate >= 0.1.4.
+      relaygateImageVersion: ""
       # What relaygate fronts. all: Relaycast (cast.*) and Sessions (history.*),
       # as gate-only always has. sessions (sessions-only): History goes through
       # relaygate and only relaygate reaches the reader and ingest edge;

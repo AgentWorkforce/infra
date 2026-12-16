@@ -74,11 +74,17 @@ measure pod memory in a test environment. Set
 off until the implementation, image, migration, workspace proof, fence
 record permissions and memory sizing pass review.
 
-Relaygate does not proxy the share-transcript read. On a gate-only install
-(`global.relaygate.gateOnly.enabled=true`), the chart refuses both Control's
-`sessionShares.enabled` and the read API's `sessionShareTranscript.enabled`,
-including the sessions-only gate scope. Keep Share off on those installs until
-Relaygate implements and reviews the route.
+On a gate-only install (`global.relaygate.gateOnly.enabled=true`), either
+Control's `sessionShares.enabled` or the read API's
+`sessionShareTranscript.enabled` requires a relaygate image containing the
+exact owner-scoped Share transcript proxy (relaygate 0.1.4 or later). Set
+`global.relaygate.gateOnly.relaygateImageVersion` to that image's verified
+source version and pin its digest in `relaygate.image.digest`. The chart rejects
+the current 0.1.3 digest even if a higher version is declared. The declared
+version is an operator assertion: verify the image's provenance and behavior
+before enabling Share. The read API continues to make the owner and withdrawal
+decision; relaygate forwards only the caller's mapped Control read credential.
+Both Share switches stay off by default.
 
 On a fresh install the migration builds its two partial indexes directly on
 empty tables. On a populated database, prebuild the exact indexes with

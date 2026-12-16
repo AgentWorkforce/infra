@@ -151,7 +151,29 @@ class ReadApi(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(path, result.stderr)
                 self.assertIn("global.relaygate.gateOnly.enabled", result.stderr)
-                self.assertIn("relaygate does not proxy Share transcript reads", result.stderr)
+                self.assertIn("relaygateImageVersion >= 0.1.4", result.stderr)
+
+        compatible = [*base, "--set", "relay-control.sessionShares.enabled=true",
+                      "--set", "global.relaygate.gateOnly.relaygateImageVersion=0.1.4"]
+        old_digest = subprocess.run(compatible, capture_output=True, text=True)
+        self.assertNotEqual(old_digest.returncode, 0)
+        self.assertIn("chart's v0.1.3 digest does not", old_digest.stderr)
+        changed_digest = subprocess.run([*compatible, "--set", "relaygate.image.digest=sha256:" + "a" * 64],
+                                        capture_output=True, text=True)
+        self.assertEqual(changed_digest.returncode, 0, changed_digest.stderr)
+
+        reader = {"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"},
+                  "networkPolicy": {"enabled": True},
+                  "resources": {"limits": {"memory": "1536Mi"}},
+                  "extraEnv": [{"name": "LOCKER_BUCKET", "value": "pilot-sessions"},
+                               {"name": "PIPELINE_ORG_FROM_PREFIX", "value": "true"},
+                               {"name": "INGEST_LEDGER", "value": "sql"},
+                               {"name": "PIPELINE_KEY_PREFIX", "value": "96bulls"}]}
+        docs = self.render("--set", "global.relaygate.gateOnly.enabled=true",
+                           "--set", "global.relaygate.gateOnly.relaygateImageVersion=0.1.4",
+                           "--set", "ingestEdge.networkPolicy.enabled=true",
+                           overlay=reader, ingest=True)
+        self.assertEqual(self.env_of(docs)["READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED"]["value"], "true")
 
         standalone = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"),
                                      "-n", "ci", "-f", str(ROOT / "charts/session-read-api/ci/default-values.yaml"),
@@ -159,7 +181,7 @@ class ReadApi(unittest.TestCase):
                                      "--set", "sessionShareTranscript.enabled=true"],
                                     capture_output=True, text=True)
         self.assertNotEqual(standalone.returncode, 0)
-        self.assertIn("relaygate does not proxy Share transcript reads", standalone.stderr)
+        self.assertIn("relaygateImageVersion >= 0.1.4", standalone.stderr)
 
     def test_new_store_defaults_to_epoch_and_partial_import_floor_survives(self):
         # The fixtures explicitly set epoch: remove it so they cannot mask a
