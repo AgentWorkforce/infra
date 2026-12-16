@@ -25,6 +25,12 @@ are derived from the parent of `runtime.apiBasePath` (default `/cloud`);
 the Share and Connect public routes keep their fixed paths.
 With `/api` at the root, only named root discovery prefixes are routed;
 the broad `/.well-known` route is omitted.
+When `runtime.appPath` equals `/connect`, `/cloud/connect`, `/cloud/shared`
+or lies beneath one of them, this Ingress leaves the matching path with the
+dashboard. This standalone chart cannot inspect Control's Share or Connect
+feature switches. Links for the overlapping feature will not reach Control;
+choose another `runtime.appPath` before enabling it. The agent-relay umbrella
+checks both switches and refuses an enabled overlap.
 
 `api.serviceName` has no default and is required with ingress: set it to the
 relay-control Service in the same namespace, which is that release's

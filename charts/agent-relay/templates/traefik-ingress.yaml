@@ -47,9 +47,11 @@ everything else there is denied, /internal and /admin explicitly. */ -}}
 {{- $deny := printf "backend: { service: { name: %s, port: { number: 80 } } }" $denyName -}}
 {{- $defaultControlPaths := include "agent-relay.eksDefaultControlPaths" . | fromJsonArray -}}
 {{- $controlPaths := dig "controlPaths" $defaultControlPaths $t -}}
+{{- $computedControlPaths := or (not (hasKey $t "controlPaths")) (kindIs "invalid" $controlPaths) -}}
 {{- if kindIs "invalid" $controlPaths }}{{ $controlPaths = $defaultControlPaths }}{{ end -}}
 {{- if not (kindIs "slice" $controlPaths) }}{{ fail "traefikIngress.controlPaths must be a list of paths" }}{{ end -}}
 {{- include "agent-relay.validatePublicControlPaths" (dict "root" . "edge" "traefikIngress" "paths" $controlPaths) -}}
+{{- if $computedControlPaths }}{{ $controlPaths = include "agent-relay.mountAwareControlPaths" (dict "root" . "paths" $controlPaths) | fromJsonArray }}{{ end -}}
 {{- range $p := $controlPaths }}
 {{- if not (and (kindIs "string" $p) (regexMatch "^(/[-A-Za-z0-9._~%!$&'()+,;=:@]+)+$" $p)) }}{{ fail (printf "traefikIngress.controlPaths entry %v must be an absolute path such as /cloud/api: not \"/\", no trailing \"/\", \"//\", \"*\" or spaces" $p) }}{{ end -}}
 {{- end }}
