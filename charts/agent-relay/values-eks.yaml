@@ -72,6 +72,9 @@ gkeIngress:
 #       - /.well-known/openid-configuration
 #       - /cloud/.well-known
 #       - /cloud/oauth
+#       - /cloud/shared
+#       - /connect
+#       - /cloud/connect
 #     # An explicit earlier three-path list keeps its existing listener rules.
 eksIngress:
   enabled: false

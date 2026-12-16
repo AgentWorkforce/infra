@@ -10,10 +10,10 @@ dependencies:
   version: 0.8.90
 - name: relay-control
   repository: file://../relay-control
-  version: 0.4.36
+  version: 0.4.37
 - name: relay-webapp
   repository: file://../relay-webapp
-  version: 0.2.8
+  version: 0.2.9
 - name: relayflows
   repository: file://../relayflows
   version: 0.2.5
@@ -35,5 +35,5 @@ dependencies:
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.15
-digest: sha256:6d272e123b482767d681832cbf0d6af61a33c83027d103af984baf41b686df55
-generated: "2026-12-16T09:00:21.155067+01:00"
+digest: sha256:8a133b6c8505709296bc2846eca29e76c6e5312c5176d1569bcad77105117415
+generated: "2026-12-16T10:55:45.306399+01:00"

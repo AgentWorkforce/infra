@@ -13,7 +13,8 @@ MCP_PATHS = (
     "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration",
     "/cloud/.well-known", "/cloud/oauth",
 )
-CONTROL_PATHS = ("/cloud/api", "/login", "/relay-node", *MCP_PATHS)
+PUBLIC_PATHS = ("/cloud/shared", "/connect", "/cloud/connect")
+CONTROL_PATHS = ("/cloud/api", "/login", "/relay-node", *MCP_PATHS, *PUBLIC_PATHS)
 
 
 def run(*args, env=None):
@@ -36,27 +37,32 @@ def dashboard(docs, host=None):
 
 
 class Routes(unittest.TestCase):
-    def assert_routes(self, paths, expected=CONTROL_PATHS, chief=False):
+    def assert_routes(self, paths, expected=CONTROL_PATHS, chief=False, traefik=False):
         target = lambda p: p["backend"]["service"]
         control = [p for p in paths if target(p)["name"].endswith("relay-control")]
-        want = [(p, "Exact" if chief else "Prefix") for p in expected]
+        want = []
+        for p in expected:
+            if traefik and p in PUBLIC_PATHS:
+                want.extend(((p, "Exact"), (p + "/", "Prefix")))
+            else:
+                want.append((p, "Exact" if chief else "Prefix"))
         if chief:
             want += [(p + "/*", "ImplementationSpecific") for p in expected]
         self.assertEqual([(p["path"], p["pathType"]) for p in control], want)
         self.assertTrue(all(target(p)["port"] == {"number": 80} for p in control))
         self.assertEqual(paths[-1]["path"], "/*" if chief else "/")
         self.assertTrue(target(paths[-1])["name"].endswith("relay-webapp"))
-        self.assertFalse(any(p["path"] in ("/.well-known", "/.well-known/*") for p in paths))
+        self.assertFalse(any(p["path"] in ("/.well-known", "/.well-known/*", "/dashboard/shared") for p in paths))
 
     def test_leaf_split_single_and_custom_base(self):
         for fixture, extra, expected in (
             ("default", (), CONTROL_PATHS),
             ("single-host", (), (*CONTROL_PATHS, "/api")),
             ("default", ("--set", "runtime.apiBasePath=/custom/api"),
-             tuple(p.replace("/cloud", "/custom") for p in CONTROL_PATHS)),
+             tuple(p.replace("/cloud", "/custom") for p in CONTROL_PATHS if p not in PUBLIC_PATHS) + PUBLIC_PATHS),
             ("default", ("--set", "runtime.apiBasePath=/api"),
              tuple(dict.fromkeys(p.replace("/cloud", "") for p in CONTROL_PATHS
-                                 if p != "/cloud/.well-known"))),
+                                 if p != "/cloud/.well-known" and p not in PUBLIC_PATHS)) + PUBLIC_PATHS),
         ):
             with self.subTest(fixture=fixture, extra=extra):
                 docs = documents(run("helm", "template", "ci", "charts/relay-webapp", "-f",
@@ -72,7 +78,7 @@ class Routes(unittest.TestCase):
                                      "-f", "charts/agent-relay/ci/gcp-proof-values.yaml", *extra))
                 paths = dashboard(docs)
                 self.assert_routes(paths, (*CONTROL_PATHS, "/api") if single else CONTROL_PATHS)
-                self.assertEqual(len(paths), 12 if single else 11)
+                self.assertEqual(len(paths), 15 if single else 14)
                 service = next(d for d in docs if d["kind"] == "Service" and d["metadata"]["name"] == "relay-control")
                 config = json.loads(service["metadata"]["annotations"]["cloud.google.com/backend-config"])["default"]
                 self.assertEqual(next(d for d in docs if d["kind"] == "BackendConfig" and d["metadata"]["name"] == config)["spec"]["timeoutSec"], 3600)
@@ -104,17 +110,79 @@ class Routes(unittest.TestCase):
                         "--set", "eksIngress.flows.enabled=" + str(flows).lower(),
                         "--show-only", "templates/eks-alb-ingress.yaml"))
                     self.assert_routes(dashboard(docs), chief=chief)
+                    # Each extra edge is a separate ALB. One manifest path can
+                    # become one listener rule; keep below the default 100-rule
+                    # ALB quota even with Chief's Exact + wildcard expansion.
+                    self.assertLessEqual(
+                        max(sum(len(rule["http"]["paths"]) for rule in doc["spec"]["rules"])
+                            for doc in docs if doc["kind"] == "Ingress"), 100)
 
     def test_azure(self):
         # The AKS edge is rendered by the chart (traefikIngress); the frozen
         # pre-chart file stays a fixture (ci/agent-relay/test_traefik_ingress.py).
-        self.assert_routes(dashboard(documents((ROOT / "ci/agent-relay/fixtures/aks-traefik-ingress.yaml").read_text()), "__HOST_ROOT__"))
+        self.assert_routes(dashboard(documents((ROOT / "ci/agent-relay/fixtures/aks-traefik-ingress.yaml").read_text()), "__HOST_ROOT__"), traefik=True)
         docs = documents(run(
             "helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
             "-f", "charts/agent-relay/values-gcp-proof.yaml",
             "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml",
             "--show-only", "templates/traefik-ingress.yaml"))
-        self.assert_routes(dashboard(docs, "gcp-proof.agentrelay.com"))
+        self.assert_routes(dashboard(docs, "gcp-proof.agentrelay.com"), traefik=True)
+
+    def test_pinned_edge_lists_refuse_public_feature_without_route(self):
+        edges = (
+            ("eksIngress", ("-f", "charts/agent-relay/values-eks.yaml",
+                            "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+                            "--set", "eksIngress.enabled=true",
+                            "--set", "eksIngress.domain=relay.example.com",
+                            "--set", "eksIngress.certificateArn=arn:render-only")),
+            ("traefikIngress", ("-f", "charts/agent-relay/values-gcp-proof.yaml",
+                                "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml")),
+        )
+        for edge, values in edges:
+            for feature, settings, path in (
+                ("share", ("--set", "relay-control.sessionShares.enabled=true"), "/cloud/shared"),
+                ("connect", ("--set", "relay-control.selectedFeatures={connect}"), "/connect"),
+                ("extraEnv connect", ("--set", "relay-control.extraEnv[0].name=SELFHOST_FEATURES",
+                                      "--set-string", "relay-control.extraEnv[0].value=connect"), "/connect"),
+            ):
+                with self.subTest(edge=edge, feature=feature):
+                    result = subprocess.run(("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
+                                             *values, "--set", f"{edge}.controlPaths={{/cloud/api,/login}}",
+                                             *settings, "--show-only",
+                                             f"templates/{'eks-alb' if edge == 'eksIngress' else 'traefik'}-ingress.yaml"),
+                                            cwd=ROOT, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    if feature == "extraEnv connect":
+                        self.assertTrue(f"{edge}.controlPaths must include {path}" in result.stderr or
+                                        "SELFHOST_FEATURES is managed by structured chart values" in result.stderr,
+                                        result.stderr)
+                    else:
+                        self.assertIn(f"{edge}.controlPaths must include {path}", result.stderr)
+
+    def test_connect_value_from_cannot_hide_public_route_selection(self):
+        for edge, values, template in (
+            ("eksIngress", ("-f", "charts/agent-relay/values-eks.yaml",
+                            "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+                            "--set", "eksIngress.enabled=true",
+                            "--set", "eksIngress.domain=relay.example.com",
+                            "--set", "eksIngress.certificateArn=arn:render-only"), "eks-alb"),
+            ("traefikIngress", ("-f", "charts/agent-relay/values-gcp-proof.yaml",
+                                "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml"), "traefik"),
+        ):
+            with self.subTest(edge=edge):
+                command = ("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
+                           *values, "--set", "relay-control.selectedFeatures=null",
+                           "--set", "relay-control.extraEnv[0].name=SELFHOST_FEATURES",
+                           "--set", "relay-control.extraEnv[0].valueFrom.configMapKeyRef.name=features",
+                           "--set", "relay-control.extraEnv[0].valueFrom.configMapKeyRef.key=selection",
+                           "--show-only", f"templates/{template}-ingress.yaml")
+                result = subprocess.run((*command, "--set", f"{edge}.controlPaths={{/cloud/api,/login}}"),
+                                        cwd=ROOT, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{edge}.controlPaths cannot verify", result.stderr)
+                self.assertIn("add /connect and /cloud/connect to controlPaths, or use relay-control.selectedFeatures", result.stderr)
+                with_routes = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+                self.assertEqual(with_routes.returncode, 0, with_routes.stderr)
 
 
 if __name__ == "__main__":

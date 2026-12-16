@@ -3136,9 +3136,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.138
+    - id: agent-relay-0.7.139
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.139, relay-control: 0.4.37, relay-webapp: 0.2.9 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.90, relay-control: 0.4.37, relay-webapp: 0.2.9, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Adds default-off Share and Connect public Control routes across EKS, GKE, Traefik and leaf ingresses; Share and Connect runtime images and migration prerequisites are not selected here. Current image pins and default feature selections are unchanged.'
+    - id: agent-relay-0.7.138
+      status: planned
       charts: { agent-relay: 0.7.138, relay-control: 0.4.36, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -8387,7 +8401,8 @@ entries:
       The dashboard ingress routes /cloud/api, /login, /relay-node, /mcp,
       /cloud/mcp, /.well-known/oauth-protected-resource,
       /.well-known/oauth-authorization-server, /.well-known/openid-configuration,
-      /cloud/.well-known and /cloud/oauth to relay-control and / to the dashboard.
+      /cloud/.well-known, /cloud/oauth, /cloud/shared, /connect and
+      /cloud/connect to relay-control and / to the dashboard.
       Only the named root discovery prefixes are claimed, leaving ACME paths
       available. GKE shares the leaf chart helper through its umbrella Ingress.
     chart: relay-webapp
@@ -11460,7 +11475,7 @@ entries:
     title: Explicit optional Control features
     description: |
       selectedFeatures=null preserves the existing extraEnv/default selection.
-      A managed list selects only flows, relayfile, chief, usage, launch and usage_people; [] explicitly
+      A managed list selects flows, relayfile, chief, usage, launch, usage_people, events_shim and connect; [] explicitly
       serves core only. usage serves the owner-only Usage page (counts only).
       While it is off Control keeps no active-user or search counters; session
       and summary counts come from the session directory, which records
@@ -11477,6 +11492,8 @@ entries:
       by default. events_shim serves the webhook inboxes that wake an idle agent
       under /api/v1/events-shim (404 before authentication while off) and needs
       relay-control 0.5.24 or later.
+      connect serves isolated Relay Connect rooms and public joins. It is off
+      by default and requires a compatible Control image and migrations.
       Managed selection reserves SELFHOST_FEATURES against duplicate extraEnv.
     chart: relay-control
     values: [selectedFeatures]
@@ -11485,8 +11502,32 @@ entries:
     status: shipped
     provided_by: operator
     default: null
-    choices: [{ value: null }, { value: [], note: Core only }, { value: [flows, relayfile, chief] }, { value: [usage], note: Owner-only Usage page }, { value: [launch], note: MCP agent launch }, { value: [usage, usage_people], note: Usage page with the per-member drill-down }, { value: [events_shim], note: Webhook inboxes that wake an agent }]
+    choices: [{ value: null }, { value: [], note: Core only }, { value: [flows, relayfile, chief] }, { value: [usage], note: Owner-only Usage page }, { value: [launch], note: MCP agent launch }, { value: [usage, usage_people], note: Usage page with the per-member drill-down }, { value: [events_shim], note: Webhook inboxes that wake an agent }, { value: [connect], note: Relay Connect rooms }]
     verify: Render explicit core with an empty SELFHOST_FEATURES, render events_shim alone and in a list, and refuse unknown names, duplicates and duplicate extraEnv.
+    sources: [charts/relay-control/templates/deployment.yaml, charts/relay-control/templates/_helpers.tpl, ci/control-features/test_chart.py]
+
+  - id: opt.relay-control.session-shares
+    kind: option
+    status: shipped
+    title: Public session share links (runtime pending)
+    chart: relay-control
+    description: |
+      sessionShares.enabled renders SESSION_SHARES_ENABLED=true on Control only.
+      False (the default) omits the variable. The chart wiring is present, but
+      Control's public preview and the Pipeline ownership check are not yet
+      implemented together; true is not available for deployment. A compatible
+      Control image, final Pipeline check and migrations are required before
+      turning it on. The preview URL is /cloud/shared/{token}; the full session
+      remains a signed-in read.
+    values: [sessionShares.enabled]
+    env: [SESSION_SHARES_ENABLED]
+    profiles: [relay-control, agent-relay, agent-relay-aks-native]
+    provided_by: operator
+    default: false
+    choices:
+      - { value: false, note: Off; no variable renders. }
+      - { value: true, status: planned, note: Do not enable until Control and Pipeline implementations, images and migrations are reviewed. }
+    verify: Render default without the variable, render true on the Control API only, refuse non-boolean values and duplicate extraEnv.
     sources: [charts/relay-control/templates/deployment.yaml, charts/relay-control/templates/_helpers.tpl, ci/control-features/test_chart.py]
 
   - id: opt.relay-control.direct-native-reader

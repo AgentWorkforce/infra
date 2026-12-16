@@ -65,6 +65,9 @@ spec:
             {{- if not (kindIs "invalid" .Values.selectedFeatures) }}
             - { name: SELFHOST_FEATURES, value: {{ join "," .Values.selectedFeatures | quote }} }
             {{- end }}
+            {{- if get (.Values.sessionShares | default dict) "enabled" }}
+            - { name: SESSION_SHARES_ENABLED, value: "true" }
+            {{- end }}
             - { name: PORT, value: {{ .Values.server.port | quote }} }
             - { name: SELFHOST_PUBLIC_URL, value: {{ include "relay-control.publicUrl" . | quote }} }
             {{- if .Values.services.relayauthEnabled }}

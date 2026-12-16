@@ -330,17 +330,75 @@ four hosts, and enables HTTP-to-HTTPS redirect through a FrontendConfig.
 The dashboard host routes `/mcp`, `/cloud/mcp`,
 `/.well-known/oauth-protected-resource`,
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
-`/cloud/.well-known` and `/cloud/oauth` to Control before the `/` dashboard
+`/cloud/.well-known`, `/cloud/oauth`, `/cloud/shared`, `/connect` and
+`/cloud/connect` to Control before the `/` dashboard
 catch-all. These cover MCP, OAuth discovery, JWKS and browser consent for the
 pinned Control 0.5.24 image (source `edad6432`). Token, registration and
 revocation already use `/cloud/api`. Only the named root discovery prefixes
 are claimed; `/.well-known/acme-challenge` remains available for ACME.
 The leaf and GKE Ingress share `relay-webapp.controlPaths`; app-prefixed paths
-are derived from the parent of `runtime.apiBasePath` (default `/cloud`).
+are derived from the parent of `runtime.apiBasePath` (default `/cloud`);
+the Share and Connect public routes keep their fixed paths.
 With `/api` at the root, only named root discovery prefixes are routed;
 the broad `/.well-known` route is omitted.
 
-The GKE dashboard rule has 11 Prefix paths in split-host mode and 12 in
+The public `/cloud/shared/{token}` page uses Control on the dashboard host.
+The route does not cover `/dashboard/shared`. Share remains off by default via
+`relay-control.sessionShares.enabled=false`; enable it only after Control ships
+and the public preview's token scope, expiration and signed-in full read have
+passed acceptance. Check that edge authentication permits anonymous GET for
+this path only; other Control routes retain their own authorization.
+
+Share tokens and Connect invite IDs can appear in ALB, GKE, Traefik,
+reverse-proxy and Control logs.
+[AWS documents](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html)
+that ALB access logs preserve the request URI as sent by the client.
+Neither the EKS script nor the chart's ALB annotation enables access logging;
+they set only the idle timeout. Verify the effective logging settings for
+each installed edge and any proxy in front of it.
+Before issuing links, inventory the actual edge/WAF log sinks, restrict access
+to authorized operators, set short retention, and test with synthetic Share
+tokens and Connect IDs. ALB cannot redact one path in an access log; any
+full-URL sink needs an approved logging design.
+[Google documents](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration#http_access_logging)
+that GKE Ingress access logging is enabled by default and an omitted
+`BackendConfig.spec.logging` takes the cluster-version-dependent default. The
+chart's Control BackendConfig omits it. For a deployment serving capability
+paths, use a reviewed chart change to set `logging.enable: false` on that
+BackendConfig or put a reviewed URI-redacting edge in front. The current chart
+has no value to set BackendConfig logging. Do not enable Share or Connect on
+GKE until that change or the reviewed redacting edge exists and the effective
+backend and retained Cloud Logging entries are checked. Control must redact
+both capability paths in access, error, audit and telemetry logs. Verify with
+synthetic values on the candidate image. Keep both features off until this is
+verified.
+
+The public `/connect/{id}` invite page and `/cloud/connect/{id}` join/live API
+also route to Control. The invite page and join POST accept anonymous callers;
+subsequent room operations require a room-scoped bearer and saved chats require
+a Control sign-in. Verify path-specific edge authentication, WAF and rate limits
+before enabling Connect. The older Control image pinned by this chart does not
+implement Share or Connect. Keep both feature gates off until compatible
+runtime images and their prerequisites pass acceptance.
+
+The EKS render has 40 dashboard/API/cast/history path entries by default,
+49 with Flows, 61 with Chief, and 70 with both; each extra edge is a separate
+ALB. Each path uses a host and path condition, within AWS's
+[100-rule default and five condition-value limit](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html)
+for these reviewed renders. Check the live ALB quota, controller output and any
+other Ingresses sharing the ALB before rollout.
+
+An operator-pinned `eksIngress.controlPaths` or `traefikIngress.controlPaths`
+list overrides chart defaults. The chart now refuses Share or Connect enablement
+when that list omits the corresponding public routes. For Share, the list must
+include `/cloud/shared` to serve `/cloud/shared/{token}` links under
+`/cloud/shared/`. In particular, the install must add `/connect` and
+`/cloud/connect` before selecting Connect. If
+`SELFHOST_FEATURES` comes from `extraEnv.valueFrom`, the chart cannot inspect
+it; an operator-pinned list must include both paths or move the selection to
+`relay-control.selectedFeatures` before upgrading.
+
+The GKE dashboard rule has 14 Prefix paths in split-host mode and 15 in
 single-host mode. All Control paths reuse the `api` backend and its
 BackendConfig timeout (`gkeIngress.backends.api.timeoutSec`, default 3600).
 
@@ -633,7 +691,7 @@ eksIngress:
 | `eksIngress.chief.serviceName`, `servicePort` | `EKS_ALB_CHIEF_SERVICE`, `_PORT` | empty (off), `3200` |
 | `eksIngress.control.serviceName` | `EKS_ALB_CONTROL_SERVICE` | `relay-control` |
 | `eksIngress.webapp.serviceName` | `EKS_ALB_WEBAPP_SERVICE` | `relay-webapp` |
-| `eksIngress.controlPaths` | none | `[/cloud/api, /login, /relay-node, /mcp, /cloud/mcp, /.well-known/oauth-protected-resource, /.well-known/oauth-authorization-server, /.well-known/openid-configuration, /cloud/.well-known, /cloud/oauth]` |
+| `eksIngress.controlPaths` | none | `[/cloud/api, /login, /relay-node, /mcp, /cloud/mcp, /.well-known/oauth-protected-resource, /.well-known/oauth-authorization-server, /.well-known/openid-configuration, /cloud/.well-known, /cloud/oauth, /cloud/shared, /connect, /cloud/connect]` |
 
 The render refuses what the script refuses: no domain or certificate; read-only
 without the history host or with ingest on; ingest off on a history host that is
@@ -783,6 +841,9 @@ hand-edited file (`ci/agent-relay/test_traefik_ingress.py` checks both). Backend
 `eksIngress` and `gkeIngress`. An install that applied the old file must hand
 the Ingress and Service to the release first (docs/azure-install/README.md,
 "Upgrading from the hand-applied ingress.yaml").
+For `/cloud/shared`, `/connect` and `/cloud/connect`, the chart emits an Exact
+base path and a Prefix path ending in `/`. This keeps nearby dashboard paths
+such as `/cloud/shared-x` and `/connectors` out of these Control routes.
 
 ### Secrets from AWS SSM Parameter Store (or another external store)
 

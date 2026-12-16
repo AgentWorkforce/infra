@@ -132,6 +132,7 @@ Never claim all of /.well-known: ACME uses /.well-known/acme-challenge. */ -}}
 discovery paths, leaving ACME and unrelated /.well-known routes alone. */ -}}
 {{- if $base }}{{ $paths = append $paths (printf "%s/.well-known" $base) }}{{ end -}}
 {{- $paths = append $paths (printf "%s/oauth" $base) -}}
+{{- $paths = concat $paths (list "/cloud/shared" "/connect" "/cloud/connect") -}}
 {{- if include "relay-webapp.singleHost" . }}{{ $paths = append $paths "/api" }}{{ end -}}
 {{- $paths | uniq | toJson -}}
 {{- end -}}
