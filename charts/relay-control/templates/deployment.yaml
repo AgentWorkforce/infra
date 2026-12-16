@@ -65,6 +65,9 @@ spec:
             {{- if not (kindIs "invalid" .Values.selectedFeatures) }}
             - { name: SELFHOST_FEATURES, value: {{ join "," .Values.selectedFeatures | quote }} }
             {{- end }}
+            {{- if get (.Values.sessionShares | default dict) "enabled" }}
+            - { name: SESSION_SHARES_ENABLED, value: "true" }
+            {{- end }}
             - { name: PORT, value: {{ .Values.server.port | quote }} }
             - { name: SELFHOST_PUBLIC_URL, value: {{ include "relay-control.publicUrl" . | quote }} }
             {{- if .Values.services.relayauthEnabled }}
@@ -100,6 +103,20 @@ spec:
             {{- end }}
             {{- include "relay-control.runtimeEnv" . | nindent 12 }}
             {{- include "relay-control.secretEnv" . | nindent 12 }}
+            {{- with .Values.secretKeys.delegationSigningKey }}
+            - name: SELFHOST_DELEGATION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.secretKeys.skipChatKey }}
+            - name: SELFHOST_SKIP_CHAT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.existingSecret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
             {{- if .Values.sessionErasureApi.enabled }}
             {{- include "relay-control.sessionErasureApiEnv" . | nindent 12 }}
             {{- end }}

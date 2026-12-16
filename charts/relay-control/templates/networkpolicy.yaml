@@ -42,6 +42,13 @@ spec:
     {{- with .Values.networkPolicy.additionalEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+    {{- if and .Values.secretKeys.skipChatKey .Values.networkPolicy.skipChatCidrs }}
+    - to:
+        {{- range .Values.networkPolicy.skipChatCidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports: [{ protocol: TCP, port: 443 }]
+    {{- end }}
     {{- end }}
 ---
 {{- if .Values.migrations.enabled }}

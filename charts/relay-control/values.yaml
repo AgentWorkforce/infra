@@ -52,7 +52,7 @@ global:
 existingSecret: ""
 # null preserves existing extraEnv selection; [] explicitly selects core only.
 # Managed names: flows, relayfile, chief, usage, launch, usage_people,
-# events_shim. No
+# events_shim, connect. No
 # license is used. With selectedFeatures null and no SELFHOST_FEATURES in
 # extraEnv, relay-control 0.5.17 and later select usage and usage_people by
 # default; a managed list (including []) is exact.
@@ -71,12 +71,19 @@ existingSecret: ""
 # such path answers 404 before authentication. Needs relay-control 0.5.24 or
 # later (the chart default); an older Control image refuses the name at
 # startup.
+# connect: isolated Relay Connect rooms with anonymous invite-page/join endpoints.
+# Connect is off with the default feature selection. Enable only with a Control
+# image that implements the feature and its migrations.
 # launch: agent launch tools on the shared-sessions MCP endpoint (workspace
 # owners/admins on a person connection; never OAuth) onto this workspace's own
 # claimed Agent Relay Desktop nodes. Needs relay-control 0.5.14 or later
 # (relay-control docs/agent-launch.md) and Relaycast with the native node and
 # action API; an older Control image refuses the name at startup.
 selectedFeatures: null
+# Separate Control gate for public session share links. Off by default; only a
+# compatible Control image with the Share migration may be enabled.
+sessionShares:
+  enabled: false
 secretKeys:
   databaseUrl: database-url
   databaseMigrationsUrl: database-migrations-url
@@ -119,6 +126,13 @@ secretKeys:
   # copies this key into a memory-backed emptyDir at mode 0600. Empty means no
   # pepper. Keep the value safe: peppered passwords stop verifying without it.
   passwordPepper: ""
+  # Optional data key in existingSecret for signing delegated owner approvals.
+  # Only the API gets SELFHOST_DELEGATION_SIGNING_KEY. Empty disables the ref.
+  delegationSigningKey: ""
+  # Optional chat provider key in existingSecret, exposed to the Control API only.
+  # Requires HTTPS to api.anthropic.com. With restricted egress also set
+  # networkPolicy.skipChatCidrs to the approved provider destinations.
+  skipChatKey: ""
   # One-time first-admin setup key (SELFHOST_SETUP_KEY_FILE, 32-256 bytes, no
   # spaces), e.g. selfhost-setup-key. Generate it per install with
   # `openssl rand -hex 32`; there is no default. Lets the bootstrap admin set a
@@ -547,6 +561,11 @@ networkPolicy:
   ingressFrom: []
   allowAllEgress: false
   additionalEgress: []
+  # API-only TCP 443 destinations when skipChatKey is configured and egress
+  # is restricted. Kubernetes NetworkPolicy cannot track DNS names. Supply
+  # and maintain the provider CIDRs for api.anthropic.com. Never use /0.
+  # Keep database rules in additionalEgress, which also covers migrations.
+  skipChatCidrs: []
 terminationGracePeriodSeconds: 30
 nodeSelector: {}
 tolerations: []

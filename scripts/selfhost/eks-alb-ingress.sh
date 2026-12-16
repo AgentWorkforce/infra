@@ -259,7 +259,7 @@ control_paths=(/cloud/api /login /relay-node
   /.well-known/oauth-protected-resource
   /.well-known/oauth-authorization-server
   /.well-known/openid-configuration
-  /cloud/.well-known /cloud/oauth)
+  /cloud/.well-known /cloud/oauth /cloud/shared /connect /cloud/connect)
 if [[ -n "$CHIEF_SVC" ]]; then
   for path in "${control_paths[@]}"; do
     route "$path" "$CONTROL_SVC" 80 Exact

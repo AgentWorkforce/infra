@@ -14,13 +14,15 @@ origin. When ingress is enabled, the chart routes `runtime.apiBasePath` and
 The dashboard host also routes `/mcp`, `/cloud/mcp`,
 `/.well-known/oauth-protected-resource`,
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`,
-`/cloud/.well-known` and `/cloud/oauth` to Control before the `/` dashboard
+`/cloud/.well-known`, `/cloud/oauth`, `/cloud/shared`, `/connect` and
+`/cloud/connect` to Control before the `/` dashboard
 catch-all. These cover MCP, OAuth discovery, JWKS and browser consent for the
 pinned Control 0.5.24 image (source `edad6432`). Token, registration and
 revocation already use `/cloud/api`. Only the named root discovery prefixes
 are claimed; `/.well-known/acme-challenge` remains available for ACME.
 The leaf and GKE Ingress share `relay-webapp.controlPaths`; app-prefixed paths
-are derived from the parent of `runtime.apiBasePath` (default `/cloud`).
+are derived from the parent of `runtime.apiBasePath` (default `/cloud`);
+the Share and Connect public routes keep their fixed paths.
 With `/api` at the root, only named root discovery prefixes are routed;
 the broad `/.well-known` route is omitted.
 

@@ -62,6 +62,12 @@ spec:
           - { path: /.well-known/openid-configuration, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
           - { path: /cloud/.well-known, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
           - { path: /cloud/oauth, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /cloud/shared, pathType: Exact, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /cloud/shared/, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /connect, pathType: Exact, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /connect/, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /cloud/connect, pathType: Exact, backend: { service: { name: relay-control, port: { number: 80 } } } }
+          - { path: /cloud/connect/, pathType: Prefix, backend: { service: { name: relay-control, port: { number: 80 } } } }
           - { path: /, pathType: Prefix, backend: { service: { name: relay-webapp, port: { number: 8080 } } } }
     - host: __HOST_API__
       http:

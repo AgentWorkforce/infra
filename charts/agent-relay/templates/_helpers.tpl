@@ -362,7 +362,39 @@ normal defaults and the missing/null-key fallback, with Chief off and on. */ -}}
   "/.well-known/oauth-protected-resource"
   "/.well-known/oauth-authorization-server"
   "/.well-known/openid-configuration"
-  "/cloud/.well-known" "/cloud/oauth" | toJson -}}
+  "/cloud/.well-known" "/cloud/oauth" "/cloud/shared" "/connect" "/cloud/connect" | toJson -}}
+{{- end -}}
+
+{{- /* An explicitly pinned ingress list can predate a new public feature.
+Refuse to enable it if its dashboard-host routes would still hit the SPA. */ -}}
+{{- define "agent-relay.validatePublicControlPaths" -}}
+{{- $control := index .root.Values "relay-control" | default dict -}}
+{{- if get ($control.sessionShares | default dict) "enabled" -}}
+{{- if not (has "/cloud/shared" .paths) }}{{ fail (printf "%s.controlPaths must include /cloud/shared when relay-control.sessionShares.enabled=true" .edge) }}{{ end -}}
+{{- end -}}
+{{- $features := dig "selectedFeatures" list $control | default list -}}
+{{- $connect := and (kindIs "slice" $features) (has "connect" $features) -}}
+{{- /* An inherited extraEnv selection is valid with selectedFeatures=null.
+Inspect it as well, so it cannot bypass a pinned public-path check. */ -}}
+{{- range $e := ($control.extraEnv | default list) -}}
+{{- if and (kindIs "map" $e) (eq (toString (get $e "name")) "SELFHOST_FEATURES") -}}
+{{- if not (hasKey $e "value") -}}
+{{- if or (not (has "/connect" $.paths)) (not (has "/cloud/connect" $.paths)) -}}
+{{- fail (printf "%s.controlPaths cannot verify relay-control.extraEnv SELFHOST_FEATURES from valueFrom; add /connect and /cloud/connect to controlPaths, or use relay-control.selectedFeatures" $.edge) -}}
+{{- end -}}
+{{- $connect = true -}}
+{{- else -}}
+{{- range $feature := splitList "," (toString $e.value) -}}
+{{- if eq (lower (trim $feature)) "connect" }}{{ $connect = true }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $connect -}}
+{{- range $path := list "/connect" "/cloud/connect" -}}
+{{- if not (has $path $.paths) }}{{ fail (printf "%s.controlPaths must include %s when relay-control.selectedFeatures includes connect" $.edge $path) }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* eksIngress: the primary edge's cast host and every edge's history host
