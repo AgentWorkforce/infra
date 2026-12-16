@@ -172,7 +172,7 @@ test("repo stewardship: the kit's default for this repo, generated and kept out 
 });
 
 
-test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) and prod retains the kit default", () => {
+test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) and is on production too, and prod retains the kit default", () => {
   const configUrl = new URL("../agent.config.ts", import.meta.url).href;
   const evaluate = `const { default: a } = await import(${JSON.stringify(configUrl)}); console.log(JSON.stringify({ relaySessions: a.input.relaySessions, envFile: a.envFile }));`;
   const template = readFileSync(KIT_DIR + "lead-start.md", "utf8");
@@ -181,13 +181,16 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
     const rendered = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", evaluate], {
       env: { ...process.env, LAYERED_AGENT_STAGE: stage },
       encoding: "utf8",
-    })) as { relaySessions: { tokenParam: string; url?: string; profile?: string }; envFile: string };
+    })) as { relaySessions: { tokenParam: string; url?: string; profile?: string; alsoProduction?: boolean }; envFile: string };
     assert.equal(rendered.relaySessions.tokenParam, `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`);
     if (stage === "dev") {
       assert.equal(rendered.relaySessions.profile, "staging");
       assert.equal(rendered.relaySessions.url, undefined, "the staging profile names the endpoint");
       assert.match(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=https:\/\/api\.public-staging\.agentrelay\.com\/cloud\/api\/v1\/mcp\/shared-sessions$/m);
       assert.match(rendered.envFile, /^RELAY_PROFILE=staging$/m);
+      // The credential broker verifies messages on production, so the lead keeps its name there.
+      assert.equal(rendered.relaySessions.alsoProduction, true);
+      assert.match(rendered.envFile, /^RELAY_ALSO_PRODUCTION=1$/m);
       // The socket matches the MCP: register and reply go to the staging Desktop.
       const start = renderLeadStart(template, "1001", "layered-infra-ops", "d", rendered.relaySessions.profile as "staging");
       assert.deepEqual(sockets(start), ["/run/user/1001/agent-relay-alpha/relay.sock", "/run/user/1001/agent-relay-alpha/relay.sock"]);
@@ -196,6 +199,8 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
       assert.equal(rendered.relaySessions.profile, undefined);
       assert.doesNotMatch(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=/m);
       assert.doesNotMatch(rendered.envFile, /^RELAY_PROFILE=/m);
+      assert.equal(rendered.relaySessions.alsoProduction, undefined);
+      assert.doesNotMatch(rendered.envFile, /^RELAY_ALSO_PRODUCTION=/m);
     }
   }
 });

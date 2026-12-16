@@ -57,12 +57,13 @@ export default defineLayeredAgent({
   ],
   relaySessions: {
     tokenParam: `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`,
-    // Kit 0.1.60: dev runs on the staging Relay. profile "staging" keeps the same
-    // MCP endpoint (RELAY_SESSIONS_MCP_URL_STAGING) and also sets RELAY_PROFILE=staging,
-    // so lead-start.md registers and replies on the staging Desktop's socket
-    // (/run/user/<uid>/agent-relay-alpha/relay.sock). With a bare url the lead used the
-    // production socket, and its join_relay with that identity failed on staging.
-    ...(stage === "dev" ? { profile: "staging" as const } : {}),
+    // Dev runs on the staging Relay: profile "staging" keeps the same MCP endpoint and
+    // makes lead-start.md register and reply on the staging Desktop's socket
+    // (agent-relay-alpha). With a bare url the lead used the production socket, and
+    // staging refused its join_relay. alsoProduction (kit 0.1.63) also registers the
+    // same name on production, where the credential broker verifies request messages
+    // (setup-lane.sh BROKER_RELAY_API); a request sent on staging still fails closed.
+    ...(stage === "dev" ? { profile: "staging" as const, alsoProduction: true } : {}),
   },
   repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
   // Pippen is available for assigned work; its own lead retains stewardship.
