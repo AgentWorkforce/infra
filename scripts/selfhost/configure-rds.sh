@@ -850,23 +850,26 @@ verify_saved_logins() {
 # saved passwords) and the Secret writes see no other run. Two overlapping runs could otherwise
 # each write the shared journal, and one would save passwords its Job never
 # checked.
-#   - The lock is a directory (mkdir is atomic) whose owner file holds this
+#   - The lock is a directory created with os.mkdir (one creator wins) whose owner file holds this
 #     run's token: pid, host and a random nonce, written whole (tmp + mv).
 #   - A persistent local guard file serializes directory creation, takeover and
 #     release. Its kernel lock is freed when a process dies. The directory lock
 #     still refuses an owner on another host or an unwritten owner.
 #   - A lock from another host, or one whose owner is not written yet, is never
 #     broken. Release removes the lock only while it still holds our token.
-REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN=""
+REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN="" REKEY_GUARD_ERROR=""
 rekey_guard_acquire() { # <wait>: 0 refuses a busy guard; 1 waits up to 10 s
-  local guard="$STATE_DIR/rekey.lock.guard"
-  mkdir -p "$STATE_DIR" || return 1
-  exec 9>>"$guard" || return 1
-  if python3 - "$1" <<'PYLOCK'
+  local guard="$STATE_DIR/rekey.lock.guard" attempt rc
+  REKEY_GUARD_ERROR=unusable
+  command -v python3 >/dev/null 2>&1 || return 2
+  mkdir -p "$STATE_DIR" || return 2
+  for attempt in 1 2 3; do
+    exec 9>>"$guard" || return 2
+    if python3 - "$1" "$guard" 2>/dev/null <<'PYLOCK'
 import fcntl, os, stat, sys, time
 meta = os.fstat(9)
 if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
-    raise SystemExit("unexpected re-key guard file")
+    raise SystemExit(2)
 deadline = time.monotonic() + (10 if sys.argv[1] == "1" else 0)
 while True:
     try:
@@ -876,14 +879,47 @@ while True:
         if time.monotonic() >= deadline:
             raise SystemExit(1)
         time.sleep(0.05)
+    except OSError:
+        raise SystemExit(2)
+try:
+    path = os.stat(sys.argv[2], follow_symlinks=False)
+except FileNotFoundError:
+    raise SystemExit(3)
+except OSError:
+    raise SystemExit(2)
+if (path.st_dev, path.st_ino) != (meta.st_dev, meta.st_ino):
+    raise SystemExit(3)
 PYLOCK
-  then
-    return 0
-  fi
-  exec 9>&-
-  return 1
+    then
+      REKEY_GUARD_ERROR=""
+      return 0
+    else
+      rc=$?
+    fi
+    exec 9>&-
+    if [[ "$rc" != 3 ]]; then
+      [[ "$rc" == 1 ]] && REKEY_GUARD_ERROR=busy
+      return "$rc"
+    fi
+  done
+  return 2
 }
 rekey_guard_release() { exec 9>&-; }
+rekey_lock_refuse() { # called only while the guard is held
+  rekey_guard_release
+  die "$*"
+}
+rekey_lock_mkdir() { # os.mkdir has the needed EEXIST contract across coreutils variants
+  python3 - "$1" 2>/dev/null <<'PYMKDIR'
+import os, sys
+try:
+    os.mkdir(sys.argv[1], 0o700)
+except FileExistsError:
+    raise SystemExit(1)
+except OSError:
+    raise SystemExit(2)
+PYMKDIR
+}
 rekey_lock_owner_dead() { # <owner line>: a run on this host that is gone
   local opid ohost rest
   read -r opid ohost rest <<<"$1"
@@ -894,33 +930,49 @@ rekey_lock_acquire() {
   [[ -z "$REKEY_LOCK_HELD" ]] || return 0
   nonce="$(openssl rand -hex 16)" && [[ ${#nonce} == 32 ]] || die "could not make a re-key lock token; nothing was changed"
   REKEY_LOCK_TOKEN="$$ $(uname -n) $nonce"
-  rekey_guard_acquire 0 || die "another run is acquiring or releasing the re-key lock $lock; rerun once it is done. Nothing was changed"
+  if ! rekey_guard_acquire 0; then
+    [[ "$REKEY_GUARD_ERROR" == busy ]] \
+      && die "another run is acquiring or releasing the re-key lock $lock; rerun once it is done. Nothing was changed"
+    die "the re-key guard $lock.guard is not usable (check python3 and state directory permissions); nothing was changed"
+  fi
+  # Retired directories are safe to remove only while no other local run can
+  # create, take over, or release the primary lock.
+  for stale in "$lock".stale.*; do
+    [[ -e "$stale" ]] || continue
+    rm -rf "$stale" || rekey_lock_refuse "could not remove retired re-key lock $stale; nothing was changed"
+  done
   for _ in 1 2 3; do
-    if mkdir "$lock" 2>/dev/null; then
+    if rekey_lock_mkdir "$lock"; then
       REKEY_LOCK_HELD="$lock"
       { printf '%s\n' "$REKEY_LOCK_TOKEN" >"$lock/owner.tmp" && mv -f "$lock/owner.tmp" "$lock/owner"; } \
-        || die "could not write the re-key lock $lock; nothing was changed"
+        || rekey_lock_refuse "could not write the re-key lock $lock; nothing was changed"
       rekey_guard_release
       return 0
+    else
+      [[ "$?" == 1 ]] || rekey_lock_refuse "could not create the re-key lock $lock; nothing was changed"
     fi
     owner="$(cat "$lock/owner" 2>/dev/null || true)"
     rekey_lock_owner_dead "$owner" \
-      || die "another configure-rds.sh run on this STATE_DIR holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+      || rekey_lock_refuse "another configure-rds.sh run on this STATE_DIR holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
     # The guard holds all local contenders out while we recheck the owner.
     again="$(cat "$lock/owner" 2>/dev/null || true)"
     if [[ "$again" == "$owner" ]]; then
       info "taking over the re-key lock of run ${owner%% *} on $(uname -n) (no longer running)"
       stale="$lock.stale.$nonce"
-      mv "$lock" "$stale" || die "could not retire the dead re-key lock $lock; nothing was changed"
-      rm -rf "$stale"
+      mv "$lock" "$stale" || rekey_lock_refuse "could not retire the dead re-key lock $lock; nothing was changed"
+      rm -rf "$stale" || rekey_lock_refuse "could not remove retired re-key lock $stale; nothing was changed"
     fi
   done
-  die "could not take the re-key lock $lock; nothing was changed"
+  rekey_lock_refuse "could not take the re-key lock $lock; nothing was changed"
 }
 rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   [[ -n "${REKEY_LOCK_HELD:-}" ]] || return 0
   if ! rekey_guard_acquire 1; then
-    printf 'WARNING: could not acquire the re-key guard within 10 s; leaving %s in place for dead-owner recovery\n' "$REKEY_LOCK_HELD" >&2
+    if [[ "$REKEY_GUARD_ERROR" == busy ]]; then
+      printf 'WARNING: re-key guard busy for 10 s; leaving %s in place for dead-owner recovery\n' "$REKEY_LOCK_HELD" >&2
+    else
+      printf 'WARNING: re-key guard not usable (check python3 and state directory permissions); leaving %s in place for dead-owner recovery\n' "$REKEY_LOCK_HELD" >&2
+    fi
     return 1
   fi
   if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then
@@ -938,6 +990,15 @@ rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   fi
   rekey_guard_release
   REKEY_LOCK_HELD=""
+}
+rekey_exit_cleanup() {
+  local status=$?
+  trap - EXIT
+  master_secret_delete || true
+  login_secret_delete || true
+  rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"} || printf 'WARNING: could not remove temporary installer files\n' >&2
+  rekey_lock_release || printf 'WARNING: the re-key lock remains for dead-owner recovery\n' >&2
+  exit "$status"
 }
 # rekey_retire_journal <pend>: one rename takes the finished journal out of the
 # pending path (interrupted before it, the complete journal replays; after it,
@@ -1251,7 +1312,7 @@ case "$ADMIN_EMAIL" in
 esac
 WORK="$(mktemp -d)"
 # Retry cleanup of any short-lived Secret this run still owns.
-trap 'master_secret_delete; login_secret_delete || true; rekey_lock_release || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+trap 'rekey_exit_cleanup' EXIT
 # One run per STATE_DIR, from before the first change to the end (released on
 # EXIT): the backup, a --reset-databases drop, the saved-login check, any re-key
 # and the Secret writes never interleave with another run's.
