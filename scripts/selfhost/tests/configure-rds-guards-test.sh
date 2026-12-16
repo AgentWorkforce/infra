@@ -312,6 +312,13 @@ for failure in guard python rename; do
     rm -rf "$lock"
   done
 done
+# A Secret cleanup helper may exit the shell before the rest of EXIT cleanup.
+# The master login must already be gone when that helper starts.
+work="$tmp/work/secret-delete-exits"
+out="$(lib "WORK=$work; mkdir -p \"\$WORK\"; printf synthetic >\"\$WORK/admin.json\"; master_secret_delete() { exit 23; }; trap 'rekey_exit_cleanup' EXIT; exit 0" 2>&1)" && rc=0 || rc=$?
+[[ "$rc" == 23 && ! -e "$work/admin.json" ]] \
+  || fail "rekey EXIT: exiting Secret delete retained the master login: rc=$rc $out"
+rm -rf "$work"
 # A guard path replaced after flock is rejected, closed, and reopened at the
 # new inode. The helper keeps the old inode locked only until that retry.
 out="$(lib 'python3() { unset -f python3; mv "$STATE_DIR/rekey.lock.guard" "$STATE_DIR/rekey.lock.guard.old"; : >"$STATE_DIR/rekey.lock.guard"; command python3 "$@"; }; rekey_guard_acquire 0 && rekey_guard_release' 2>&1)" \
