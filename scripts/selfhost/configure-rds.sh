@@ -994,6 +994,7 @@ rekey_lock_release() { # only our own lock: a replacement owner's is left alone
 rekey_exit_cleanup() {
   local status=$?
   trap - EXIT
+  rm -f "$WORK/admin.json" || true
   master_secret_delete || true
   login_secret_delete || true
   rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"} || printf 'WARNING: could not remove temporary installer files\n' >&2

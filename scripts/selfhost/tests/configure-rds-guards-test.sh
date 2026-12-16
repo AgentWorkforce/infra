@@ -291,7 +291,7 @@ out="$(lib 'rekey_lock_acquire; mv() { return 1; }; if rekey_lock_release; then 
 [[ "$out" == *"release-failed"* && "$out" == *"guard-closed"* && "$out" != *"unexpected-success"* && -d "$lock" ]] \
   || fail "rekey lock: failed retirement did not close the guard and leave the lock: $out"
 rm -rf "$lock"
-out="$(lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; mv() { return 1; }; trap '\''rekey_lock_release || true; rm -rf "$WORK/trap-clean"'\'' EXIT' 2>&1)"
+out="$(lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; mv() { return 1; }; trap '\''rm -rf "$WORK/trap-clean"; rekey_lock_release || true'\'' EXIT' 2>&1)"
 [[ "$out" == *"leaving it in place for dead-owner recovery"* && -d "$lock" && ! -e "$tmp/work/trap-clean" ]] \
   || fail "rekey lock: EXIT trap skipped WORK cleanup after failed release: $out"
 rm -rf "$lock"
@@ -306,8 +306,8 @@ for failure in guard python rename; do
   esac
   for expected in 0 7; do
     work="$tmp/work/exit-$failure-$expected"
-    out="$(lib "rekey_lock_acquire; WORK=$work; mkdir -p \"\$WORK\"; printf synthetic >\"\$WORK/admin.json\"; $setup; trap 'rekey_exit_cleanup' EXIT; exit $expected" 2>&1)" && rc=0 || rc=$?
-    [[ "$rc" == "$expected" && ! -e "$work" && "$out" == *"dead-owner recovery"* ]] \
+    out="$(lib "rekey_lock_acquire; WORK=$work; mkdir -p \"\$WORK\"; printf synthetic >\"\$WORK/admin.json\"; master_secret_delete() { [[ ! -e \"\$WORK/admin.json\" && -d \"\$WORK\" ]] || echo admin-cleanup-out-of-order; }; $setup; trap 'rekey_exit_cleanup' EXIT; exit $expected" 2>&1)" && rc=0 || rc=$?
+    [[ "$rc" == "$expected" && ! -e "$work" && "$out" == *"dead-owner recovery"* && "$out" != *"admin-cleanup-out-of-order"* ]] \
       || fail "rekey EXIT ($failure, $expected): status or temporary login cleanup was lost: rc=$rc $out"
     rm -rf "$lock"
   done
@@ -350,7 +350,7 @@ lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" && -f "$lock.g
 # release times out, leaves the primary lock for dead-owner recovery, closes
 # fd 9 and still cleans WORK through the trap.
 rm -f "$tmp/work/releaser-ready" "$tmp/work/guard-held-for-release" "$tmp/work/release-go"
-( lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; trap '\''rekey_lock_release || true; rm -rf "$WORK/trap-clean"'\'' EXIT; touch "$WORK/releaser-ready"; for _ in $(seq 1 200); do [[ -e "$WORK/release-go" ]] && break; sleep 0.1; done; if rekey_lock_release; then echo unexpected-success; else echo release-timeout; fi; if : >&9 2>/dev/null; then echo guard-open; else echo guard-closed; fi; REKEY_LOCK_HELD=""' >"$tmp/release-timeout.out" 2>&1 ) & release_pid=$!
+( lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; trap '\''rm -rf "$WORK/trap-clean"; rekey_lock_release || true'\'' EXIT; touch "$WORK/releaser-ready"; for _ in $(seq 1 200); do [[ -e "$WORK/release-go" ]] && break; sleep 0.1; done; if rekey_lock_release; then echo unexpected-success; else echo release-timeout; fi; if : >&9 2>/dev/null; then echo guard-open; else echo guard-closed; fi; REKEY_LOCK_HELD=""' >"$tmp/release-timeout.out" 2>&1 ) & release_pid=$!
 for _ in $(seq 1 100); do [[ -e "$tmp/work/releaser-ready" ]] && break; sleep 0.01; done
 [[ -e "$tmp/work/releaser-ready" ]] || fail "rekey guard: releaser did not start"
 ( lib 'rekey_guard_acquire 0; touch "$WORK/guard-held-for-release"; sleep 13; rekey_guard_release' >/dev/null 2>&1 ) & guard_pid=$!
