@@ -2,6 +2,7 @@
 # Owned disposable PostgreSQL fixture; no published ports or cloud access.
 set -euo pipefail
 TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$TEST_DIR/postgres-image-fallback.sh"
 SQL="${TEST_DIR}/../rds-session-erase-search.sql"
 FIXTURE="erase-search-role-test-$$"
 CONTAINER=""
@@ -15,6 +16,7 @@ DEFAULT_PG_IMAGES="postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fc
   postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
 run_fixture() {
 local image="$1"
+image="$(postgres_test_image "$image")"
 CONTAINER="$(docker run -d --name "$FIXTURE" -e POSTGRES_HOST_AUTH_METHOD=trust "$image")"
 for attempt in {1..30}; do
   # The image's temporary init server listens on a Unix socket, then stops.

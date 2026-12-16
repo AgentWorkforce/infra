@@ -16,6 +16,7 @@
 # Needs Docker. No published ports, no cloud access. PG_IMAGES overrides the list.
 set -euo pipefail
 TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$TEST_DIR/postgres-image-fallback.sh"
 SCRIPT="$(cd -- "${TEST_DIR}/.." && pwd)/configure-rds.sh"
 DEFAULT_PG_IMAGES="postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
   postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
@@ -42,6 +43,7 @@ chmod -R a+rX "$tmp/t"; chmod 755 "$tmp/t"
 MASTER_PW="m-$(openssl rand -hex 12)"
 run_fixture() {
 local image="$1" major
+image="$(postgres_test_image "$image")"
 CONTAINER="$(docker run -d -e POSTGRES_USER=rdsadmin -e POSTGRES_PASSWORD="$(openssl rand -hex 12)" \
   -v "$tmp/t:/t:ro" "$image")"
 for attempt in $(seq 1 60); do
