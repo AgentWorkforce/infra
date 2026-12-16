@@ -1295,6 +1295,33 @@ entries:
       artifacthub.io/license: Apache-2.0
     apiVersion: v2
     appVersion: 0.1.0
+    created: "2026-12-16T16:30:46.214677141Z"
+    description: Self-hosted Agent Relay control-plane API for messaging and sessions
+    digest: a1d8cd7b0d112054f88be3ee58320bc7883d63c44adb85a300cd4e5ac79c24c4
+    home: https://github.com/AgentWorkforce/relay-control
+    keywords:
+    - agent-relay
+    - control-plane
+    - api
+    - self-hosted
+    kubeVersion: '>=1.28.0-0'
+    maintainers:
+    - name: AgentWorkforce
+      url: https://github.com/AgentWorkforce
+    name: relay-control
+    sources:
+    - https://github.com/AgentWorkforce/relay-control
+    type: application
+    urls:
+    - https://github.com/AgentWorkforce/infra/releases/download/relay-control-0.4.37/relay-control-0.4.37.tgz
+    version: 0.4.37
+  - annotations:
+      agentworkforce.dev/license-scope: First-party chart code only; dependencies
+        and images retain their own licenses.
+      agentworkforce.dev/min-helm-version: 3.10.0
+      artifacthub.io/license: Apache-2.0
+    apiVersion: v2
+    appVersion: 0.1.0
     created: "2026-12-16T10:35:35.97536262Z"
     description: Self-hosted Agent Relay control-plane API for messaging and sessions
     digest: b242b60b551044b3645358a5b7a6b8dc368d080bb7a12040f680a27322ae9fbb
@@ -2416,6 +2443,31 @@ entries:
     - https://github.com/AgentWorkforce/helm-charts/releases/download/relay-dashboard-0.1.0/relay-dashboard-0.1.0.tgz
     version: 0.1.0
   relay-webapp:
+  - annotations:
+      agentworkforce.dev/license-scope: First-party chart code only; dependencies
+        and images retain their own licenses.
+      artifacthub.io/license: Apache-2.0
+    apiVersion: v2
+    appVersion: 0.1.0
+    created: "2026-12-16T16:30:46.49827052Z"
+    description: Static self-hosted Agent Relay sessions and messaging dashboard
+    digest: 10a7eb8b5c481aa73bf1c0c078a8e1401e1c53cc6ee62c98325e8daf2feba681
+    home: https://github.com/AgentWorkforce/relay-webapp
+    keywords:
+    - agent-relay
+    - dashboard
+    - self-hosted
+    kubeVersion: '>=1.28.0-0'
+    maintainers:
+    - name: AgentWorkforce
+      url: https://github.com/AgentWorkforce
+    name: relay-webapp
+    sources:
+    - https://github.com/AgentWorkforce/relay-webapp
+    type: application
+    urls:
+    - https://github.com/AgentWorkforce/infra/releases/download/relay-webapp-0.2.10/relay-webapp-0.2.10.tgz
+    version: 0.2.10
   - annotations:
       agentworkforce.dev/license-scope: First-party chart code only; dependencies
         and images retain their own licenses.
@@ -12142,4 +12194,4 @@ entries:
     urls:
     - https://github.com/AgentWorkforce/infra/releases/download/telemetry-collector-0.1.0/telemetry-collector-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-16T10:35:35.975907818Z"
+generated: "2026-12-16T16:30:46.499050537Z"
