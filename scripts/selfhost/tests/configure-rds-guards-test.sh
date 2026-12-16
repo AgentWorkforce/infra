@@ -282,6 +282,20 @@ out="$(lib 'rekey_lock_acquire && printf "%s\n" "999 elsewhere replacement" >"$S
 # Its own lock is released.
 rm -rf "$lock"
 lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" ]] || fail "rekey lock: own lock not released"
+# A contender cannot enter while another run is creating or retiring the
+# directory. The guard is a persistent file, but its kernel lock is not.
+rm -f "$tmp/work/guard-held" "$tmp/work/guard-release"
+( lib 'rekey_guard_acquire 0; touch "$WORK/guard-held"; for _ in $(seq 1 300); do [[ -e "$WORK/guard-release" ]] && break; sleep 0.1; done; rekey_guard_release' >/dev/null 2>&1 ) & guard_pid=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/work/guard-held" ]] && break; sleep 0.01; done
+[[ -e "$tmp/work/guard-held" ]] || fail "rekey guard: holder did not start"
+out="$(lib 'rekey_lock_acquire' 2>&1)" && guard_entered=1 || guard_entered=0
+touch "$tmp/work/guard-release"
+wait "$guard_pid"
+[[ "$guard_entered" == 0 ]] || fail "rekey guard: second run entered"
+[[ "$out" == *"another run is acquiring or releasing the re-key lock"* && ! -e "$lock" ]] \
+  || fail "rekey guard: contender was not refused before creating the lock: $out"
+lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" && -f "$lock.guard" ]] \
+  || fail "rekey guard: released guard did not allow a new run"
 # Contenders: fresh, and recovering a dead run's lock. Each round, exactly one
 # proceeds and writes the "journal"; every other is refused.
 race() { # <round>: three runs at once; prints how many won and the journal's writers

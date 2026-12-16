@@ -852,48 +852,73 @@ verify_saved_logins() {
 # checked.
 #   - The lock is a directory (mkdir is atomic) whose owner file holds this
 #     run's token: pid, host and a random nonce, written whole (tmp + mv).
-#   - A lock whose owner is a run on this host that is no longer alive is taken
-#     over only inside a second mkdir lock (rekey.lock.takeover), after reading
-#     the same dead owner again, so two contenders never both replace it.
+#   - A persistent local guard file serializes directory creation, takeover and
+#     release. Its kernel lock is freed when a process dies. The directory lock
+#     still refuses an owner on another host or an unwritten owner.
 #   - A lock from another host, or one whose owner is not written yet, is never
 #     broken. Release removes the lock only while it still holds our token.
 REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN=""
+rekey_guard_acquire() { # <wait>: 0 refuses a busy guard; 1 waits for release
+  local guard="$STATE_DIR/rekey.lock.guard"
+  mkdir -p "$STATE_DIR" || return 1
+  exec 9>>"$guard" || return 1
+  if python3 - "$1" <<'PYLOCK'
+import fcntl, os, stat, sys
+meta = os.fstat(9)
+if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+    raise SystemExit("unexpected re-key guard file")
+mode = fcntl.LOCK_EX | (0 if sys.argv[1] == "1" else fcntl.LOCK_NB)
+fcntl.flock(9, mode)
+PYLOCK
+  then
+    return 0
+  fi
+  exec 9>&-
+  return 1
+}
+rekey_guard_release() { exec 9>&-; }
 rekey_lock_owner_dead() { # <owner line>: a run on this host that is gone
   local opid ohost rest
   read -r opid ohost rest <<<"$1"
   [[ "$opid" =~ ^[0-9]+$ && "$ohost" == "$(uname -n)" && -n "$rest" ]] && ! kill -0 "$opid" 2>/dev/null
 }
 rekey_lock_acquire() {
-  local lock="$STATE_DIR/rekey.lock" owner again nonce _
+  local lock="$STATE_DIR/rekey.lock" owner again nonce stale _
   [[ -z "$REKEY_LOCK_HELD" ]] || return 0
   nonce="$(openssl rand -hex 16)" && [[ ${#nonce} == 32 ]] || die "could not make a re-key lock token; nothing was changed"
   REKEY_LOCK_TOKEN="$$ $(uname -n) $nonce"
-  mkdir -p "$STATE_DIR" || die "could not prepare $STATE_DIR; nothing was changed"
+  rekey_guard_acquire 0 || die "another run is acquiring or releasing the re-key lock $lock; rerun once it is done. Nothing was changed"
   for _ in 1 2 3; do
     if mkdir "$lock" 2>/dev/null; then
       REKEY_LOCK_HELD="$lock"
       { printf '%s\n' "$REKEY_LOCK_TOKEN" >"$lock/owner.tmp" && mv -f "$lock/owner.tmp" "$lock/owner"; } \
         || die "could not write the re-key lock $lock; nothing was changed"
+      rekey_guard_release
       return 0
     fi
     owner="$(cat "$lock/owner" 2>/dev/null || true)"
     rekey_lock_owner_dead "$owner" \
       || die "another configure-rds.sh run on this STATE_DIR holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
-    # Only one contender replaces a dead owner's lock, and only that same lock.
-    mkdir "$lock.takeover" 2>/dev/null \
-      || die "another run is recovering the re-key lock $lock; rerun once it is done (if no run is, remove $lock.takeover). Nothing was changed"
+    # The guard holds all local contenders out while we recheck the owner.
     again="$(cat "$lock/owner" 2>/dev/null || true)"
     if [[ "$again" == "$owner" ]]; then
       info "taking over the re-key lock of run ${owner%% *} on $(uname -n) (no longer running)"
-      rm -rf "$lock"
+      stale="$lock.stale.$nonce"
+      mv "$lock" "$stale" || die "could not retire the dead re-key lock $lock; nothing was changed"
+      rm -rf "$stale"
     fi
-    rmdir "$lock.takeover"
   done
   die "could not take the re-key lock $lock; nothing was changed"
 }
 rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   [[ -n "${REKEY_LOCK_HELD:-}" ]] || return 0
-  if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then rm -rf "$REKEY_LOCK_HELD"; fi
+  rekey_guard_acquire 1 || return 1
+  if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then
+    local stale="$REKEY_LOCK_HELD.stale.${REKEY_LOCK_TOKEN##* }"
+    mv "$REKEY_LOCK_HELD" "$stale" || return 1
+    rm -rf "$stale"
+  fi
+  rekey_guard_release
   REKEY_LOCK_HELD=""
 }
 # rekey_retire_journal <pend>: one rename takes the finished journal out of the
