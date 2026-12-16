@@ -1263,7 +1263,7 @@ for chart in "${charts[@]}"; do
         want=""; for p in /v1/register /v1/check /v1/whoami /v1/agent /v1/agent/node-token /v1/node/ws /v1/search /v1/inbox; do want+="$p Exact $gate;"; done
         for p in /v1/agents /v1/channels /v1/messages /v1/dm /v1/streams /v1/deliveries; do want+="$p Prefix $gate;"; done
         [ "$(routes cast.gcp-proof.agentrelay.com)" = "$want/ Prefix $deny;" ] || err "$chart: gate-only cast routes: $(routes cast.gcp-proof.agentrelay.com)"
-        want=""; for p in /v1/sessions /v1/delivery /v1/digest /v1/relayfacts /v1/coordination; do want+="$p Prefix $gate;"; done; for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent; do want+="$p Exact $gate;"; done
+        want=""; for p in /v1/sessions /v1/delivery /v1/digest /v1/relayfacts /v1/coordination; do want+="$p Prefix $gate;"; done; for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent /v1/session-intel/work-groups; do want+="$p Exact $gate;"; done
         [ "$(routes history.gcp-proof.agentrelay.com)" = "$want/ Prefix $deny;" ] || err "$chart: gate-only history routes: $(routes history.gcp-proof.agentrelay.com)"
         # Gate-only (scope all) on every edge: no route sends /internal or /admin
         # anywhere but a deny backend, and relaygate never gets either.
@@ -1380,7 +1380,7 @@ for chart in "${charts[@]}"; do
         # (traefikIngress). The history host reaches relaygate on exactly its
         # routes; the cast host, Relaycast's policy and Control's discovery stay
         # as without the gate; the reader and ingest edge admit only relaygate.
-        hist_want=""; for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent; do hist_want+="$p Exact ci-relaygate;"; done
+        hist_want=""; for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent /v1/session-intel/work-groups; do hist_want+="$p Exact ci-relaygate;"; done
         for p in /v1/sessions /v1/delivery /v1/digest /v1/relayfacts /v1/coordination; do hist_want+="$p Prefix ci-relaygate;"; done
         base=$(render "$chart" "$v")
         for edge in gke eks aks; do
@@ -1390,7 +1390,7 @@ for chart in "${charts[@]}"; do
           hist=$(routes history.gcp-proof.agentrelay.com)
           case $edge in
             gke) want=""; for p in /v1/sessions /v1/delivery /v1/digest /v1/relayfacts /v1/coordination; do want+="$p Prefix $gate;"; done
-                 for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent; do want+="$p Exact $gate;"; done
+                 for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent /v1/session-intel/work-groups; do want+="$p Exact $gate;"; done
                  want+="/ Prefix $deny;" ;;
             eks) want="$hist_want/internal Prefix edge-deny;//internal* ImplementationSpecific edge-deny;/admin Prefix edge-deny;//admin* ImplementationSpecific edge-deny;/* ImplementationSpecific edge-deny;" ;;
             aks) want="$hist_want/internal Prefix edge-deny;/admin Prefix edge-deny;/ Prefix edge-deny;" ;;
@@ -1413,7 +1413,7 @@ for chart in "${charts[@]}"; do
         # values-eks-relaygate.yaml) render, route the history host to
         # relaygate, and deploy the relaygate chart's pinned digest, which must
         # match its self-hosted/customer-images.yaml entry.
-        rg_digest=sha256:0ca54cddf43b4771fade43d06d280405574ea77280eb0fde392fdb90ee29e248
+        rg_digest=sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
         [ "$(yq '.images[] | select(.id == "relaygate") | .current.digest' self-hosted/customer-images.yaml)" = "$(yq '.image.digest' charts/relaygate/values.yaml)" ] \
           || err "$chart: charts/relaygate image.digest must match its self-hosted/customer-images.yaml entry"
         gcp_stack=(-f charts/agent-relay/values-gcp.yaml -f charts/agent-relay/values-gcp-native.yaml -f charts/agent-relay/ci/gcp-native-values.yaml -f charts/agent-relay/values-gcp-relaygate.yaml)

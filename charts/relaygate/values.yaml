@@ -1,15 +1,14 @@
 nameOverride: ""
 fullnameOverride: ""
 
-# Deployed by immutable digest only. The default is the published multi-arch
-# index of relaygate v0.1.1 (linux/amd64, linux/arm64; source 5142b09a, the
-# reviewed release.yml workflow: SPDX SBOM and SLSA v1 provenance per platform,
-# GitHub build-provenance attestation). Runtime code is that of 8ae66ac8 (#48,
-# #49, #50, #51); see self-hosted/customer-images.yaml. Mirror it by digest and
-# override for your registry.
+# Published relaygate v0.1.3 multi-arch index (linux/amd64, linux/arm64),
+# source 701c76b2daca9753849088ed9fa9327677089e1d (#61): work-group reads
+# include source-qualified ownership enforcement. release.yml run 49796943644
+# verified SPDX SBOM, max-mode provenance and GitHub build attestation.
+# See self-hosted/customer-images.yaml. Mirror by digest for your registry.
 image:
   repository: ghcr.io/agentworkforce/relaygate
-  digest: sha256:29ca6cd1cc3c45b0dc4386fb471741987647116ae9e9f9268f85b05cc62ce6b6
+  digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

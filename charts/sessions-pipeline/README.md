@@ -714,3 +714,13 @@ must implement exact full project identity and inclusive `since`/`until` filters
 before pagination on `GET /v1/sessions`. This chart does not install that schema,
 select a new image, enable the option in any profile, or qualify native latency.
 Do not infer compatibility from rendering this opt-in against an older image.
+
+
+Gate-only History routing admits Exact `GET /v1/session-intel/work-groups`
+through relaygate for scope `sessions` or `all`. The umbrella pins relaygate
+v0.1.3, digest `sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2`,
+from corrected source `701c76b2daca9753849088ed9fa9327677089e1d` (#61).
+The leaf chart's external gate must include that source or a reviewed equivalent;
+**b67e552 and #60/5813c63 alone are insufficient**. See the
+[work-group route and verified release evidence](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
+for gate-off behavior, private-listener boundaries and the EO staging allowlist.

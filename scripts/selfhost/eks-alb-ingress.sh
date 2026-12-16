@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 #
+# This standalone edge has no gate-only mode. Work-group reads stay denied;
+# use the chart eksIngress with gate-only enabled and a relaygate#59 build.
+#
 # Prints the ALB Ingress for an agent-relay release on EKS (Auto Mode's
 # built-in ALB controller, IngressClass "alb", or the AWS Load Balancer
 # Controller with the same annotations). The chart ships only the GKE edge

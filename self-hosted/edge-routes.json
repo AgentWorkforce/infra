@@ -41,6 +41,7 @@
     {"host": "history", "path": "/v1/auth/token/revoke", "match": "exact", "service": "relaygate", "why": "CLI logout"},
     {"host": "history", "path": "/v1/onboarding/heartbeat", "match": "exact", "service": "relaygate", "why": "Desktop app"},
     {"host": "history", "path": "/v1/upload-consent", "match": "exact", "service": "relaygate", "why": "Desktop app"},
+    {"host": "history", "path": "/v1/session-intel/work-groups", "match": "exact", "service": "relaygate", "why": "Workspace-bound aggregate reads (relaygate#59 required)"},
     {"host": "history", "path": "/v1/digest", "match": "prefix", "service": "relaygate", "why": "Desktop app and dashboard"},
     {"host": "history", "path": "/v1/relayfacts", "match": "prefix", "service": "relaygate", "why": "Desktop app and agents"},
     {"host": "history", "path": "/v1/coordination", "match": "prefix", "service": "relaygate", "why": "Desktop app and dashboard (overlaps)"}

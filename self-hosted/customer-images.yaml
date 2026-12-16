@@ -593,36 +593,34 @@ images:
       - Deployment/<release>-relaygate:relaygate
     current:
       repository: ghcr.io/agentworkforce/relaygate
-      digest: sha256:29ca6cd1cc3c45b0dc4386fb471741987647116ae9e9f9268f85b05cc62ce6b6
+      digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
       chartStatus: optional-preview
       valuesFile: charts/relaygate/values.yaml
     source:
       repository: https://github.com/AgentWorkforce/relaygate
-      revision: 5142b09ae71a5f7cec9247bc5a615a92fe2ad450
+      revision: 701c76b2daca9753849088ed9fa9327677089e1d
       reproducibleReference: true
       note: >-
-        relaygate v0.1.1 (main 5142b09a, merge of #52), published by the
-        reviewed release workflow; tags v0.1.1 and sha256-29ca6cd1 (digest
-        alias). Runtime code equals 8ae66ac8 (5142b09a only adds
-        .github/workflows/release.yml and docs/release.md): #48 (Ed25519
-        upstream assertions), #49 (relayfacts and coordination proxy), #50
-        (user grants, cross-session enforcement), #51 (event-query scope
-        parity).
+        relaygate v0.1.3, corrected merge #61 (701c76b2), including the
+        independently reviewed 095d2f1 source-qualified work-group ownership
+        fix. #60/5813c63 alone and b67e552 are insufficient. release.yml
+        run 49796943644 succeeded; source/workflow-bound GitHub attestation
+        independently verified before pinning.
     license:
-      status: approved
-      spdx: FSL-1.1-ALv2
-      evidence: https://github.com/AgentWorkforce/relaygate/blob/5142b09ae71a5f7cec9247bc5a615a92fe2ad450/LICENSE
+      status: review-required
+      spdx: BUSL-1.1
+      evidence: https://github.com/AgentWorkforce/relaygate/blob/701c76b2daca9753849088ed9fa9327677089e1d/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relaygate/blob/5142b09ae71a5f7cec9247bc5a615a92fe2ad450/.github/workflows/release.yml
-      run: https://github.com/AgentWorkforce/relaygate/actions/runs/45643864733
+      workflow: https://github.com/AgentWorkforce/relaygate/blob/701c76b2daca9753849088ed9fa9327677089e1d/.github/workflows/release.yml
+      run: https://github.com/AgentWorkforce/relaygate/actions/runs/49796943644
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: [v0.1.1]
+      publishedTags: [v0.1.3]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -631,19 +629,14 @@ images:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
-      status: approved
+      status: provenance-review-required
       basis: >-
-        Owner decision 255025113656115200 (#owner-decisions, Agent Relay):
-        relaygate v0.1.1 under FSL-1.1-ALv2, at exactly
-        sha256:29ca6cd1cc3c45b0dc4386fb471741987647116ae9e9f9268f85b05cc62ce6b6,
-        is approved for self-hosted distribution in the release manifest and
-        the customer mirror list. The decision was verified at its source by
-        the infra lead agent and relayed to this change. Supply chain verified
-        2026-11-25: anonymous index pull, SPDX SBOM and SLSA v1 provenance
-        attestation per platform, and gh attestation verify (signer
-        release.yml on main at 5142b09a, workflow_dispatch, run 45643864733).
-        The component stays optional and off by default (active: false).
-      blockingReasons: []
+        The v0.1.3 chart pin is requested for infra #793. Publication evidence
+        and source/workflow-bound attestation are verified, but the earlier
+        v0.1.1/FSL distribution approval does not transfer to this digest or
+        its BUSL-1.1 license. The component remains optional and off by default.
+        Customer distribution requires its separate release approval.
+      blockingReasons: [relaygate-v0.1.3-customer-distribution-approval]
 
   # Optional durable-actors images (agent-relay 0.3.12, values-eks-actors.yaml).
   # Inactive here: the GCP customer profile keeps durable actors and the

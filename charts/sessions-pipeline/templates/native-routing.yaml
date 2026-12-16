@@ -40,7 +40,8 @@ spec:
             backend:
               service: { name: {{ $gate }}, port: { number: {{ $gatePort }} } }
           {{- end }}
-          {{- range $path := list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" }}
+          # Work-groups requires relaygate#59; relaygate enforces GET-only and ACLs.
+          {{- range $path := list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" "/v1/session-intel/work-groups" }}
           - path: {{ $path }}
             pathType: Exact
             backend:
