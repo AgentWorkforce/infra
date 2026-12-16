@@ -702,6 +702,7 @@ for chart in "${charts[@]}"; do
         ;;
       relay-control)
         v=charts/relay-control/ci/default-values.yaml
+        ci/control-delegation/test.sh || err "$chart: delegation signing key isolation failed"
         check_postgres_ca "$chart" "$v"
         expect_render_failure "$chart" "$v" "mutable image" "image.digest is required" --set image.digest=
         # services.sessionReadMintIncludeReaderKind: unset renders nothing; true and

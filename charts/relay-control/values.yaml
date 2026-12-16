@@ -119,6 +119,9 @@ secretKeys:
   # copies this key into a memory-backed emptyDir at mode 0600. Empty means no
   # pepper. Keep the value safe: peppered passwords stop verifying without it.
   passwordPepper: ""
+  # Optional data key in existingSecret for signing delegated owner approvals.
+  # Only the API gets SELFHOST_DELEGATION_SIGNING_KEY. Empty disables the ref.
+  delegationSigningKey: ""
   # One-time first-admin setup key (SELFHOST_SETUP_KEY_FILE, 32-256 bytes, no
   # spaces), e.g. selfhost-setup-key. Generate it per install with
   # `openssl rand -hex 32`; there is no default. Lets the bootstrap admin set a

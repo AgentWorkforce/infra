@@ -16,6 +16,7 @@
 #   chart        the chart (or list) whose values/templates the entry maps to
 #   values       chart value paths. Umbrella paths (chart sessions-pipeline) under worker./alleyoop.
 #                are the subcharts' paths. A trailing .* covers every path below it.
+#   values_prefix  optional subchart prefix by profile for the generated values column
 #   env          env vars the charts render for it
 #   secrets      [{name, name_paths, keys: [{key, key_path}], note}]; name/key may be a
 #                map by profile (default: the fallback). name_paths/key_path are resolved
@@ -3135,9 +3136,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.135
+    - id: agent-relay-0.7.137
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.137, relay-control: 0.4.35, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.90, relay-control: 0.4.35, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Adds an optional API-only delegation signing key reference in relay-control 0.4.35. No change to default images or migration credentials.'
+    - id: agent-relay-0.7.135
+      status: planned
       charts: { agent-relay: 0.7.135, relay-control: 0.4.34, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -7524,6 +7539,30 @@ entries:
       - { value: enforce }
     verify: Render default with no variable; render report and enforce and confirm the variable on the Control api container only; confirm the refusal of any other value and of the name in extraEnv.
     sources: ["charts/relay-control/templates/deployment.yaml:1", "ci/capture-policy-uploads/test_chart.py:1"]
+
+  - id: opt.relay-control.delegation-signing-key
+    kind: option
+    status: shipped
+    title: Control delegation signing key
+    chart: relay-control
+    description: |
+      For standalone Control, set `secretKeys.delegationSigningKey` to a dedicated
+      data key in `existingSecret` to sign delegated owner approvals. For the
+      `agent-relay` and `agent-relay-aks-native` profiles, use
+      `relay-control.secretKeys.delegationSigningKey` and `relay-control.existingSecret`.
+      Only the API container receives this reference. Both the raw and file
+      environment names are reserved from extraEnv.
+    values: [secretKeys.delegationSigningKey]
+    values_prefix: { agent-relay: relay-control, agent-relay-aks-native: relay-control }
+    env: [SELFHOST_DELEGATION_SIGNING_KEY, SELFHOST_DELEGATION_SIGNING_KEY_FILE]
+    profiles: [relay-control, agent-relay, agent-relay-aks-native]
+    provided_by: operator
+    default: ""
+    choices:
+      - { value: "", note: No delegation signing key reference. }
+      - { value: "Secret data key", note: Sets SELFHOST_DELEGATION_SIGNING_KEY on the API only. The file alias is reserved. }
+    verify: Compare Helm renders with and without the key. Only the API environment should change.
+    sources: ["charts/relay-control/templates/deployment.yaml:1"]
 
   - id: opt.relay-control.mcp-events
     kind: option
