@@ -3136,9 +3136,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.137
+    - id: agent-relay-0.7.138
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.138, relay-control: 0.4.36, relay-webapp: 0.2.8 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.90, relay-control: 0.4.36, relay-webapp: 0.2.8, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Adds an optional API-only Skip chat provider key reference in relay-control 0.4.36. No change to default images or migration credentials.'
+    - id: agent-relay-0.7.137
+      status: planned
       charts: { agent-relay: 0.7.137, relay-control: 0.4.35, relay-webapp: 0.2.8 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -7561,6 +7575,30 @@ entries:
     choices:
       - { value: "", note: No delegation signing key reference. }
       - { value: "Secret data key", note: Sets SELFHOST_DELEGATION_SIGNING_KEY on the API only. The file alias is reserved. }
+    verify: Compare Helm renders with and without the key. Only the API environment should change.
+    sources: ["charts/relay-control/templates/deployment.yaml:1"]
+
+  - id: opt.relay-control.skip-chat-key
+    kind: option
+    status: shipped
+    title: Control Skip chat provider key
+    chart: relay-control
+    description: |
+      For standalone Control, set `secretKeys.skipChatKey` to a dedicated
+      data key in `existingSecret` to enable workspace Skip chat. For the
+      `agent-relay` and `agent-relay-aks-native` profiles, use
+      `relay-control.secretKeys.skipChatKey` and `relay-control.existingSecret`.
+      Only the API container receives this reference. Both the raw and file
+      environment names are reserved from extraEnv.
+    values: [secretKeys.skipChatKey]
+    values_prefix: { agent-relay: relay-control, agent-relay-aks-native: relay-control }
+    env: [SELFHOST_SKIP_CHAT_KEY, SELFHOST_SKIP_CHAT_KEY_FILE]
+    profiles: [relay-control, agent-relay, agent-relay-aks-native]
+    provided_by: operator
+    default: ""
+    choices:
+      - { value: "", note: No Skip chat provider key reference. }
+      - { value: "Secret data key", note: Sets SELFHOST_SKIP_CHAT_KEY on the API only. The file alias is reserved. }
     verify: Compare Helm renders with and without the key. Only the API environment should change.
     sources: ["charts/relay-control/templates/deployment.yaml:1"]
 
