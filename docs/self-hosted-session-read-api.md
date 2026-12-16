@@ -91,6 +91,9 @@ If every relaygate `controlPrincipals` policy rule names `readerKinds`, a rule
 for that principal must list `share`. Point Control's Sessions read URL at
 relaygate's root Sessions listener (`SESSIONS_PORT`), which accepts the internal
 mint path; the public Sessions host does not accept that path.
+Upgrade the gate image before adding `share` to a `readerKinds` policy and then
+updating Control; roll back by removing `share` from the policy before
+downgrading the gate image.
 Both Share switches stay off by default.
 
 On a fresh install the migration builds its two partial indexes directly on

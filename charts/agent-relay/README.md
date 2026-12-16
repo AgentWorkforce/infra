@@ -832,6 +832,9 @@ policies whose `controlPrincipals` rules all name `readerKinds` must allow
 `share` for that principal. Control's Sessions read URL must use relaygate's
 root Sessions listener (`SESSIONS_PORT`) for the internal mint path. Both Share
 switches stay off by default.
+Upgrade the gate image before adding `share` to a `readerKinds` policy and then
+updating Control; roll back by removing `share` from the policy before
+downgrading the gate image.
 
 | Edge | History host with the gate on | Cast host with `scope: all` |
 | --- | --- | --- |
