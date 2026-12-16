@@ -42,7 +42,7 @@ restricted=(--set networkPolicy.allowAllEgress=false --set 'networkPolicy.additi
 before=$(render "${restricted[@]}")
 if out=$(render "${restricted[@]}" --set "$key" 2>&1); then exit 1; fi
 grep -q networkPolicy.skipChatCidrs <<<"$out"
-for invalid in '[]' '["0.0.0.0/0"]' '["::/0"]' '[""]' '["api.anthropic.com"]' '[{}]' '"bad"'; do
+for invalid in '["999.999.999.999/32"]' '["1.2.3/24"]' '["12345::/32"]' '["1::2::3/64"]' '["1:2:3/64"]' '["1:2:3:4:5:6:7:8::/64"]' '[]' '["0.0.0.0/0"]' '["::/0"]' '[""]' '["api.anthropic.com"]' '[{}]' '"bad"'; do
   if out=$(render "${restricted[@]}" --set "$key" --set-json "networkPolicy.skipChatCidrs=$invalid" 2>&1); then exit 1; fi
   grep -q 'networkPolicy.skipChatCidrs' <<<"$out"
 done

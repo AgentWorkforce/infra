@@ -3596,8 +3596,10 @@ data key in `existingSecret` to enable workspace Skip chat. For the
 Only the API container receives this reference. Both the raw and file
 environment names are reserved from extraEnv.
 Allow HTTPS to `api.anthropic.com`. Under restricted egress, set
-`networkPolicy.skipChatCidrs` to the approved provider ranges and keep
-them current. Kubernetes NetworkPolicy cannot follow DNS changes.
+`networkPolicy.skipChatCidrs` for standalone Control or
+`relay-control.networkPolicy.skipChatCidrs` for the two umbrella profiles.
+Keep these approved provider ranges current as Kubernetes NetworkPolicy
+cannot follow DNS changes.
 This rule permits TCP 443 only on the API pods.
 
 - Default: `""`

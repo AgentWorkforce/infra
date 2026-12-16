@@ -157,9 +157,25 @@ settings. */ -}}
   {{- fail "networkPolicy.skipChatCidrs is required for Skip chat under restricted egress (api.anthropic.com TCP 443)" }}
 {{- end }}
 {{- range $cidr := $skipCidrs }}
-  {{- if or (not (kindIs "string" $cidr)) (not (regexMatch "^([0-9.]+/([1-9]|[12][0-9]|3[0-2])|[0-9a-fA-F]*:[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$" $cidr)) }}
-    {{- fail "networkPolicy.skipChatCidrs requires explicit IP ranges with nonzero prefixes" }}
+  {{- if not (kindIs "string" $cidr) }}{{ fail "networkPolicy.skipChatCidrs requires CIDR strings" }}{{ end }}
+  {{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" }}
+  {{- $v4 := regexMatch (printf "^(%s[.]){3}%s/([1-9]|[12][0-9]|3[0-2])$" $octet $octet) $cidr }}
+  {{- $v6 := false }}
+  {{- if regexMatch "^[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|12[0-8])$" $cidr }}
+    {{- $ip := first (splitList "/" $cidr) }}
+    {{- $parts := splitList "::" $ip }}
+    {{- $groups := 0 }}
+    {{- $valid := true }}
+    {{- range $part := $parts }}
+      {{- if $part }}
+        {{- if not (regexMatch "^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4})*$" $part) }}{{ $valid = false }}{{ end }}
+        {{- $groups = add $groups (len (splitList ":" $part)) }}
+      {{- end }}
+    {{- end }}
+    {{- /* A single :: must replace at least one of the eight groups. */}}
+    {{- $v6 = and $valid (or (and (eq (len $parts) 1) (eq $groups 8)) (and (eq (len $parts) 2) (lt $groups 8))) }}
   {{- end }}
+  {{- if not (or $v4 $v6) }}{{ fail "networkPolicy.skipChatCidrs requires explicit IP ranges with nonzero prefixes" }}{{ end }}
 {{- end }}
 {{- range .Values.networkPolicy.additionalEgress }}{{ if empty .to }}{{ fail "every networkPolicy.additionalEgress rule needs a non-empty to (an empty to matches every destination; use ipBlock 0.0.0.0/0 to allow any destination explicitly)" }}{{ end }}{{ end -}}
 {{- range $key, $_ := include "relay-control.selectorLabels" . | fromYaml }}{{ if hasKey ($.Values.podLabels | default dict) $key }}{{ fail (printf "podLabels must not set selector label %s: the Deployment selector would no longer match its pods" $key) }}{{ end }}{{ end -}}
