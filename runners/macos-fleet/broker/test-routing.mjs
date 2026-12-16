@@ -5,6 +5,7 @@ const hash = k => createHash("sha256").update(k).digest("hex");
 const env = {
   GITHUB_APP_PRIVATE_KEY: generateKeyPairSync("rsa", {modulusLength:2048}).privateKey.export({type:"pkcs8",format:"pem"}),
   MACHINE_KEYS: JSON.stringify({[hash("legacy")]:{repo:"AgentWorkforce/relay",installation_id:123,name:"legacy"}}),
+  LINUYC_RELAY_SHA256:hash("lin"), FINN_RELAY_SHA256:hash("finn"),
   SF_RELAY_SHA256:hash("sf"), DOGPATCH_CLOUD_SHA256:hash("dp")
 };
 const calls = [];
@@ -19,13 +20,15 @@ globalThis.fetch = async (url, init) => {
 const request = (key,slot) => broker.fetch(new Request("https://example.org/mint",{
   method:"POST", headers:{authorization:"Bearer "+key}, body:JSON.stringify({slot,repo:"ignored"})
 }), env);
-for (const [k,s] of [["dp","a"],["sf","cloud"],["unknown","a"]]) {
+for (const [k,s] of [["dp","a"],["sf","cloud"],["unknown","a"],["lin","mac"],["finn","linux"],["lin","cloud"]]) {
   assert.equal((await request(k,s)).status,403);
 }
 assert.equal(calls.length,0);
 for (const [key,slot,repo,label] of [
   ["legacy","a","relay","fleet-macos-arm64"],
   ["sf","a","relay-app","sf-mini-relay"],
+  ["lin","linux","relay-app","linuyc-relay"],
+  ["finn","mac","relay-app","finn-mini-relay"],
   ["dp","cloud","cloud","dogpatch-mini-cloud"]
 ]) {
   assert.equal((await request(key,slot)).status,200);

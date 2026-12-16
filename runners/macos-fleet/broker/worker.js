@@ -122,6 +122,10 @@ export default {
     let machine = machines[keyId];
     if (keyId === env.SF_RELAY_SHA256) {
       machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app" };
+    } else if (keyId === env.LINUYC_RELAY_SHA256) {
+      machine = { name: "linuyc", slot: "linux", label: "linuyc-relay", repo: "AgentWorkforce/relay-app" };
+    } else if (keyId === env.FINN_RELAY_SHA256) {
+      machine = { name: "finn-mini", slot: "mac", label: "finn-mini-relay", repo: "AgentWorkforce/relay-app" };
     } else if (keyId === env.DOGPATCH_CLOUD_SHA256) {
       machine = { name: "dogpatch-mini", slot: "cloud", label: "dogpatch-mini-cloud", repo: "AgentWorkforce/cloud" };
     }
