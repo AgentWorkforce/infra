@@ -161,6 +161,39 @@ class ReadApi(unittest.TestCase):
         changed_digest = subprocess.run([*compatible, "--set", "relaygate.image.digest=sha256:" + "a" * 64],
                                         capture_output=True, text=True)
         self.assertEqual(changed_digest.returncode, 0, changed_digest.stderr)
+        leading_zero = subprocess.run([*base, "--set", "relay-control.sessionShares.enabled=true",
+                                       "--set-string", "global.relaygate.gateOnly.relaygateImageVersion=01.1.4",
+                                       "--set", "relaygate.image.digest=sha256:" + "a" * 64],
+                                      capture_output=True, text=True)
+        self.assertNotEqual(leading_zero.returncode, 0)
+        self.assertIn("relaygateImageVersion >= 0.1.4", leading_zero.stderr)
+
+        # The umbrella must admit the reader switch too, with both subcharts
+        # receiving the same gate-only version and a compatible image digest.
+        with tempfile.TemporaryDirectory(prefix="share-umbrella-render-") as directory:
+            proof = yaml.safe_load((chart / "values-gcp-proof.yaml").read_text())
+            pipeline = proof["sessions-pipeline"]
+            reader_values = pipeline["sessionReadApi"]
+            reader_values["sessionShareTranscript"] = {
+                "enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"}
+            reader_values["resources"] = {"limits": {"memory": "1536Mi"}}
+            reader_values["extraEnv"].append({"name": "INGEST_LEDGER", "value": "sql"})
+            ingest_values = pipeline["ingestEdge"]
+            ingest_values["ledger"] = "sql"
+            ingest_values["keyRoot"] = "96bulls"
+            overlay = Path(directory) / "share-reader.yaml"
+            overlay.write_text(yaml.safe_dump({"sessions-pipeline": {
+                "sessionReadApi": reader_values, "ingestEdge": ingest_values}}))
+            admitted = subprocess.run([*base, "-f", str(overlay),
+                                       "--set", "global.relaygate.gateOnly.relaygateImageVersion=0.1.4",
+                                       "--set", "relaygate.image.digest=sha256:" + "a" * 64],
+                                      capture_output=True, text=True)
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            deployments = [d for d in yaml.safe_load_all(admitted.stdout) if d and d["kind"] == "Deployment"]
+            reader_deployment = next(d for d in deployments if d["metadata"]["name"] == "agent-relay-read-api")
+            reader_env = {e["name"]: e for e in reader_deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+            self.assertEqual(reader_env["READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED"]["value"], "true")
+            self.assertEqual(reader_env["READ_API_SHARE_VERIFIED_WORKSPACES"]["value"], "org_ci/render-workspace")
 
         reader = {"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"},
                   "networkPolicy": {"enabled": True},
@@ -182,6 +215,14 @@ class ReadApi(unittest.TestCase):
                                     capture_output=True, text=True)
         self.assertNotEqual(standalone.returncode, 0)
         self.assertIn("relaygateImageVersion >= 0.1.4", standalone.stderr)
+        standalone_leading_zero = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"),
+                                                  "-n", "ci", "-f", str(ROOT / "charts/session-read-api/ci/default-values.yaml"),
+                                                  "--set", "global.relaygate.gateOnly.enabled=true",
+                                                  "--set", "sessionShareTranscript.enabled=true",
+                                                  "--set-string", "global.relaygate.gateOnly.relaygateImageVersion=01.1.4"],
+                                                 capture_output=True, text=True)
+        self.assertNotEqual(standalone_leading_zero.returncode, 0)
+        self.assertIn("relaygateImageVersion >= 0.1.4", standalone_leading_zero.stderr)
 
     def test_new_store_defaults_to_epoch_and_partial_import_floor_survives(self):
         # The fixtures explicitly set epoch: remove it so they cannot mask a

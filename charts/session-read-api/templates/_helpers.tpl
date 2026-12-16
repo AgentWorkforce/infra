@@ -78,7 +78,7 @@ is checked below unchanged. In place, so the Deployment renders the fixed URL. *
 {{- if not (kindIs "bool" $shareEnabled) }}{{ fail "session-read-api: sessionShareTranscript.enabled must be a boolean" }}{{ end -}}
 {{- if and $shareEnabled (include "session-read-api.gateOnly" .) -}}
 {{- $declared := dig "relaygate" "gateOnly" "relaygateImageVersion" "" (.Values.global | default dict) | toString -}}
-{{- if or (not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $declared)) (not (semverCompare ">=0.1.4" $declared)) }}{{ fail "session-read-api: sessionShareTranscript.enabled with global.relaygate.gateOnly.enabled requires global.relaygate.gateOnly.relaygateImageVersion >= 0.1.4 and a matching qualified relaygate image digest" }}{{ end -}}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" $declared)) (not (semverCompare ">=0.1.4" $declared)) }}{{ fail "session-read-api: sessionShareTranscript.enabled with global.relaygate.gateOnly.enabled requires global.relaygate.gateOnly.relaygateImageVersion >= 0.1.4 and a matching qualified relaygate image digest" }}{{ end -}}
 {{- end -}}
 {{- $verified := get $share "verifiedWorkspaces" | default "" -}}
 {{- if not (kindIs "string" $verified) }}{{ fail "session-read-api: sessionShareTranscript.verifiedWorkspaces must be a string" }}{{ end -}}

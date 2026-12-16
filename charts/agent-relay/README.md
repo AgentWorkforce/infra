@@ -825,7 +825,9 @@ Share on a gate-only install needs a relaygate image with the exact Share
 transcript route (version 0.1.4 or later). Pin its qualified digest and set
 `global.relaygate.gateOnly.relaygateImageVersion` to the source version of that
 digest. The chart refuses Share with an older version or its default 0.1.3
-digest. Control must mint the internal Share read with `reader_kind: "share"`;
+digest. Use a relay-control version that mints the internal Share read with
+`reader_kind: "share"` on mint and refresh; older versions cannot serve Share
+behind relaygate. The chart cannot prove Control image behavior;
 policies whose `controlPrincipals` rules all name `readerKinds` must allow
 `share` for that principal. Control's Sessions read URL must use relaygate's
 root Sessions listener (`SESSIONS_PORT`) for the internal mint path. Both Share

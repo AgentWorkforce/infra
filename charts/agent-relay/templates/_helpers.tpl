@@ -97,7 +97,7 @@ than leaving a direct path open or a client cut off silently. */ -}}
 {{- $shareSelected := or (dig "sessionShares" "enabled" false $control) (dig "sessionReadApi" "sessionShareTranscript" "enabled" false $pipeline) -}}
 {{- if $shareSelected -}}
 {{- $declared := dig "relaygate" "gateOnly" "relaygateImageVersion" "" (.Values.global | default dict) | toString -}}
-{{- if or (not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $declared)) (not (semverCompare ">=0.1.4" $declared)) }}{{ fail "relay-control.sessionShares.enabled or sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled with global.relaygate.gateOnly.enabled requires global.relaygate.gateOnly.relaygateImageVersion >= 0.1.4 and a matching qualified relaygate image digest" }}{{ end -}}
+{{- if or (not (regexMatch "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" $declared)) (not (semverCompare ">=0.1.4" $declared)) }}{{ fail "relay-control.sessionShares.enabled or sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled with global.relaygate.gateOnly.enabled requires global.relaygate.gateOnly.relaygateImageVersion >= 0.1.4 and a matching qualified relaygate image digest" }}{{ end -}}
 {{- if eq (dig "image" "digest" "" $gate) "sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2" }}{{ fail "relay-control.sessionShares.enabled or sessions-pipeline.sessionReadApi.sessionShareTranscript.enabled with global.relaygate.gateOnly.enabled requires a relaygate image digest containing the Share transcript proxy; the chart's v0.1.3 digest does not" }}{{ end -}}
 {{- end -}}
 {{- $relaycast := .Values.relaycast | default dict -}}
