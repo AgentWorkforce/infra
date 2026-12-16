@@ -110,9 +110,11 @@ so it needs gate-only and SESSION_READ_API_URL on relaygate's Sessions listener.
 {{- $url := include "relay-control.sessionReadApiUrl" . -}}
 {{- if or (not (dig "relaygate" "gateOnly" "enabled" false (.Values.global | default dict))) (not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?-sessions\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.svc\\.cluster\\.local:[0-9]+$" $url)) }}{{ fail (printf "services.sessionReadMintIncludeReaderKind=true needs global.relaygate.gateOnly.enabled and SESSION_READ_API_URL on relaygate's Sessions listener (http://<relaygate>-sessions.<ns>.svc.cluster.local:<port>), got %q: the read API refuses mint bodies that carry reader_kind" $url) }}{{ end -}}
 {{- end }}
-{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" "mcpProviderEventsToken" "delegationSigningKey" -}}
+{{- $optionalSecretKeys := list "previousEncryptionKey" "internalToken" "telemetryInstallKey" "relaycastInternalSecret" "oidcClientSecret" "microsoftClientSecret" "smtpPassword" "passwordPepper" "introspectSecret" "sessionReadApiSecret" "setupKey" "mcpProviderEventsToken" "delegationSigningKey" "skipChatKey" -}}
 {{- $signingKey := .Values.secretKeys.delegationSigningKey -}}
+{{- $skipChatKey := .Values.secretKeys.skipChatKey -}}
 {{- if and (not (kindIs "invalid" $signingKey)) (not (kindIs "string" $signingKey)) }}{{ fail "secretKeys.delegationSigningKey must be a Secret data key string" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $skipChatKey)) (not (kindIs "string" $skipChatKey)) }}{{ fail "secretKeys.skipChatKey must be a Secret data key string" }}{{ end -}}
 {{- if and .Values.secretKeys.passwordPepper (eq (toString .Values.secretKeys.passwordPepper) (toString .Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "secretKeys.passwordPepper must not name secretKeys.databaseMigrationsUrl" }}{{ end -}}
 {{- if not .Values.services.relayauthEnabled }}{{ $optionalSecretKeys = append $optionalSecretKeys "relayauthApiKey" }}{{ end -}}
 {{- range $name, $key := .Values.secretKeys }}{{ if and (has $name $optionalSecretKeys) (empty $key) }}{{ continue }}{{ end }}{{ if not (regexMatch "^[A-Za-z0-9._-]+$" (toString $key)) }}{{ fail (printf "secretKeys.%s must be a Kubernetes Secret data key" $name) }}{{ end }}{{ end -}}
@@ -147,6 +149,34 @@ settings. */ -}}
 {{- if and $portToken (or (lt (int (trimPrefix ":" $portToken)) 1) (gt (int (trimPrefix ":" $portToken)) 65535)) }}{{ fail (printf "services.%s port must be between 1 and 65535" $name) }}{{ end -}}
 {{- end -}}
 {{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.allowAllEgress) (empty .Values.networkPolicy.additionalEgress) }}{{ fail "networkPolicy.enabled with allowAllEgress=false requires networkPolicy.additionalEgress: restricted egress allows only same-namespace pods and DNS, which blocks the external PostgreSQL database and any RelayAuth, Relaycast or Relay History URL outside the namespace" }}{{ end -}}
+{{- $skipCidrs := .Values.networkPolicy.skipChatCidrs -}}
+{{- if and (not (kindIs "invalid" $skipCidrs)) (not (kindIs "slice" $skipCidrs)) }}
+  {{- fail "networkPolicy.skipChatCidrs must be a list of provider CIDRs" }}
+{{- end }}
+{{- if and $skipChatKey .Values.networkPolicy.enabled (not .Values.networkPolicy.allowAllEgress) (empty $skipCidrs) }}
+  {{- fail "networkPolicy.skipChatCidrs is required for Skip chat under restricted egress (api.anthropic.com TCP 443)" }}
+{{- end }}
+{{- range $cidr := $skipCidrs }}
+  {{- if not (kindIs "string" $cidr) }}{{ fail "networkPolicy.skipChatCidrs requires CIDR strings" }}{{ end }}
+  {{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" }}
+  {{- $v4 := regexMatch (printf "^(%s[.]){3}%s/([1-9]|[12][0-9]|3[0-2])$" $octet $octet) $cidr }}
+  {{- $v6 := false }}
+  {{- if regexMatch "^[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" $cidr }}
+    {{- $ip := first (splitList "/" $cidr) }}
+    {{- $parts := splitList "::" $ip }}
+    {{- $groups := 0 }}
+    {{- $valid := true }}
+    {{- range $part := $parts }}
+      {{- if $part }}
+        {{- if not (regexMatch "^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4})*$" $part) }}{{ $valid = false }}{{ end }}
+        {{- $groups = add $groups (len (splitList ":" $part)) }}
+      {{- end }}
+    {{- end }}
+    {{- /* A single :: must replace at least one of the eight groups. */}}
+    {{- $v6 = and $valid (or (and (eq (len $parts) 1) (eq $groups 8)) (and (eq (len $parts) 2) (lt $groups 8))) }}
+  {{- end }}
+  {{- if not (or $v4 $v6) }}{{ fail "networkPolicy.skipChatCidrs requires explicit IP ranges with nonzero prefixes" }}{{ end }}
+{{- end }}
 {{- range .Values.networkPolicy.additionalEgress }}{{ if empty .to }}{{ fail "every networkPolicy.additionalEgress rule needs a non-empty to (an empty to matches every destination; use ipBlock 0.0.0.0/0 to allow any destination explicitly)" }}{{ end }}{{ end -}}
 {{- range $key, $_ := include "relay-control.selectorLabels" . | fromYaml }}{{ if hasKey ($.Values.podLabels | default dict) $key }}{{ fail (printf "podLabels must not set selector label %s: the Deployment selector would no longer match its pods" $key) }}{{ end }}{{ end -}}
 {{- if ne .Values.service.type "ClusterIP" }}{{ fail "service.type must be ClusterIP" }}{{ end -}}
@@ -171,7 +201,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_PASSWORD_PEPPER_FILE" "SELFHOST_SETUP_KEY_FILE" "SELFHOST_SIGNIN_METHODS" "SELFHOST_TRUSTED_PROXIES"
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"
   "SESSION_READ_API_URL" "SESSION_READ_API_PUBLIC_URL" "SESSION_READ_API_MCP_READS" "SELFHOST_INTROSPECT_AUDIENCES" "SELFHOST_RELAYGATE_PUBLIC_URL" "SELFHOST_RELAYGATE_ADMIN_URL" "SELFHOST_RELAYGATE_ADMIN_TOKEN" "SELFHOST_RELAYGATE_POLICY_SECRET"
-  "SELFHOST_DELEGATION_SIGNING_KEY_FILE"
+  "SELFHOST_DELEGATION_SIGNING_KEY_FILE" "SELFHOST_SKIP_CHAT_KEY" "SELFHOST_SKIP_CHAT_KEY_FILE"
   "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) }}{{ $managed = append $managed "SELFHOST_FEATURES" }}{{ end -}}
 {{- if .Values.services.sessionReadMintIncludeRole }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_ROLE" }}{{ end -}}
@@ -221,6 +251,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if and (eq $fromKey "resourceFieldRef") (or (not (kindIs "string" $src.resource)) (not $src.resource)) }}{{ fail "extraEnv valueFrom.resourceFieldRef requires a non-empty string resource" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (hasKey $src "containerName") }}{{ fail "extraEnv resourceFieldRef.containerName is not supported because api and migrate share these settings" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") $.Values.secretKeys.delegationSigningKey (eq $src.name $.Values.existingSecret) (eq $src.key $.Values.secretKeys.delegationSigningKey) }}{{ fail "extraEnv must not reference the API-only secretKeys.delegationSigningKey" }}{{ end -}}
+{{- if and (eq $fromKey "secretKeyRef") $.Values.secretKeys.skipChatKey (eq $src.name $.Values.existingSecret) (eq $src.key $.Values.secretKeys.skipChatKey) }}{{ fail "extraEnv must not reference the API-only secretKeys.skipChatKey" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") (eq (toString $src.name) (toString $.Values.existingSecret)) (eq (toString $src.key) (toString $.Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "extraEnv must not reference the migration credential secretKeys.databaseMigrationsUrl" }}{{ end -}}
 {{- end -}}
 {{- $managed = append $managed (toString .name) -}}
