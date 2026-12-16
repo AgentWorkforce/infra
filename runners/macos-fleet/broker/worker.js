@@ -98,18 +98,48 @@ async function cloudIdle(env) {
     /^dogpatch-mini-cloud-[a-z0-9]+$/.test(live[0].name);
 }
 
+// The snapshot dispatcher receives only the two eligible labels. This reader
+// cannot mint a runner, enumerate other repos or change Actions variables.
+async function relayIdle(env) {
+  const jwt = await appJwt(env);
+  const repo = "/repos/AgentWorkforce/relay-app";
+  const { id } = await gh(repo + "/installation", jwt);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid installation");
+  const { token } = await gh(`/app/installations/${id}/access_tokens`, jwt,
+    { repositories: ["relay-app"], permissions: { administration: "read" } });
+  if (!token) throw new Error("Missing installation token");
+  const { runners, total_count } = await gh(repo + "/actions/runners?per_page=100", token);
+  if (!Array.isArray(runners) || runners.length !== total_count || total_count > 100 ||
+      runners.some(r => !Number.isSafeInteger(r.id) || r.id <= 0 || !Array.isArray(r.labels)) ||
+      new Set(runners.map(r => r.id)).size !== total_count) throw new Error("Incomplete inventory");
+  const available = (label, expected) => {
+    const matches = runners.filter(r => r.labels.some(l => l.name === label));
+    return matches.length === 1 && matches[0].status === "online" && matches[0].busy === false &&
+      expected.test(matches[0].name) ? label : "";
+  };
+  return { linux: available("linuyc-relay", /^linuyc-linux-[a-z0-9]+$/),
+    mac: available("sf-mini-relay", /^sf-mini-a-[a-z0-9]+$/) };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") return text(200, "ok\n");
     const check = url.pathname === "/access/linuyc" && request.method === "GET";
     const idle = url.pathname === "/idle/cloud" && request.method === "GET";
-    if (!check && !idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
+    const relay = url.pathname === "/idle/relay-app" && request.method === "GET";
+    if (!relay && !check && !idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
 
     const auth = request.headers.get("authorization") || "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth);
     if (!m) return text(401, "unauthorized\n");
     const keyId = await sha256Hex(m[1]);
+    if (relay) {
+      if (keyId !== env.RELAY_IDLE_READ_SHA256) return text(403, "forbidden");
+      try { return text(200, JSON.stringify(await relayIdle(env)), { "content-type": "application/json" }); }
+      catch { return text(503, "unavailable"); }
+    }
+    if (keyId === env.RELAY_IDLE_READ_SHA256) return text(403, "forbidden");
     if (check) {
       if (keyId !== env.LINUYC_RELAY_SHA256) return text(403, "forbidden");
       const result = {};

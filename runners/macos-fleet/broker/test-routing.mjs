@@ -81,3 +81,33 @@ globalThis.fetch = async (url,init) => {
   return Response.json({message:"Not Found"},{status:404});
 };
 assert.deepEqual(await (await access("lin")).json(),{relay:true,infra:false});
+
+env.RELAY_IDLE_READ_SHA256 = hash("app-reader");
+const appIdle = key => broker.fetch(new Request("https://example.org/idle/relay-app", {
+  headers: {authorization:"Bearer " + key}
+}),env);
+assert.equal((await request("app-reader","linux")).status,403);
+assert.equal((await idle("app-reader")).status,403);
+for (const key of ["reader","dp","lin","sf"]) assert.equal((await appIdle(key)).status,403);
+const linux = {id:1,name:"linuyc-linux-test",status:"online",busy:false,labels:[{name:"linuyc-relay"}]};
+const mac = {id:2,name:"sf-mini-a-test",status:"online",busy:false,labels:[{name:"sf-mini-relay"}]};
+let inventory = {total_count:2,runners:[linux,mac]};
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith("/repos/AgentWorkforce/relay-app/installation")) return Response.json({id:456});
+  if (url.endsWith("/app/installations/456/access_tokens")) {
+    assert.deepEqual(JSON.parse(init.body), {repositories:["relay-app"], permissions:{administration:"read"}});
+    return Response.json({token:"read-only"});
+  }
+  assert.equal(init.method,"GET");
+  assert.equal(init.headers.authorization,"Bearer read-only");
+  assert.equal(url,"https://api.github.com/repos/AgentWorkforce/relay-app/actions/runners?per_page=100");
+  return Response.json(inventory);
+};
+assert.deepEqual(await (await appIdle("app-reader")).json(),{linux:"linuyc-relay",mac:"sf-mini-relay"});
+for (const runs of [[{...linux,busy:true},{...mac,status:"offline"}],[linux,{...linux,id:2}],[{...linux,name:"other"},row]]) {
+  inventory.runners=runs;
+  assert.deepEqual(await (await appIdle("app-reader")).json(),{linux:"",mac:""});
+}
+inventory.total_count = 101;
+assert.equal((await appIdle("app-reader")).status,503);
+console.log("Relay App reader tests passed");
