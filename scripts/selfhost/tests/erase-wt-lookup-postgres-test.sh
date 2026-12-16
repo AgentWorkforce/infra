@@ -5,6 +5,7 @@
 # signature exists. Owned disposable PostgreSQL fixture; no published ports.
 set -euo pipefail
 TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$TEST_DIR/postgres-image-fallback.sh"
 S08="$TEST_DIR/../recipes/eks-rds-okta/08-session-erase.sh"
 FIXTURE="erase-wt-lookup-test-$$"
 CONTAINER=""
@@ -33,7 +34,9 @@ want() { # label, expected line
 }
 
 run_fixture() {
-  CONTAINER="$(docker run -d --name "$FIXTURE" -e POSTGRES_HOST_AUTH_METHOD=trust "$1")"
+  local image
+  image="$(postgres_test_image "$1")"
+  CONTAINER="$(docker run -d --name "$FIXTURE" -e POSTGRES_HOST_AUTH_METHOD=trust "$image")"
   for attempt in {1..30}; do
     if docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
     [[ "$attempt" != 30 ]] || { echo "fixture did not become ready" >&2; exit 1; }

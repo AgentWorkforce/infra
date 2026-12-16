@@ -11,6 +11,7 @@
 # Needs Docker and node. No published ports, no cloud access. PG_IMAGES overrides the list.
 set -euo pipefail
 TEST_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$TEST_DIR/../../../scripts/selfhost/tests/postgres-image-fallback.sh"
 REOWN="$(cd -- "${TEST_DIR}/../../.." && pwd)/charts/agent-relay/files/db-repair/reown.mjs"
 DEFAULT_PG_IMAGES="postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
   postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
@@ -37,6 +38,7 @@ MASTER_PW="m-$(openssl rand -hex 12)"
 OWNER_PW="o-$(openssl rand -hex 12)"
 run_fixture() {
   local image="$1" ip rel other out decision
+  image="$(postgres_test_image "$image")"
   CONTAINER="$(docker run -d -e POSTGRES_USER=rdsadmin -e POSTGRES_PASSWORD="$(openssl rand -hex 12)" -v "$tmp:/t:ro" "$image")"
   for attempt in $(seq 1 60); do
     docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U rdsadmin >/dev/null 2>&1 && break
