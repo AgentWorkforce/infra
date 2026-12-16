@@ -60,10 +60,13 @@ export default defineLayeredAgent({
     // Dev runs on the staging Relay: profile "staging" keeps the same MCP endpoint and
     // makes lead-start.md register and reply on the staging Desktop's socket
     // (agent-relay-alpha). With a bare url the lead used the production socket, and
-    // staging refused its join_relay. alsoProduction (kit 0.1.63) also registers the
-    // same name on production, where the credential broker verifies request messages
-    // (setup-lane.sh BROKER_RELAY_API); a request sent on staging still fails closed.
-    ...(stage === "dev" ? { profile: "staging" as const, alsoProduction: true } : {}),
+    // staging refused its join_relay. The lead also keeps its name on production, where
+    // the credential broker verifies request messages (setup-lane.sh BROKER_RELAY_API);
+    // a request sent on staging still fails closed. "register" (kit 0.1.64) lets a
+    // rotated session take that name back, which plain true never does. "hold-file"
+    // keeps production sends and replies on unless ~/state/lead/relay-production-hold
+    // exists; the kit's default turns them off.
+    ...(stage === "dev" ? { profile: "staging" as const, alsoProduction: "register" as const, productionMessaging: "hold-file" as const } : {}),
   },
   repos: ["AgentWorkforce/infra", "AgentWorkforce/pippen-tools"],
   // Pippen is available for assigned work; its own lead retains stewardship.

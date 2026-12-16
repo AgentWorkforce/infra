@@ -181,7 +181,7 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
     const rendered = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", evaluate], {
       env: { ...process.env, LAYERED_AGENT_STAGE: stage },
       encoding: "utf8",
-    })) as { relaySessions: { tokenParam: string; url?: string; profile?: string; alsoProduction?: boolean }; envFile: string };
+    })) as { relaySessions: { tokenParam: string; url?: string; profile?: string; alsoProduction?: boolean | "register"; productionMessaging?: string }; envFile: string };
     assert.equal(rendered.relaySessions.tokenParam, `/relaycast-agent-host/${stage}/relay-sessions-token-infra-ops`);
     if (stage === "dev") {
       assert.equal(rendered.relaySessions.profile, "staging");
@@ -189,8 +189,9 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
       assert.match(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=https:\/\/api\.public-staging\.agentrelay\.com\/cloud\/api\/v1\/mcp\/shared-sessions$/m);
       assert.match(rendered.envFile, /^RELAY_PROFILE=staging$/m);
       // The credential broker verifies messages on production, so the lead keeps its name there.
-      assert.equal(rendered.relaySessions.alsoProduction, true);
-      assert.match(rendered.envFile, /^RELAY_ALSO_PRODUCTION=1$/m);
+      // "register": a rotated session may take the name back. "hold-file": production replies stay on.
+      assert.match(rendered.envFile, /^RELAY_ALSO_PRODUCTION=register$/m);
+      assert.match(rendered.envFile, /^RELAY_PRODUCTION_MESSAGING=hold-file$/m);
       // The socket matches the MCP: register and reply go to the staging Desktop.
       const start = renderLeadStart(template, "1001", "layered-infra-ops", "d", rendered.relaySessions.profile as "staging");
       assert.deepEqual(sockets(start), ["/run/user/1001/agent-relay-alpha/relay.sock", "/run/user/1001/agent-relay-alpha/relay.sock"]);
@@ -200,7 +201,7 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
       assert.doesNotMatch(rendered.envFile, /^RELAY_SESSIONS_MCP_URL=/m);
       assert.doesNotMatch(rendered.envFile, /^RELAY_PROFILE=/m);
       assert.equal(rendered.relaySessions.alsoProduction, undefined);
-      assert.doesNotMatch(rendered.envFile, /^RELAY_ALSO_PRODUCTION=/m);
+      assert.doesNotMatch(rendered.envFile, /^RELAY_(ALSO_PRODUCTION|PRODUCTION_MESSAGING)=/m);
     }
   }
 });
