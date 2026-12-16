@@ -8,6 +8,9 @@
 #   EKS_ALB_DOMAIN=relay.example.com EKS_ALB_CERT_ARN=arn:aws:acm:... \
 #     scripts/selfhost/eks-alb-ingress.sh agent-relay | kubectl apply -f -
 #
+# This script assumes the dashboard is not mounted at or under /connect,
+# /cloud/connect or /cloud/shared. For such a mount, use the chart's EKS Ingress.
+#
 # One internet-facing ALB with host rules, the same layout as the GKE edge:
 #
 #   <domain>          dashboard, with /cloud/api, /login and /relay-node

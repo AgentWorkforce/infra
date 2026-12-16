@@ -120,6 +120,10 @@ different backends, which controllers reject or resolve unpredictably. */ -}}
 Ingress; keep the EKS and Azure definitions in step (test_ingress_routes.py).
 The app base is the parent of runtime.apiBasePath (normally /cloud/api).
 Never claim all of /.well-known: ACME uses /.well-known/acme-challenge. */ -}}
+{{- define "relay-webapp.appInsidePublicPath" -}}
+{{- $app := trimSuffix "/" .appPath -}}
+{{- if and $app (or (eq $app .path) (hasPrefix (printf "%s/" .path) $app)) }}true{{ end -}}
+{{- end -}}
 {{- define "relay-webapp.controlPaths" -}}
 {{- $api := trimSuffix "/" .Values.runtime.apiBasePath -}}
 {{- $base := trimSuffix "/api" $api -}}
@@ -132,7 +136,15 @@ Never claim all of /.well-known: ACME uses /.well-known/acme-challenge. */ -}}
 discovery paths, leaving ACME and unrelated /.well-known routes alone. */ -}}
 {{- if $base }}{{ $paths = append $paths (printf "%s/.well-known" $base) }}{{ end -}}
 {{- $paths = append $paths (printf "%s/oauth" $base) -}}
-{{- $paths = concat $paths (list "/cloud/shared" "/connect" "/cloud/connect") -}}
+{{- /* An older custom dashboard mount must keep reaching the dashboard while
+the matching public feature is off. The umbrella refuses feature activation
+with an overlapping mount. Standalone leaf charts cannot inspect Control's
+feature selection. */ -}}
+{{- range $public := list "/cloud/shared" "/connect" "/cloud/connect" -}}
+{{- if not (include "relay-webapp.appInsidePublicPath" (dict "appPath" $.Values.runtime.appPath "path" $public)) -}}
+{{- $paths = append $paths $public -}}
+{{- end -}}
+{{- end -}}
 {{- if include "relay-webapp.singleHost" . }}{{ $paths = append $paths "/api" }}{{ end -}}
 {{- $paths | uniq | toJson -}}
 {{- end -}}

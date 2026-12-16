@@ -83,6 +83,101 @@ class Routes(unittest.TestCase):
                 config = json.loads(service["metadata"]["annotations"]["cloud.google.com/backend-config"])["default"]
                 self.assertEqual(next(d for d in docs if d["kind"] == "BackendConfig" and d["metadata"]["name"] == config)["spec"]["timeoutSec"], 3600)
 
+    def test_custom_dashboard_mount_keeps_public_path_when_features_off(self):
+        edges = (
+            ("leaf split", "charts/relay-webapp", ("-f", "charts/relay-webapp/ci/default-values.yaml"), "runtime.appPath"),
+            ("leaf single", "charts/relay-webapp", ("-f", "charts/relay-webapp/ci/single-host-values.yaml"), "runtime.appPath"),
+            ("GKE split", "charts/agent-relay", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/gcp-proof-values.yaml", "--show-only", "templates/gke-ingress.yaml"), "relay-webapp.runtime.appPath"),
+            ("GKE single", "charts/agent-relay", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/gcp-proof-values.yaml", "-f", "charts/agent-relay/values-single-host-example.yaml", "--show-only", "templates/gke-ingress.yaml"), "relay-webapp.runtime.appPath"),
+            ("EKS", "charts/agent-relay", ("-f", "charts/agent-relay/values-eks.yaml", "-f", "charts/agent-relay/values-eks-rds-native.yaml", "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com", "--set", "eksIngress.certificateArn=arn:render-only", "--show-only", "templates/eks-alb-ingress.yaml"), "relay-webapp.runtime.appPath"),
+            ("EKS Chief", "charts/agent-relay", ("-f", "charts/agent-relay/values-eks.yaml", "-f", "charts/agent-relay/values-eks-rds-native.yaml", "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com", "--set", "eksIngress.certificateArn=arn:render-only", "--set", "eksIngress.chief.serviceName=relaychief-control", "--show-only", "templates/eks-alb-ingress.yaml"), "relay-webapp.runtime.appPath"),
+            ("Traefik", "charts/agent-relay", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml", "--show-only", "templates/traefik-ingress.yaml"), "relay-webapp.runtime.appPath"),
+        )
+        for name, chart, values, key in edges:
+            for app, omitted in (("/connect", "/connect"), ("/connect/team", "/connect"),
+                                 ("/cloud/connect/room", "/cloud/connect"),
+                                 ("/cloud/shared", "/cloud/shared"),
+                                 ("/connectors", None), ("/dashboard/shared", None)):
+                with self.subTest(edge=name, app=app):
+                    docs = documents(run("helm", "template", "ci", chart, "-n", "agent-relay",
+                                         *values, "--set", f"{key}={app}"))
+                    expected = tuple(p for p in CONTROL_PATHS if p != omitted)
+                    if "single" in name:
+                        expected += ("/api",)
+                    self.assert_routes(dashboard(docs), expected, chief=name == "EKS Chief", traefik=name == "Traefik")
+
+    def test_leaf_notes_warn_only_for_overlapping_mount(self):
+        args = ("helm", "install", "ci", "charts/relay-webapp", "-f",
+                "charts/relay-webapp/ci/default-values.yaml", "--dry-run=client")
+        self.assertNotIn("Links for that feature will not reach Control", run(*args))
+        for app, public in (("/connect/team", "/connect"),
+                            ("/cloud/connect", "/cloud/connect"),
+                            ("/cloud/shared/preview", "/cloud/shared")):
+            with self.subTest(app=app):
+                notes = run(*args, "--set", f"runtime.appPath={app}").split("NOTES:", 1)[1]
+                self.assertIn(f"{app} keeps {public} on the dashboard", notes)
+
+    def test_pinned_umbrella_control_paths_are_not_filtered_by_mount(self):
+        edges = (
+            ("EKS", "eksIngress", ("-f", "charts/agent-relay/values-eks.yaml",
+             "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+             "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com",
+             "--set", "eksIngress.certificateArn=arn:render-only")),
+            ("Traefik", "traefikIngress", ("-f", "charts/agent-relay/values-gcp-proof.yaml",
+             "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml")),
+        )
+        for name, edge, values in edges:
+            with self.subTest(edge=name):
+                docs = documents(run("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
+                                     *values, "--set", "relay-webapp.runtime.appPath=/connect/team",
+                                     "--set-json", f"{edge}.controlPaths={json.dumps(CONTROL_PATHS)}"))
+                self.assert_routes(dashboard(docs), traefik=name == "Traefik")
+
+    def test_umbrella_rejects_enabled_feature_overlapping_mount(self):
+        edges = (
+            ("GKE", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/gcp-proof-values.yaml")),
+            ("EKS", ("-f", "charts/agent-relay/values-eks.yaml", "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+                     "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com",
+                     "--set", "eksIngress.certificateArn=arn:render-only")),
+            ("EKS Chief", ("-f", "charts/agent-relay/values-eks.yaml", "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+                           "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com",
+                           "--set", "eksIngress.certificateArn=arn:render-only", "--set", "eksIngress.chief.serviceName=relaychief-control")),
+            ("Traefik", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml")),
+        )
+        for edge, values in edges:
+            with self.subTest(edge=edge, app="/connectors", flag="both"):
+                docs = documents(run("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay", *values,
+                                     "--set", "relay-webapp.runtime.appPath=/connectors",
+                                     "--set", "relay-control.sessionShares.enabled=true",
+                                     "--set", "relay-control.selectedFeatures[0]=connect"))
+                self.assert_routes(dashboard(docs), chief=edge == "EKS Chief", traefik=edge == "Traefik")
+            for app, flag, failure in (("/cloud/shared/preview", "relay-control.sessionShares.enabled=true", "/cloud/shared"),
+                                       ("/connect/team", "relay-control.selectedFeatures[0]=connect", "Connect public path"),
+                                       ("/cloud/connect/room", "relay-control.selectedFeatures[0]=connect", "Connect public path")):
+                with self.subTest(edge=edge, app=app, flag=flag):
+                    command = ("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay", *values,
+                               "--set", f"relay-webapp.runtime.appPath={app}", "--set", flag)
+                    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(failure, result.stderr)
+                    # The other public feature may be enabled with this mount.
+                    other = ("relay-control.selectedFeatures[0]=connect" if "shared" in app
+                             else "relay-control.sessionShares.enabled=true")
+                    docs = documents(run(*command[:-2], "--set", other))
+                    omitted = "/cloud/shared" if "shared" in app else ("/cloud/connect" if app.startswith("/cloud/connect") else "/connect")
+                    expected = tuple(p for p in CONTROL_PATHS if p != omitted)
+                    self.assert_routes(dashboard(docs), expected, chief=edge == "EKS Chief", traefik=edge == "Traefik")
+        for source in (("--set", "relay-control.extraEnv[0].value=connect"),
+                       ("--set", "relay-control.extraEnv[0].valueFrom.configMapKeyRef.name=features",
+                        "--set", "relay-control.extraEnv[0].valueFrom.configMapKeyRef.key=selection")):
+            result = subprocess.run(("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay",
+                                     *edges[0][1], "--set", "relay-webapp.runtime.appPath=/connect/team",
+                                     "--set", "relay-control.selectedFeatures=null",
+                                     "--set", "relay-control.extraEnv[0].name=SELFHOST_FEATURES", *source),
+                                    cwd=ROOT, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("overlaps a Connect public path", result.stderr)
+
     def test_eks_with_chief_and_flows(self):
         for chief in (False, True):
             for flows in (False, True):

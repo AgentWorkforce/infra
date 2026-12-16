@@ -579,20 +579,9 @@ eksIngress:
   # of the dashboard catch-all. The script has no option for this; the default
   # is the list it emits. Pin the list your live ALB has before an upgrade
   # that changes the default.
-  controlPaths:
-    - /cloud/api
-    - /login
-    - /relay-node
-    - /mcp
-    - /cloud/mcp
-    - /.well-known/oauth-protected-resource
-    - /.well-known/oauth-authorization-server
-    - /.well-known/openid-configuration
-    - /cloud/.well-known
-    - /cloud/oauth
-    - /cloud/shared
-    - /connect
-    - /cloud/connect
+  # Null computes the same list as scripts/selfhost/eks-alb-ingress.sh. A list
+  # supplied by the operator is rendered exactly as written.
+  controlPaths: null
 
 # Child values are intentionally not populated with credentials or image
 # placeholders here. Every leaf chart fails closed until its existingSecret,

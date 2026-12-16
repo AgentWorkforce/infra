@@ -108,6 +108,7 @@ Chief on), so it may not be "/", end in "/", or hold "*" or "//". */ -}}
 an absent or null key, but preserve an explicitly empty list. */ -}}
 {{- $defaultControlPaths := include "agent-relay.eksDefaultControlPaths" . | fromJsonArray -}}
 {{- $controlPaths := dig "controlPaths" $defaultControlPaths $e -}}
+{{- $computedControlPaths := or (not (hasKey $e "controlPaths")) (kindIs "invalid" $controlPaths) -}}
 {{- if kindIs "invalid" $controlPaths }}{{ $controlPaths = $defaultControlPaths }}{{ end -}}
 {{- if not (kindIs "slice" $controlPaths) }}{{ fail "eksIngress.controlPaths must be a list of paths" }}{{ end -}}
 {{- range $p := $controlPaths }}
@@ -115,6 +116,7 @@ an absent or null key, but preserve an explicitly empty list. */ -}}
 {{- end -}}
 {{- if ne (len $controlPaths) (len (uniq $controlPaths)) }}{{ fail "eksIngress.controlPaths must not repeat a path" }}{{ end -}}
 {{- include "agent-relay.validatePublicControlPaths" (dict "root" . "edge" "eksIngress" "paths" $controlPaths) -}}
+{{- if $computedControlPaths }}{{ $controlPaths = include "agent-relay.mountAwareControlPaths" (dict "root" . "paths" $controlPaths) | fromJsonArray }}{{ end -}}
 {{- $flowsRoutes := list -}}
 {{- if $flows }}{{ range $r := list "flows" "workers" "workflows" }}{{ $flowsRoutes = append $flowsRoutes $r }}{{ end }}{{ end -}}
 {{- $deny := "backend: { service: { name: edge-deny, port: { name: use-annotation } } }" -}}
