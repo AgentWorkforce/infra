@@ -1295,6 +1295,33 @@ entries:
       artifacthub.io/license: Apache-2.0
     apiVersion: v2
     appVersion: 0.1.0
+    created: "2026-12-16T10:35:35.97536262Z"
+    description: Self-hosted Agent Relay control-plane API for messaging and sessions
+    digest: b242b60b551044b3645358a5b7a6b8dc368d080bb7a12040f680a27322ae9fbb
+    home: https://github.com/AgentWorkforce/relay-control
+    keywords:
+    - agent-relay
+    - control-plane
+    - api
+    - self-hosted
+    kubeVersion: '>=1.28.0-0'
+    maintainers:
+    - name: AgentWorkforce
+      url: https://github.com/AgentWorkforce
+    name: relay-control
+    sources:
+    - https://github.com/AgentWorkforce/relay-control
+    type: application
+    urls:
+    - https://github.com/AgentWorkforce/infra/releases/download/relay-control-0.4.36/relay-control-0.4.36.tgz
+    version: 0.4.36
+  - annotations:
+      agentworkforce.dev/license-scope: First-party chart code only; dependencies
+        and images retain their own licenses.
+      agentworkforce.dev/min-helm-version: 3.10.0
+      artifacthub.io/license: Apache-2.0
+    apiVersion: v2
+    appVersion: 0.1.0
     created: "2026-12-16T09:08:32.783844072Z"
     description: Self-hosted Agent Relay control-plane API for messaging and sessions
     digest: 3d97d8a8cf60695ceb2e7101257f928f8c7f25420a3ee2b16b6801b46f2dd5d4
@@ -12115,4 +12142,4 @@ entries:
     urls:
     - https://github.com/AgentWorkforce/infra/releases/download/telemetry-collector-0.1.0/telemetry-collector-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-16T09:08:32.784545596Z"
+generated: "2026-12-16T10:35:35.975907818Z"
