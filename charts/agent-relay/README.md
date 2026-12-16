@@ -1126,9 +1126,10 @@ workspace-scoped session search, and replay.
 
 
 Gate-only History routing admits Exact `GET /v1/session-intel/work-groups`
-through relaygate for scope `sessions` or `all`. This requires a reviewed
-relaygate build implementing [relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59),
-pinned by verified image digest and source merge SHA; **b67e552 does not support
-it**, and the existing image pins do not establish compatibility. See the
-[work-group route and release prerequisites](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
+through relaygate for scope `sessions` or `all`. The umbrella pins relaygate
+v0.1.3, digest `sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2`,
+from corrected source `701c76b2daca9753849088ed9fa9327677089e1d` (#61).
+The leaf chart's external gate must include that source or a reviewed equivalent;
+**b67e552 and #60/5813c63 alone are insufficient**. See the
+[work-group route and verified release evidence](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
 for gate-off behavior, private-listener boundaries and the EO staging allowlist.

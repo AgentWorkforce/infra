@@ -546,7 +546,7 @@ relaygate:
 ```
 
 A rule with `clients` must list `hosted` in `kinds` (relaygate refuses the
-policy otherwise). The relaygate image the chart pins (v0.1.1) supports hosted
+policy otherwise). The relaygate image the chart pins (v0.1.3) supports hosted
 rules. `values-eks-relaygate.yaml` and `values-gcp-relaygate.yaml` carry this
 rule. See relaygate `docs/contract.md`, "Hosted participants".
 
@@ -734,13 +734,20 @@ session-intel paths remain denied. No direct Reader bypass is added, and both
 reader and ingest NetworkPolicies remain gated. The private Sessions listener
 remains reachable only by Control, never a public edge backend.
 
-This route requires a reviewed relaygate build implementing
-[relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59), pinned by
-its verified immutable image digest and source merge SHA after a separately
-approved publication. **b67e552f7faccbf2cff7a82400ee224f9f07f020 does not implement
-this handler**; existing chart/fixture image pins do not establish support.
-Until that build is available the gate fails closed. The chart change alone
-cannot enable work-group reads. EO must retain its staging single-workspace
+The chart now pins `ghcr.io/agentworkforce/relaygate@sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2`
+(v0.1.3), built from corrected source `701c76b2daca9753849088ed9fa9327677089e1d`
+([relaygate#61](https://github.com/AgentWorkforce/relaygate/pull/61), implementing
+[relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59)).
+[Release run 49796943644](https://github.com/AgentWorkforce/relaygate/actions/runs/49796943644)
+verified multi-arch SBOM/provenance and GitHub build attestation; the pin was
+independently verified against that source and `release.yml` signer.
+**b67e552 lacks the handler, and #60/5813c63 alone lacks the source-qualified
+ownership correction.** External image overrides must include #61 or a reviewed
+equivalent. The image uses BUSL-1.1; previous v0.1.1/FSL customer-distribution
+approval does not transfer. Pinning this build does not authorize a customer
+release, deployment or live adoption. Legacy sessions without trusted ownership
+evidence fail closed and need separately authorized scoped adoption.
+EO must retain its staging single-workspace
 allowlist `c6f63f49-89fa-4364-8345-5abb6811f006`, then pin the reviewed infra SHA
 and verified gate digest and rerun final/preparation/rollback renders while
 retaining bootstrap, roster and approval gates.
