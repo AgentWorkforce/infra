@@ -31,7 +31,7 @@ DEFAULT_CONTROL_PATHS = [
     '/.well-known/oauth-authorization-server',
     '/.well-known/openid-configuration',
     '/cloud/.well-known',
-    '/cloud/oauth',
+    '/cloud/oauth', '/cloud/shared', '/connect', '/cloud/connect',
 ]
 
 # Script variable -> eksIngress option path.

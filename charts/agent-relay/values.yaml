@@ -590,6 +590,9 @@ eksIngress:
     - /.well-known/openid-configuration
     - /cloud/.well-known
     - /cloud/oauth
+    - /cloud/shared
+    - /connect
+    - /cloud/connect
 
 # Child values are intentionally not populated with credentials or image
 # placeholders here. Every leaf chart fails closed until its existingSecret,

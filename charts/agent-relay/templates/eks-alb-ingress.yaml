@@ -114,6 +114,7 @@ an absent or null key, but preserve an explicitly empty list. */ -}}
 {{- if not (and (kindIs "string" $p) (regexMatch "^(/[-A-Za-z0-9._~%!$&'()+,;=:@]+)+$" $p)) }}{{ fail (printf "eksIngress.controlPaths entry %v must be an absolute path such as /cloud/api: not \"/\", no trailing \"/\", \"//\", \"*\" or spaces" $p) }}{{ end -}}
 {{- end -}}
 {{- if ne (len $controlPaths) (len (uniq $controlPaths)) }}{{ fail "eksIngress.controlPaths must not repeat a path" }}{{ end -}}
+{{- include "agent-relay.validatePublicControlPaths" (dict "root" . "edge" "eksIngress" "paths" $controlPaths) -}}
 {{- $flowsRoutes := list -}}
 {{- if $flows }}{{ range $r := list "flows" "workers" "workflows" }}{{ $flowsRoutes = append $flowsRoutes $r }}{{ end }}{{ end -}}
 {{- $deny := "backend: { service: { name: edge-deny, port: { name: use-annotation } } }" -}}

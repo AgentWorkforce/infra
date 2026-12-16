@@ -63,8 +63,14 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) -}}
 {{- if not (kindIs "slice" .Values.selectedFeatures) }}{{ fail "selectedFeatures must be a list or null" }}{{ end -}}
 {{- if ne (len .Values.selectedFeatures) (len (uniq .Values.selectedFeatures)) }}{{ fail "selectedFeatures must not contain duplicates" }}{{ end -}}
-{{- range .Values.selectedFeatures }}{{ if not (has . (list "flows" "relayfile" "chief" "usage" "launch" "usage_people" "events_shim")) }}{{ fail "selectedFeatures contains an unknown optional component" }}{{ end }}{{ end -}}
+{{- range .Values.selectedFeatures }}{{ if not (has . (list "flows" "relayfile" "chief" "usage" "launch" "usage_people" "events_shim" "connect")) }}{{ fail "selectedFeatures contains an unknown optional component" }}{{ end }}{{ end -}}
 {{- end -}}
+{{- $shares := .Values.sessionShares | default dict -}}
+{{- if not (kindIs "map" $shares) }}{{ fail "sessionShares must be a map" }}{{ end -}}
+{{- $sharesEnabled := false -}}
+{{- if hasKey $shares "enabled" }}{{ $sharesEnabled = $shares.enabled }}{{ end -}}
+{{- if kindIs "invalid" $sharesEnabled }}{{ $sharesEnabled = false }}{{ end -}}
+{{- if not (kindIs "bool" $sharesEnabled) }}{{ fail "sessionShares.enabled must be a boolean" }}{{ end -}}
 {{- $sharing := .Values.sharing -}}
 {{- if kindIs "invalid" $sharing }}{{ $sharing = dict }}{{ end -}}
 {{- if not (kindIs "map" $sharing) }}{{ fail "sharing must be a map" }}{{ end -}}
@@ -202,7 +208,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"
   "SESSION_READ_API_URL" "SESSION_READ_API_PUBLIC_URL" "SESSION_READ_API_MCP_READS" "SELFHOST_INTROSPECT_AUDIENCES" "SELFHOST_RELAYGATE_PUBLIC_URL" "SELFHOST_RELAYGATE_ADMIN_URL" "SELFHOST_RELAYGATE_ADMIN_TOKEN" "SELFHOST_RELAYGATE_POLICY_SECRET"
   "SELFHOST_DELEGATION_SIGNING_KEY_FILE" "SELFHOST_SKIP_CHAT_KEY" "SELFHOST_SKIP_CHAT_KEY_FILE"
-  "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" -}}
+  "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" "SESSION_SHARES_ENABLED" -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) }}{{ $managed = append $managed "SELFHOST_FEATURES" }}{{ end -}}
 {{- if .Values.services.sessionReadMintIncludeRole }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_ROLE" }}{{ end -}}
 {{- if not (kindIs "invalid" .Values.services.sessionReadMintIncludeReaderKind) }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_READER_KIND" }}{{ end -}}

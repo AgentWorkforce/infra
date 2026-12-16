@@ -52,7 +52,7 @@ global:
 existingSecret: ""
 # null preserves existing extraEnv selection; [] explicitly selects core only.
 # Managed names: flows, relayfile, chief, usage, launch, usage_people,
-# events_shim. No
+# events_shim, connect. No
 # license is used. With selectedFeatures null and no SELFHOST_FEATURES in
 # extraEnv, relay-control 0.5.17 and later select usage and usage_people by
 # default; a managed list (including []) is exact.
@@ -71,12 +71,19 @@ existingSecret: ""
 # such path answers 404 before authentication. Needs relay-control 0.5.24 or
 # later (the chart default); an older Control image refuses the name at
 # startup.
+# connect: isolated Relay Connect rooms with anonymous invite-page/join endpoints.
+# Connect is off with the default feature selection. Enable only with a Control
+# image that implements the feature and its migrations.
 # launch: agent launch tools on the shared-sessions MCP endpoint (workspace
 # owners/admins on a person connection; never OAuth) onto this workspace's own
 # claimed Agent Relay Desktop nodes. Needs relay-control 0.5.14 or later
 # (relay-control docs/agent-launch.md) and Relaycast with the native node and
 # action API; an older Control image refuses the name at startup.
 selectedFeatures: null
+# Separate Control gate for public session share links. Off by default; only a
+# compatible Control image with the Share migration may be enabled.
+sessionShares:
+  enabled: false
 secretKeys:
   databaseUrl: database-url
   databaseMigrationsUrl: database-migrations-url

@@ -133,7 +133,8 @@ class Profiles(unittest.TestCase):
         self.assertEqual(paths["/relay-node"], ("Prefix", "relay-control"))
         for prefix in ("/mcp", "/cloud/mcp", "/.well-known/oauth-protected-resource",
                        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration",
-                       "/cloud/.well-known", "/cloud/oauth"):
+                       "/cloud/.well-known", "/cloud/oauth", "/cloud/shared",
+                       "/connect", "/cloud/connect"):
             self.assertEqual(paths[prefix], ("Prefix", "relay-control"))
         self.assertEqual(paths["/"], ("Prefix", "relay-webapp"))
 
