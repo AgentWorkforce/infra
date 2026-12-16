@@ -102,13 +102,31 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") return text(200, "ok\n");
+    const check = url.pathname === "/access/linuyc" && request.method === "GET";
     const idle = url.pathname === "/idle/cloud" && request.method === "GET";
-    if (!idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
+    if (!check && !idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
 
     const auth = request.headers.get("authorization") || "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth);
     if (!m) return text(401, "unauthorized\n");
     const keyId = await sha256Hex(m[1]);
+    if (check) {
+      if (keyId !== env.LINUYC_RELAY_SHA256) return text(403, "forbidden");
+      const result = {};
+      try {
+        const jwt = await appJwt(env);
+        for (const repo of ["relay", "infra"]) {
+          try {
+            const install = await gh("/repos/AgentWorkforce/" + repo + "/installation", jwt);
+            result[repo] = Number.isSafeInteger(install.id) && install.permissions?.administration === "write";
+          } catch (e) {
+            if (!String(e.message).includes(" -> 404 ")) throw e;
+            result[repo] = false;
+          }
+        }
+      } catch { return text(503, "unavailable"); }
+      return text(200, JSON.stringify(result));
+    }
     if (idle) {
       if (keyId !== env.CLOUD_IDLE_READ_SHA256) return text(403, "forbidden");
       try { return text(200, await cloudIdle(env) ? "idle" : "unavailable"); }
@@ -124,6 +142,10 @@ export default {
       machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app" };
     } else if (keyId === env.LINUYC_RELAY_SHA256) {
       machine = { name: "linuyc", slot: "linux", label: "linuyc-relay", repo: "AgentWorkforce/relay-app" };
+    } else if (keyId === env.LINUYC_CORE_SHA256) {
+      machine = { name: "linuyc-core", slot: "core", label: "linuyc-relay-core", repo: "AgentWorkforce/relay" };
+    } else if (keyId === env.LINUYC_INFRA_SHA256) {
+      machine = { name: "linuyc-infra", slot: "infra", label: "linuyc-infra", repo: "AgentWorkforce/infra" };
     } else if (keyId === env.FINN_RELAY_SHA256) {
       machine = { name: "finn-mini", slot: "mac", label: "finn-mini-relay", repo: "AgentWorkforce/relay-app" };
     } else if (keyId === env.DOGPATCH_CLOUD_SHA256) {
