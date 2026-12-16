@@ -282,6 +282,16 @@ out="$(lib 'rekey_lock_acquire && printf "%s\n" "999 elsewhere replacement" >"$S
 # Its own lock is released.
 rm -rf "$lock"
 lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" ]] || fail "rekey lock: own lock not released"
+# A failed retirement leaves the owned lock for dead-owner recovery and closes
+# the guard descriptor. The EXIT trap must still remove WORK after that failure.
+out="$(lib 'rekey_lock_acquire; mv() { return 1; }; if rekey_lock_release; then echo unexpected-success; else echo release-failed; fi; if : >&9 2>/dev/null; then echo guard-open; else echo guard-closed; fi' 2>&1)"
+[[ "$out" == *"release-failed"* && "$out" == *"guard-closed"* && "$out" != *"unexpected-success"* && -d "$lock" ]] \
+  || fail "rekey lock: failed retirement did not close the guard and leave the lock: $out"
+rm -rf "$lock"
+out="$(lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; mv() { return 1; }; trap '\''rekey_lock_release || true; rm -rf "$WORK/trap-clean"'\'' EXIT' 2>&1)"
+[[ "$out" == *"leaving it in place for dead-owner recovery"* && -d "$lock" && ! -e "$tmp/work/trap-clean" ]] \
+  || fail "rekey lock: EXIT trap skipped WORK cleanup after failed release: $out"
+rm -rf "$lock"
 # A contender cannot enter while another run is creating or retiring the
 # directory. The guard is a persistent file, but its kernel lock is not.
 rm -f "$tmp/work/guard-held" "$tmp/work/guard-release"
@@ -296,6 +306,26 @@ wait "$guard_pid"
   || fail "rekey guard: contender was not refused before creating the lock: $out"
 lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" && -f "$lock.guard" ]] \
   || fail "rekey guard: released guard did not allow a new run"
+# EXIT must not hang forever when a different process holds the guard. The
+# release times out, leaves the primary lock for dead-owner recovery, closes
+# fd 9 and still cleans WORK through the trap.
+rm -f "$tmp/work/releaser-ready" "$tmp/work/guard-held-for-release" "$tmp/work/release-go"
+( lib 'rekey_lock_acquire; mkdir -p "$WORK/trap-clean"; trap '\''rekey_lock_release || true; rm -rf "$WORK/trap-clean"'\'' EXIT; touch "$WORK/releaser-ready"; for _ in $(seq 1 200); do [[ -e "$WORK/release-go" ]] && break; sleep 0.1; done; if rekey_lock_release; then echo unexpected-success; else echo release-timeout; fi; if : >&9 2>/dev/null; then echo guard-open; else echo guard-closed; fi; REKEY_LOCK_HELD=""' >"$tmp/release-timeout.out" 2>&1 ) & release_pid=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/work/releaser-ready" ]] && break; sleep 0.01; done
+[[ -e "$tmp/work/releaser-ready" ]] || fail "rekey guard: releaser did not start"
+( lib 'rekey_guard_acquire 0; touch "$WORK/guard-held-for-release"; sleep 13; rekey_guard_release' >/dev/null 2>&1 ) & guard_pid=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/work/guard-held-for-release" ]] && break; sleep 0.01; done
+[[ -e "$tmp/work/guard-held-for-release" ]] || fail "rekey guard: holder did not start"
+touch "$tmp/work/release-go"
+wait "$release_pid"
+[[ -d "$lock" && ! -e "$tmp/work/trap-clean" ]] \
+  && grep -q 'release-timeout' "$tmp/release-timeout.out" \
+  && grep -q 'guard-closed' "$tmp/release-timeout.out" \
+  && ! grep -q 'unexpected-success\|guard-open' "$tmp/release-timeout.out" \
+  && grep -q 'could not acquire the re-key guard within 10 s' "$tmp/release-timeout.out" \
+  || fail "rekey guard: timed release removed the lock, skipped WORK cleanup, or did not report timeout: $(cat "$tmp/release-timeout.out")"
+wait "$guard_pid"
+rm -rf "$lock"
 # Contenders: fresh, and recovering a dead run's lock. Each round, exactly one
 # proceeds and writes the "journal"; every other is refused.
 race() { # <round>: three runs at once; prints how many won and the journal's writers

@@ -858,17 +858,24 @@ verify_saved_logins() {
 #   - A lock from another host, or one whose owner is not written yet, is never
 #     broken. Release removes the lock only while it still holds our token.
 REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN=""
-rekey_guard_acquire() { # <wait>: 0 refuses a busy guard; 1 waits for release
+rekey_guard_acquire() { # <wait>: 0 refuses a busy guard; 1 waits up to 10 s
   local guard="$STATE_DIR/rekey.lock.guard"
   mkdir -p "$STATE_DIR" || return 1
   exec 9>>"$guard" || return 1
   if python3 - "$1" <<'PYLOCK'
-import fcntl, os, stat, sys
+import fcntl, os, stat, sys, time
 meta = os.fstat(9)
 if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
     raise SystemExit("unexpected re-key guard file")
-mode = fcntl.LOCK_EX | (0 if sys.argv[1] == "1" else fcntl.LOCK_NB)
-fcntl.flock(9, mode)
+deadline = time.monotonic() + (10 if sys.argv[1] == "1" else 0)
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            raise SystemExit(1)
+        time.sleep(0.05)
 PYLOCK
   then
     return 0
@@ -912,11 +919,22 @@ rekey_lock_acquire() {
 }
 rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   [[ -n "${REKEY_LOCK_HELD:-}" ]] || return 0
-  rekey_guard_acquire 1 || return 1
+  if ! rekey_guard_acquire 1; then
+    printf 'WARNING: could not acquire the re-key guard within 10 s; leaving %s in place for dead-owner recovery\n' "$REKEY_LOCK_HELD" >&2
+    return 1
+  fi
   if [[ "$(cat "$REKEY_LOCK_HELD/owner" 2>/dev/null || true)" == "$REKEY_LOCK_TOKEN" ]]; then
     local stale="$REKEY_LOCK_HELD.stale.${REKEY_LOCK_TOKEN##* }"
-    mv "$REKEY_LOCK_HELD" "$stale" || return 1
-    rm -rf "$stale"
+    if ! mv "$REKEY_LOCK_HELD" "$stale"; then
+      printf 'WARNING: could not retire the re-key lock %s; leaving it in place for dead-owner recovery\n' "$REKEY_LOCK_HELD" >&2
+      rekey_guard_release
+      return 1
+    fi
+    if ! rm -rf "$stale"; then
+      printf 'WARNING: could not remove retired re-key lock %s; remove it after checking its owner\n' "$stale" >&2
+      rekey_guard_release
+      return 1
+    fi
   fi
   rekey_guard_release
   REKEY_LOCK_HELD=""
@@ -1233,7 +1251,7 @@ case "$ADMIN_EMAIL" in
 esac
 WORK="$(mktemp -d)"
 # Retry cleanup of any short-lived Secret this run still owns.
-trap 'master_secret_delete; login_secret_delete || true; rekey_lock_release; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
+trap 'master_secret_delete; login_secret_delete || true; rekey_lock_release || true; rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"}' EXIT
 # One run per STATE_DIR, from before the first change to the end (released on
 # EXIT): the backup, a --reset-databases drop, the saved-login check, any re-key
 # and the Secret writes never interleave with another run's.
