@@ -42,11 +42,11 @@ restricted=(--set networkPolicy.allowAllEgress=false --set 'networkPolicy.additi
 before=$(render "${restricted[@]}")
 if out=$(render "${restricted[@]}" --set "$key" 2>&1); then exit 1; fi
 grep -q networkPolicy.skipChatCidrs <<<"$out"
-for invalid in '["999.999.999.999/32"]' '["1.2.3/24"]' '["12345::/32"]' '["1::2::3/64"]' '["1:2:3/64"]' '["1:2:3:4:5:6:7:8::/64"]' '[]' '["0.0.0.0/0"]' '["::/0"]' '[""]' '["api.anthropic.com"]' '[{}]' '"bad"'; do
+for invalid in '["2001:db8::/129"]' '["999.999.999.999/32"]' '["1.2.3/24"]' '["12345::/32"]' '["1::2::3/64"]' '["1:2:3/64"]' '["1:2:3:4:5:6:7:8::/64"]' '[]' '["0.0.0.0/0"]' '["::/0"]' '[""]' '["api.anthropic.com"]' '[{}]' '"bad"'; do
   if out=$(render "${restricted[@]}" --set "$key" --set-json "networkPolicy.skipChatCidrs=$invalid" 2>&1); then exit 1; fi
   grep -q 'networkPolicy.skipChatCidrs' <<<"$out"
 done
-provider=(--set-json 'networkPolicy.skipChatCidrs=["198.51.100.10/32","2001:db8::/64"]')
+provider=(--set-json 'networkPolicy.skipChatCidrs=["198.51.100.10/32","2001:db8::/112"]')
 [[ $(render "${restricted[@]}" "${provider[@]}") == "$before" ]]
 [[ $(render --set "$key" "${provider[@]}") == "$on" ]]
 after=$(render "${restricted[@]}" --set "$key" "${provider[@]}")
@@ -55,5 +55,5 @@ migration() { yq 'select(.kind == "Job" or (.kind == "NetworkPolicy" and .spec.p
 [[ $(migration <<<"$after" | grep -c '^kind:') == 2 ]]
 api_rules() { yq -o=json -I=0 'select(.kind == "NetworkPolicy" and .spec.podSelector.matchLabels."app.kubernetes.io/component" == "api") | .spec.egress'; }
 jq -e --argjson before "$(api_rules <<<"$before")" '
-  . == ($before + [{"to":[{"ipBlock":{"cidr":"198.51.100.10/32"}},{"ipBlock":{"cidr":"2001:db8::/64"}}],
+  . == ($before + [{"to":[{"ipBlock":{"cidr":"198.51.100.10/32"}},{"ipBlock":{"cidr":"2001:db8::/112"}}],
                      "ports":[{"protocol":"TCP","port":443}]}])' <<<"$(api_rules <<<"$after")" >/dev/null

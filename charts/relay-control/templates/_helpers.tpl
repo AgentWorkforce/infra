@@ -161,7 +161,7 @@ settings. */ -}}
   {{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])" }}
   {{- $v4 := regexMatch (printf "^(%s[.]){3}%s/([1-9]|[12][0-9]|3[0-2])$" $octet $octet) $cidr }}
   {{- $v6 := false }}
-  {{- if regexMatch "^[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|12[0-8])$" $cidr }}
+  {{- if regexMatch "^[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" $cidr }}
     {{- $ip := first (splitList "/" $cidr) }}
     {{- $parts := splitList "::" $ip }}
     {{- $groups := 0 }}
