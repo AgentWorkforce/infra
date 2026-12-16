@@ -84,6 +84,11 @@ the current 0.1.3 digest even if a higher version is declared. The declared
 version is an operator assertion: verify the image's provenance and behavior
 before enabling Share. The read API continues to make the owner and withdrawal
 decision; relaygate forwards only the caller's mapped Control read credential.
+Control must mint its internal Share read token with `reader_kind: "share"`.
+If every relaygate `controlPrincipals` policy rule names `readerKinds`, a rule
+for that principal must list `share`. Point Control's Sessions read URL at
+relaygate's root Sessions listener (`SESSIONS_PORT`), which accepts the internal
+mint path; the public Sessions host does not accept that path.
 Both Share switches stay off by default.
 
 On a fresh install the migration builds its two partial indexes directly on
