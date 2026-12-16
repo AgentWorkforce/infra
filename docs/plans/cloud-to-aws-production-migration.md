@@ -1,6 +1,6 @@
 # Agent Relay Cloud to AWS production: readiness and migration plan
 
-Status: assessment on 2026-12-16. This document authorizes no production change or user move. It separates repository capability from observed production state. No customer content, credentials or production database was read.
+Status: assessment on 2026-12-16. This document authorizes no production change or user move. It separates repository capability from observed production state. No customer content, credentials or production database was read. `aws configure list-profiles` returned no configured profile for this session, so no production account query was attempted.
 
 ## Production inventory
 
