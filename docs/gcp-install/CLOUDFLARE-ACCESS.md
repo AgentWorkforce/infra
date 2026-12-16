@@ -55,6 +55,7 @@ edit a copy; edit the registry and regenerate
 | history | `/v1/auth/token/revoke` | exact | relaygate | staff through Access only | CLI logout |
 | history | `/v1/onboarding/heartbeat` | exact | relaygate | staff through Access only | Desktop app |
 | history | `/v1/upload-consent` | exact | relaygate | staff through Access only | Desktop app |
+| history | `/v1/session-intel/work-groups` | exact | relaygate | staff through Access only | Workspace-bound aggregate reads (relaygate#59 required) |
 | history | `/v1/digest` | prefix | relaygate | staff through Access only | Desktop app and dashboard |
 | history | `/v1/relayfacts` | prefix | relaygate | staff through Access only | Desktop app and agents |
 | history | `/v1/coordination` | prefix | relaygate | staff through Access only | Desktop app and dashboard (overlaps) |
