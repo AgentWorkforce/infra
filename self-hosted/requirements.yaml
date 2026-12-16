@@ -480,9 +480,38 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.92
+    - id: sessions-pipeline-0.8.93
       status: unreleased
       current: true
+      charts: { sessions-pipeline: 0.8.93, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.23 }
+      depends:
+        sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.23, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Share transcript wiring remains default-off. Literal read API ledger and key root entries must match ingestEdge, and an immutable ConfigMap guards upgrades. No released image includes this route yet; keep it off. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.92. Gate-only History admits Exact /v1/session-intel/work-groups through relaygate for scopes sessions/all. Requires a reviewed relaygate build implementing relaygate#59; b67e552 lacks the handler. Image pins are unchanged; no runtime qualification or release is implied.'
+    - id: sessions-pipeline-0.8.92
+      status: planned
+      current: false
       charts: { sessions-pipeline: 0.8.92, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.23 }
       depends:
         sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.23, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -511,6 +540,7 @@ compatibility:
       notes: 'Carries 0.8.89. Adds operatorSessionErase.api.ownerEnabled (default false): when true it renders SESSION_ERASE_OWNER_API_ENABLED=1 on the ingest edge only (the owner-only erase behind Control capabilities.session_delete_own), and the render fails unless api.enabled is also true. It needs a services image with the owner erase and its migration 20261211001000 (not yet pinned or qualified). The hoopdb migrate Job applies that migration whenever such an image is deployed, even with ownerEnabled false (it only adds a table and functions and is inert while the flag is off); deploy that image only as part of a qualified release. Images and default renders are unchanged.'
     - id: sessions-pipeline-0.8.90
       status: planned
+      current: false
       charts: { sessions-pipeline: 0.8.90, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.22 }
       depends:
         sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.22, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -3170,9 +3200,24 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.142
+    - id: agent-relay-0.7.143
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.143, relay-control: 0.4.37, relay-webapp: 0.2.10 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.93, relay-control: 0.4.37, relay-webapp: 0.2.10, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.15 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.142. Gate-only History admits Exact /v1/session-intel/work-groups through relaygate for scopes sessions/all. Requires a reviewed relaygate build implementing relaygate#59; b67e552 lacks the handler. Image pins are unchanged; no runtime qualification or release is implied.'
+    - id: agent-relay-0.7.142
+      status: planned
+      current: false
       charts: { agent-relay: 0.7.142, relay-control: 0.4.37, relay-webapp: 0.2.10 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -3187,6 +3232,7 @@ compatibility:
       notes: 'Carries agent-relay 0.7.141 and sessions-pipeline 0.8.92 with default-off Share transcript read wiring. No Share feature, image or migration is enabled.'
     - id: agent-relay-0.7.141
       status: planned
+      current: false
       charts: { agent-relay: 0.7.141, relay-control: 0.4.37, relay-webapp: 0.2.10 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:

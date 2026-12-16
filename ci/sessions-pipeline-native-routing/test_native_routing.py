@@ -122,7 +122,7 @@ class NativeRouting(unittest.TestCase):
         self.assertEqual([(p["path"], p["pathType"]) for p in paths], [
             ("/v1/sessions", "Prefix"), ("/v1/delivery", "Prefix"), ("/v1/digest", "Prefix"), ("/v1/relayfacts", "Prefix"), ("/v1/coordination", "Prefix"),
             ("/v1/events", "Exact"), ("/v1/ingest", "Exact"),
-            ("/v1/auth/token/refresh", "Exact"), ("/v1/auth/token/revoke", "Exact"), ("/v1/onboarding/heartbeat", "Exact"), ("/v1/upload-consent", "Exact")])
+            ("/v1/auth/token/refresh", "Exact"), ("/v1/auth/token/revoke", "Exact"), ("/v1/onboarding/heartbeat", "Exact"), ("/v1/upload-consent", "Exact"), ("/v1/session-intel/work-groups", "Exact")])
         self.assertEqual({p["backend"]["service"]["name"] for p in paths}, {"routing-test-relaygate"})
         self.assertEqual({p["backend"]["service"]["port"]["number"] for p in paths}, {8080})
         # relayfactsRoutes=false (an external relaygate on an image that does not proxy them) drops exactly those two.
@@ -156,6 +156,30 @@ class NativeRouting(unittest.TestCase):
             self.assertIn("networkPolicy.gateOnlyControlDirect=true requires networkPolicy.controlFrom", bad.stderr)
         self.render({**gate, "ingestEdge": {"networkPolicy": {"enabled": False}}}, error="requires ingestEdge.networkPolicy.enabled=true")
         self.render({**gate, "sessionReadApi": {"networkPolicy": {"enabled": False}}}, error="requires networkPolicy.enabled=true")
+
+    def test_work_groups_both_gate_scopes_and_gate_off(self):
+        path = "/v1/session-intel/work-groups"
+        for scope in ("sessions", "all"):
+            docs = self.render({"global": {"relaygate": {"gateOnly": {"enabled": True, "scope": scope}}},
+                "ingestEdge": {"networkPolicy": {"enabled": True}},
+                "sessionReadApi": {"networkPolicy": {"enabled": True}}})
+            paths = self.ingress(docs)["spec"]["rules"][0]["http"]["paths"]
+            exact = [p for p in paths if p["path"] == path]
+            self.assertEqual(len(exact), 1)
+            self.assertEqual(exact[0]["pathType"], "Exact")
+            self.assertEqual(exact[0]["backend"]["service"], {"name": "routing-test-relaygate", "port": {"number": 8080}})
+            for unknown in (path + "/child", path + "X", "/v1/session-intel/unknown", "/admin", "/internal", "/unknown"):
+                self.assertFalse(any(p["path"] == unknown or (p["pathType"] == "Prefix" and
+                    unknown.startswith(p["path"].rstrip("/") + "/")) for p in paths), unknown)
+            for name in ("routing-test-read-api", "routing-test-ingest-edge"):
+                policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == name)
+                for rule in policy["spec"]["ingress"]:
+                    self.assertEqual(rule["from"], [{"podSelector": {"matchLabels": {
+                        "app.kubernetes.io/name": "relaygate", "app.kubernetes.io/instance": "routing-test"}}}])
+        paths = self.ingress(self.render())["spec"]["rules"][0]["http"]["paths"]
+        # Gate off deliberately retains the existing /v1 Reader prefix.
+        self.assertEqual(next(p for p in paths if p["path"] == "/v1")["backend"]["service"]["name"], "routing-test-read-api")
+        self.assertFalse(any(p["path"] == path for p in paths))
 
     def test_exact_paths_bind_to_actual_service_ports_not_container_ports(self):
         docs = self.render({"sessionReadApi": {"port": 8092}, "ingestEdge": {"port": 8093}})

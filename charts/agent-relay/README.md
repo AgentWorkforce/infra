@@ -1123,3 +1123,12 @@ Cloud SQL networking and database/user provisioning remain operator work.
 The headless API supports both `/api/v1` and
 Desktop/Dashboard `/cloud/api/v1` routes, including secure browser login,
 workspace-scoped session search, and replay.
+
+
+Gate-only History routing admits Exact `GET /v1/session-intel/work-groups`
+through relaygate for scope `sessions` or `all`. This requires a reviewed
+relaygate build implementing [relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59),
+pinned by verified image digest and source merge SHA; **b67e552 does not support
+it**, and the existing image pins do not establish compatibility. See the
+[work-group route and release prerequisites](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
+for gate-off behavior, private-listener boundaries and the EO staging allowlist.

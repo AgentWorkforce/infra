@@ -47,8 +47,9 @@ paths on the history host. Cast (scope all only): the Relaycast allowlist.
 Everything else on a gated host is denied at the edge, /internal and /admin
 explicitly. Keep in step with sessions-pipeline nativeRouting and the relaycast
 chart's gate-only ingress (docs/self-hosted-relaygate.md lists them). */ -}}
+{{- /* work-groups requires relaygate#59; relaygate enforces GET-only and workspace/ACL safety. */ -}}
 {{- define "agent-relay.gate.historyExact" -}}
-{{- list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" | toJson -}}
+{{- list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" "/v1/session-intel/work-groups" | toJson -}}
 {{- end }}
 {{- /* /v1/relayfacts and /v1/coordination are routed unless
 global.relaygate.gateOnly.relayfactsRoutes is false (on by default): the

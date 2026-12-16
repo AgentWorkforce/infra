@@ -139,7 +139,7 @@ History routes relaygate serves on the history host: `/v1/sessions`,
 `/v1/delivery` (batches, limits, admission, sessions/selection, records) and
 `/v1/digest` (Prefix; plus `/v1/relayfacts` and `/v1/coordination` unless
 `relayfactsRoutes` is `false`), and `/v1/events`, `/v1/ingest`, `/v1/auth/token/refresh`,
-`/v1/auth/token/revoke`, `/v1/onboarding/heartbeat` and `/v1/upload-consent`
+`/v1/auth/token/revoke`, `/v1/onboarding/heartbeat`, `/v1/upload-consent` and `/v1/session-intel/work-groups`
 (Exact). relaygate refuses any child it does not proxy with
 `404 relaygate_route_not_proxied`; `/v1/delivery/records` and `/v1/digest/*`
 are aggregate reads, allowed only to `policy.sessionAggregates` groups.
@@ -694,7 +694,7 @@ the per-session views), `/v1/delivery` and `/v1/digest` (prefix),
 `/v1/relayfacts` and `/v1/coordination` (prefix, unless
 `global.relaygate.gateOnly.relayfactsRoutes` is `false`), and `/v1/events`, `/v1/ingest`,
 `/v1/auth/token/refresh`, `/v1/auth/token/revoke`, `/v1/onboarding/heartbeat`,
-`/v1/upload-consent` (exact).
+`/v1/upload-consent` and `/v1/session-intel/work-groups` (exact).
 
 Not proxied, so gate-only breaks them for public clients:
 
@@ -721,3 +721,33 @@ Not proxied, so gate-only breaks them for public clients:
 - relaycast `runtime.backend: durable-actors`: actors fetch Relaycast's public
   URL from their sandbox, which now reaches relaygate; gate-only is not verified
   with that backend.
+
+
+### Work-group reads
+
+`GET /v1/session-intel/work-groups` is admitted as an **Exact** History
+path to relaygate with gate-only scope `sessions` or `all`, including EKS ALB,
+GKE, Traefik and sessions-pipeline `nativeRouting`. Ingress selects paths;
+relaygate enforces GET-only, Control read-token/reader_kind authentication,
+workspace binding and aggregate/session ACL visibility. Subpaths and unknown
+session-intel paths remain denied. No direct Reader bypass is added, and both
+reader and ingest NetworkPolicies remain gated. The private Sessions listener
+remains reachable only by Control, never a public edge backend.
+
+This route requires a reviewed relaygate build implementing
+[relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59), pinned by
+its verified immutable image digest and source merge SHA after a separately
+approved publication. **b67e552f7faccbf2cff7a82400ee224f9f07f020 does not implement
+this handler**; existing chart/fixture image pins do not establish support.
+Until that build is available the gate fails closed. The chart change alone
+cannot enable work-group reads. EO must retain its staging single-workspace
+allowlist `c6f63f49-89fa-4364-8345-5abb6811f006`, then pin the reviewed infra SHA
+and verified gate digest and rerun final/preparation/rollback renders while
+retaining bootstrap, roster and approval gates.
+
+With gate-only disabled, the umbrella History edges deliberately keep their
+existing read allowlists: work-groups remains denied. The standalone
+`scripts/selfhost/eks-alb-ingress.sh` has no gate-only mode and keeps the same
+denial; use the chart's gated EKS edge for this feature. Ungated nativeRouting
+retains its existing `/v1` Reader prefix and delegates route/method/auth checks
+to the Reader. Neither behavior changes the gated boundary.
