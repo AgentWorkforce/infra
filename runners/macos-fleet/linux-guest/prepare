@@ -11,3 +11,6 @@ p.write_bytes(v+b'\n'*(-len(v)%512))
 PY
 chmod 644 init.disk
 docker build -t linuyc-ci:1 .
+docker build --target guest -t linuyc-ci-guest:latest .
+docker build --target host -t linuyc-ci-vmm:latest .
+docker build -f Dockerfile.jammy -t linuyc-ci:jammy .

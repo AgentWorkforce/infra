@@ -20,6 +20,13 @@ export PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
 export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/build/.cargo HOME=/home/build USER=build LOGNAME=build LANG=C.UTF-8
 export https_proxy=http://10.0.2.100:3128 http_proxy=http://10.0.2.100:3128
 export HTTPS_PROXY=$https_proxy HTTP_PROXY=$http_proxy
+printf '127.0.0.1 localhost\n::1 localhost\n' > /etc/hosts
+export NO_PROXY=localhost,127.0.0.1,::1
+export no_proxy=$NO_PROXY
+if grep -qx 'ID=ubuntu' /etc/os-release; then
+    pkg-config --modversion gtk4 | grep '^4\.6\.'
+    command -v xvfb-run xauth dpkg-deb
+fi
 cd /runner
 test ! -e .fleet-marker
 touch .fleet-marker

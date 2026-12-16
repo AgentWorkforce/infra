@@ -1,0 +1,19 @@
+FROM linuyc-ci-guest:latest AS base
+FROM ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS guest
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash git curl ca-certificates build-essential python3 libgtk-4-dev librsvg2-common pkg-config xvfb xauth x11-utils xdotool dbus-x11 fonts-dejavu-core libssl-dev libicu70 libkrb5-3 liblttng-ust1 zstd zip unzip xz-utils procps kmod iproute2 file rsync jq libsqlite3-dev && apt-get clean && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 build
+COPY --from=base /lib/modules/ /usr/lib/modules/
+COPY --from=base /boot/ /boot/
+COPY --from=base /usr/local/cargo /usr/local/cargo
+COPY --from=base /usr/local/rustup /usr/local/rustup
+COPY --from=base --chown=10001:10001 /runner /runner
+RUN mkdir -p /var/tmp && pkg-config --modversion gtk4 |grep '^4\.6\.' && test -f /usr/sbin/runuser
+FROM linuyc-ci-vmm:latest AS host
+FROM host AS fs
+COPY --from=guest / /guest/
+COPY init.sh /guest/fleet-init
+RUN chmod 755 /guest/fleet-init && cp /guest/boot/vmlinuz-* /kernel && cp /guest/boot/initrd.img-* /initrd && truncate -s 24G /root.raw && mkfs.ext4 -q -F -d /guest /root.raw && qemu-img convert -f raw -O qcow2 /root.raw /root.qcow2
+FROM host
+COPY --from=fs /kernel /initrd /root.qcow2 /
+COPY relay-proxy /usr/local/bin/relay-proxy
+RUN chmod 755 /usr/local/bin/relay-proxy
+USER 10001
