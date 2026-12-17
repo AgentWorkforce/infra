@@ -160,6 +160,34 @@ helm_upgrade_release() {
   helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@"
 }
 
+# The one way to read a kubectl or helm JSON answer that a decision depends on:
+#   read_json KIND OUT ERR COMMAND...
+# 0 only when COMMAND succeeded AND printed exactly one complete JSON document of that KIND, in OUT.
+# An exit code of 0 is not enough: an empty, cut off or doubled answer gives jq nothing (or too much)
+# to look at, and "nothing found" must never be read from it. On failure ERR says why, OUT is empty.
+#   List            a Kubernetes List: items is an array of named objects, and it is the last page
+#   Values          helm get values --all: an object      UserValues  the same, or null (no values)
+#   History         helm history --max 1: one revision with its status and chart
+#   Object/NAME     the Kubernetes object of that name
+read_json() {
+  local kind="$1" out="$2" err="$3"; shift 3
+  if ! "$@" > "$out" 2>"$err"; then : > "$out"; return 1; fi
+  jq -es --arg kind "${kind%%/*}" --arg name "${kind#*/}" '
+    def text: type == "string" and . != "";
+    length == 1 and (.[0] |
+      if $kind == "List" then type == "object" and ((.kind | type) == "string" and (.kind | endswith("List")))
+          and (.items | type) == "array" and all(.items[]; type == "object" and (.metadata | type) == "object" and (.metadata.name | text))
+          and ((.metadata.continue // "") == "")
+      elif $kind == "Values" then type == "object"
+      elif $kind == "UserValues" then type == "object" or . == null
+      elif $kind == "History" then type == "array" and length == 1
+          and (.[0] | type == "object" and (.revision | type) == "number" and (.status | text) and (.chart | text))
+      elif $kind == "Object" then type == "object" and (.metadata | type) == "object" and .metadata.name == $name
+          and ((.data // {}) | type) == "object"
+      else false end)' "$out" >/dev/null 2>&1 && return 0
+  : > "$out"; echo "the answer is not one complete JSON document of the expected form" > "$err"; return 1
+}
+
 # The cluster's Kubernetes version and API versions, so a render (08, 09) sees what
 # helm upgrade sees (helm template alone assumes its built-in defaults; the chart
 # branches on .Capabilities.APIVersions and .Capabilities.KubeVersion).
@@ -267,7 +295,7 @@ backup_secrets() { # label
   acc="$(private_tmp)"; j="$(private_tmp)"; err="$(private_tmp)"
   : > "$acc"
   for name in "${INSTALL_SECRETS[@]}"; do
-    if k get secret "$name" -o json > "$j" 2>"$err"; then
+    if read_json "Object/$name" "$j" "$err" k get secret "$name" -o json; then
       jq -c '{apiVersion:"v1",kind:"Secret",type:.type,metadata:{name:.metadata.name,namespace:.metadata.namespace},data:(.data // {})}' \
         < "$j" >> "$acc" || { bad "Secret $name: unreadable JSON"; return 2; }
       found=$((found + 1))
@@ -378,6 +406,54 @@ const buf = Buffer.from(sec, "utf8");
 ' 2>&1 | tail -n1
 }
 
+# What a psql Job script may print of psql: psql_why_into FILE puts why() and ans() in front of FILE.
+# psql quotes parts of a connection URL it can't use (a password with an unescaped / or @ shows up as
+# a "port" or a "host name", one with %3A as the user). So no psql text is ever passed on: why() names
+# one of the fixed reasons below, with the SQLSTATE a server error carries (VERBOSITY=verbose), and
+# ans() keeps the answer of a query that worked without the warnings psql prints beside it. Both run
+# in the pod, so the Job log is clean too.
+psql_why_into() {
+  local t; t="$(private_tmp)"
+  { cat <<'WHY'
+ans() { printf '%s\n' "$1" | grep -vE '^(psql:|WARNING:|NOTICE:|DETAIL:|HINT:|LOCATION:|BEGIN$|COMMIT$)'; }
+why() { # psql-output
+  case "$1" in
+    "psql: "*) # no session
+      case "$1" in
+        *"could not translate host name"*) w="host not found (check the host, and that special characters in the password are percent-encoded)" ;;
+        *"authentication failed"*|*"no password supplied"*) w="authentication failed" ;;
+        *"is not permitted to log in"*) w="the login may not log in (NOLOGIN)" ;;
+        *"no pg_hba.conf entry"*) w="the server has no access rule for this login (pg_hba.conf)" ;;
+        *"timeout expired"*|*"timed out"*) w="timeout" ;;
+        *"Connection refused"*) w="connection refused" ;;
+        *"too many "*|*"remaining connection slots"*) w="too many connections" ;;
+        *SSL*|*certificate*) w="TLS failure" ;;
+        *FATAL:*database*"does not exist"*) w="the database does not exist (or the connection URL is malformed)" ;;
+        *FATAL:*"permission denied"*) w="permission denied" ;;
+        *) w="psql could not use the connection URL, or could not connect (its message may quote the URL, so it is not shown)" ;;
+      esac ;;
+    *)
+      c="$(printf '%s\n' "$1" | sed -nE 's/^(psql:<stdin>:[0-9]+: )?(ERROR|FATAL|PANIC): +([0-9A-Z]{5}): .*/\3/p' | head -n 1)"
+      case "$c:$1" in
+        42P01:*|3F000:*|*"relation "*"does not exist"*|*"schema "*"does not exist"*) w="missing relation" ;;
+        42501:*|*"permission denied"*) w="permission denied" ;;
+        42883:*) w="missing function" ;;
+        57014:*|*"statement timeout"*|*"lock timeout"*) w="timeout" ;;
+        25006:*) w="refused: the session is read-only" ;;
+        *"needs an install with no erasure receipt"*) w="an erasure receipt already exists in this database" ;;
+        *"is bound to another eraser role"*) w="it is already bound to another eraser role" ;;
+        *"needs a bound attestation"*) w="the attestation or the eraser role is incomplete" ;;
+        *"server closed the connection"*|*"connection to server was lost"*|57P0[123]:*) w="the connection was lost" ;;
+        *) w="database error (its text is not shown; see the PostgreSQL log)" ;;
+      esac
+      [ -z "$c" ] || w="$w, SQLSTATE $c" ;;
+  esac
+  printf '%s' "$w"
+}
+WHY
+    cat "$1"; } > "$t" && cat "$t" > "$1"
+}
+
 # Read-only database ownership check, run as a Job IN the cluster (RDS is reached
 # from pods; credentials stay in the pod). Each database is opened with the
 # login its own Secret key holds (in a broken install that is the master login)
@@ -390,11 +466,14 @@ db_ownership_check() {
   local script; script="$(private_tmp)"
   cat > "$script" <<'SH'
 set -u
+command -v why >/dev/null && command -v ans >/dev/null || { for d in relaycontrol relaycast hoopdb; do echo "DB $d ERROR the Job script is incomplete (psql_why_into did not run)"; done; echo DONE; exit 0; }
 check() { # db urlvar keytables...
   local db="$1" url="${!2:-}"; shift 2
   [ -n "$url" ] || { echo "DB $db ERROR no URL in the Secret"; return; }
   local q="SELECT count(*) FROM pg_tables WHERE tableowner = '$MASTER' AND schemaname NOT IN ('pg_catalog','information_schema')"
-  local n; n="$(psql "$url" -X -A -t -v ON_ERROR_STOP=1 -c "$q" 2>&1)" || { echo "DB $db ERROR $(printf '%s' "$n" | tr '\n' ' ' | head -c 140)"; return; }
+  local n; n="$(psql "$url" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$q" 2>&1)" || { echo "DB $db ERROR $(why "$n")"; return; }
+  n="$(ans "$n")"
+  case "$n" in ""|*[!0-9]*) echo "DB $db ERROR the table lookup gave no usable answer"; return ;; esac
   local rows="" t c sch
   for t in "$@"; do
     # A failed lookup is "unknown", never "no such table".
@@ -411,10 +490,12 @@ check() { # db urlvar keytables...
 check relaycontrol CONTROL_URL users workspaces organizations sessions agents
 check relaycast CAST_URL workspaces agents messages channels
 check hoopdb HOOP_URL session_index sessions session_events events
-# Which instance the Secrets point at (host only, never credentials).
-for v in CONTROL_URL CAST_URL HOOP_URL; do u="${!v:-}"; [ -n "$u" ] && printf '%s\n' "$u" | sed -E 's#^[a-z]+://([^@/]*@)?([^:/?]+).*#HOST \2#'; done | sort -u
+# Which instance the Secrets point at (host only, never credentials). Only a well-formed URL shows its
+# host: in a malformed one, what looks like the host can be a part of the password.
+for v in CONTROL_URL CAST_URL HOOP_URL; do u="${!v:-}"; [ -n "$u" ] && printf '%s\n' "$u" | sed -nE -e 's#^[a-z]+://([^@/]*@)?([A-Za-z0-9._-]+)(:[0-9]+)?([/?][^@]*)?$#HOST \2#p' -e t -e 's#.*#HOST (unreadable-URL)#p'; done | sort -u
 echo "DONE"
 SH
+  psql_why_into "$script"
   k delete job "$name" --ignore-not-found >/dev/null 2>&1
   k delete cm "$name" --ignore-not-found >/dev/null 2>&1
   k create cm "$name" --from-file=check.sh="$script" >/dev/null || { echo "DB all ERROR can't create the check ConfigMap"; return 1; }

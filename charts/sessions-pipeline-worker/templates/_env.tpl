@@ -51,8 +51,11 @@ unless a separate mark_pass step runs, which this chart does not have. */ -}}
 
 {{/*
 Operator session erase fence opt-in (components.<name>.eraseFence.enforced):
-only the fence-aware bob-costas and referee, and only with the /readyz
-readiness gate that holds claims until the fence capability is verified.
+only the fence-aware bob-costas and referee, plus the managed session-brief
+(nativeBrief), and only with the /readyz readiness probe. On session-brief a
+fence-capable image holds /readyz at 503 and claims nothing until it has
+verified the fence. On bob-costas and referee /readyz covers HoopDb and the
+migration ledger only, not the fence.
 */}}
 {{- define "sessions-pipeline-worker.validateEraseFence" -}}
 {{- range .Values.extraEnv }}{{ if eq (.name | default "") "SESSION_ERASE_FENCE_ENFORCED" }}{{ fail "sessions-pipeline-worker: extraEnv must not set SESSION_ERASE_FENCE_ENFORCED: use components.<name>.eraseFence.enforced" }}{{ end }}{{ end -}}
@@ -63,10 +66,17 @@ readiness gate that holds claims until the fence capability is verified.
 {{- $enforced := get $c.eraseFence "enforced" -}}
 {{- if not (kindIs "bool" $enforced) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced must be a boolean" $n) }}{{ end -}}
 {{- if $enforced -}}
-{{- if not (has $n (list "bob-costas" "referee")) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced is supported only on bob-costas and referee" $n) }}{{ end -}}
-{{- if not $.Values.workerHealth.enabled }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced requires workerHealth.enabled=true (the /readyz fence gate)" $n) }}{{ end -}}
+{{- if not (or (has $n (list "bob-costas" "referee")) (and (eq $n "session-brief") (eq (toString $.Values.nativeBrief.enabled) "true"))) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced is supported only on bob-costas and referee, and on session-brief with nativeBrief.enabled=true" $n) }}{{ end -}}
+{{- if not $.Values.workerHealth.enabled }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced requires workerHealth.enabled=true (the /readyz readiness gate)" $n) }}{{ end -}}
 {{- $probe := dig "httpGet" dict ($.Values.workerHealth.readinessProbe | default dict) -}}
 {{- if or (ne ($probe.path | default "") "/readyz") (not (has (toString $probe.port) (list "health" (toString $.Values.workerHealth.port)))) }}{{ fail (printf "sessions-pipeline-worker: components.%s.eraseFence.enforced requires workerHealth.readinessProbe httpGet /readyz on the health port (workerHealth.port)" $n) }}{{ end -}}
+{{- if eq $n "session-brief" -}}
+{{- /* Only the canonical-input sweep is qualified beside the erase: it arms new and changed sessions by itself. A push
+producer would arm wakeups from the fenced indexer, whose role cannot write them, and the first-summary lane adds a
+second, unqualified worker. nativeBrief already fixes the sweep above 0, the workspace list and the Secret reference. */ -}}
+{{- if eq (toString $.Values.nativeBrief.push.enabled) "true" }}{{ fail "sessions-pipeline-worker: components.session-brief.eraseFence.enforced requires nativeBrief.push.enabled=false (the sweep arms new and changed sessions)" }}{{ end -}}
+{{- if eq (toString $.Values.nativeBrief.firstSummary.enabled) "true" }}{{ fail "sessions-pipeline-worker: components.session-brief.eraseFence.enforced requires nativeBrief.firstSummary.enabled=false (the first-summary lane is not qualified beside the erase)" }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

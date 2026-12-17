@@ -428,6 +428,20 @@ components:
     fullnameOverride: ""
     replicas: 1
     env: []
+    # Operator session erase fence for the model-brief worker. true renders
+    # SESSION_ERASE_FENCE_ENFORCED="1": every brief write is checked against
+    # the erase fences, and a fence-capable image keeps /readyz at 503 and
+    # claims nothing until it can read them. An older image ignores the
+    # setting. It requires nativeBrief.enabled, workerHealth.enabled, a /readyz
+    # readinessProbe, nativeBrief.push.enabled=false (the sweep arms new and
+    # changed sessions) and nativeBrief.firstSummary.enabled=false. The
+    # sessions-pipeline chart admits the worker beside the erase only with it
+    # set and nativeBrief.image listed in
+    # global.operatorSessionErase.fenceCapableBriefDigests. While erase is on,
+    # never turn this off on a running worker: to roll back, set replicas to 0
+    # and keep it there until a fenced worker is ready again.
+    eraseFence:
+      enforced: false
     resources:
       requests: { cpu: 25m, memory: 128Mi }
       limits: { memory: 512Mi }
@@ -473,10 +487,12 @@ components:
     env:
       - name: BOB_COSTAS_MODEL
         value: "off"
-    # Operator session erase fence (bob-costas and referee only). true renders
-    # SESSION_ERASE_FENCE_ENFORCED="1": the worker verifies its fence
-    # capability and /readyz stays 503 (no new claims) until it does, so it
-    # requires workerHealth.enabled and a /readyz readinessProbe. Set it only
+    # Operator session erase fence (bob-costas and referee; session-brief has
+    # its own, above). true renders SESSION_ERASE_FENCE_ENFORCED="1" and
+    # requires workerHealth.enabled and a /readyz readinessProbe. On these two
+    # workers /readyz covers HoopDb and the migration ledger only: it does not
+    # check the fence, so a ready pod is no proof that the image is
+    # fence-capable. Set it only
     # with a fence-capable services image. The sessions-pipeline chart admits
     # these workers alongside the erase only with it set and an allowlisted
     # <repository>@sha256:<digest> worker image

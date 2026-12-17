@@ -435,6 +435,49 @@ summary from `bob-costas` and no status from `referee`); agree it with the insta
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 
+**A running `session-brief`** (AI titles and summaries) counts as a legacy
+worker that must be at zero replicas, unless `08` verifies all of this on the
+running Deployments: it carries `SESSION_ERASE_FENCE_ENFORCED=1`
+(`components.session-brief.eraseFence.enforced: true` in the release), runs the
+ingest edge's image pinned by digest, that image is in
+`global.operatorSessionErase.fenceCapableBriefDigests`, its Locker and key root
+are the ingest edge's, push and the first-summary lane are off, and it is ready
+on `/readyz`. `08` names each missing condition and never turns the opt-in on
+itself. Each setting is read from the one container with the literal
+`SERVICE=session-brief` (every gated role likewise).
+A sidecar with its own image is ignored; a second worker container, `envFrom`,
+`valueFrom` or a repeated setting is refused. `update.sh` pauses at
+`legacy-workers` in the same case. To roll it back, scale it to zero; never
+turn its fence or the erase off while it runs.
+
+**Only the current rollout counts.** One rule covers the read API, the search
+consumer, the ingest edge, relay-control and the legacy workers. Every pod must
+belong to the current revision of a running Deployment, by owner UID, and none
+may be terminating. Zero replicas counts only when the scale-down is observed
+and no pod is left. A stage waits for the pods it replaces, so a normal upgrade
+needs no cleanup. If `08` names a pod that will not go by itself (an orphan, or
+a `Failed` pod not reported as stopped), it prints the delete command. A
+`Failed` or `Succeeded` pod whose containers are all reported stopped is ignored.
+
+**Cluster access for `08`** (the namespace only): get and list on
+`deployments`, `replicasets`, `pods`, `jobs`, `configmaps` and `secrets`, get
+on `pods/log`, and create on `pods/exec` for `--check` once the API is on. A stage also needs
+watch on `deployments` and `pods`, create, patch and delete on `jobs` and
+`configmaps`, create on `secrets`, and what `helm upgrade` needs. If the login
+can't list `deployments`, `replicasets` or `pods`, the fence, bytes and api
+stages refuse. `--stage bytes-off` then refuses too, because it can't prove
+that the erase API is off. The same three stages refuse if `jobs` can't be
+listed, or a Job carries the fence or uses `envFrom` (which could bring it); the
+rollback stages only warn about it.
+
+**Before you activate it**, finish the
+[Before activation](../../../../docs/operator-session-erase-upgrade.md#before-activation)
+checks: Helm values against the live state, no other writer on the database, and
+current evidence of the OpenSearch role mapping. `08` does not do them. With the
+fence-aware workers, `--stage bytes` and `--stage api` also read the one-time
+worker transition from the database and refuse without it; `--check` never reads
+the database and reports it as `UNKNOWN`.
+
 **S3 key or eraser role.** The eraser never reuses the ingest writer's
 identity. Pick one:
 - *Static key* (default): the AWS admin creates an IAM user with only the

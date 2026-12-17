@@ -30,8 +30,9 @@ false until it exists. `--stage api-off` clears it together with the API.
 All controls default to `false`. A default render is unchanged.
 
 Two rollout paths exist. Without fenced workers, every legacy worker is at zero
-(Roll out, step 2A). With fenced workers, a fence-aware `bob-costas` and/or
-`referee` keeps running beside the erase (step 2B). That needs four more
+(Roll out, step 2A). With fenced workers, a fence-aware `bob-costas`,
+`referee` and/or native `session-brief` keeps running beside the erase (step
+2B). That needs four more
 default-off settings, enabled together with the fence in step 3:
 `global.operatorSessionErase.workerTransition.enabled`,
 `global.operatorSessionErase.unverifiedOutcome.enabled` (the `erased_unverified`
@@ -202,6 +203,84 @@ each worker's `eraseFence.enforced`.
      sessions are refused, until the pipeline ships scoped analysis support.
      `ERASE_ACCEPT_SOURCE_COLLISIONS=yes` lets 08 enable the API for the rest.
 
+## Before activation
+
+Do these checks on the day of the change, before step 3 of Roll out, and keep
+the output with the change record. `08-session-erase.sh` does not do them for
+you. If one fails or stays unknown, do not go on.
+
+1. **Reconcile Helm values with the live state.** `08` reads these settings from
+   the release's Helm values only, so a live edit or an unfinished rollout can
+   differ from what it reports: `sessionReadApi.search.clickhouse`,
+   `worker.sessionAnalysis`, the search consumer count,
+   `ingestEdge.admission.mode`, `ingestEdge.uploadDirect.mode`,
+   `relay-control.historyUpload.mode`, `ingestEdge.postgres.poolMax` and
+   `ingestEdge.networkPolicy`. Compare the deployed manifest with the cluster:
+
+   ```sh
+   helm -n <namespace> get manifest <release> | kubectl -n <namespace> diff -f -
+   kubectl -n <namespace> get deploy,statefulset,job,cronjob,networkpolicy
+   ```
+
+   `kubectl diff` exits 0 with no output when they match. Explain or revert each
+   difference with a reviewed Helm upgrade, then compare again. `kubectl diff`
+   does not show objects that exist only in the cluster: account for every
+   object in the second list that the manifest does not have.
+2. **Confirm that nothing else writes to this database.** `08` sees only the
+   objects that carry this release's `app.kubernetes.io/instance` label, in this
+   namespace. It can't see another release, namespace or cluster, a pod without
+   the label, or a script or person with a database login.
+   - List every release, namespace and cluster that can reach the database, and
+     compare the database host and name each one uses.
+   - As the database admin, list the sessions connected now, and match each one
+     to a known pod of this release or a known admin:
+
+     ```sql
+     SELECT usename, application_name, client_addr, backend_start, state
+     FROM pg_stat_activity WHERE datname = current_database();
+     ```
+
+     This shows current connections only. Also account for every login role that
+     can write, and for scheduled jobs that are idle now.
+
+   **An unknown writer, or one shared with another release, blocks activation.**
+   Stop it or move it to its own database first. Scaling this release's workers
+   to zero does not cover it.
+3. **OpenSearch role mapping, before the bytes stage (step 4).** This applies
+   when the search backend is OpenSearch with fine-grained access control and the
+   eraser uses the AWS role (`opensearch.auth: sigv4`). The record that
+   `02-opensearch-roles.sh` leaves on the operator's machine and
+   `ERASE_OPENSEARCH_ROLE_MAPPED=yes` only state that the mapping was right
+   once. Get current evidence from the domain:
+   - run `ERASER_ROLE_ARN=<eraser role ARN> bash 02-opensearch-roles.sh --check`,
+     which verifies the mapping again without changing OpenSearch; or
+   - if the mapping was made another way, have the OpenSearch admin read
+     `GET _plugins/_security/api/rolesmapping/<role>` and
+     `GET _plugins/_security/api/roles/<role>`. The mapping must name exactly the
+     eraser role, and the role must match the one in Prepare, step 4.
+
+   Set `ERASE_OPENSEARCH_ROLE_MAPPED=yes` only with that evidence.
+4. **Worker transition (path B).** `08-session-erase.sh --check` never reads the
+   database, so it reports the one-time worker transition as `UNKNOWN`. A record
+   on the operator's machine is not proof either: a database restore undoes the
+   selection and leaves the record. `--stage bytes` and `--stage api` read it from
+   the database in a read-only Job and refuse without it. To prove it at any
+   time, run `--stage fence` again: with the fence on, it does the same read,
+   runs no Helm upgrade if the transition is selected, and asks before it selects
+   one. After any database restore, run it before bytes or the API.
+
+5. **Jobs that carry the fence.** Before each forward stage, `08` refuses if a
+   Job of this release sets `SESSION_ERASE_FENCE_ENFORCED` on a container or init
+   container (`valueFrom` included), or uses `envFrom`, which could set it. It
+   can't see these cases, so check them yourself:
+   - a command, script or image that sets the variable itself;
+   - a `CronJob`, whose next Job does not exist yet
+     (`kubectl -n <namespace> get cronjob -o yaml`);
+   - a Job without the `app.kubernetes.io/instance` label, or in another
+     namespace.
+
+   Any of them with the variable blocks activation until it is removed.
+
 ## Roll out
 
 1. Drain any asynchronous ingest admission work and revoke/drain outstanding
@@ -216,7 +295,7 @@ each worker's `eraseFence.enforced`.
    projections; it cannot erase ClickHouse projections. Set
    `worker.sessionAnalysis.enabled: false` (the chart refuses it while enabled,
    even at zero replicas). `hoopdb-indexer` and every legacy worker other than a
-   fenced `bob-costas` or `referee` must be at zero on both paths. Then choose one
+   fenced `bob-costas`, `referee` or `session-brief` must be at zero on both paths. Then choose one
    path:
 
    A. **Without fenced workers.** Scale every `worker.components.*`
@@ -241,9 +320,40 @@ each worker's `eraseFence.enforced`.
         `erased_unverified` receipt state first. An older relay-control
         answers such a receipt with 502, and an older relay-web rejects it.
 
+      The native model-brief worker (`session-brief`) may also stay active,
+      under the same rules and these:
+      - `worker.nativeBrief.image` is the ingest edge's image, and
+        `global.operatorSessionErase.fenceCapableBriefDigests` lists it. This
+        list is separate and empty: an image in `fenceCapableWorkerDigests`
+        can predate the brief fence, ignore the setting and write briefs for
+        erased sessions.
+      - `worker.components.session-brief.eraseFence.enforced: true`, with
+        `worker.nativeBrief.push.enabled` and
+        `worker.nativeBrief.firstSummary.enabled` false. The canonical-input
+        sweep (`worker.nativeBrief.sweepSeconds`) finds new and changed
+        sessions. The search consumer never gets `SESSION_BRIEF_ENABLED`: its
+        database role cannot write brief wakeups.
+      - `worker.nativeBrief.keyPrefix` matches `ingestEdge.keyRoot`, and the
+        `worker.locker` bucket, endpoint and region match
+        `ingestEdge.locker`.
+      - The model key stays in the Secret that
+        `worker.nativeBrief.openaiSecret` names.
+      - The migrations have given the worker's database role EXECUTE on the
+        fence-reader function. Do not grant it SELECT on the fence table.
+
+      On EKS with RDS, `08-session-erase.sh` (`--check` and every stage)
+      checks these conditions on the running `session-brief` and ingest edge
+      Deployments, and that the worker is ready. It names anything missing
+      and otherwise asks for zero replicas. Zero counts only once the
+      scale-down is observed and no worker pod is left, terminating ones
+      included. The same rule covers the read API, consumer, ingest edge and
+      relay-control: only pods of the current revision of a running Deployment
+      count. The script needs list access to Deployments, ReplicaSets and pods.
+
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.
-3. Enable the fence. Keep both API and byte deletion off.
+3. Finish [Before activation](#before-activation). Then enable the fence. Keep
+   both API and byte deletion off.
    - Path A: enable only `global.operatorSessionErase.fenceEnforced`.
    - Path B: in the same upgrade, enable all of these together:
      `global.operatorSessionErase.fenceEnforced`,
@@ -257,11 +367,14 @@ each worker's `eraseFence.enforced`.
      and `SESSION_ERASE_UNVERIFIED_OUTCOME=1`.
 
    Roll and verify the read API first, then the active consumer, then ingest,
-   then the fenced workers (path B). Each fenced worker's `/readyz` stays 503
-   until it verifies its fence. Every runtime Deployment must contain
+   then the fenced workers (path B). A fenced `session-brief` keeps `/readyz` at
+   503 until it has verified that it can read the fence. The `/readyz` of
+   `bob-costas` and `referee` covers HoopDb and the migration ledger only, so
+   for those two a ready pod does not prove a fence-capable image. Every runtime Deployment must contain
    `SESSION_ERASE_FENCE_ENFORCED=1`; bootstrap and migration Jobs must not.
-4. Enable `operatorSessionErase.bytes.enabled` with each store's eraser
-   identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
+4. With current evidence of the OpenSearch role mapping where it applies
+   (Before activation, item 3), enable
+   `operatorSessionErase.bytes.enabled` with each store's eraser identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
    PostgreSQL search Secret, the OpenSearch basic-auth Secret, or
    `opensearch.auth: sigv4`; plus `aws.roleArn` when either store uses the
    role. In role mode, confirm the ingest logs
@@ -300,3 +413,17 @@ database snapshot. After the first erase job or receipt exists, preserve the
 erase records and recover only with fence-capable images and values; never
 restore a pre-erase snapshot or reuse partially completed work with an older
 image.
+
+To roll back the fenced `session-brief` (its image, its fence-reader migration,
+or a worker that cannot verify the fence), keep the erase on and:
+
+1. Set `sessions-pipeline.worker.components.session-brief.replicas: 0`, for
+   every release and namespace that writes to this database, and wait until no
+   brief worker pod is left.
+2. Only then change the image or run the fence-reader rollback.
+3. Keep the workers at zero until a fence-capable image and the fence-reader
+   function are back. Then start one and wait for `/readyz` to pass.
+
+Never set `eraseFence.enforced: false` on a running worker, and never turn the
+erase off, to get briefs working again: an unfenced worker writes briefs for
+erased sessions. Existing titles and summaries stay while the worker is at zero.

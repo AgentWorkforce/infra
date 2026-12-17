@@ -45,7 +45,8 @@
 #                 (global.operatorSessionErase.fenceCapableWorkerDigests, helm show values), bob-costas
 #                 and referee keep running (summaries and status stay on; 08 --stage fence turns their
 #                 erase fence on) and only hoopdb-indexer goes to replicas 0 (the searchIndexer enqueues
-#                 its jobs); no pause. Older charts: stops and explains, unless --stop-legacy-workers: then
+#                 its jobs); no pause. A running session-brief must be verified by 08 --check from its
+#                 live state (fence, image, readiness); otherwise it pauses here. Older charts: stops and explains, unless --stop-legacy-workers: then
 #                 it sets sessions-pipeline.worker.components.<name>.replicas: 0 in VALUES and runs
 #                 03-install.sh. That is reduced functionality (stale session status, no new summaries,
 #                 no legacy backfill): agree it with the install owner and Agent Relay support first.
@@ -86,7 +87,7 @@
 #                 repository is kept; for a mirror it warns that the mirror must hold the new digest);
 #                 --dry-run with it prints each change. If 09 then does not finish (declined, refused,
 #                 failed) and Helm has no new revision, VALUES is put back. Digests in a qualification list
-#                 (global.operatorSessionErase.fenceCapableWorkerDigests) and in comments are not pins:
+#                 (global.operatorSessionErase.fenceCapableWorkerDigests, fenceCapableBriefDigests) and in comments are not pins:
 #                 never reported or changed. UPDATE_ALLOW_STALE_PINS=yes keeps them on purpose
 #   upgrade       the release's Deployments/StatefulSets are compared with the same images: one on
 #                 an older digest makes the upgrade step rerun (above), unless kept
@@ -592,8 +593,8 @@ def emit(repo, dig, j):
     origin = "release" if name in relrepo[b] else "mirror"
     print("REWRITE" if j in rewritten else "STALE", repo, dig, sorted(rel[b])[0], j + 1, origin, len(rel[b]))
 code = [re.split(r"(^|\s)#", l, maxsplit=1)[0] for l in lines]
-# Lines inside a qualification list (global.operatorSessionErase.fenceCapableWorkerDigests) are
-# not workload pins: never reported, never rewritten by --fix-pins.
+# Lines inside a qualification list (global.operatorSessionErase.fenceCapableWorkerDigests and
+# fenceCapableBriefDigests) are not workload pins: never reported, never rewritten by --fix-pins.
 policy = set()
 stack = []
 for i, c in enumerate(code):
@@ -609,7 +610,7 @@ for i, c in enumerate(code):
     else:
         while stack and stack[-1][0] > ind:
             stack.pop()
-    if any(k == "fenceCapableWorkerDigests" for _, k in stack):
+    if any(k in ("fenceCapableWorkerDigests", "fenceCapableBriefDigests") for _, k in stack):
         policy.add(i)
 def indent(c):
     m = re.match(r"^(\s*(?:-\s+)*)\S", c)
@@ -1298,6 +1299,14 @@ fence_aware_capable() {
   return "$FAC"
 }
 step_legacy_fence_aware() { # comps: the running legacy components
+  # 08 --check lists session-brief only when its live state does not prove every fence condition
+  # (a verified one is not in comps). It never counts as fence-aware here: 08 says what is missing.
+  if [[ " $1 " == *" session-brief "* ]]; then
+    warn "session-brief runs and 08 --check could not verify it beside the erase (its lines above name what is missing)."
+    sed -nE 's/^ *(TODO|FAIL) +(session-brief is not verified .*)$/    \2/p' "$CHECK_OUT" | tail -n1
+    result legacy-workers "STOPPED: session-brief is not verified beside the erase"
+    pause "session-brief must be verified by 08 --check or scaled to zero before the fence: fix what it names, or set sessions-pipeline.worker.components.session-brief.replicas: 0 in VALUES and run 03-install.sh" "" ""
+  fi
   export ERASE_FENCE_AWARE_WORKERS=1
   local kept stop
   kept="$(tr ' ' '\n' <<<"$1" | grep -vx 'hoopdb-indexer' | tr '\n' ' ' | sed 's/ *$//' || true)"

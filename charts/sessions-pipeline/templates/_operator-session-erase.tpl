@@ -38,8 +38,15 @@ edge image go through it, so a registry prefix never makes the same image look d
 {{- include "sessions-pipeline.operatorSessionErase.imageRef" (dict "repository" $image.repository "digest" $image.digest "registry" (.Values.global.imageRegistry | default "")) -}}
 {{- end -}}
 
-{{- /* An active legacy worker alongside the erase. Only bob-costas and referee are fence-aware, and only
-when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1 plus the /readyz gate) on the worker image
+{{- /* The image the native session-brief worker renders (nativeBrief.image), through the same resolver. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.briefImage" -}}
+{{- $image := dig "nativeBrief" "image" dict .Values.worker | default dict -}}
+{{- include "sessions-pipeline.operatorSessionErase.imageRef" (dict "repository" $image.repository "digest" $image.digest "registry" (dig "global" "imageRegistry" (.Values.global.imageRegistry | default "") .Values.worker | default "")) -}}
+{{- end -}}
+
+{{- /* An active legacy worker alongside the erase. Only bob-costas, referee and the native session-brief are
+fence-aware. session-brief has its own rules (fencedBrief, below). The other two run only
+when they opted in (eraseFence.enforced: SESSION_ERASE_FENCE_ENFORCED=1; their /readyz does not check the fence) on the worker image
 whose <repository>@sha256:<digest> is qualified in global.operatorSessionErase.fenceCapableWorkerDigests and is the
 very image the ingest edge runs, with workerTransition and unverifiedOutcome enabled. Bob Costas
 is qualified only extractive (BOB_COSTAS_MODEL unset, empty, off or extractive) on an S3 Locker. Every other legacy
@@ -47,17 +54,19 @@ writer stays scaled to zero. */ -}}
 {{- define "sessions-pipeline.operatorSessionErase.fencedWorker" -}}
 {{- $root := .root -}}
 {{- $name := .component -}}
-{{- if not (has $name (list "bob-costas" "referee")) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active (only bob-costas and referee can run alongside the erase)" $name) }}{{ end -}}
+{{- $brief := eq $name "session-brief" -}}
+{{- if not (has $name (list "bob-costas" "referee" "session-brief")) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active (only bob-costas and referee, and the fenced native session-brief, can run alongside the erase)" $name) }}{{ end -}}
 {{- $enforced := dig "eraseFence" "enforced" false .entry -}}
 {{- if not (and (kindIs "bool" $enforced) $enforced) }}{{ fail (printf "operator session erase requires every legacy worker Deployment scaled to zero; worker.components.%s is active without worker.components.%s.eraseFence.enforced=true" $name $name) }}{{ end -}}
-{{- $image := include "sessions-pipeline.operatorSessionErase.workerImage" $root -}}
+{{- $image := include (ternary "sessions-pipeline.operatorSessionErase.briefImage" "sessions-pipeline.operatorSessionErase.workerImage" $brief) $root -}}
+{{- if $brief }}{{ include "sessions-pipeline.operatorSessionErase.fencedBrief" (dict "root" $root "image" $image) }}{{ end -}}
 {{- if not $image }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.image.digest (the image pinned by @sha256:)" $name) }}{{ end -}}
-{{- if not (has $image ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.%s requires the rendered worker image %s (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests" $name $image) }}{{ end -}}
+{{- if and (not $brief) (not (has $image ($root.Values.global.operatorSessionErase.fenceCapableWorkerDigests | default list))) }}{{ fail (printf "operator session erase with an active worker.components.%s requires the rendered worker image %s (repository and digest) in global.operatorSessionErase.fenceCapableWorkerDigests" $name $image) }}{{ end -}}
 {{- $ingestImage := include "sessions-pipeline.operatorSessionErase.ingestImage" $root -}}
 {{- if ne $image $ingestImage }}{{ fail (printf "operator session erase with an active worker.components.%s requires the ingest edge and every fenced worker to run the same services image: the worker renders %s but ingestEdge.image is %s" $name $image $ingestImage) }}{{ end -}}
 {{- if not (dig "workerTransition" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.workerTransition.enabled=true (SESSION_ERASE_WORKER_TRANSITION on the ingest edge)" $name) }}{{ end -}}
 {{- if not (dig "unverifiedOutcome" "enabled" false $root.Values.global.operatorSessionErase) }}{{ fail (printf "operator session erase with an active worker.components.%s requires global.operatorSessionErase.unverifiedOutcome.enabled=true" $name) }}{{ end -}}
-{{- /* Every admitted fenced worker (bob-costas and referee) runs on the S3 Locker only. */ -}}
+{{- /* Every admitted fenced worker runs on the S3 Locker only. */ -}}
 {{- $provider := dig "locker" "provider" "s3" $root.Values.worker | default "s3" -}}
 {{- if ne (toString $provider) "s3" }}{{ fail (printf "operator session erase with an active worker.components.%s requires worker.locker.provider=s3, not %s" $name $provider) }}{{ end -}}
 {{- /* The env lists can change what the admitted Deployment runs: SERVICE and OTEL_SERVICE_NAME would replace or
@@ -77,6 +86,21 @@ and admit the two providers only as the literal s3 (never valueFrom). */ -}}
 {{- end -}}
 {{- end -}}
 
+{{- /* The native session-brief alongside the erase, on top of the fencedWorker rules. Its image has its own list:
+an image qualified for bob-costas and referee can predate the brief fence, ignore SESSION_ERASE_FENCE_ENFORCED and
+write briefs for erased sessions. The worker chart fixes the rest (nativeBriefEnv, validateEraseFence): canonical
+input, a sweep above 0, an explicit workspace list, org-prefix keys, the model key by Secret reference, push off and
+the /readyz probe. Here its Locker must be the one the fenced ingest edge writes. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.fencedBrief" -}}
+{{- $v := .root.Values -}}
+{{- if not .image }}{{ fail "operator session erase with an active worker.components.session-brief requires worker.nativeBrief.enabled=true and worker.nativeBrief.image.digest (the image pinned by @sha256:)" }}{{ end -}}
+{{- if not (has .image ($v.global.operatorSessionErase.fenceCapableBriefDigests | default list)) }}{{ fail (printf "operator session erase with an active worker.components.session-brief requires the rendered brief image %s (repository and digest) in global.operatorSessionErase.fenceCapableBriefDigests; fenceCapableWorkerDigests does not cover session-brief" .image) }}{{ end -}}
+{{- if ne (toString $v.worker.nativeBrief.keyPrefix) (toString $v.ingestEdge.keyRoot) }}{{ fail "operator session erase with an active worker.components.session-brief requires worker.nativeBrief.keyPrefix to match ingestEdge.keyRoot" }}{{ end -}}
+{{- range $field := list "bucket" "endpoint" "region" -}}
+{{- if ne (toString (get $v.worker.locker $field | default "")) (toString (get $v.ingestEdge.locker $field | default "")) }}{{ fail (printf "operator session erase with an active worker.components.session-brief requires worker.locker.%s to match ingestEdge.locker.%s" $field $field) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "sessions-pipeline.operatorSessionErase.validate" -}}
 {{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $global := .Values.global.operatorSessionErase | default dict -}}
@@ -88,6 +112,10 @@ right type, so false, "" or 0 never pass as an empty list, an empty object or fa
 {{- if and (hasKey $global "fenceCapableWorkerDigests") (not (kindIs "invalid" (get $global "fenceCapableWorkerDigests"))) }}{{ $fenceDigests = get $global "fenceCapableWorkerDigests" }}{{ end -}}
 {{- if not (kindIs "slice" $fenceDigests) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests must be a list" }}{{ end -}}
 {{- range $fenceDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^[a-z0-9]([a-z0-9._:-]*[a-z0-9])?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*@sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableWorkerDigests entries must be <repository>@sha256:<64 lowercase hex>, the full rendered worker image (registry included)" }}{{ end }}{{ end -}}
+{{- $briefDigests := list -}}
+{{- if and (hasKey $global "fenceCapableBriefDigests") (not (kindIs "invalid" (get $global "fenceCapableBriefDigests"))) }}{{ $briefDigests = get $global "fenceCapableBriefDigests" }}{{ end -}}
+{{- if not (kindIs "slice" $briefDigests) }}{{ fail "global.operatorSessionErase.fenceCapableBriefDigests must be a list" }}{{ end -}}
+{{- range $briefDigests }}{{ if not (and (kindIs "string" .) (regexMatch "^[a-z0-9]([a-z0-9._:-]*[a-z0-9])?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*@sha256:[0-9a-f]{64}$" .)) }}{{ fail "global.operatorSessionErase.fenceCapableBriefDigests entries must be <repository>@sha256:<64 lowercase hex>, the full rendered brief image (registry included)" }}{{ end }}{{ end -}}
 {{- $unverified := dict -}}
 {{- if and (hasKey $global "unverifiedOutcome") (not (kindIs "invalid" (get $global "unverifiedOutcome"))) }}{{ $unverified = get $global "unverifiedOutcome" }}{{ end -}}
 {{- if not (kindIs "map" $unverified) }}{{ fail "global.operatorSessionErase.unverifiedOutcome must be an object" }}{{ end -}}

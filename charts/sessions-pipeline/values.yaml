@@ -52,6 +52,17 @@ global:
     # assert it. The operator preflight checks Locker bucket versioning at
     # runtime.
     fenceCapableWorkerDigests: []
+    # Brief images qualified to check the erase fences on every brief write,
+    # in the same <repository>@sha256:<64 hex> form. Separate from the list
+    # above: an image that is fence-capable for bob-costas and referee can
+    # predate the brief fence and ignore the setting. With fenceEnforced,
+    # session-brief may stay active only when
+    # worker.components.session-brief.eraseFence.enforced=true, the rendered
+    # worker.nativeBrief.image is listed here and is also ingestEdge.image,
+    # workerTransition and unverifiedOutcome are enabled (below),
+    # worker.nativeBrief.push and firstSummary are off, and its S3 Locker and
+    # key root match ingestEdge. Empty: session-brief must be off.
+    fenceCapableBriefDigests: []
     # Producer gate for the erased_unverified receipt outcome. true renders
     # SESSION_ERASE_UNVERIFIED_OUTCOME="1" on the ingest edge, which produces
     # the operator erase receipts. It requires fenceEnforced and
@@ -65,8 +76,8 @@ global:
     compatibleReceiptReaders: false
     # Worker transition (default off). true renders
     # SESSION_ERASE_WORKER_TRANSITION="1" on the ingest edge only and requires
-    # fenceEnforced. Required whenever a fence-aware bob-costas or referee
-    # (eraseFence.enforced) runs beside the erase, together with
+    # fenceEnforced. Required whenever a fence-aware bob-costas, referee
+    # or session-brief (eraseFence.enforced) runs beside the erase, together with
     # unverifiedOutcome.enabled; the ingest edge and those workers must then
     # run the same services image (<repository>@sha256:<digest>), and
     # fenceCapableWorkerDigests should list only that image.
