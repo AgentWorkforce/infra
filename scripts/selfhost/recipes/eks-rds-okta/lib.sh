@@ -466,12 +466,14 @@ db_ownership_check() {
   local script; script="$(private_tmp)"
   cat > "$script" <<'SH'
 set -u
+command -v why >/dev/null && command -v ans >/dev/null || { for d in relaycontrol relaycast hoopdb; do echo "DB $d ERROR the Job script is incomplete (psql_why_into did not run)"; done; echo DONE; exit 0; }
 check() { # db urlvar keytables...
   local db="$1" url="${!2:-}"; shift 2
   [ -n "$url" ] || { echo "DB $db ERROR no URL in the Secret"; return; }
   local q="SELECT count(*) FROM pg_tables WHERE tableowner = '$MASTER' AND schemaname NOT IN ('pg_catalog','information_schema')"
   local n; n="$(psql "$url" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$q" 2>&1)" || { echo "DB $db ERROR $(why "$n")"; return; }
   n="$(ans "$n")"
+  case "$n" in ""|*[!0-9]*) echo "DB $db ERROR the table lookup gave no usable answer"; return ;; esac
   local rows="" t c sch
   for t in "$@"; do
     # A failed lookup is "unknown", never "no such table".

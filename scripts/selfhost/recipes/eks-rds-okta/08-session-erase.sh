@@ -716,11 +716,17 @@ worker_transition_job() { # read|select [record-sha role-sha]
   local script; script="$(private_tmp)"
   cat > "$script" <<'SH'
 set -u
+command -v why >/dev/null && command -v ans >/dev/null || { echo "ERROR the Job script is incomplete (psql_why_into did not run): nothing was looked up"; echo DONE; exit 0; }
 q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "$@"; }
-fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(why "$fn")"; echo DONE; exit 0; }
+# one row whatever it finds, so no answer is never read as "not installed"
+fn="$(q -c "SELECT format('FOUND %s %s', count(*), min(n.nspname::text)) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(why "$fn")"; echo DONE; exit 0; }
 fn="$(ans "$fn")"
-if [ "$(printf '%s\n' "$fn" | grep -c .)" != 1 ]; then echo "FUNC missing"; echo DONE; exit 0; fi
-echo "FUNC $fn"
+case "$fn" in
+  "FOUND 0 ") echo "FUNC missing"; echo DONE; exit 0 ;;
+  "FOUND 1 "?*) fn="${fn#FOUND 1 }"; echo "FUNC $fn" ;;
+  "FOUND "[1-9]*) echo "ERROR $WT_FUNCTION is in more than one schema"; echo DONE; exit 0 ;;
+  *) echo "ERROR the lookup of $WT_FUNCTION gave no usable answer"; echo DONE; exit 0 ;;
+esac
 if [ "$WT_STEP" = read ]; then
   m="$(q -c "SELECT CASE WHEN to_regclass('$WT_MODE_TABLE') IS NULL THEN 'unknown' WHEN EXISTS (SELECT 1 FROM $WT_MODE_TABLE WHERE mode = '$WT_MODE_SELECTED') THEN 'selected' ELSE 'none' END" 2>/dev/null)" || m=unknown
   echo "MODE ${m:-unknown}"
@@ -898,17 +904,20 @@ erase_db_job() { # owner-secret key
   script="$(private_tmp)"
   cat > "$script" <<'DBSH'
 set -u
+command -v why >/dev/null && command -v ans >/dev/null || { echo "ERROR the Job script is incomplete (psql_why_into did not run): nothing was looked up"; echo DONE; exit 0; }
 q() { # sql: its answer, or psql's output and 1
   if a="$(psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$1" 2>&1)"; then ans "$a"; return 0; fi
   printf '%s' "$a"; return 1
 }
 fail() { echo "ERROR $(why "$1")"; echo DONE; exit 0; }
+odd() { echo "ERROR the lookup of $1 gave no usable answer"; echo DONE; exit 0; }   # never read as "absent"
 r="$(q "SELECT coalesce((SELECT CASE WHEN rolcanlogin THEN 'login' ELSE 'nologin' END FROM pg_catalog.pg_roles WHERE rolname = 'bulls96_digest_narrative'), 'absent')")" || fail "$r"
-echo "DIGEST_ROLE $r"
+case "$r" in login|nologin|absent) echo "DIGEST_ROLE $r" ;; *) odd DIGEST_ROLE ;; esac
 count() { # label relation sql (the sql runs only when the relation exists)
   e="$(q "SELECT to_regclass('$2') IS NOT NULL")" || fail "$e"
-  if [ "$e" != t ]; then echo "$1 absent"; return 0; fi
+  case "$e" in t) ;; f) echo "$1 absent"; return 0 ;; *) odd "$1" ;; esac
   n="$(q "$3")" || fail "$n"
+  case "$n" in ""|*[!0-9]*) odd "$1" ;; esac
   echo "$1 $n"
 }
 count BRIEF_LIVE sessions.session_brief_document_control "SELECT count(*) FROM sessions.session_brief_document_control WHERE live"

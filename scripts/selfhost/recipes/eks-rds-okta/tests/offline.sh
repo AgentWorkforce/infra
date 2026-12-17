@@ -887,8 +887,26 @@ expect "db-check: RDS_HOST is another instance (Plan B) -> UNKNOWN with Plan B g
 o="$(dbj "DB relaycontrol master_owned=112 rows=users:3\nDB relaycast master_owned=0 rows=none\nDB hoopdb master_owned=0 rows=none\nHOST db.example.org\nHOST old-instance.example\nDONE\n")"
 expect "db-check: Secrets on mixed hosts (one = RDS_HOST, with data) -> UNKNOWN, never in-place OK" '[[ "$o" == UNKNOWN:* ]]'
 # the in-cluster check script itself: a failed schema lookup is unknown, never "no such table"
-JS="$T/dbcheck.sh"; sed -n "/^  cat > \"\$script\" <<'SH'$/,/^SH$/p" "$KIT/lib.sh" | sed '1d;$d' > "$JS"
-( cd "$FK" && bash -c 'source ./lib.sh; psql_why_into "$1"' _ "$JS" )   # as the Job gets it
+# shellcheck source=scripts/selfhost/recipes/eks-rds-okta/tests/rendered-job.sh
+source "$KIT/tests/rendered-job.sh"; export ORIG_PATH
+rj() { PATH="$ORIG_PATH" rendered_job "$@"; }
+rj db-ownership "$T/rj-db-ownership" >/dev/null; JS="$T/rj-db-ownership/script.sh"
+# every psql Job, as the cluster gets it: its helpers are defined before anything uses them, and a script
+# without them, or a query that answers nothing, is an error: never "missing", "absent" or a clean state
+mkdir -p "$T/pnone"; printf '#!/bin/sh\nexit 0\n' > "$T/pnone/psql"; chmod +x "$T/pnone/psql"
+for j in wt-read wt-select erase-db db-ownership; do
+  rj "$j" "$T/rj-$j" >/dev/null; f="$T/rj-$j/script.sh"
+  expect "Job $j as rendered: why and ans are defined once, before their first use, and the script parses" \
+    'bash -n "$f" && for h in why ans; do d="$(grep -nE "^$h\(\) \{" "$f" | cut -d: -f1)"; u="$(grep -nE "(\(|[ ;|])$h \"" "$f" | head -n1 | cut -d: -f1)"; [[ "$d" =~ ^[0-9]+$ && "$u" =~ ^[0-9]+$ ]] && (( d < u )) || exit 1; done'
+  jenv() { env OWNER_URL=postgresql://u@h/d CONTROL_URL=postgresql://u@h/c CAST_URL=postgresql://u@h/r HOOP_URL=postgresql://u@h/d MASTER=postgres \
+    WT_STEP="${j#wt-}" WT_FUNCTION=f WT_FUNCTION_ARGS=a WT_MODE_TABLE=s.t WT_MODE_SELECTED=m WT_RECORD_SHA=a WT_ROLE_SHA=b PATH="$T/pnone:$PATH" bash "$@" 2>&1; }
+  o="$(jenv "$f")"
+  expect "Job $j: psql that answers nothing (exit 0) is an error, with nothing on stderr" \
+    'grep -qE "^(DB [a-z]+ )?ERROR .*no usable answer" <<<"$o" && grep -qx DONE <<<"$o" && ! grep -qE "missing|absent|master_owned=|SELECTED|command not found" <<<"$o"'
+  sed '/^ans() {/d' "$f" > "$T/noans.sh"; o="$(jenv "$T/noans.sh")"
+  expect "Job $j: without its helper the script refuses; it looks nothing up" \
+    'grep -qE "^(DB [a-z]+ )?ERROR the Job script is incomplete" <<<"$o" && grep -qx DONE <<<"$o" && ! grep -qE "FUNC|absent|master_owned=|SELECTED|command not found" <<<"$o"'
+done
 mkdir -p "$T/pbin"; cat > "$T/pbin/psql" <<'X'
 #!/usr/bin/env bash
 case "$*" in *"tableowner ="*) echo 3 ;; *"SELECT schemaname"*) echo "connection lost" >&2; exit 2 ;; *) echo 0 ;; esac
