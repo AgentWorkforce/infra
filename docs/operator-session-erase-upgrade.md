@@ -30,8 +30,9 @@ false until it exists. `--stage api-off` clears it together with the API.
 All controls default to `false`. A default render is unchanged.
 
 Two rollout paths exist. Without fenced workers, every legacy worker is at zero
-(Roll out, step 2A). With fenced workers, a fence-aware `bob-costas` and/or
-`referee` keeps running beside the erase (step 2B). That needs four more
+(Roll out, step 2A). With fenced workers, a fence-aware `bob-costas`,
+`referee` and/or native `session-brief` keeps running beside the erase (step
+2B). That needs four more
 default-off settings, enabled together with the fence in step 3:
 `global.operatorSessionErase.workerTransition.enabled`,
 `global.operatorSessionErase.unverifiedOutcome.enabled` (the `erased_unverified`
@@ -216,7 +217,7 @@ each worker's `eraseFence.enforced`.
    projections; it cannot erase ClickHouse projections. Set
    `worker.sessionAnalysis.enabled: false` (the chart refuses it while enabled,
    even at zero replicas). `hoopdb-indexer` and every legacy worker other than a
-   fenced `bob-costas` or `referee` must be at zero on both paths. Then choose one
+   fenced `bob-costas`, `referee` or `session-brief` must be at zero on both paths. Then choose one
    path:
 
    A. **Without fenced workers.** Scale every `worker.components.*`
@@ -241,6 +242,27 @@ each worker's `eraseFence.enforced`.
         `erased_unverified` receipt state first. An older relay-control
         answers such a receipt with 502, and an older relay-web rejects it.
 
+      The native model-brief worker (`session-brief`) may also stay active,
+      under the same rules and these:
+      - `worker.nativeBrief.image` is the ingest edge's image, and
+        `global.operatorSessionErase.fenceCapableBriefDigests` lists it. This
+        list is separate and empty: an image in `fenceCapableWorkerDigests`
+        can predate the brief fence, ignore the setting and write briefs for
+        erased sessions.
+      - `worker.components.session-brief.eraseFence.enforced: true`, with
+        `worker.nativeBrief.push.enabled` and
+        `worker.nativeBrief.firstSummary.enabled` false. The canonical-input
+        sweep (`worker.nativeBrief.sweepSeconds`) finds new and changed
+        sessions. The search consumer never gets `SESSION_BRIEF_ENABLED`: its
+        database role cannot write brief wakeups.
+      - `worker.nativeBrief.keyPrefix` matches `ingestEdge.keyRoot`, and the
+        `worker.locker` bucket, endpoint and region match
+        `ingestEdge.locker`.
+      - The model key stays in the Secret that
+        `worker.nativeBrief.openaiSecret` names.
+      - The migrations have given the worker's database role EXECUTE on the
+        fence-reader function. Do not grant it SELECT on the fence table.
+
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.
 3. Enable the fence. Keep both API and byte deletion off.
@@ -257,8 +279,10 @@ each worker's `eraseFence.enforced`.
      and `SESSION_ERASE_UNVERIFIED_OUTCOME=1`.
 
    Roll and verify the read API first, then the active consumer, then ingest,
-   then the fenced workers (path B). Each fenced worker's `/readyz` stays 503
-   until it verifies its fence. Every runtime Deployment must contain
+   then the fenced workers (path B). A fenced `session-brief` keeps `/readyz` at
+   503 until it has verified that it can read the fence. The `/readyz` of
+   `bob-costas` and `referee` covers HoopDb and the migration ledger only, so
+   for those two a ready pod does not prove a fence-capable image. Every runtime Deployment must contain
    `SESSION_ERASE_FENCE_ENFORCED=1`; bootstrap and migration Jobs must not.
 4. Enable `operatorSessionErase.bytes.enabled` with each store's eraser
    identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the

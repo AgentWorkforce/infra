@@ -454,6 +454,170 @@ class OperatorSessionErase(unittest.TestCase):
                 mutate(values)
                 self.render("sessions-pipeline", values, fail=message)
 
+    BRIEF_DIGEST = "sha256:" + "b" * 64
+    BRIEF_IMAGE = f"{FENCE_REPOSITORY}@{BRIEF_DIGEST}"
+
+    def brief_component(self, docs, name="session-brief"):
+        return next(d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == name)
+
+    def fenced_brief_values(self, *, native_consumer=False):
+        """Erase on with the fenced native session-brief as the only active legacy worker."""
+        if native_consumer:
+            values = self.pipeline_values()
+            self.enable_pipeline(values)
+            # The native consumer holds every active legacy worker to its own image.
+            for component in ("nativeConsumer", "sessionReadApi"):
+                values[component]["image"].update(repository=self.FENCE_REPOSITORY, digest=self.BRIEF_DIGEST)
+            values["nativeConsumer"]["legacyRuntimesQualified"] = True
+        else:
+            values, _ = self.opensearch_values()
+        values["ingestEdge"]["image"].update(repository=self.FENCE_REPOSITORY, digest=self.BRIEF_DIGEST)
+        values["global"]["operatorSessionErase"].update(
+            fenceCapableBriefDigests=[self.BRIEF_IMAGE], workerTransition={"enabled": True},
+            unverifiedOutcome={"enabled": True}, compatibleReceiptReaders=True)
+        worker = values["worker"]
+        worker["image"] = {"repository": self.FENCE_REPOSITORY, "tag": "", "digest": self.BRIEF_DIGEST}
+        worker.setdefault("locker", {}).update({k: values["ingestEdge"]["locker"].get(k, "") for k in ("bucket", "endpoint", "region")})
+        worker["postgresCa"] = {"enabled": True, "configMap": "rds-ca", "key": "ca.crt", "sha256": "c" * 64}
+        if native_consumer:
+            ca = values["nativeConsumer"]["postgres"]
+            worker["postgresCa"].update(configMap=ca["caConfigMap"], sha256=ca["caSha256"])
+        worker["components"]["session-brief"].update(enabled=True, replicas=1, eraseFence={"enforced": True})
+        worker["nativeBrief"] = {
+            "enabled": True, "image": {"repository": self.FENCE_REPOSITORY, "digest": self.BRIEF_DIGEST},
+            "workspaceIds": ["workspace-a", "workspace-b"], "keyPrefix": "96bulls",
+            "openaiSecret": {"name": "customer-openai", "key": "OPENAI_API_KEY"},
+        }
+        return values
+
+    def test_fenced_session_brief_renders_alongside_erase(self):
+        for native in (False, True):
+            with self.subTest(native_consumer=native):
+                docs = self.render("sessions-pipeline", self.fenced_brief_values(native_consumer=native))
+                spec = self.brief_component(docs)["spec"]
+                self.assertEqual((spec["replicas"], spec["strategy"]), (1, {"type": "Recreate"}))
+                container = spec["template"]["spec"]["containers"][0]
+                env = self.env(container)
+                self.assertEqual(len(env), len(container["env"]), "duplicate env names")
+                self.assertEqual(container["image"], self.BRIEF_IMAGE)
+                expected = {
+                    "SERVICE": "session-brief", "SESSION_ERASE_FENCE_ENFORCED": "1",
+                    "SESSION_BRIEF_ENABLED": "true", "SESSION_BRIEF_CANONICAL_INPUT": "true",
+                    "SESSION_BRIEF_SWEEP_SECONDS": "60", "SESSION_BRIEF_WORKSPACE_IDS": "workspace-a,workspace-b",
+                    "PIPELINE_ORG_FROM_PREFIX": "true", "PIPELINE_KEY_PREFIX": "96bulls",
+                }
+                self.assertEqual({name: env[name].get("value") for name in expected}, expected)
+                ingest = self.ingest_env(docs)
+                for name in ("LOCKER_BUCKET", "LOCKER_REGION"):
+                    self.assertEqual(env[name]["value"], ingest[name]["value"])
+                self.assertEqual(env["OPENAI_API_KEY"], {"name": "OPENAI_API_KEY", "valueFrom": {
+                    "secretKeyRef": {"name": "customer-openai", "key": "OPENAI_API_KEY"}}})
+                self.assertNotIn("SESSION_BRIEF_MAX_DELAY_SECONDS", env)  # push off
+                self.assertEqual(container["readinessProbe"]["httpGet"], {"path": "/readyz", "port": "health"})
+                self.assertEqual(env["WORKER_HEALTH_PORT"]["value"], "8081")
+                self.assertEqual(ingest["SESSION_ERASE_WORKER_TRANSITION"]["value"], "1")
+                # The erase stays fully on, and nothing but the brief worker is a brief producer.
+                self.assertEqual(ingest["SESSION_ERASE_BYTES_ENABLED"]["value"], "1")
+                self.assertEqual(ingest["SESSION_ERASE_API_ENABLED"]["value"], "1")
+                fenced = set()
+                for deploy in self.deployments(docs):
+                    component = deploy["metadata"]["labels"].get("app.kubernetes.io/component")
+                    other = self.env(deploy["spec"]["template"]["spec"]["containers"][0])
+                    if "SESSION_ERASE_FENCE_ENFORCED" in other:
+                        fenced.add(component)
+                    if component != "session-brief":
+                        self.assertFalse([n for n in other if n.startswith("SESSION_BRIEF_")], component)
+                        self.assertNotIn("OPENAI_API_KEY", other)
+                self.assertEqual(len(fenced), 4, fenced)  # reader, one consumer, ingest, brief
+                indexer = [d for d in self.deployments(docs) if d["metadata"]["labels"].get("app.kubernetes.io/component") == "session-metadata-indexer"]
+                self.assertTrue(all(d["spec"]["replicas"] == 0 for d in indexer))
+                for job in (d for d in docs if d.get("kind") == "Job"):
+                    self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", yaml.safe_dump(job))
+                    self.assertNotIn("customer-openai", yaml.safe_dump(job))
+
+    def test_fenced_session_brief_runs_with_the_other_fenced_workers(self):
+        values = self.fenced_brief_values()
+        for name in ("bob-costas", "referee"):
+            values["worker"]["components"][name].update(enabled=True, replicas=1, eraseFence={"enforced": True})
+        # Each list admits only its own workers.
+        self.render("sessions-pipeline", values, fail="in global.operatorSessionErase.fenceCapableWorkerDigests")
+        values["global"]["operatorSessionErase"]["fenceCapableWorkerDigests"] = [self.BRIEF_IMAGE]
+        docs = self.render("sessions-pipeline", values)
+        for name in ("session-brief", "session-summary-worker", "session-status-worker"):
+            container = self.brief_component(docs, name)["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual(self.env(container)["SESSION_ERASE_FENCE_ENFORCED"]["value"], "1")
+            self.assertEqual(container["image"], self.BRIEF_IMAGE)
+
+    def test_fenced_session_brief_guards(self):
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        brief = lambda v: v["worker"]["components"]["session-brief"]
+        native = lambda v: v["worker"]["nativeBrief"]
+        env = lambda *entries: (lambda v: brief(v).update(env=list(entries)))
+        other = "sha256:" + "d" * 64
+        cases = [
+            # Without the opt-in the refusal stands, also with the image listed.
+            (lambda v: brief(v).pop("eraseFence"), "worker.components.session-brief is active without worker.components.session-brief.eraseFence.enforced=true"),
+            (lambda v: brief(v)["eraseFence"].update(enforced=False), "worker.components.session-brief is active without"),
+            (lambda v: brief(v)["eraseFence"].update(enforced="true"), "eraseFence.enforced must be a boolean"),
+            # The image must be declared for briefs; the bob-costas/referee list does not count.
+            (lambda v: erase(v).pop("fenceCapableBriefDigests"), f"requires the rendered brief image {self.BRIEF_IMAGE} (repository and digest) in global.operatorSessionErase.fenceCapableBriefDigests"),
+            (lambda v: erase(v).update(fenceCapableWorkerDigests=erase(v).pop("fenceCapableBriefDigests")), "fenceCapableWorkerDigests does not cover session-brief"),
+            (lambda v: erase(v).update(fenceCapableBriefDigests=[f"{self.FENCE_REPOSITORY}@{other}"]), "in global.operatorSessionErase.fenceCapableBriefDigests"),
+            (lambda v: erase(v).update(fenceCapableBriefDigests=self.BRIEF_IMAGE), "fenceCapableBriefDigests must be a list"),
+            (lambda v: erase(v).update(fenceCapableBriefDigests=[self.BRIEF_DIGEST]), "fenceCapableBriefDigests entries must be <repository>@sha256:<64 lowercase hex>"),
+            (lambda v: native(v)["image"].update(digest=""), "requires an explicit immutable nativeBrief.image.digest"),
+            # One services image for the eraser and the brief worker.
+            (lambda v: v["ingestEdge"]["image"].update(digest=other), f"same services image: the worker renders {self.BRIEF_IMAGE} but ingestEdge.image is {self.FENCE_REPOSITORY}@{other}"),
+            (lambda v: erase(v).update(workerTransition={"enabled": False}), "worker.components.session-brief requires global.operatorSessionErase.workerTransition.enabled=true"),
+            (lambda v: erase(v).update(unverifiedOutcome={"enabled": False}), "worker.components.session-brief requires global.operatorSessionErase.unverifiedOutcome.enabled=true"),
+            # Managed brief admission: canonical input, sweep, workspaces, model key.
+            (lambda v: native(v).update(enabled=False), "on session-brief with nativeBrief.enabled=true"),
+            (lambda v: native(v).update(sweepSeconds=0), "nativeBrief.sweepSeconds must be an integer 1..86400"),
+            (lambda v: native(v).update(workspaceIds=[]), "nativeBrief.workspaceIds must be a bounded explicit nonempty list"),
+            (lambda v: native(v)["openaiSecret"].update(name=""), "nativeBrief.openaiSecret must name an existing Secret and key"),
+            (env({"name": "OPENAI_API_KEY", "value": "sk-inline"}), "nativeBrief manages OPENAI_API_KEY"),
+            (env({"name": "SESSION_BRIEF_ENABLED", "value": "false"}), "nativeBrief manages SESSION_BRIEF_ENABLED"),
+            (env({"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "0"}), "must not set SESSION_ERASE_FENCE_ENFORCED"),
+            (env({"name": "LOCKER_PROVIDER", "value": "gcs"}), "requires LOCKER_PROVIDER in worker.extraEnv and worker.components.session-brief.env"),
+            # Push and the first-summary lane.
+            (lambda v: native(v).update(push={"enabled": True}), "requires nativeBrief.push.enabled=false"),
+            (lambda v: native(v).update(firstSummary={"enabled": True}), "requires nativeBrief.firstSummary.enabled=false"),
+            # Readiness.
+            (lambda v: v["worker"].update(workerHealth={"enabled": False}), "components.session-brief.eraseFence.enforced requires workerHealth.enabled=true"),
+            (lambda v: v["worker"].update(workerHealth={"readinessProbe": {"httpGet": {"path": "/healthz", "port": "health"}}}), "readinessProbe httpGet /readyz on the health port"),
+            # The brief worker reads what the fenced ingest writes.
+            (lambda v: native(v).update(keyPrefix="other-root"), "worker.nativeBrief.keyPrefix to match ingestEdge.keyRoot"),
+            (lambda v: v["worker"]["locker"].update(bucket="other-bucket"), "worker.locker.bucket to match ingestEdge.locker.bucket"),
+            (lambda v: v["worker"]["locker"].update(endpoint="https://other.example.invalid"), "worker.locker.endpoint to match ingestEdge.locker.endpoint"),
+            (lambda v: v["worker"]["locker"].update(region="eu-west-1"), "worker.locker.region to match ingestEdge.locker.region"),
+            # The general-role indexer stays off the fenced index path, beside a fenced brief worker too.
+            (lambda v: v["worker"]["components"]["hoopdb-indexer"].update(enabled=True, replicas=1), "worker.components.hoopdb-indexer is active"),
+            (lambda v: v["worker"]["components"]["hoopdb-indexer"].update(enabled=True, replicas=1, eraseFence={"enforced": True}), "components.hoopdb-indexer.eraseFence.enforced is supported only on"),
+            # The consumer takes no brief settings.
+            (lambda v: v["searchIndexer"].update(extraEnv=[{"name": "SESSION_BRIEF_ENABLED", "value": "true"}]), "searchIndexer.extraEnv SESSION_BRIEF_ENABLED is unsupported"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.fenced_brief_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        values = self.fenced_brief_values(native_consumer=True)
+        values["nativeConsumer"]["extraEnv"] = [{"name": "SESSION_BRIEF_ENABLED", "value": "true"}]
+        self.render("sessions-pipeline", values, fail="nativeConsumer does not accept extraEnv")
+
+    def test_session_brief_fence_is_off_by_default(self):
+        worker = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/values.yaml").read_text())
+        self.assertEqual(worker["components"]["session-brief"]["eraseFence"], {"enforced": False})
+        pipeline = yaml.safe_load((ROOT / "charts/sessions-pipeline/values.yaml").read_text())
+        self.assertEqual(pipeline["global"]["operatorSessionErase"]["fenceCapableBriefDigests"], [])
+        # An unfenced brief worker, with the erase off, renders without the setting.
+        values = self.fenced_brief_values()
+        values["worker"]["components"]["session-brief"].pop("eraseFence")
+        values["global"]["operatorSessionErase"] = {"fenceEnforced": False}
+        values.pop("operatorSessionErase")
+        docs = self.render("sessions-pipeline", values)
+        self.assertNotIn("SESSION_ERASE_FENCE_ENFORCED", self.env(self.brief_component(docs)["spec"]["template"]["spec"]["containers"][0]))
+
     def test_bob_costas_extractive_spellings_are_accepted(self):
         # Unset, empty, whitespace-only, off and extractive (any case, trimmed) all mean extractive.
         spellings = [None, "", "   ", "off", "OFF", " Off ", "extractive", "EXTRACTIVE", "  Extractive\t"]

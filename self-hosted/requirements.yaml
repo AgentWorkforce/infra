@@ -10350,7 +10350,12 @@ entries:
       (extractive, S3 Locker) and referee when they opt in with
       eraseFence.enforced on a rendered worker image
       (<repository>@sha256:<digest>) listed in
-      global.operatorSessionErase.fenceCapableWorkerDigests (empty by default).
+      global.operatorSessionErase.fenceCapableWorkerDigests (empty by default),
+      and the native session-brief when it opts in the same way on a
+      nativeBrief.image listed in
+      global.operatorSessionErase.fenceCapableBriefDigests (a separate list,
+      empty by default), with nativeBrief.push and firstSummary off and its
+      Locker and key root matching the ingest edge.
       The S3 Locker bucket must have versioning Enabled, MFA delete off and no
       lifecycle rule that expires objects, noncurrent versions or delete markers
       under the key root: the eraser deletes and then verifies exact object
@@ -10394,6 +10399,7 @@ entries:
       - "session-read-api:global.operatorSessionErase.*"
       - "sessions-pipeline-worker:components.bob-costas.eraseFence.enforced"
       - "sessions-pipeline-worker:components.referee.eraseFence.enforced"
+      - "sessions-pipeline-worker:components.session-brief.eraseFence.enforced"
       - "relay-control:sessionErasureApi.*"
     env: [SESSION_ERASE_FENCE_ENFORCED, SESSION_ERASE_UNVERIFIED_OUTCOME, SESSION_ERASE_WORKER_TRANSITION, SESSION_ERASE_API_ENABLED, SESSION_ERASE_OWNER_API_ENABLED, SESSION_ERASE_API_URL, SESSION_ERASE_API_SECRET, SESSION_ERASE_API_SECRET_PREVIOUS, SESSION_ERASE_BYTES_ENABLED, SESSION_ERASE_S3_BUCKET, SESSION_ERASE_S3_REGION, SESSION_ERASE_S3_ENDPOINT, SESSION_ERASE_KEY_ROOT, SESSION_ERASE_S3_ACCESS_KEY_ID, SESSION_ERASE_S3_SECRET_ACCESS_KEY, SESSION_ERASE_SEARCH_POSTGRES_URL, SESSION_ERASE_OPENSEARCH_USERNAME, SESSION_ERASE_OPENSEARCH_PASSWORD]
     profiles: [agent-relay, agent-relay-aks-native]
