@@ -709,18 +709,9 @@ worker_transition_job() { # read|select [record-sha role-sha]
   local script; script="$(private_tmp)"
   cat > "$script" <<'SH'
 set -u
-q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 "$@"; }
-# psql quotes parts of a connection URL it can't use: only a server error or the reason a connection
-# failed is passed on, never that text.
-why() {
-  case "$1" in
-    *ERROR:*) w="ERROR:${1#*ERROR:}" ;;
-    *" failed: "*) w="connection failed: ${1##* failed: }" ;;
-    *) w="psql could not use the owner connection URL (its message may quote the URL, so it is not shown)" ;;
-  esac
-  printf '%s' "$w" | tr '\n' ' ' | head -c "$2"
-}
-fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(why "$fn" 160)"; echo DONE; exit 0; }
+q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose "$@"; }
+fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(why "$fn")"; echo DONE; exit 0; }
+fn="$(ans "$fn")"
 if [ "$(printf '%s\n' "$fn" | grep -c .)" != 1 ]; then echo "FUNC missing"; echo DONE; exit 0; fi
 echo "FUNC $fn"
 if [ "$WT_STEP" = read ]; then
@@ -733,11 +724,12 @@ BEGIN ISOLATION LEVEL READ COMMITTED;
 SELECT "$fn"."$WT_FUNCTION"(true, :'rec', :'role');
 COMMIT;
 SQL
-)" || { echo "ERROR $(why "$r" 300)"; echo DONE; exit 0; }
-  echo "SELECTED $(printf '%s' "$r" | grep -vxE 'BEGIN|COMMIT' | tr '\n' ' ' | head -c 160)"
+)" || { echo "ERROR $(why "$r")"; echo DONE; exit 0; }
+  echo "SELECTED $(ans "$r" | tr '\n' ' ' | head -c 160)"
 fi
 echo DONE
 SH
+  psql_why_into "$script"
   k create cm "$name" --from-file=wt.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
   jq -n --arg n "$name" --arg img "$img" --arg step "$1" --arg rec "${2:-}" --arg role "${3:-}" --arg s "$WT_SECRET" --arg key "$WT_KEY" \
      --arg fn "$WT_FUNCTION" --arg args "$WT_FUNCTION_ARGS" --arg tbl "$WT_MODE_TABLE" --arg sel "$WT_MODE_SELECTED" '
@@ -899,8 +891,11 @@ erase_db_job() { # owner-secret key
   script="$(private_tmp)"
   cat > "$script" <<'DBSH'
 set -u
-q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$1" 2>&1; }
-fail() { echo "ERROR $(printf '%s' "$1" | tr '\n' ' ' | head -c 200)"; echo DONE; exit 0; }
+q() { # sql: its answer, or psql's output and 1
+  if a="$(psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -c "$1" 2>&1)"; then ans "$a"; return 0; fi
+  printf '%s' "$a"; return 1
+}
+fail() { echo "ERROR $(why "$1")"; echo DONE; exit 0; }
 r="$(q "SELECT coalesce((SELECT CASE WHEN rolcanlogin THEN 'login' ELSE 'nologin' END FROM pg_catalog.pg_roles WHERE rolname = 'bulls96_digest_narrative'), 'absent')")" || fail "$r"
 echo "DIGEST_ROLE $r"
 count() { # label relation sql (the sql runs only when the relation exists)
@@ -914,6 +909,7 @@ count NARRATIVES sessions.daily_digest_narratives "SELECT count(*) FROM sessions
 count COLLISIONS sessions.session_index "SELECT count(*) FROM (SELECT i.org_id, i.workspace_id, i.id FROM (SELECT org_id, workspace_id, harness, session_id AS id FROM sessions.session_index UNION ALL SELECT org_id, workspace_id, harness, canonical_session_id FROM sessions.session_index WHERE canonical_session_id IS NOT NULL) i GROUP BY 1, 2, 3 HAVING count(DISTINCT i.harness) > 1) c"
 echo DONE
 DBSH
+  psql_why_into "$script"
   k create cm "$name" --from-file=db.sh="$script" >/dev/null || { echo "ERROR can't create the ConfigMap $name"; return 0; }
   jq -n --arg n "$name" --arg img "$img" --arg s "$1" --arg key "$2" '
    { apiVersion: "batch/v1", kind: "Job", metadata: { name: $n },

@@ -888,6 +888,7 @@ o="$(dbj "DB relaycontrol master_owned=112 rows=users:3\nDB relaycast master_own
 expect "db-check: Secrets on mixed hosts (one = RDS_HOST, with data) -> UNKNOWN, never in-place OK" '[[ "$o" == UNKNOWN:* ]]'
 # the in-cluster check script itself: a failed schema lookup is unknown, never "no such table"
 JS="$T/dbcheck.sh"; sed -n "/^  cat > \"\$script\" <<'SH'$/,/^SH$/p" "$KIT/lib.sh" | sed '1d;$d' > "$JS"
+( cd "$FK" && bash -c 'source ./lib.sh; psql_why_into "$1"' _ "$JS" )   # as the Job gets it
 mkdir -p "$T/pbin"; cat > "$T/pbin/psql" <<'X'
 #!/usr/bin/env bash
 case "$*" in *"tableowner ="*) echo 3 ;; *"SELECT schemaname"*) echo "connection lost" >&2; exit 2 ;; *) echo 0 ;; esac
@@ -895,6 +896,14 @@ X
 chmod +x "$T/pbin/psql"
 o="$(MASTER=postgres CONTROL_URL=postgresql://u@h/relaycontrol CAST_URL=postgresql://u@h/relaycast HOOP_URL=postgresql://u@h/hoopdb PATH="$T/pbin:$PATH" bash "$JS" 2>&1)"
 expect "db-check script: failed schema lookups report unknown (-> STOP), never rows=none" 'grep -q "users:unknown" <<<"$o" && ! grep -q "rows=none" <<<"$o" && [[ "$(printf "%s\n" "$o" | (cd "$FK" && bash -c "source ./lib.sh; db_ownership_decision"))" == "data present: STOP"* ]]'
+# a malformed URL with a (fake) password: no part of it is printed
+mkdir -p "$T/pbad"
+printf '#!/usr/bin/env bash\necho "psql: error: invalid integer value \\"$1\\" for connection option \\"port\\"" >&2; exit 2\n' > "$T/pbad/psql"; chmod +x "$T/pbad/psql"
+o="$(MASTER=postgres CONTROL_URL='postgresql://own:fakePw7Zq9/x@h/d' CAST_URL='postgresql://own:a@fakePw7Zq9@h/d' HOOP_URL='own:fakePw7Zq9@h/d' PATH="$T/pbad:$PATH" bash "$JS" 2>&1)"
+expect "db-check script: a malformed URL's password never reaches the Job log (errors and HOST lines)" \
+  '[[ "$(grep -c "^DB [a-z]* ERROR psql could not use the connection URL" <<<"$o")" == 3 ]] && grep -qx "HOST (unreadable-URL)" <<<"$o" && grep -qx DONE <<<"$o" && ! grep -qE "fakePw7Zq9|own:" <<<"$o"'
+o="$(MASTER=postgres CONTROL_URL='postgresql://u:p@db.example.org:5432/c?sslmode=verify-full' CAST_URL='postgres://u@db.example.org/r' HOOP_URL='postgresql://db.example.org' PATH="$T/pbin:$PATH" bash "$JS" 2>&1)"
+expect "db-check script: well-formed URLs still name their host" '[[ "$(grep "^HOST" <<<"$o")" == "HOST db.example.org" ]]'
 expect "db-check script checks hoopdb sessions.session_index" 'grep -q "session_index" "$JS"'
 
 # M9: empty target groups or a non-healthy state never pass

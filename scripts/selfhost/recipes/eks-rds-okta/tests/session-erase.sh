@@ -441,6 +441,17 @@ if "get" in a and "job" in a and "jsonpath" in j:
         # STUB_DB_HANG: the Job never finishes (neither succeeded nor failed)
         print("/" if os.environ.get("STUB_DB_HANG") else "1/", end=""); sys.exit(0)
     print("" if os.environ.get("STUB_WT_HANG") and n.split("-")[3] == os.environ["STUB_WT_HANG"] else "1/", end=""); sys.exit(0)
+# STUB_PSQL_SAYS: run the Job's real script (from its ConfigMap) with a psql that says that and fails
+if "create" in a and "cm" in a and "kit-erase-" in j:
+    for x in a:
+        if x.startswith("--from-file=") and x.count("=") == 2: open(os.path.join(W, "cm.sh"), "w").write(open(x.split("=")[2]).read())
+if "logs" in a and "job/kit-erase-" in j and os.environ.get("STUB_PSQL_SAYS"):
+    import subprocess
+    spec = json.load(open(os.path.join(W, "job-kit-erase-db.json" if "kit-erase-db-" in j else "job-kit-erase-wt-read.json")))
+    env = {e["name"]: e.get("value", "") for e in spec["spec"]["template"]["spec"]["containers"][0]["env"]}
+    env.update(OWNER_URL=os.environ["STUB_PSQL_URL"], PSQL_SAYS=os.environ["STUB_PSQL_SAYS"], PATH=os.environ["STUB_PSQL_BIN"] + ":" + os.environ["PATH"])
+    out = subprocess.run(["bash", os.path.join(W, "cm.sh")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+    open(os.path.join(W, "job-log.txt"), "a").write(out); print(out, end=""); sys.exit(0)
 # the erase database check: STUB_DB_* are its findings (defaults: nothing blocks)
 if "logs" in a and "job/kit-erase-db-" in j:
     if os.environ.get("STUB_DB_HANG"): sys.exit(0)
@@ -1384,14 +1395,51 @@ o="$(yes08 --stage fence)"; rc=$?
 expect "fence after a database restore, confirmed: every check again, then selected in the database" '[[ $rc == 0 ]] && grep -q "worker transition SELECTED" <<<"$o" && [[ "$(wt_selects)" == 1 && "$(jq -r .wtSelected "$W/state.json")" == true && -f "$WTD/selected" ]]'
 at api; restored; rm -f "$W"/*.log; o="$(yes08 --stage api-off)"; rc=$?
 expect "a stale record does not stop a rollback (no database read)" '[[ $rc == 0 ]] && ! grep -q "kit-erase-" "$W/k.log"'
-# the Job's own script, with a psql that quotes what it was given: the URL and its parts are never printed
-sed -n "/^  cat > \"\$script\" <<'SH'\$/,/^SH\$/p" "$SK/08-session-erase.sh" | sed '1d;$d' > "$T/wt.sh"
-mkdir -p "$T/psqlbin"; printf '#!/bin/bash\nprintf "%%b" "$PSQL_SAYS" >&2; exit 2\n' > "$T/psqlbin/psql"; chmod +x "$T/psqlbin/psql"
-wtsh() { PATH="$T/psqlbin:$PATH" PSQL_SAYS="$1" OWNER_URL='postgresql://own:pa/Zq9@db.example:5432/h' WT_STEP=read WT_FUNCTION=f WT_FUNCTION_ARGS=a WT_MODE_TABLE=s.t WT_MODE_SELECTED=m bash "$T/wt.sh" 2>&1; }
-o="$(wtsh 'psql: error: invalid integer value "pa" for connection option "port"\n'; wtsh 'psql: error: missing "=" after "postgresql://own:pa/Zq9@db.example:5432/h" in connection info string\n'; wtsh 'psql: error: could not translate host name "Zq9@db.example" to address: no\n')"
-expect "the read's error never quotes the connection URL or a part of it" '[[ "$(grep -c "^ERROR psql could not use the owner connection URL" <<<"$o")" == 3 ]] && ! grep -qE "Zq9|\"pa\"|db\.example|postgresql:" <<<"$o"'
-o="$(wtsh 'psql: error: connection to server at "db.example" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user "own"\n'; wtsh 'ERROR:  permission denied for table t\n')"
-expect "the read's error keeps the server's reason" 'grep -q "^ERROR connection failed: FATAL:  password authentication failed" <<<"$o" && grep -q "^ERROR ERROR:  permission denied for table t" <<<"$o" && ! grep -q "db\.example" <<<"$o"'
+# A malformed connection URL with a (fake) password: psql quotes parts of it. The psql Jobs' real scripts
+# run here (STUB_PSQL_SAYS), and nothing they or 08 write may carry the URL or the password.
+BADPW='fakePw7Zq9'; BADURL="postgresql://own%3A$BADPW:12/$BADPW@db-host.invalid:5432/hoop"
+mkdir -p "$T/psqlbin"; printf '#!/bin/bash\n[[ "$1" == "$OWNER_URL" ]] || { echo "ERROR:  wrong url"; exit 3; }\nprintf "%%b" "$PSQL_SAYS" >&2; exit 2\n' > "$T/psqlbin/psql"; chmod +x "$T/psqlbin/psql"
+nourl() { # 08's stdout and stderr, the Job log, and (noleak) evidence, argv logs, VALUES and the state dir
+  local x; for x in "$BADPW" "$BADURL" "db-host.invalid" "own%3A" "own:"; do
+    ! grep -qF -- "$x" "$T/so.txt" "$T/se.txt" "$W/job-log.txt" && noleak "$x" "$o" || return 1; done; }
+says() { # stage psql-message: one run, stdout and stderr apart
+  at "$1"; rm -rf "$W/job-log.txt" "$SK/evidence"; [[ "$2" != bytes ]] || restored
+  ( export STUB_PSQL_SAYS="$3" STUB_PSQL_URL="$BADURL" STUB_PSQL_BIN="$T/psqlbin"; yes08 --stage "$2" ) > "$T/so.txt" 2> "$T/se.txt"; rc=$?; o="$(cat "$T/so.txt" "$T/se.txt")"; }
+GEN="psql could not use the connection URL, or could not connect"
+while IFS='|' read -r what msg want; do
+  says bytes api "$msg"
+  expect "api, erase database check: $what: refused; neither the URL nor the password in stdout, stderr, the Job log or evidence" \
+    '[[ $rc != 0 ]] && grep -qF "ERROR $want" "$W/job-log.txt" && grep -qF "the erase database check did not finish ($want" <<<"$o" && [[ -n "$(ls -A "$SK/evidence")" ]] && nourl'
+  says fence bytes "$msg"
+  expect "bytes, worker transition read: $what: the same" \
+    '[[ $rc != 0 ]] && grep -qF "ERROR $want" "$W/job-log.txt" && grep -qF "the worker transition from the database ($want" <<<"$o" && nourl'
+done <<EOF
+a part of the password as the port|psql: error: invalid integer value "$BADPW" for connection option "port"\n|$GEN
+the whole URL|psql: error: missing "=" after "$BADURL" in connection info string\n|$GEN
+a password that contains ERROR: and failed:|psql: error: invalid URI "ERROR:  42501: failed: $BADPW"\n|$GEN
+a part of the password as the host|psql: error: could not translate host name "$BADPW@db-host.invalid" to address: unknown\n|host not found (check the host, and that special characters in the password are percent-encoded)
+the password in the user name|psql: error: connection to server at "db-host.invalid" (192.0.2.1), port 5432 failed: FATAL:  password authentication failed for user "own:$BADPW"\nconnection to server at "db-host.invalid" (192.0.2.1), port 5432 failed: FATAL:  no pg_hba.conf entry for user "own:$BADPW"\n|authentication failed
+the URL without its scheme, read as a database name|psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: FATAL:  database "own:$BADPW@db-host.invalid" does not exist\n|the database does not exist (or the connection URL is malformed)
+the password in a server error|ERROR:  42501: permission denied for schema "$BADPW"\nLOCATION:  aclcheck_error, aclchk.c:1\n|permission denied, SQLSTATE 42501
+the password in an unknown server error|ERROR:  XX000: odd $BADPW\n|database error (its text is not shown; see the PostgreSQL log), SQLSTATE XX000
+EOF
+# the fixed reasons, from the helper as the Job gets it
+: > "$T/why.sh"; ( cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; psql_why_into "$1"' _ "$T/why.sh" )
+bad=""; while IFS='|' read -r msg want; do got="$(bash -c '. "$1"; why "$(printf "%b" "$2")"' _ "$T/why.sh" "$msg")"; [[ "$got" == "$want" ]] || bad="$bad [$msg => $got]"; done <<'EOF'
+psql: error: connection to server at "h" (10.0.0.1), port 5432 failed: timeout expired\n|timeout
+psql: error: connection to server at "h" (10.0.0.1), port 5432 failed: Connection refused\n\tIs the server running?\n|connection refused
+psql: error: connection to server at "h" (10.0.0.1), port 5432 failed: SSL error: certificate verify failed\n|TLS failure
+psql: error: connection to server at "h" (10.0.0.1), port 5432 failed: FATAL:  no pg_hba.conf entry for host "1.2.3.4", user "u"\n|the server has no access rule for this login (pg_hba.conf)
+psql: error: connection to server at "h" (10.0.0.1), port 5432 failed: FATAL:  role "u" is not permitted to log in\n|the login may not log in (NOLOGIN)
+ERROR:  42P01: relation "sessions.x" does not exist\nLINE 1: SELECT\n|missing relation, SQLSTATE 42P01
+BEGIN\nERROR:  55000: operator erase: the worker transition needs an install with no erasure receipt\n|an erasure receipt already exists in this database, SQLSTATE 55000
+ERROR:  55000: operator erase: the worker transition is bound to another eraser role\n|it is already bound to another eraser role, SQLSTATE 55000
+ERROR:  57014: canceling statement due to statement timeout\n|timeout, SQLSTATE 57014
+something else|database error (its text is not shown; see the PostgreSQL log)
+EOF
+expect "psql errors map to fixed reasons, with the SQLSTATE when the server gave one$bad" '[[ -z "$bad" ]]'
+expect "a query's answer is kept without the warnings psql prints beside it" \
+  '[[ "$(bash -c '"'"'. "$1"; ans "$(printf "WARNING:  database \"h\" has a collation version mismatch\nDETAIL:  x\nHINT:  y\nnologin")"'"'"' _ "$T/why.sh")" == nologin ]]'
 
 # a select that reports an error: the mode is read again before the attempt is forgotten
 reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
