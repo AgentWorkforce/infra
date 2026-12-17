@@ -203,6 +203,72 @@ each worker's `eraseFence.enforced`.
      sessions are refused, until the pipeline ships scoped analysis support.
      `ERASE_ACCEPT_SOURCE_COLLISIONS=yes` lets 08 enable the API for the rest.
 
+## Before activation
+
+Do these checks on the day of the change, before step 3 of Roll out, and keep
+the output with the change record. `08-session-erase.sh` does not do them for
+you. If one fails or stays unknown, do not go on.
+
+1. **Reconcile Helm values with the live state.** `08` reads these settings from
+   the release's Helm values only, so a live edit or an unfinished rollout can
+   differ from what it reports: `sessionReadApi.search.clickhouse`,
+   `worker.sessionAnalysis`, the search consumer count,
+   `ingestEdge.admission.mode`, `ingestEdge.uploadDirect.mode`,
+   `relay-control.historyUpload.mode`, `ingestEdge.postgres.poolMax` and
+   `ingestEdge.networkPolicy`. Compare the deployed manifest with the cluster:
+
+   ```sh
+   helm -n <namespace> get manifest <release> | kubectl -n <namespace> diff -f -
+   kubectl -n <namespace> get deploy,statefulset,job,cronjob,networkpolicy
+   ```
+
+   `kubectl diff` exits 0 with no output when they match. Explain or revert each
+   difference with a reviewed Helm upgrade, then compare again. `kubectl diff`
+   does not show objects that exist only in the cluster: account for every
+   object in the second list that the manifest does not have.
+2. **Confirm that nothing else writes to this database.** `08` sees only the
+   objects that carry this release's `app.kubernetes.io/instance` label, in this
+   namespace. It can't see another release, namespace or cluster, a pod without
+   the label, or a script or person with a database login.
+   - List every release, namespace and cluster that can reach the database, and
+     compare the database host and name each one uses.
+   - As the database admin, list the sessions connected now, and match each one
+     to a known pod of this release or a known admin:
+
+     ```sql
+     SELECT usename, application_name, client_addr, backend_start, state
+     FROM pg_stat_activity WHERE datname = current_database();
+     ```
+
+     This shows current connections only. Also account for every login role that
+     can write, and for scheduled jobs that are idle now.
+
+   **An unknown writer, or one shared with another release, blocks activation.**
+   Stop it or move it to its own database first. Scaling this release's workers
+   to zero does not cover it.
+3. **OpenSearch role mapping, before the bytes stage (step 4).** This applies
+   when the search backend is OpenSearch with fine-grained access control and the
+   eraser uses the AWS role (`opensearch.auth: sigv4`). The record that
+   `02-opensearch-roles.sh` leaves on the operator's machine and
+   `ERASE_OPENSEARCH_ROLE_MAPPED=yes` only state that the mapping was right
+   once. Get current evidence from the domain:
+   - run `ERASER_ROLE_ARN=<eraser role ARN> bash 02-opensearch-roles.sh --check`,
+     which verifies the mapping again without changing OpenSearch; or
+   - if the mapping was made another way, have the OpenSearch admin read
+     `GET _plugins/_security/api/rolesmapping/<role>` and
+     `GET _plugins/_security/api/roles/<role>`. The mapping must name exactly the
+     eraser role, and the role must match the one in Prepare, step 4.
+
+   Set `ERASE_OPENSEARCH_ROLE_MAPPED=yes` only with that evidence.
+4. **Worker transition (path B).** `08-session-erase.sh --check` never reads the
+   database, so it reports the one-time worker transition as `UNKNOWN`. A record
+   on the operator's machine is not proof either: a database restore undoes the
+   selection and leaves the record. `--stage bytes` and `--stage api` read it from
+   the database in a read-only Job and refuse without it. To prove it at any
+   time, run `--stage fence` again: with the fence on, it does the same read,
+   runs no Helm upgrade if the transition is selected, and asks before it selects
+   one. After any database restore, run it before bytes or the API.
+
 ## Roll out
 
 1. Drain any asynchronous ingest admission work and revoke/drain outstanding
@@ -274,7 +340,8 @@ each worker's `eraseFence.enforced`.
 
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.
-3. Enable the fence. Keep both API and byte deletion off.
+3. Finish [Before activation](#before-activation). Then enable the fence. Keep
+   both API and byte deletion off.
    - Path A: enable only `global.operatorSessionErase.fenceEnforced`.
    - Path B: in the same upgrade, enable all of these together:
      `global.operatorSessionErase.fenceEnforced`,
@@ -293,8 +360,9 @@ each worker's `eraseFence.enforced`.
    `bob-costas` and `referee` covers HoopDb and the migration ledger only, so
    for those two a ready pod does not prove a fence-capable image. Every runtime Deployment must contain
    `SESSION_ERASE_FENCE_ENFORCED=1`; bootstrap and migration Jobs must not.
-4. Enable `operatorSessionErase.bytes.enabled` with each store's eraser
-   identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
+4. With current evidence of the OpenSearch role mapping where it applies
+   (Before activation, item 3), enable
+   `operatorSessionErase.bytes.enabled` with each store's eraser identity: the dedicated S3 Secret, or `s3Credentials.mode: role`; the
    PostgreSQL search Secret, the OpenSearch basic-auth Secret, or
    `opensearch.auth: sigv4`; plus `aws.roleArn` when either store uses the
    role. In role mode, confirm the ingest logs

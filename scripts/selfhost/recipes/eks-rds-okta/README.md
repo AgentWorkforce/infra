@@ -466,7 +466,16 @@ watch on `deployments` and `pods`, create, patch and delete on `jobs` and
 `configmaps`, create on `secrets`, and what `helm upgrade` needs. If the login
 can't list `deployments`, `replicasets` or `pods`, the fence, bytes and api
 stages refuse. `--stage bytes-off` then refuses too, because it can't prove
-that the erase API is off.
+that the erase API is off. The same three stages refuse if `jobs` can't be
+listed or a Job carries the fence; the rollback stages only warn about it.
+
+**Before you activate it**, finish the
+[Before activation](../../../../docs/operator-session-erase-upgrade.md#before-activation)
+checks: Helm values against the live state, no other writer on the database, and
+current evidence of the OpenSearch role mapping. `08` does not do them. With the
+fence-aware workers, `--stage bytes` and `--stage api` also read the one-time
+worker transition from the database and refuse without it; `--check` never reads
+the database and reports it as `UNKNOWN`.
 
 **S3 key or eraser role.** The eraser never reuses the ingest writer's
 identity. Pick one:

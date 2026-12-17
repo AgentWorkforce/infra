@@ -1252,8 +1252,8 @@ faw08() { ERASE_RECEIPT_READERS_CONFIRMED="${ERASE_RECEIPT_READERS_CONFIRMED-yes
 wt_selects() { grep -c "create cm kit-erase-wt-select" "$W/k.log" 2>/dev/null; }
 reset
 o="$(faw08 --check)"; rc=$?
-expect "FAW check: the worker transition is a TODO until selected (read from STATE_DIR; no Job, no database)" \
-  '[[ $rc == 0 ]] && grep -q "TODO  worker transition not selected yet" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
+expect "FAW check: no record of the worker transition on this machine is UNKNOWN, not \"not selected\", with how to prove it (no Job, no database)" \
+  '[[ $rc == 0 ]] && grep -q "WARN  UNKNOWN worker transition (one-time owner operation): this machine has no record of it .*does not mean it is not selected" <<<"$o" && grep -q "to do: to prove it, run bash 08-session-erase.sh --stage fence" <<<"$o" && ! grep -qE "(TODO|FAIL|PASS)  .*worker transition" <<<"$o" && ! grep -q "kit-erase" "$W/k.log" && ! changed'
 reset
 o="$(ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
 expect "FAW fence: after the rollout, the worker transition is selected once, as the HoopDb migration owner" \
@@ -1266,10 +1266,12 @@ expect "FAW fence: the owner connection verifies TLS to RDS (PGSSLMODE=verify-fu
 expect "FAW fence: \$2 is the SHA-256 of the record bytes, \$3 of the eraser role ARN string" \
   '[[ "$(jq -r ".spec.template.spec.containers[0].env[] | select(.name == \"WT_RECORD_SHA\") | .value" "$W/job-kit-erase-wt-select.json")" == "$(hv "$rec")" && "$(jq -r ".spec.template.spec.containers[0].env[] | select(.name == \"WT_ROLE_SHA\") | .value" "$W/job-kit-erase-wt-select.json")" == "$(printf %s "$WTR" | python3 -c "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())")" ]]'
 o="$(faw08 --check)"; rc=$?
-expect "FAW check: PASS once selected" '[[ $rc == 0 ]] && grep -q "PASS  worker transition selected" <<<"$o"'
-: > "$W/k.log"
+expect "FAW check: a local record is reported as a record, not as proof (a database restore would undo it)" \
+  '[[ $rc == 0 ]] && grep -q "WARN  UNKNOWN worker transition (one-time owner operation): this machine recorded it as selected .*a database restore since then would undo it" <<<"$o" && ! grep -qE "(TODO|FAIL|PASS)  .*worker transition" <<<"$o"'
+: > "$W/k.log"; : > "$W/helm.log"
 o="$(faw08 --stage fence </dev/null)"; rc=$?
-expect "FAW fence rerun: already selected (state record): skipped with OK, no Job, no prompt" '[[ $rc == 0 ]] && grep -q "worker transition already selected for this install" <<<"$o" && ! grep -q "kit-erase-wt" "$W/k.log"'
+expect "FAW fence rerun: already selected, proven by one read of the database (not by the record): no select, no prompt, no Helm" \
+  '[[ $rc == 0 ]] && grep -q "PASS  worker transition selected (read from the database now" <<<"$o" && grep -q "worker transition already selected for this install" <<<"$o" && [[ "$(wt_selects)" == 0 && "$(grep -c "create cm kit-erase-wt-read" "$W/k.log")" == 1 ]] && ! grep -q " upgrade " "$W/helm.log"'
 
 reset
 o="$(STUB_INGEST_IMAGE="ghcr.io/example/img@sha256:$(printf '1%.0s' {1..64})" ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?
@@ -1324,8 +1326,73 @@ expect "FAW: the function refusing (a receipt exists) rolls back: nothing select
   '[[ $rc != 0 ]] && grep -q "operator_erase_select_worker_transition_v1 refused" <<<"$o" && [[ ! -e "$WTD/pending" && ! -e "$WTD/selected" ]]'
 reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
 o="$(faw08 --check)"; rc=$?
-expect "FAW check: with the fence live and nothing selected, the bytes stage waits for the worker transition" \
-  'grep -q "next: bash 08-session-erase.sh --stage bytes" <<<"$o" && grep -q "TODO  the worker transition is not selected" <<<"$o"'
+expect "FAW check: with the fence live and no record, the next stage is bytes, and the check says that stage refuses without the worker transition" \
+  'grep -q "next: bash 08-session-erase.sh --stage bytes" <<<"$o" && grep -q "WARN  UNKNOWN worker transition" <<<"$o" && grep -q "stage bytes and --stage api read it too and refuse without it" <<<"$o"'
+# --- before fence, bytes and api: the live Jobs, and (bytes, api) the database's own answer -------------
+# No write: no upgrade, nothing created, patched or deleted (no Job of this script either), VALUES as it was.
+still() { ! changed && cmp -s "$T/values.yaml" "$T/values.before"; }
+# The database was only read: the cluster writes are the read Job and its ConfigMap, and no select.
+only_read() { grep -q "create cm kit-erase-wt-read-" "$W/k.log" && [[ "$(wt_selects)" == 0 ]] && ! grep -q " upgrade " "$W/helm.log" && cmp -s "$T/values.yaml" "$T/values.before" \
+  && ! grep -E '(^| )(create|patch|delete|label|annotate|scale|rollout restart)( |$)' "$W/k.log" | grep -vqE ' (create|delete|patch) (cm|job) kit-erase-(wt-read|db)-'; }
+at() { rm -f "$W"/*.log "$W/pods-gone"; : > "$W/k.log"; : > "$W/helm.log"; cp "$T/at-$1.json" "$W/state.json"; cp "$T/at-$1.yaml" "$T/values.yaml"; cp "$T/values.yaml" "$T/values.before"; mkdir -p "$WTD"; cp "$T/at-record" "$WTD/selected"; rm -f "$WTD/pending" "$WTD/selected.stale-"*; }
+keep() { cp "$W/state.json" "$T/at-$1.json"; cp "$T/values.yaml" "$T/at-$1.yaml"; }
+restored() { jq 'del(.wtSelected)' "$W/state.json" > "$T/s.json" && cp "$T/s.json" "$W/state.json"; }   # the database restored to before the selection
+yes08() { ERASE_OPENSEARCH_ROLE_MAPPED=yes ERASE_CONFIRM=yes faw08 "$@" </dev/null; }
+reset; echo '{}' > "$W/state.json"; keep none
+o="$(yes08 --stage fence)"; rc1=$?; keep fence; cp "$WTD/selected" "$T/at-record"
+o="$(yes08 --stage bytes)"; rc2=$?; keep bytes
+expect "FAW bytes: the selected transition is read from the database before the upgrade" \
+  '[[ $rc1 == 0 && $rc2 == 0 ]] && grep -q "PASS  worker transition selected (read from the database now" <<<"$o" && grep -q "create cm kit-erase-wt-read-" "$W/k.log" && [[ "$(wt_selects)" == 1 ]]'
+expect "FAW: the read runs as the migration owner from the Secret, TLS verified, and its session is read-only" \
+  'jq -e ".spec.template.spec.containers[0].env | (map(select(.name == \"OWNER_URL\"))[0].valueFrom.secretKeyRef == {name: \"agent-relay-secrets\", key: \"HOOPDB_MIGRATION_URL\"}) and (map(select(.name == \"PGOPTIONS\"))[0].value == \"-c default_transaction_read_only=on\") and (map(select(.name == \"PGSSLMODE\"))[0].value == \"verify-full\")" "$W/job-kit-erase-wt-read.json" >/dev/null && ! grep -q PGOPTIONS "$W/job-kit-erase-wt-select.json"'
+o="$(yes08 --stage api)"; rc=$?; keep api
+expect "FAW api: the selected transition is read from the database, then the stage goes on" '[[ $rc == 0 ]] && grep -q "PASS  worker transition selected (read from the database now" <<<"$o"'
+for x in "fence none" "bytes fence" "api bytes" "fence fence" "bytes bytes" "api api"; do
+  stage="${x% *}"; from="${x#* }"; n="$stage, with the install at: $from"
+  at "$from"; o="$(STUB_JOBS_FAIL=1 yes08 --stage "$stage")"; rc=$?
+  expect "$n: Jobs that can't be listed refuse it, zero writes" '[[ $rc != 0 ]] && grep -q "FAIL  can.t tell if a Job carries SESSION_ERASE_FENCE_ENFORCED: the Jobs could not be listed" <<<"$o" && grep -q "fix: this login needs get and list on jobs" <<<"$o" && grep -q "nothing changed" <<<"$o" && still'
+  at "$from"; o="$(STUB_JOB_FENCE=1 yes08 --stage "$stage")"; rc=$?
+  expect "$n: an existing fenced Job refuses it, zero writes" '[[ $rc != 0 ]] && grep -q "FAIL  Jobs carry SESSION_ERASE_FENCE_ENFORCED" <<<"$o" && grep -q "nothing changed" <<<"$o" && still'
+done
+for k in STUB_JOBS_FAIL STUB_JOB_FENCE; do
+  at api; o="$(export $k=1; yes08 --stage api-off)"; rc1=$?
+  o2="$(export $k=1; yes08 --stage bytes-off)"; rc2=$?
+  expect "$k: the rollbacks api-off and bytes-off still work; the Jobs are only warned about" \
+    '[[ $rc1 == 0 && $rc2 == 0 ]] && grep -q "WARN  .*(the rollback goes on)" <<<"$o" && grep -q "WARN  .*(the rollback goes on)" <<<"$o2" && [[ "$(grep -c " upgrade " "$W/helm.log")" == 2 ]] && [[ "$(jq -c "[.fence, .bytes // false, .api // false]" "$W/state.json")" == "[true,false,false]" ]]'
+done
+for x in "bytes fence" "api bytes" "bytes bytes" "api api"; do
+  stage="${x% *}"; from="${x#* }"; n="$stage, with the install at: $from"
+  at "$from"; restored; o="$(yes08 --stage "$stage")"; rc=$?
+  expect "$n: a stale record after a database restore does not count; only read, nothing changed" '[[ $rc != 0 ]] && grep -q "FAIL  the worker transition is not selected in the database .*is stale, as after a database restore" <<<"$o" && grep -q "fix: run --stage fence" <<<"$o" && grep -q "nothing changed" <<<"$o" && only_read'
+  at "$from"; rm -f "$WTD/selected"; o="$(yes08 --stage "$stage")"; rc=$?
+  expect "$n: no record on this machine, but the database shows it selected: goes on" '[[ $rc == 0 ]] && grep -q "PASS  worker transition selected (read from the database now" <<<"$o"'
+done
+for c in "STUB_WT_MODE=unknown|can.t tell from the database if the worker transition is selected" "STUB_WT_FUNC=missing|the database does not have operator_erase_select_worker_transition_v1" "STUB_WT_HANG=read|can.t read the worker transition from the database (the Job kit-erase-wt-read-.* did not complete"; do
+  at fence; restored; o="$(export "${c%%|*}"; DBCHECK_WAIT_LOOPS=1 DBCHECK_POLL=0 yes08 --stage bytes)"; rc=$?
+  expect "bytes: ${c%%|*}: no proof, refused, only read" '[[ $rc != 0 ]] && grep -q "FAIL  ${c#*|}" <<<"$o" && only_read'
+  at fence; restored; o="$(export "${c%%|*}"; DBCHECK_WAIT_LOOPS=1 DBCHECK_POLL=0 yes08 --stage fence)"; rc=$?
+  expect "fence rerun: ${c%%|*}: no proof, nothing selected, the record is not trusted" '[[ $rc != 0 ]] && grep -q "${c#*|}" <<<"$o" && only_read'
+done
+at fence; restored; rm -f "$WTD/selected"; o="$(STUB_WT_MODE=unknown yes08 --stage fence)"; rc=$?
+expect "fence: no record and a mode that can't be read: the one-way select does not run" '[[ $rc != 0 ]] && grep -q "can.t tell from the database if the worker transition is selected" <<<"$o" && only_read'
+at fence; o="$(STUB_NO_RDS_CA=1 yes08 --stage bytes)"; rc=$?
+expect "bytes: no rds-ca ConfigMap: the transition can't be read, refused, zero writes" '[[ $rc != 0 ]] && grep -q "FAIL  ConfigMap rds-ca missing, so the worker transition can.t be read" <<<"$o" && still'
+at api; restored; o="$(faw08 --stage fence </dev/null)"; rc=$?
+expect "fence after a database restore: the stale record is set aside and the select asks again (no terminal: refused)" \
+  '[[ $rc != 0 ]] && grep -q "the record is set aside" <<<"$o" && grep -q "confirm with ERASE_CONFIRM=yes (Select the worker transition" <<<"$o" && only_read && [[ ! -e "$WTD/selected" && ! -e "$WTD/pending" ]] && ls "$WTD"/selected.stale-* >/dev/null 2>&1'
+o="$(yes08 --stage fence)"; rc=$?
+expect "fence after a database restore, confirmed: every check again, then selected in the database" '[[ $rc == 0 ]] && grep -q "worker transition SELECTED" <<<"$o" && [[ "$(wt_selects)" == 1 && "$(jq -r .wtSelected "$W/state.json")" == true && -f "$WTD/selected" ]]'
+at api; restored; rm -f "$W"/*.log; o="$(yes08 --stage api-off)"; rc=$?
+expect "a stale record does not stop a rollback (no database read)" '[[ $rc == 0 ]] && ! grep -q "kit-erase-" "$W/k.log"'
+# the Job's own script, with a psql that quotes what it was given: the URL and its parts are never printed
+sed -n "/^  cat > \"\$script\" <<'SH'\$/,/^SH\$/p" "$SK/08-session-erase.sh" | sed '1d;$d' > "$T/wt.sh"
+mkdir -p "$T/psqlbin"; printf '#!/bin/bash\nprintf "%%b" "$PSQL_SAYS" >&2; exit 2\n' > "$T/psqlbin/psql"; chmod +x "$T/psqlbin/psql"
+wtsh() { PATH="$T/psqlbin:$PATH" PSQL_SAYS="$1" OWNER_URL='postgresql://own:pa/Zq9@db.example:5432/h' WT_STEP=read WT_FUNCTION=f WT_FUNCTION_ARGS=a WT_MODE_TABLE=s.t WT_MODE_SELECTED=m bash "$T/wt.sh" 2>&1; }
+o="$(wtsh 'psql: error: invalid integer value "pa" for connection option "port"\n'; wtsh 'psql: error: missing "=" after "postgresql://own:pa/Zq9@db.example:5432/h" in connection info string\n'; wtsh 'psql: error: could not translate host name "Zq9@db.example" to address: no\n')"
+expect "the read's error never quotes the connection URL or a part of it" '[[ "$(grep -c "^ERROR psql could not use the owner connection URL" <<<"$o")" == 3 ]] && ! grep -qE "Zq9|\"pa\"|db\.example|postgresql:" <<<"$o"'
+o="$(wtsh 'psql: error: connection to server at "db.example" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user "own"\n'; wtsh 'ERROR:  permission denied for table t\n')"
+expect "the read's error keeps the server's reason" 'grep -q "^ERROR connection failed: FATAL:  password authentication failed" <<<"$o" && grep -q "^ERROR ERROR:  permission denied for table t" <<<"$o" && ! grep -q "db\.example" <<<"$o"'
+
 # a select that reports an error: the mode is read again before the attempt is forgotten
 reset; echo '{"fence": true, "transition": true, "wfence": true}' > "$W/state.json"
 o="$(STUB_WT_REFUSE=1 STUB_WT_MODE_AFTER=selected ERASE_CONFIRM=yes faw08 --stage fence)"; rc=$?

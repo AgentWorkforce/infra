@@ -67,6 +67,9 @@
 # on jobs and configmaps, create on secrets, and what helm upgrade of this chart needs.
 # A pod counts only when its ReplicaSet and Deployment prove it current, and a stopped worker only when
 # none of its pods is left: if deployments, replicasets or pods can't be listed, the stages refuse.
+# If jobs can't be listed, or a Job carries the fence, the fence, bytes and api stages refuse too.
+# With the fence-aware workers, the fence, bytes and api stages read the worker transition from the
+# database in a read-only Job, as the HoopDb migration owner; --check never reads the database.
 # Other knobs: ERASE_CONFIRM=yes (no prompt), ERASE_BUCKET_VERSIONED=yes (you confirmed
 # versioning when this login can't read it), ERASE_ROLLOUT_TIMEOUT (default 10m).
 source "$(dirname "$0")/lib.sh"
@@ -347,6 +350,16 @@ load_live() {
   else echo '["(the Jobs could not be listed)"]' > "$JSUM"; fi
   cp "$DSUM" "$EVID/deployments.json"
   settle_live "$deps" "$sets" "$raw" "$err"
+}
+# One OK/NO line for the fence, bytes and api stages, from the live Job list: no Job may carry the
+# fence, and a list that can't be read proves nothing. The chart render can't show a Job already there.
+jobs_line() {
+  local n; n="$(jq -r 'join(" ")' "$JSUM" 2>/dev/null)" || n="(the Job list could not be read)"
+  case "$n" in
+    "") echo "OK no Job of release $RELEASE carries the fence (live list)" ;;
+    "("*) echo "NO can't tell if a Job carries SESSION_ERASE_FENCE_ENFORCED: ${n//[()]/} :: this login needs get and list on jobs in namespace $NAMESPACE; then rerun" ;;
+    *) echo "NO Jobs carry SESSION_ERASE_FENCE_ENFORCED (bootstrap/migration Jobs must not): $n :: let them finish, remove the setting from whatever creates them and delete the finished Jobs (kubectl -n $NAMESPACE delete job <name>), then rerun" ;;
+  esac
 }
 # Part 2 of the rule, from three lists. Any of them unreadable is an error, and an error settles nothing.
 settle_live() { # deployments-file replicasets-file pods-file err-file
@@ -697,7 +710,17 @@ worker_transition_job() { # read|select [record-sha role-sha]
   cat > "$script" <<'SH'
 set -u
 q() { psql "$OWNER_URL" -X -A -t -v ON_ERROR_STOP=1 "$@"; }
-fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(printf '%s' "$fn" | tr '\n' ' ' | head -c 160)"; echo DONE; exit 0; }
+# psql quotes parts of a connection URL it can't use: only a server error or the reason a connection
+# failed is passed on, never that text.
+why() {
+  case "$1" in
+    *ERROR:*) w="ERROR:${1#*ERROR:}" ;;
+    *" failed: "*) w="connection failed: ${1##* failed: }" ;;
+    *) w="psql could not use the owner connection URL (its message may quote the URL, so it is not shown)" ;;
+  esac
+  printf '%s' "$w" | tr '\n' ' ' | head -c "$2"
+}
+fn="$(q -c "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = '$WT_FUNCTION' AND oidvectortypes(p.proargtypes) = '$WT_FUNCTION_ARGS'" 2>&1)" || { echo "ERROR $(why "$fn" 160)"; echo DONE; exit 0; }
 if [ "$(printf '%s\n' "$fn" | grep -c .)" != 1 ]; then echo "FUNC missing"; echo DONE; exit 0; fi
 echo "FUNC $fn"
 if [ "$WT_STEP" = read ]; then
@@ -710,7 +733,7 @@ BEGIN ISOLATION LEVEL READ COMMITTED;
 SELECT "$fn"."$WT_FUNCTION"(true, :'rec', :'role');
 COMMIT;
 SQL
-)" || { echo "ERROR $(printf '%s' "$r" | tr '\n' ' ' | head -c 300)"; echo DONE; exit 0; }
+)" || { echo "ERROR $(why "$r" 300)"; echo DONE; exit 0; }
   echo "SELECTED $(printf '%s' "$r" | grep -vxE 'BEGIN|COMMIT' | tr '\n' ' ' | head -c 160)"
 fi
 echo DONE
@@ -724,14 +747,14 @@ SH
        securityContext: { runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: { type: "RuntimeDefault" } },
        volumes: [ { name: "s", configMap: { name: $n } }, { name: "ca", configMap: { name: "rds-ca" } } ],
        containers: [ { name: "psql", image: $img, command: ["bash", "/s/wt.sh"],
-         env: [ { name: "WT_STEP", value: $step }, { name: "WT_RECORD_SHA", value: $rec }, { name: "WT_ROLE_SHA", value: $role },
+         env: ((if $step == "read" then [ { name: "PGOPTIONS", value: "-c default_transaction_read_only=on" } ] else [] end) + [ { name: "WT_STEP", value: $step }, { name: "WT_RECORD_SHA", value: $rec }, { name: "WT_ROLE_SHA", value: $role },
            { name: "WT_FUNCTION", value: $fn }, { name: "WT_FUNCTION_ARGS", value: $args },
            { name: "WT_MODE_TABLE", value: $tbl }, { name: "WT_MODE_SELECTED", value: $sel },
            { name: "PGSSLMODE", value: "verify-full" }, { name: "PGSSLROOTCERT", value: "/ca/ca.crt" }, { name: "PGCONNECT_TIMEOUT", value: "15" },
-           { name: "OWNER_URL", valueFrom: { secretKeyRef: { name: $s, key: $key } } } ],
+           { name: "OWNER_URL", valueFrom: { secretKeyRef: { name: $s, key: $key } } } ]),
          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
          volumeMounts: [ { name: "s", mountPath: "/s" }, { name: "ca", mountPath: "/ca", readOnly: true } ] } ] } } } }' \
-    | k apply -f - >/dev/null || { echo "ERROR can't create the Job $name"; return 0; }
+    | k apply -f - >/dev/null || { echo "ERROR can't create the Job $name"; k delete cm "$name" --ignore-not-found >/dev/null 2>&1; return 0; }
   local s="" _
   for _ in $(seq "${DBCHECK_WAIT_LOOPS:-60}"); do
     s="$(k get job "$name" -o jsonpath='{.status.succeeded}{"/"}{.status.failed}' 2>/dev/null || true)"
@@ -766,12 +789,50 @@ MIGRATION_OWNER_JQ='def nz: map(select(type == "string" and . != "")) | first;
   end'
 migration_owner_ref() { v "$MIGRATION_OWNER_JQ"; }
 MIGRATION_OWNER_UNKNOWN="can't tell from the release's values which Secret and key hold the HoopDb migration owner URL (sessions-pipeline.worker.migrations.hoopdb, worker.hoopdb and worker.existingSecret are empty, and databaseGuard.repair does not fill them) :: set sessions-pipeline.worker.migrations.hoopdb.existingSecret and .key explicitly (examples/aws/values.yaml: agent-relay-secrets / HOOPDB_MIGRATION_URL), helm upgrade"
+# One OK/NO line: does the database this release uses NOW show the transition selected? Read in one
+# read-only Job as the HoopDb migration owner. $WT_DONE is only this machine's record of an earlier
+# run: a database restore makes it wrong, and another machine has none. So it is never the proof.
+# "STALE" in front of the NO text: the database answered, and nothing is selected.
+worker_transition_proof() {
+  local out mode owner="" key="" again="rerun --stage $STAGE"
+  read -r owner key <<<"$(migration_owner_ref)"
+  if [[ -z "$owner" || -z "$key" ]]; then echo "NO $MIGRATION_OWNER_UNKNOWN, so the worker transition can't be read; then $again"; return 0; fi
+  if ! k get cm rds-ca >/dev/null 2>&1; then
+    echo "NO ConfigMap rds-ca missing, so the worker transition can't be read :: 03-install.sh writes it; the read verifies TLS to RDS (verify-full) and never falls back to plaintext"; return 0; fi
+  if [[ "$(secret_state "$owner" "$key")" != present ]]; then
+    echo "NO no HoopDb migration owner URL in Secret $owner ($key), so the worker transition can't be read :: recreate it with the release's rds-setup.sh (legacy-admin layout: the short-lived hoopdb-admin-jobs Secret), then $again"; return 0; fi
+  WT_SECRET="$owner"; WT_KEY="$key"
+  out="$(worker_transition_job read)"; mode="$(sed -n 's/^MODE //p' <<<"$out" | head -n1)"
+  if grep -q '^ERROR ' <<<"$out" || ! grep -qx DONE <<<"$out"; then
+    echo "NO can't read the worker transition from the database ($(grep '^ERROR ' <<<"$out" | head -n1 | cut -c7-)) :: $again once HoopDb answers; it only reads"
+  elif grep -qx 'FUNC missing' <<<"$out"; then
+    echo "NO the database does not have $WT_FUNCTION: the release's migrations have not run in it (or it was restored from before them) :: finish the upgrade (its migrate Job), then run --stage fence"
+  elif [[ "$mode" == selected ]]; then echo "OK worker transition selected (read from the database now: $WT_MODE_TABLE)"
+  elif [[ "$mode" == none ]]; then
+    local old=""; [[ ! -f "$WT_DONE" ]] || old="; this machine's record of an earlier selection ($WT_DONE) is stale, as after a database restore"
+    echo "NO STALE the worker transition is not selected in the database ($WT_MODE_TABLE)$old :: run --stage fence (it selects it once the fence-aware fence is live), then --stage bytes and --stage api"
+  else echo "NO can't tell from the database if the worker transition is selected ($WT_MODE_TABLE: ${mode:-no answer}) :: nothing goes on without that proof; send this output to Agent Relay support"; fi
+}
+# bytes and api with the fence-aware workers: nothing goes on, "already on" included, without the proof.
+worker_transition_required() {
+  (( FAW )) || return 0
+  local f; f="$(private_tmp)"; worker_transition_proof | sed 's/^NO STALE /NO /' > "$f"; report bad < "$f"
+  (( FAILS == 0 )) || die "stage $STAGE refused: the database does not prove the worker transition (above); nothing changed"
+}
 # Select the worker transition: once per install, before the first erase (the fence stage, after
 # its rollout: only then does the ingest edge carry SESSION_ERASE_WORKER_TRANSITION=1, so that is
 # the earliest point where every attested fact holds; no erase is possible before bytes and api).
 worker_transition_select() {
   log "Worker transition (fence-aware workers; one-time owner operation)"
-  if [[ -f "$WT_DONE" ]]; then ok "worker transition already selected for this install ($WT_DONE: $(head -n1 "$WT_DONE"))"; return 0; fi
+  if [[ -f "$WT_DONE" ]]; then   # an earlier run recorded it: ask the database, the record alone skips nothing
+    local pf; pf="$(private_tmp)"; worker_transition_proof > "$pf"
+    if grep -q '^OK ' "$pf"; then
+      report bad < "$pf"; ok "worker transition already selected for this install ($WT_DONE: $(head -n1 "$WT_DONE")); not run again"; return 0
+    elif grep -q '^NO STALE ' "$pf"; then
+      mv -f "$WT_DONE" "$WT_DONE.stale-$RUN_TS-$$" || die "could not set the stale record $WT_DONE aside"
+      warn "$WT_DONE says selected, but the database shows nothing selected ($WT_MODE_TABLE), as after a database restore: the record is set aside ($WT_DONE.stale-$RUN_TS-$$), and every check below applies again"
+    else report bad < "$pf"; die "the worker transition can't be verified (above): nothing selected, the fence stays on"; fi
+  fi
   mkdir -p "$WT_DIR"; chmod 700 "$STATE_DIR/session-erase" "$WT_DIR"
   local req out fnline mode rec rsha osha at
   req="$(private_tmp)"; worker_transition_prereqs > "$req"; report bad < "$req"
@@ -786,6 +847,7 @@ worker_transition_select() {
     ok "the database already shows the worker transition selected ($WT_MODE_TABLE); not run again"; return 0
   fi
   [[ ! -f "$WT_PENDING" ]] || die "an earlier run started the worker transition and its outcome is unknown ($WT_PENDING), and the database does not show it ($WT_MODE_TABLE: ${mode:-unknown}). It is one-way: never re-run blindly. Ask Agent Relay support to check, then remove $WT_PENDING to retry"
+  [[ "$mode" == none ]] || die "can't tell from the database if the worker transition is selected ($WT_MODE_TABLE: ${mode:-no answer}). It is one-way: nothing selected, the fence stays on. Send this output to Agent Relay support"
   (( WT_FINAL )) || die "worker-transition inputs are provisional; awaiting pipeline review (WT_FINAL=0 in this script: the release that finalizes $WT_FUNCTION sets it to 1). Nothing selected; the fence stays on"
   # the attestation record: canonical JSON, no trailing newline; $2 is the SHA-256 of these bytes
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$WT_DIR/attestation-$RUN_TS.json"
@@ -1291,8 +1353,8 @@ bytes_prereqs() {
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
   if (( FAW )); then
     faw_bucket_prereqs skip-versioning
-    [[ -f "$WT_DONE" ]] && echo "OK worker transition selected ($WT_DONE)" \
-      || echo "NO the worker transition is not selected :: rerun --stage fence (it selects it once the fence-aware fence is live)"
+    # the worker transition is not here: --check reads no database, and the stage reads it last
+    # (worker_transition_required), once everything else is met
   fi
   if [[ "$VERSIONING" == Enabled ]]; then echo "OK Locker bucket $BUCKET is versioned"
   # ERASE_BUCKET_VERSIONED=yes stands in only for an answer this login could not get,
@@ -1885,9 +1947,10 @@ if [[ "$MODE" == check ]]; then
     esac
     if [[ "$KMS_STATE" == cmk ]]; then warn "with the fence-aware workers the fence and bytes stages still refuse an aws:kms bucket (infra#730): the KMS grant serves erase without them"; fi
   fi
-  if (( FAW )); then   # from the state record only: --check reads no database
-    if [[ -f "$WT_DONE" ]]; then ok "worker transition selected (one-time owner operation; $WT_DONE)"
-    else pend "worker transition not selected yet (one-time owner operation; --stage fence runs it once the fence-aware fence is live)"; fi
+  if (( FAW )); then   # --check reads no database, so it can't say: a local record is a hint, none is not a "no"
+    if [[ -f "$WT_DONE" ]]; then n="this machine recorded it as selected ($WT_DONE: $(head -n1 "$WT_DONE")), but a database restore since then would undo it"
+    else n="this machine has no record of it ($WT_DONE), which does not mean it is not selected: another machine may have done it"; fi
+    report pend <<<"UNKNOWN worker transition (one-time owner operation): $n. --check does not read the database :: to prove it, run bash 08-session-erase.sh --stage fence: with the fence on, it reads the database in a read-only Job, changes nothing if the transition is selected, and asks before it selects one. --stage bytes and --stage api read it too and refuse without it"
   fi
 
   log "VALUES (what a later 03/06 deploys)"
@@ -1936,6 +1999,14 @@ state_dir_private
 [[ "$(v '.components.sessionsPipeline != false')" == true && "$(v '.components.control != false')" == true ]] \
   || die "operator session erase needs components.sessionsPipeline and components.control"
 REQ="$(private_tmp)"
+# The live Jobs come first: also before an "already on" answer, and before any Job of this script.
+# A rollback never waits for them.
+jobs_line > "$REQ"
+case "$STAGE" in
+  *-off) if grep -q '^NO ' "$REQ"; then line="$(sed -n 's/^NO //p' "$REQ")"; warn "${line%% :: *} (the rollback goes on)"; fi ;;
+  *) report bad < "$REQ"
+     (( FAILS == 0 )) || die "stage $STAGE refused: the live Jobs are not shown to be free of the fence (above); nothing changed" ;;
+esac
 # "Already done" means done in the serving pods (finished rollouts), and even then
 # the run still makes VALUES carry the keys (sync_values), so a later 03/06 can't
 # drop them. A half-finished rollout is not "done": the stage runs again (the
@@ -1954,7 +2025,7 @@ case "$STAGE" in
   bytes)
     (( ROLE_SWITCH )) && die "byte deletion is already on with the static S3 key and ERASE_AWS_ROLE_ARN is set: switch with --stage api-off (if on), --stage bytes-off, then --stage bytes; nothing changed"
     if (( FENCE && BYTES )) && fence_live_ok && role_all ingest bytes && live_role_settings_match \
-      && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
+      && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then worker_transition_required; ok "byte deletion is already on (every rollout finished); no cluster change"; sync_values bytes; fi
     bytes_prereqs > "$REQ" ;;
   api)
     # The database blockers first: "already on" is not success while every delete would fail.
@@ -1964,6 +2035,7 @@ case "$STAGE" in
       && live_role_settings_match && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
       report bad < "$DBREQ"
       (( FAILS == 0 )) || die "the API and the Control handoff are on, but the erase runtime refuses deletes: $FAILS database blocker(s) above. Fix them (each has its fix line), then rerun --stage api"
+      worker_transition_required
       ok "the API and the Control handoff are already on (every rollout finished); no cluster change"; sync_values api
     fi
     { api_prereqs; cat "$DBREQ"; } > "$REQ" ;;
@@ -1981,6 +2053,7 @@ report bad < "$REQ"
 if [[ "$STAGE" == bytes ]] && grep -q "^NO S3 eraser Secret" "$REQ"; then s3_instructions; fi
 if [[ "$STAGE" == bytes ]] && (( ROLE )) && grep -q "^NO " "$REQ"; then role_instructions; fi
 (( FAILS == 0 )) || die "stage $STAGE refused: $FAILS unmet requirement(s) above; nothing changed"
+case "$STAGE" in bytes|api) worker_transition_required ;; esac
 
 SETTINGS="$(stage_settings "$STAGE")"; VSETTINGS="$(values_settings "$STAGE")"
 OVERLAY="$EVID/erase-$STAGE-values.json"
@@ -2099,7 +2172,11 @@ if [[ -n "$BRIEFS$(brief_names)" ]]; then   # still every condition after the up
       *) bad "session-brief is not verified to run beside the erase. Missing: $n" ;; esac
   fi
 fi
-[[ "$(jq 'length' "$JSUM")" == 0 ]] && ok "no Job carries the fence" || bad "Jobs carry the fence: $(jq -r 'join(" ")' "$JSUM")"
+if [[ "$(jq 'length' "$JSUM")" == 0 ]]; then ok "no Job carries the fence"
+else
+  n="Jobs carry the fence: $(jq -r 'join(" ")' "$JSUM")"
+  case "$STAGE" in *-off) warn "$n" ;; *) bad "$n" ;; esac   # a rollback stage did its work
+fi
 case "$STAGE" in
   bytes)
     role_all ingest bytes && ok "ingest carries SESSION_ERASE_BYTES_ENABLED=1" || bad "ingest lacks SESSION_ERASE_BYTES_ENABLED=1"
