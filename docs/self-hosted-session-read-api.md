@@ -67,7 +67,14 @@ permissions before enablement; do not change IAM as part of this chart PR.
 
 With the default 32 MiB `READ_API_CANONICAL_SCOPE_BYTES`, the chart requires
 `resources.limits.memory` of at least 1536Mi (1.5 GiB). An explicit 16 MiB
-scope permits a 1Gi limit. The chart's default 512Mi limit cannot serve this
+scope permits a 1Gi limit. A larger value is for ordinary reads only: Share
+links are public, so the image itself must cap Share reads at 32 MiB. The chart
+cannot check that. Verify it for your image, then set
+`sessionShareTranscript.cappedImageDigest` to the same value as `image.digest`;
+after an image change the chart refuses until you confirm the new digest. The
+required memory is then 1536 MiB plus 12 MiB for each MiB above 32, for example
+2688Mi at 128 MiB. That covers two Share reads and one ordinary read of full
+size; several large ordinary reads at once need more. The chart's default 512Mi limit cannot serve this
 route. Pipeline measured two concurrent Share reads on a laptop, not in a pod;
 measure pod memory in a test environment. Set
 `canonical.pinLaggingPointer=true` for reads during uploads. Leave the feature

@@ -109,6 +109,11 @@ sessionShareTranscript:
   # Exact, comma-separated <org id>/<workspace id> pairs. Empty refuses every
   # Share read. Wildcards are forbidden; verify uploader identity for each pair.
   verifiedWorkspaces: ""
+  # Only for READ_API_CANONICAL_SCOPE_BYTES above 32 MiB with Share on: the
+  # image.digest you verified to cap Share reads at 32 MiB whatever ordinary
+  # reads are allowed. Must equal image.digest, so set it again for each image.
+  # Unused otherwise.
+  cappedImageDigest: ""
 
 summaries:
   # READ_API_LIST_SHORT_SUMMARY_ENABLED: GET /v1/sessions serves the opt-in

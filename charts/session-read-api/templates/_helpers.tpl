@@ -327,17 +327,32 @@ extraEnv entry must never weaken or replace it (e.g. MODE=off after enforce). */
 {{- end -}}
 {{- $shareScopeMi := 32 -}}
 {{- if $shareEnabled -}}
+{{- $cappedDigest := get $share "cappedImageDigest" | default "" -}}
+{{- if not (kindIs "string" $cappedDigest) }}{{ fail "session-read-api: sessionShareTranscript.cappedImageDigest must be a string" }}{{ end -}}
 {{- range $e := $c.extraEnv -}}
 {{- if eq (toString (get $e "name")) "READ_API_CANONICAL_SCOPE_BYTES" -}}
-{{- if not (hasKey $e "value") }}{{ fail "session-read-api: Share transcript requires a literal READ_API_CANONICAL_SCOPE_BYTES of 16 or 32 MiB" }}{{ end -}}
-{{- if has (toString $e.value) (list "16MiB" "16777216") }}{{ $shareScopeMi = 16 }}{{ else if not (has (toString $e.value) (list "32MiB" "33554432")) }}{{ fail "session-read-api: Share transcript requires READ_API_CANONICAL_SCOPE_BYTES at 16 or 32 MiB" }}{{ end -}}
+{{- if not (hasKey $e "value") }}{{ fail "session-read-api: Share transcript requires a literal READ_API_CANONICAL_SCOPE_BYTES, not valueFrom" }}{{ end -}}
+{{- $scope := toString $e.value -}}
+{{- if has $scope (list "16MiB" "16777216") }}{{ $shareScopeMi = 16 -}}
+{{- else if not (has $scope (list "32MiB" "33554432")) -}}
+{{- /* Above 32 MiB only ordinary reads may grow: the image must cap Share reads at 32 MiB itself. The chart cannot
+see that, so the operator names the exact digest they verified; another image needs a new statement. */ -}}
+{{- if not (regexMatch "^[1-9][0-9]{0,12}(MiB|GiB)?$" $scope) }}{{ fail "session-read-api: Share transcript requires READ_API_CANONICAL_SCOPE_BYTES at 16 MiB, or from 32 MiB to 2 GiB, as a quoted whole number of bytes or with a MiB or GiB suffix" }}{{ end -}}
+{{- $scopeNumber := regexFind "^[0-9]+" $scope | int64 -}}
+{{- $scopeBytes := ternary (mul $scopeNumber 1073741824) (ternary (mul $scopeNumber 1048576) $scopeNumber (hasSuffix "MiB" $scope)) (hasSuffix "GiB" $scope) -}}
+{{- if or (gt $scopeNumber 2147483648) (lt $scopeBytes 33554432) (gt $scopeBytes 2147483648) }}{{ fail "session-read-api: Share transcript requires READ_API_CANONICAL_SCOPE_BYTES at 16 MiB, or from 32 MiB to 2 GiB" }}{{ end -}}
+{{- if ne $cappedDigest $digest }}{{ fail "session-read-api: Share transcript with READ_API_CANONICAL_SCOPE_BYTES above 32 MiB requires sessionShareTranscript.cappedImageDigest to equal image.digest, after verifying that this image caps Share reads at 32 MiB" }}{{ end -}}
+{{- $shareScopeMi = div (add $scopeBytes 1048575) 1048576 -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $memory := toString (dig "limits" "memory" "" ($c.resources | default dict)) -}}
 {{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Mi|Gi)$" $memory) }}{{ fail "session-read-api: Share transcript requires a memory limit in Mi or Gi" }}{{ end -}}
 {{- $memoryNumber := float64 (regexReplaceAll "(Mi|Gi)$" $memory "") -}}
 {{- $memoryMi := ternary (mulf $memoryNumber 1024) $memoryNumber (hasSuffix "Gi" $memory) -}}
-{{- $requiredMi := ternary 1024.0 1536.0 (eq $shareScopeMi 16) -}}
+{{- /* 1536 MiB covers two Share reads and one ordinary read of 32 MiB. A read holds about 12 times its raw scope, so
+each MiB above that adds 12 for the one ordinary read; Share reads stay at their cap. */ -}}
+{{- $requiredMi := ternary 1024.0 (float64 (add 1536 (mul 12 (sub $shareScopeMi 32)))) (eq (int64 $shareScopeMi) 16) -}}
 {{- if lt $memoryMi $requiredMi }}{{ fail (printf "session-read-api: Share transcript requires at least %.0f MiB memory limit for %d MiB canonical scope" $requiredMi $shareScopeMi) }}{{ end -}}
 {{- end -}}
 {{- if hasKey $canonical "LOCKER_BUCKET" -}}

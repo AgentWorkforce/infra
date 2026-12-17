@@ -50,6 +50,42 @@ class ReadApi(unittest.TestCase):
         check = subprocess.run(["kubeconform", "-strict", "-summary"], input=yaml.safe_dump_all(docs), text=True, capture_output=True)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
 
+    def share_scope_above_the_cap(self, selected):
+        """Ordinary reads above 32 MiB: only for the exact image declared to cap Share reads, with memory to match."""
+        digest = yaml.safe_load(FIXTURE.read_text())["sessionReadApi"]["image"]["digest"]
+
+        def overlay(scope, memory, capped=digest, **entry):
+            return {**selected, "resources": {"limits": {"memory": memory}},
+                    "sessionShareTranscript": {**selected["sessionShareTranscript"], "cappedImageDigest": capped},
+                    "extraEnv": selected["extraEnv"] + [entry or {"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": scope}]}
+
+        for scope, memory in (("33MiB", "1548Mi"), ("64MiB", "1920Mi"), ("128MiB", "2688Mi"), ("134217728", "2688Mi"),
+                              ("134217729", "2700Mi"), ("1GiB", "13440Mi"), ("2GiB", "25728Mi"), ("2147483648", "25728Mi")):
+            with self.subTest(scope=scope):
+                env = self.env_of(self.render(overlay=overlay(scope, memory), ingest=True))
+                self.assertEqual(env["READ_API_CANONICAL_SCOPE_BYTES"]["value"], scope)
+                small = f"{int(memory[:-2]) - 1}Mi"
+                self.assertIn(f"at least {memory[:-2]} MiB", self.render(overlay=overlay(scope, small), fail=True, ingest=True))
+        for capped in ("", "sha256:" + "b" * 64, digest.upper(), digest[7:]):
+            with self.subTest(capped=capped):
+                self.assertIn("cappedImageDigest to equal image.digest",
+                              self.render(overlay=overlay("128MiB", "3Gi", capped), fail=True, ingest=True))
+        # A new image needs a new statement; a declared one changes nothing at the default limit.
+        self.assertIn("cappedImageDigest to equal image.digest",
+                      self.render("--set", "sessionReadApi.image.digest=sha256:" + "c" * 64,
+                                  overlay=overlay("128MiB", "3Gi"), fail=True, ingest=True))
+        for scope in ("16MiB", "32MiB"):
+            self.assertEqual(self.render(overlay=overlay(scope, "1536Mi"), ingest=True),
+                             self.render(overlay=overlay(scope, "1536Mi", ""), ingest=True))
+        for scope in ("17MiB", "31MiB", "33554431", "2049MiB", "3GiB", "2147483649", "9999999999999GiB", "0", "-1",
+                      "032MiB", "64mib", "64 MiB", "64Mi", "1.5GiB", "", 134217728):
+            with self.subTest(scope=scope):
+                self.assertIn("at 16 MiB, or from 32 MiB to 2 GiB",
+                              self.render(overlay=overlay(scope, "64Gi"), fail=True, ingest=True))
+        self.assertIn("literal READ_API_CANONICAL_SCOPE_BYTES", self.render(overlay=overlay(
+            None, "3Gi", name="READ_API_CANONICAL_SCOPE_BYTES",
+            valueFrom={"configMapKeyRef": {"name": "limits", "key": "scope"}}), fail=True, ingest=True))
+
     def test_share_transcript_is_off_by_default_and_requires_proven_inputs(self):
         names = ("READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED", "READ_API_SHARE_VERIFIED_WORKSPACES")
         for overlay in ({}, {"sessionShareTranscript": None}):
@@ -115,7 +151,7 @@ class ReadApi(unittest.TestCase):
             ({**selected, "extraEnv": [dict(e, value="s3") if e["name"] == "INGEST_LEDGER" else e for e in selected["extraEnv"]]}, "INGEST_LEDGER matching ingestEdge.ledger"),
             ({**selected, "extraEnv": [dict(e, value="wrong-root") if e["name"] == "PIPELINE_KEY_PREFIX" else e for e in selected["extraEnv"]]}, "PIPELINE_KEY_PREFIX matching ingestEdge.keyRoot"),
             ({**selected, "extraEnv": selected["extraEnv"] +
-             [{"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "64MiB"}]}, "at 16 or 32 MiB"),
+             [{"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "64MiB"}]}, "cappedImageDigest to equal image.digest"),
             ({**selected, "extraEnv": [{"name": "INGEST_LEDGER", "valueFrom": {"configMapKeyRef": {"name": "wrong", "key": "INGEST_LEDGER"}}} if e["name"] == "INGEST_LEDGER" else e for e in selected["extraEnv"]]}, "literal extraEnv INGEST_LEDGER"),
             ({**selected, "resources": {"limits": {"memory": "1Gi"}}}, "at least 1536 MiB"),
             ({"extraEnv": [{"name": names[0], "value": "true"}]}, "managed"),
@@ -125,6 +161,7 @@ class ReadApi(unittest.TestCase):
         compact = {**selected, "resources": {"limits": {"memory": "1Gi"}},
                    "extraEnv": selected["extraEnv"] + [{"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "16MiB"}]}
         self.assertEqual(self.env_of(self.render(overlay=compact, ingest=True))["READ_API_CANONICAL_SCOPE_BYTES"]["value"], "16MiB")
+        self.share_scope_above_the_cap(selected)
         gib = {**selected, "resources": {"limits": {"memory": "1.5Gi"}}}
         self.assertEqual(self.env_of(self.render(overlay=gib, ingest=True))[names[0]]["value"], "true")
         standalone = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"), "-n", "ci",
@@ -194,6 +231,22 @@ class ReadApi(unittest.TestCase):
             reader_env = {e["name"]: e for e in reader_deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
             self.assertEqual(reader_env["READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED"]["value"], "true")
             self.assertEqual(reader_env["READ_API_SHARE_VERIFIED_WORKSPACES"]["value"], "org_ci/render-workspace")
+
+            # The umbrella passes the same declaration and limits through.
+            reader_values["extraEnv"].append({"name": "READ_API_CANONICAL_SCOPE_BYTES", "value": "128MiB"})
+            reader_values["resources"] = {"limits": {"memory": "2688Mi"}}
+            umbrella = [*base, "-f", str(overlay),
+                        "--set", "global.relaygate.gateOnly.relaygateImageVersion=0.1.4",
+                        "--set", "relaygate.image.digest=sha256:" + "a" * 64]
+            for capped, accepted in (("", False), ("sha256:" + "b" * 64, False), (reader_values["image"]["digest"], True)):
+                reader_values["sessionShareTranscript"]["cappedImageDigest"] = capped
+                overlay.write_text(yaml.safe_dump({"sessions-pipeline": {
+                    "sessionReadApi": reader_values, "ingestEdge": ingest_values}}))
+                result = subprocess.run(umbrella, capture_output=True, text=True)
+                with self.subTest(capped=capped):
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    if not accepted:
+                        self.assertIn("cappedImageDigest to equal image.digest", result.stderr)
 
         reader = {"sessionShareTranscript": {"enabled": True, "verifiedWorkspaces": "org_ci/render-workspace"},
                   "networkPolicy": {"enabled": True},

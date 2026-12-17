@@ -343,9 +343,16 @@ compatibility:
       status: shipped
       charts: { telemetry-collector: 0.1.0 }
       notes: 'Default-off umbrella analytics file collector. Requires accepted immutable collector and TLS-proxy images, producer and TLS Secrets and an exclusive persistent volume. Source rendering does not prove image entrypoint, TLS, durable acknowledgement, power-loss recovery or whole-application analytics coverage. The currently reviewed collector CLI registers relaycontrol events only.'
-    - id: session-read-api-0.2.24
+    - id: session-read-api-0.2.25
       status: unreleased
       current: true
+      charts: { session-read-api: 0.2.25 }
+      images:
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      notes: 'With Share on, READ_API_CANONICAL_SCOPE_BYTES may be above 32 MiB when sessionShareTranscript.cappedImageDigest names the pinned image as capping Share reads at 32 MiB; the minimum pod memory grows with the value. The reader remains default off. Renders with Share off or at 16 or 32 MiB are unchanged.'
+    - id: session-read-api-0.2.24
+      status: planned
+      current: false
       charts: { session-read-api: 0.2.24 }
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
@@ -487,9 +494,38 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.94
+    - id: sessions-pipeline-0.8.95
       status: unreleased
       current: true
+      charts: { sessions-pipeline: 0.8.95, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.25 }
+      depends:
+        sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.25, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Carries session-read-api 0.2.25. A Share reader with ordinary reads above 32 MiB needs a services image that caps Share reads at 32 MiB; the reader remains default off. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.94 and session-read-api 0.2.25, which admits ordinary read limits above 32 MiB with Share on for an image declared to cap Share reads. No image pin or default Share switch changes.'
+    - id: sessions-pipeline-0.8.94
+      status: planned
+      current: false
       charts: { sessions-pipeline: 0.8.94, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.24 }
       depends:
         sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.24, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -3236,9 +3272,24 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.144
+    - id: agent-relay-0.7.145
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.145, relay-control: 0.4.37, relay-webapp: 0.2.10 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.95, relay-control: 0.4.37, relay-webapp: 0.2.10, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.16 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.144 and sessions-pipeline 0.8.95. Ordinary session reads may stay above 32 MiB with Share on when the pinned services image is declared to cap Share reads. Share remains off by default. No deployment or release is implied.'
+    - id: agent-relay-0.7.144
+      status: planned
+      current: false
       charts: { agent-relay: 0.7.144, relay-control: 0.4.37, relay-webapp: 0.2.10 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -11934,11 +11985,14 @@ entries:
       enable Share in a further upgrade.
       SQL and S3 are supported without changing the ingest ledger. Both need
       read and list access to upload-fences.json records. At 32 MiB canonical scope the pod memory
-      limit must be at least 1536Mi; 16 MiB scope permits 1Gi. Measure in pods.
-      Gate-only Relaygate installs refuse Share because Relaygate does not proxy
-      the share-transcript read.
+      limit must be at least 1536Mi; 16 MiB scope permits 1Gi. A larger scope
+      applies to ordinary reads only: it needs an image verified to cap Share
+      reads at 32 MiB, named in sessionShareTranscript.cappedImageDigest, and 12
+      MiB more memory for each MiB above 32. Measure in pods.
+      Gate-only Relaygate installs require a declared relaygate source version
+      of at least 0.1.4 and its matching image digest.
     chart: session-read-api
-    values: [sessionShareTranscript.enabled, sessionShareTranscript.verifiedWorkspaces, resources.limits.memory]
+    values: [sessionShareTranscript.enabled, sessionShareTranscript.verifiedWorkspaces, sessionShareTranscript.cappedImageDigest, resources.limits.memory]
     env: [READ_API_SESSION_SHARE_TRANSCRIPT_ENABLED, READ_API_SHARE_VERIFIED_WORKSPACES, READ_API_CANONICAL_SCOPE_BYTES, INGEST_LEDGER, PIPELINE_KEY_PREFIX]
     profiles: [selfhost-postgres, migration, external-selfhosted, external-rds, external-supabase, aws-cnpg, aws-supabase, gcp-cloudsql, aws-rds-native]
     status: shipped
@@ -11947,7 +12001,7 @@ entries:
     choices:
       - { value: false, note: Off; Share variables are omitted. }
       - { value: true, status: planned, note: Do not enable until reviewed Pipeline code, image, migration, workspace proof and memory sizing are ready. }
-    verify: Render default off and enabled with canonical bucket and exact org/workspace pairs; show literal read API ledger and key root matching ingestEdge and an immutable guard ConfigMap; refuse missing or mismatched inputs, wildcards, non-boolean values, undersized memory, 64 MiB scope, standalone enablement and gate-only mode.
+    verify: Render default off and enabled with canonical bucket and exact org/workspace pairs; show literal read API ledger and key root matching ingestEdge and an immutable guard ConfigMap; refuse missing or mismatched inputs, wildcards, non-boolean values, undersized memory, a scope above 32 MiB without the matching cappedImageDigest, standalone enablement, and gate-only mode without a declared relaygate version of at least 0.1.4.
     sources: [charts/agent-relay/templates/_helpers.tpl, charts/session-read-api/templates/deployment.yaml, charts/session-read-api/templates/_helpers.tpl, charts/session-read-api/values.yaml, charts/sessions-pipeline/templates/share-transcript-config.yaml, ci/sessions-pipeline-read-api/test_read_api.py]
 
   - id: opt.sessions-pipeline.search-v2-writer
