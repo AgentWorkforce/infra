@@ -266,7 +266,9 @@ each worker's `eraseFence.enforced`.
       On EKS with RDS, `08-session-erase.sh` (`--check` and every stage)
       checks these conditions on the running `session-brief` and ingest edge
       Deployments, and that the worker is ready. It names anything missing
-      and otherwise asks for zero replicas.
+      and otherwise asks for zero replicas. Zero counts only once the
+      scale-down is observed and no worker pod is left, terminating ones
+      included; the script needs list access to pods for that.
 
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.

@@ -607,7 +607,7 @@ class OperatorSessionErase(unittest.TestCase):
         values["nativeConsumer"]["extraEnv"] = [{"name": "SESSION_BRIEF_ENABLED", "value": "true"}]
         self.render("sessions-pipeline", values, fail="nativeConsumer does not accept extraEnv")
 
-    def recipe_check(self, values, docs):
+    def recipe_check(self, values, docs, pods=()):
         """08-session-erase.sh --check over the rendered Deployments, as a cluster would report them once ready."""
         kit = ROOT / "scripts/selfhost/recipes/eks-rds-okta"
         items = []
@@ -626,10 +626,11 @@ class OperatorSessionErase(unittest.TestCase):
             (tmp / "kit/env.sh").write_text(f"export KUBE_CONTEXT=stub NAMESPACE=ci RELEASE=test STATE_DIR={tmp}/state\n")
             (tmp / "deploy.json").write_text(json.dumps({"items": items}))
             (tmp / "jobs.json").write_text('{"items": []}')
+            (tmp / "pods.json").write_text(json.dumps({"items": list(pods)}))
             (tmp / "values.json").write_text(json.dumps({"global": values["global"], "sessions-pipeline": values, "relay-control": {}}))
             (tmp / "history.json").write_text('[{"revision": 1, "status": "deployed", "chart": "agent-relay-0.0.0"}]')
             stubs = {
-                "kubectl": f'case "$*" in *"get deploy"*json*) cat {tmp}/deploy.json ;; *"get jobs"*json*) cat {tmp}/jobs.json ;; *) exit 1 ;; esac',
+                "kubectl": f'case "$*" in *"get deploy"*json*) cat {tmp}/deploy.json ;; *"get jobs"*json*) cat {tmp}/jobs.json ;; *"get pods"*json*) cat {tmp}/pods.json ;; *) exit 1 ;; esac',
                 "helm": f'case "$*" in *history*) cat {tmp}/history.json ;; *"get values"*) cat {tmp}/values.json ;; *) exit 1 ;; esac',
                 "aws": "exit 1", "curl": "exit 1",
             }
@@ -656,6 +657,40 @@ class OperatorSessionErase(unittest.TestCase):
                 out = self.recipe_check(values, docs)
                 self.assertIn("FAIL  session-brief (test-worker-session-brief) runs beside the erase fence without being verified. "
                               "Missing: test-worker-session-brief does not carry SESSION_ERASE_FENCE_ENFORCED=1", out)
+
+    def test_recipe_counts_only_gone_workers_and_one_worker_container(self):
+        # On the chart's own labels and containers: a stopped worker counts once its pods are gone, and a sidecar neither helps nor hurts.
+        values = self.fenced_brief_values()
+        docs = self.render("sessions-pipeline", values)
+        brief = self.brief_component(docs)
+        template = brief["spec"]["template"]
+        pod = {"metadata": {"name": "old", "labels": template["metadata"]["labels"], "deletionTimestamp": "2026-12-17T00:00:00Z",
+                            "ownerReferences": [{"kind": "ReplicaSet", "name": "x"}]}, "status": {"phase": "Running"}}
+        template["spec"]["containers"].insert(0, {"name": "proxy", "image": "example.org/proxy:1"})
+        out = self.recipe_check(values, docs)
+        self.assertIn("PASS  session-brief (test-worker-session-brief) is fenced, qualified and ready", out)
+        self.assertIn("PASS  no legacy worker pod is left over or terminating", out)
+        brief["spec"]["replicas"] = 0
+        values["worker"]["components"]["session-brief"]["replicas"] = 0
+        self.assertIn("FAIL  legacy workers are not stopped beside the erase fence: pod old (session-brief, terminating)", self.recipe_check(values, docs, [pod]))
+        self.assertIn("PASS  no legacy worker pod is left over or terminating", self.recipe_check(values, docs))
+        # bob-costas and referee, as the chart renders them
+        values = self.fenced_worker_values()
+        docs = self.render("sessions-pipeline", values)
+        out = self.recipe_check(values, docs)
+        self.assertIn("PASS  fence-aware workers (", out)
+        self.assertNotIn("is not clear", out)
+        for d in self.deployments(docs):
+            if d["metadata"]["labels"].get("app.kubernetes.io/component") not in ("session-summary-worker", "session-status-worker"):
+                continue
+            with self.subTest(worker=d["metadata"]["name"]):
+                other = copy.deepcopy(d["spec"]["template"]["spec"]["containers"][0])
+                other.update(name="helper", env=[{"name": "SERVICE", "value": "helper"}, {"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}])
+                changed = copy.deepcopy(docs)
+                spec = next(x for x in self.deployments(changed) if x["metadata"]["name"] == d["metadata"]["name"])["spec"]["template"]["spec"]
+                spec["containers"][0]["env"] = [e for e in spec["containers"][0]["env"] if e["name"] != "SESSION_ERASE_FENCE_ENFORCED"]
+                spec["containers"].append(other)
+                self.assertIn(f"without SESSION_ERASE_FENCE_ENFORCED=1: {d['metadata']['name']} ", self.recipe_check(values, changed))
 
     def test_session_brief_fence_is_off_by_default(self):
         worker = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/values.yaml").read_text())

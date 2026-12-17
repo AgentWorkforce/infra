@@ -443,8 +443,22 @@ ingest edge's image pinned by digest, that image is in
 `global.operatorSessionErase.fenceCapableBriefDigests`, its Locker and key root
 are the ingest edge's, push and the first-summary lane are off, and it is ready
 on `/readyz`. `08` names each missing condition and never turns the opt-in on
-itself. `update.sh` pauses at `legacy-workers` in the same case. To roll it
+itself. Each setting is read from the one container with the literal
+`SERVICE=session-brief` (the ingest edge, `bob-costas` and `referee` likewise).
+A sidecar with its own image is ignored; a second worker container, `envFrom`,
+`valueFrom` or a repeated setting is refused. `update.sh` pauses at `legacy-workers` in the same case. To roll it
 back, scale it to zero; never turn its fence or the erase off while it runs.
+
+**Zero replicas means gone.** For every legacy worker, `08` accepts zero only
+when the controller has observed the scale-down and no worker pod is left,
+terminating ones included. If it names a pod, wait for it and rerun.
+
+**Cluster access for `08`** (the namespace only): get and list on
+`deployments`, `pods`, `jobs`, `configmaps` and `secrets`, get on `pods/log`,
+and create on `pods/exec` for `--check` once the API is on. A stage also needs
+watch on `deployments` and `pods`, create, patch and
+delete on `jobs` and `configmaps`, create on `secrets`, and what
+`helm upgrade` needs. If the login can't list pods, the stages refuse.
 
 **S3 key or eraser role.** The eraser never reuses the ingest writer's
 identity. Pick one:
