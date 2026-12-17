@@ -7,7 +7,7 @@ dependencies:
   version: 0.1.5
 - name: sessions-pipeline
   repository: file://../sessions-pipeline
-  version: 0.8.94
+  version: 0.8.95
 - name: relay-control
   repository: file://../relay-control
   version: 0.4.37
@@ -35,5 +35,5 @@ dependencies:
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.16
-digest: sha256:8ae7ddd8c35aaad8aedc73abe70c2f6daef193ad681c2556240c1fafbf00f023
-generated: "2026-12-16T22:57:00.309353+01:00"
+digest: sha256:bebd4aa50f57e2d36594fa02ccb2eebf38748c5e5a8960994f7f7af244df1d99
+generated: "2026-12-17T11:24:52.632597+01:00"
