@@ -269,6 +269,18 @@ you. If one fails or stays unknown, do not go on.
    runs no Helm upgrade if the transition is selected, and asks before it selects
    one. After any database restore, run it before bytes or the API.
 
+5. **Jobs that carry the fence.** Before each forward stage, `08` refuses if a
+   Job of this release sets `SESSION_ERASE_FENCE_ENFORCED` on a container or init
+   container (`valueFrom` included), or uses `envFrom`, which could set it. It
+   can't see these cases, so check them yourself:
+   - a command, script or image that sets the variable itself;
+   - a `CronJob`, whose next Job does not exist yet
+     (`kubectl -n <namespace> get cronjob -o yaml`);
+   - a Job without the `app.kubernetes.io/instance` label, or in another
+     namespace.
+
+   Any of them with the variable blocks activation until it is removed.
+
 ## Roll out
 
 1. Drain any asynchronous ingest admission work and revoke/drain outstanding

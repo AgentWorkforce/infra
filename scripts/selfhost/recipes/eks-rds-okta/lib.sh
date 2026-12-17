@@ -160,6 +160,34 @@ helm_upgrade_release() {
   helm --kube-context "$KUBE_CONTEXT" upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" "${HELM_ARGS[@]}" "$@"
 }
 
+# The one way to read a kubectl or helm JSON answer that a decision depends on:
+#   read_json KIND OUT ERR COMMAND...
+# 0 only when COMMAND succeeded AND printed exactly one complete JSON document of that KIND, in OUT.
+# An exit code of 0 is not enough: an empty, cut off or doubled answer gives jq nothing (or too much)
+# to look at, and "nothing found" must never be read from it. On failure ERR says why, OUT is empty.
+#   List            a Kubernetes List: items is an array of named objects, and it is the last page
+#   Values          helm get values --all: an object      UserValues  the same, or null (no values)
+#   History         helm history --max 1: one revision with its status and chart
+#   Object/NAME     the Kubernetes object of that name
+read_json() {
+  local kind="$1" out="$2" err="$3"; shift 3
+  if ! "$@" > "$out" 2>"$err"; then : > "$out"; return 1; fi
+  jq -es --arg kind "${kind%%/*}" --arg name "${kind#*/}" '
+    def text: type == "string" and . != "";
+    length == 1 and (.[0] |
+      if $kind == "List" then type == "object" and ((.kind | type) == "string" and (.kind | endswith("List")))
+          and (.items | type) == "array" and all(.items[]; type == "object" and (.metadata | type) == "object" and (.metadata.name | text))
+          and ((.metadata.continue // "") == "")
+      elif $kind == "Values" then type == "object"
+      elif $kind == "UserValues" then type == "object" or . == null
+      elif $kind == "History" then type == "array" and length == 1
+          and (.[0] | type == "object" and (.revision | type) == "number" and (.status | text) and (.chart | text))
+      elif $kind == "Object" then type == "object" and (.metadata | type) == "object" and .metadata.name == $name
+          and ((.data // {}) | type) == "object"
+      else false end)' "$out" >/dev/null 2>&1 && return 0
+  : > "$out"; echo "the answer is not one complete JSON document of the expected form" > "$err"; return 1
+}
+
 # The cluster's Kubernetes version and API versions, so a render (08, 09) sees what
 # helm upgrade sees (helm template alone assumes its built-in defaults; the chart
 # branches on .Capabilities.APIVersions and .Capabilities.KubeVersion).
@@ -267,7 +295,7 @@ backup_secrets() { # label
   acc="$(private_tmp)"; j="$(private_tmp)"; err="$(private_tmp)"
   : > "$acc"
   for name in "${INSTALL_SECRETS[@]}"; do
-    if k get secret "$name" -o json > "$j" 2>"$err"; then
+    if read_json "Object/$name" "$j" "$err" k get secret "$name" -o json; then
       jq -c '{apiVersion:"v1",kind:"Secret",type:.type,metadata:{name:.metadata.name,namespace:.metadata.namespace},data:(.data // {})}' \
         < "$j" >> "$acc" || { bad "Secret $name: unreadable JSON"; return 2; }
       found=$((found + 1))

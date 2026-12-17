@@ -149,19 +149,18 @@ RC='.["relay-control"]'
 VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"; SETTLE="$(private_tmp)"
 REV=""; RSTATUS=""; RCHART=""
 load_release() {
-  local l err; err="$(private_tmp)"
+  local l err; l="$(private_tmp)"; err="$(private_tmp)"
   # helm history (not list -a: Helm 4 dropped -a) reads exactly this release's
   # latest revision, whatever its status, the same way on Helm 3 and 4.
-  if ! l="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json 2>"$err")"; then
+  if ! read_json History "$l" "$err" helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json; then
     grep -qi 'not found' "$err" && die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
     die "helm can't read release $RELEASE in $NAMESPACE ($(head -c 200 "$err"))"
   fi
-  [[ "$(jq 'length' <<<"$l")" == 1 ]] || die "no Helm release $RELEASE in $NAMESPACE (this script only changes an existing install)"
-  REV="$(jq -r '.[0].revision' <<<"$l")"; RSTATUS="$(jq -r '.[0].status' <<<"$l")"
-  RCHART="$(jq -r '.[0].chart' <<<"$l")"; RCHART="${RCHART##*-}"
-  helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json > "$VALS_ALL" 2>"$err" \
+  REV="$(jq -r '.[0].revision' "$l")"; RSTATUS="$(jq -r '.[0].status' "$l")"
+  RCHART="$(jq -r '.[0].chart' "$l")"; RCHART="${RCHART##*-}"
+  read_json Values "$VALS_ALL" "$err" helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" --all -o json \
     || die "helm get values --all failed ($(head -c 200 "$err"))"
-  helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json > "$VALS_USER" 2>"$err" \
+  read_json UserValues "$VALS_USER" "$err" helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" get values "$RELEASE" -o json \
     || die "helm get values failed ($(head -c 200 "$err"))"
   # helm prints null for a release installed without values
   [[ "$(jq -r 'type' "$VALS_USER")" == object ]] || echo '{}' > "$VALS_USER"
@@ -289,7 +288,7 @@ SETTLE_JQ='
 '
 load_live() {
   local raw err deps sets; raw="$(private_tmp)"; err="$(private_tmp)"; deps="$(private_tmp)"; sets="$(private_tmp)"
-  k get deploy -l "$REL_LABEL" -o json > "$raw" 2>"$err" || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
+  read_json List "$raw" "$err" k get deploy -l "$REL_LABEL" -o json || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
   cp "$raw" "$deps"
   jq "$BIND_JQ$ROLE_JQ"'[.items[] | . as $d
       | ($d.metadata.labels // {}) as $l
@@ -344,10 +343,18 @@ load_live() {
                   | $p.path == "/readyz" and (($p.host // "") == "") and $hp != ""
                     and ($pp == $hp or [$w.ports[]? | select(.name == $pp) | .containerPort | tostring] == [$hp])) } else {} end)) } end]' \
     --arg wapp "$WORKER_APP_RE" "$raw" > "$DSUM" || die "can't read the Deployment list"
-  : > "$raw"
-  if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
-    jq '[.items[] | select([.spec.template.spec.containers[]?.env[]? | .name] | index("SESSION_ERASE_FENCE_ENFORCED")) | .metadata.name]' "$raw" > "$JSUM" 2>/dev/null || echo '["(the Job list could not be read)"]' > "$JSUM"
-  else echo '["(the Jobs could not be listed)"]' > "$JSUM"; fi
+  # Jobs that carry the fence, or may: set on any container or init container, literal or not, or an
+  # envFrom that could bring it (its names are not in the Job). "(...)" means the list proves nothing.
+  if ! read_json List "$raw" "$err" k get jobs -l "$REL_LABEL" -o json; then
+    if [[ -s "$err" ]] && grep -q 'not one complete JSON' "$err"; then echo '["(the Job list could not be read: it is not one complete List document)"]' > "$JSUM"
+    else echo '["(the Jobs could not be listed)"]' > "$JSUM"; fi
+  elif ! jq '[.items[] | .metadata.name as $n | (.spec.template.spec | if type == "object" and (.containers | type) == "array" then . else error("no pod template") end)
+      | [.containers[], (.initContainers // [])[]] as $all
+      | [$all[].env[]? | select(.name == "SESSION_ERASE_FENCE_ENFORCED")] as $set
+      | if any($set[]; .valueFrom == null) then $n
+        elif ($set | length) > 0 then "\($n) [from valueFrom, so its value is unknown]"
+        elif any($all[]; ((.envFrom // []) | length) > 0) then "\($n) [uses envFrom, so it may carry it]"
+        else empty end]' "$raw" > "$JSUM" 2>/dev/null; then echo '["(the Job list could not be read)"]' > "$JSUM"; fi
   cp "$DSUM" "$EVID/deployments.json"
   settle_live "$deps" "$sets" "$raw" "$err"
 }
@@ -358,14 +365,14 @@ jobs_line() {
   case "$n" in
     "") echo "OK no Job of release $RELEASE carries the fence (live list)" ;;
     "("*) echo "NO can't tell if a Job carries SESSION_ERASE_FENCE_ENFORCED: ${n//[()]/} :: this login needs get and list on jobs in namespace $NAMESPACE; then rerun" ;;
-    *) echo "NO Jobs carry SESSION_ERASE_FENCE_ENFORCED (bootstrap/migration Jobs must not): $n :: let them finish, remove the setting from whatever creates them and delete the finished Jobs (kubectl -n $NAMESPACE delete job <name>), then rerun" ;;
+    *) echo "NO Jobs carry SESSION_ERASE_FENCE_ENFORCED, or may carry it (bootstrap/migration Jobs must not): $n :: let them finish, remove the setting from whatever creates them and delete the finished Jobs (kubectl -n $NAMESPACE delete job <name>), then rerun" ;;
   esac
 }
 # Part 2 of the rule, from three lists. Any of them unreadable is an error, and an error settles nothing.
 settle_live() { # deployments-file replicasets-file pods-file err-file
   local e=""
-  if ! k get replicasets -l "$REL_LABEL" -o json > "$2" 2>"$4"; then e="the ReplicaSets of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
-  elif ! k get pods -l "$REL_LABEL" -o json > "$3" 2>"$4"; then e="the pods of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
+  if ! read_json List "$2" "$4" k get replicasets -l "$REL_LABEL" -o json; then e="the ReplicaSets of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
+  elif ! read_json List "$3" "$4" k get pods -l "$REL_LABEL" -o json; then e="the pods of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
   elif ! jq --slurpfile ds "$DSUM" --slurpfile dl "$1" --slurpfile rl "$2" --arg wapp "$WORKER_APP_RE" "$ROLE_JQ$SETTLE_JQ" "$3" > "$SETTLE" 2>/dev/null \
     || ! jq -e '.items | type == "array"' "$SETTLE" >/dev/null 2>&1; then e="the Deployment, ReplicaSet and pod lists could not be read together"; fi
   [[ -z "$e" ]] || jq -n --arg e "$e" '{ error: $e, items: [], pods: {} }' > "$SETTLE"
@@ -1443,8 +1450,9 @@ api_prereqs() {
 # Labels of the release namespace. Kubernetes sets kubernetes.io/metadata.name on
 # every namespace, so that one is known even when this login can't read the object.
 ns_labels() {
-  local j; j="$(kc get namespace "$NAMESPACE" -o json 2>/dev/null)" || j='{}'
-  jq -c --arg n "$NAMESPACE" '(.metadata.labels // {}) + {"kubernetes.io/metadata.name": $n}' <<<"$j" 2>/dev/null \
+  local j; j="$(private_tmp)"
+  read_json "Object/$NAMESPACE" "$j" /dev/null kc get namespace "$NAMESPACE" -o json || echo '{}' > "$j"
+  jq -c --arg n "$NAMESPACE" '(.metadata.labels // {}) + {"kubernetes.io/metadata.name": $n}' "$j" 2>/dev/null \
     || jq -nc --arg n "$NAMESPACE" '{"kubernetes.io/metadata.name": $n}'
 }
 # netpol_admits FROM PODLABELS NSLABELS: true when a peer of the ingest
@@ -2100,9 +2108,10 @@ if (( urc != 0 )); then
   # put VALUES back only when Helm confirms no new revision exists. Otherwise the
   # cluster may already run the stage's keys (for the fence: may already protect
   # an erase), so VALUES keeps them and the operator reconciles first.
-  set +e; now="$(helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json 2>/dev/null)"; hrc=$?; set -e
-  nrev="$( ((hrc == 0)) && jq -r '.[0].revision // empty' <<<"$now" 2>/dev/null || true)"
-  nst="$( ((hrc == 0)) && jq -r '.[0].status // empty' <<<"$now" 2>/dev/null || true)"
+  now="$(private_tmp)"; nrev=""; nst=""
+  if read_json History "$now" /dev/null helm --kube-context "$KUBE_CONTEXT" -n "$NAMESPACE" history "$RELEASE" --max 1 -o json; then
+    nrev="$(jq -r '.[0].revision' "$now")"; nst="$(jq -r '.[0].status' "$now")"
+  fi
   if [[ "$nrev" == "$REV" ]]; then die "helm upgrade failed before any new revision (still revision $REV); VALUES restored from $RUNBAK"; fi
   # shellcheck disable=SC2034  # read by the on_exit handler above
   ERASE_APPLIED=1

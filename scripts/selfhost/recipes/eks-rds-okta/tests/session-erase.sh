@@ -55,6 +55,14 @@ def load():
     return s
 def save(s): json.dump(s, open(P, "w"))
 def env(name): return os.environ.get(name, "")
+# STUB_BAD="<what> <how>": that JSON answer, with exit code 0, is empty, whitespace, truncated, twice the document
+# or (items) an object where a list belongs
+def out(what, x):
+    t = json.dumps(x); bad, how = (env("STUB_BAD").split() + ["", ""])[:2]
+    if bad == what:
+        if how == "items": t = json.dumps(dict(x, items={})) if isinstance(x, dict) else "{}"
+        else: t = {"empty": "", "whitespace": " \n\t\n", "truncated": t[:len(t) // 2], "two": t + "\n" + t}[how]
+    print(t, end="" if bad == what and how == "empty" else "\n")
 def values(s):
     backend = env("STUB_BACKEND") or "opensearch"
     netpol = env("STUB_NETPOL") == "1"   # STUB_NETPOL_FROM picks the ingressFrom peers (NETPOL below)
@@ -147,10 +155,10 @@ if "list" in a and ("-a" in a or "--all" in a):
     print("Error: unknown shorthand flag: 'a' in -a", file=sys.stderr); sys.exit(1)
 if "history" in a:
     if os.environ.get("STUB_NO_RELEASE"): print("Error: release: not found", file=sys.stderr); sys.exit(1)
-    print(json.dumps([{"revision": st["revision"], "updated": "2026-12-01T00:00:00Z", "status": os.environ.get("STUB_STATUS", "deployed"),
-                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91"), "app_version": os.environ.get("STUB_APP", "2026.11.24"), "description": "Upgrade complete"}])); sys.exit(0)
+    S.out("history", [{"revision": st["revision"], "updated": "2026-12-01T00:00:00Z", "status": os.environ.get("STUB_STATUS", "deployed"),
+                       "chart": "agent-relay-" + (os.environ.get("STUB_CHART") or "0.7.91"), "app_version": os.environ.get("STUB_APP", "2026.11.24"), "description": "Upgrade complete"}]); sys.exit(0)
 if "get" in a and "values" in a:
-    print(json.dumps(S.values(st))); sys.exit(0)
+    S.out("values" if "--all" in a else "uservalues", S.values(st)); sys.exit(0)
 if "pull" in a:
     d = os.path.join(a[a.index("--untardir") + 1], "agent-relay"); os.makedirs(d, exist_ok=True)
     for n in ("Chart.yaml", "values-eks.yaml", "values-eks-native.yaml"): open(os.path.join(d, n), "w").write("{}\n")
@@ -374,11 +382,11 @@ def pods(items):
             if state == "job": o = owner("Job", "x")
             out.append(pod(n, lab, o, {"terminating": "Running", "job": "Running", "ended": "Failed"}.get(state, state), state == "terminating", state == "ended"))
     return out
-def listing(xs): print(json.dumps({"items": [i for i in xs if selected(i["metadata"]["labels"])]})); sys.exit(0)
+def listing(what, xs): S.out(what, {"apiVersion": "v1", "kind": "List", "metadata": {"resourceVersion": ""}, "items": [i for i in xs if selected(i["metadata"]["labels"])]}); sys.exit(0)
 if "get" in a and "replicasets" in a:
     if os.environ.get("STUB_RS_FAIL"): print('Error from server (Forbidden): replicasets.apps is forbidden', file=sys.stderr); sys.exit(1)
-    listing(replicasets(deployments()))
-if "get" in a and "deploy" in a and "json" in a: listing(deployments())
+    listing("replicasets", replicasets(deployments()))
+if "get" in a and "deploy" in a and "json" in a: listing("deploy", deployments())
 if "get" in a and "deploy" in a and "jsonpath" in j:
     for name, _, _ in S.WORKLOADS: print(name + " ghcr.io/example/img@sha256:" + "0" * 64)
     sys.exit(0)
@@ -388,7 +396,8 @@ if "get" in a and "jobs" in a:
     jobs = [{"metadata": {"name": "agent-relay-hoopdb-migrate", "labels": {"app.kubernetes.io/instance": "agent-relay"}}, "spec": {"template": {"spec": {"containers": [{"name": "m", "env": env}]}}}}]
     if os.environ.get("STUB_OTHER_RELEASE"):
         jobs.append({"metadata": {"name": "other-fenced-job", "labels": {"app.kubernetes.io/instance": "other"}}, "spec": {"template": {"spec": {"containers": [{"name": "m", "env": [{"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}]}]}}}})
-    print(json.dumps({"items": [j for j in jobs if selected(j["metadata"]["labels"])]})); sys.exit(0)
+    jobs[0]["spec"]["template"]["spec"].update(json.loads(os.environ.get("STUB_JOB_SPEC") or "{}"))   # STUB_JOB_SPEC: pod spec fields
+    listing("jobs", jobs)
 if "get" in a and "secret" in a:
     n = a[a.index("secret") + 1]
     if not os.path.isdir(secret_dir(n)): notfound(n)
@@ -417,7 +426,7 @@ if "exec" in a:
 if "get" in a and "pods" in a and "-l" in a and os.environ.get("STUB_PODS_FAIL"):
     print("error: the server is currently unable to handle the request", file=sys.stderr); sys.exit(1)
 if "wait" in a and "--for=delete" in a: open(os.path.join(W, "pods-gone"), "w").close(); sys.exit(1 if os.environ.get("STUB_PODS_STUCK") else 0)
-if "get" in a and "pods" in a and "json" in a: listing(pods(deployments()))
+if "get" in a and "pods" in a and "json" in a: listing("pods", pods(deployments()))
 if "get" in a and "pods" in a and "jsonpath" in j:
     for name, _, r in S.WORKLOADS:
         print(name + "-7d9f-abcde docker.io/example/img@sha256:" + "1" * 64)
@@ -1365,6 +1374,68 @@ for x in "fence none" "bytes fence" "api bytes" "fence fence" "bytes bytes" "api
   at "$from"; o="$(STUB_JOB_FENCE=1 yes08 --stage "$stage")"; rc=$?
   expect "$n: an existing fenced Job refuses it, zero writes" '[[ $rc != 0 ]] && grep -q "FAIL  Jobs carry SESSION_ERASE_FENCE_ENFORCED" <<<"$o" && grep -q "nothing changed" <<<"$o" && still'
 done
+# kubectl and helm answers that exit 0 but are not one complete document of the expected form
+bad=""; while IFS='|' read -r kind want doc; do
+  printf '%b' "$doc" > "$T/doc.json"; got=no; ( cd "$SK" && KIT_NO_ENV=1 bash -c 'source ./lib.sh; read_json "$1" "$2/rj.out" "$2/rj.err" cat "$2/doc.json"' _ "$kind" "$T" ) && got=yes
+  [[ "$got" == "$want" ]] && { [[ $got == yes ]] || { [[ ! -s "$T/rj.out" ]] && grep -q "not one complete JSON document" "$T/rj.err"; }; } || bad="$bad [$kind $doc => $got]"
+done <<'EOF'
+List|yes|{"kind":"List","items":[]}
+List|yes|{"kind":"JobList","items":[{"metadata":{"name":"a"}}]}
+List|no|
+List|no| \n\t
+List|no|null
+List|no|{"kind":"List","items":[
+List|no|{"kind":"List","items":[]}{"kind":"List","items":[]}
+List|no|{"kind":"List","items":{}}
+List|no|{"kind":"List","items":null}
+List|no|{"kind":"List"}
+List|no|{"items":[]}
+List|no|[]
+List|no|{"kind":"List","items":["a"]}
+List|no|{"kind":"List","metadata":{"continue":"x"},"items":[]}
+List|no|{"kind":"Status","status":"Failure"}
+Values|yes|{}
+Values|no|null
+Values|no|
+Values|no|{} {}
+UserValues|yes|null
+UserValues|no|
+UserValues|no|[]
+History|yes|[{"revision":1,"status":"deployed","chart":"a-1"}]
+History|no|[]
+History|no|[{"revision":1}]
+Object/ns|yes|{"metadata":{"name":"ns"}}
+Object/ns|no|{"metadata":{"name":"other"}}
+Object/ns|no|
+EOF
+expect "read_json accepts exactly one complete document of the expected form$bad" '[[ -z "$bad" ]]'
+for how in empty whitespace truncated two items; do
+  for x in "fence none" "bytes fence" "api bytes" "fence fence" "bytes bytes" "api api"; do
+    at "${x#* }"; o="$(STUB_BAD="jobs $how" yes08 --stage "${x% *}")"; rc=$?
+    expect "${x% *}, with the install at: ${x#* }: a Job list that is $how (exit 0) is not \"no Job\": refused, zero writes" \
+      '[[ $rc != 0 ]] && grep -q "FAIL  can.t tell if a Job carries SESSION_ERASE_FENCE_ENFORCED: the Job list could not be read" <<<"$o" && ! grep -q "no Job .*carries the fence" <<<"$o" && still'
+  done
+  at api; o="$(STUB_BAD="jobs $how" yes08 --stage api-off)"; rc1=$?; o2="$(STUB_BAD="jobs $how" yes08 --stage bytes-off)"; rc2=$?
+  expect "a Job list that is $how: both rollbacks still work and warn" '[[ $rc1 == 0 && $rc2 == 0 ]] && grep -q "WARN  can.t tell if a Job .*(the rollback goes on)" <<<"$o" && grep -q "(the rollback goes on)" <<<"$o2" && ! grep -q "no Job .*carries the fence" <<<"$o$o2" && [[ "$(grep -c " upgrade " "$W/helm.log")" == 2 ]]'
+done
+at fence; o="$(STUB_BAD="jobs empty" yes08 --check)"; rc=$?
+expect "check: an empty Job list answer is a FAIL, not \"no Job carries the fence\"" '[[ $rc != 0 ]] && grep -q "FAIL  Jobs carry .*could not be read" <<<"$o" && ! grep -q "no Job .*carries the fence" <<<"$o" && still'
+for what in deploy replicasets pods history values uservalues; do for how in empty two; do
+  at fence; o="$(STUB_BAD="$what $how" yes08 --stage bytes)"; rc=$?
+  expect "bytes: a $what answer that is $how (exit 0) refuses it and says so, zero writes" '[[ $rc != 0 ]] && grep -q "not one complete JSON document" <<<"$o" && still'
+done; done
+# the Job scan: init containers, and settings whose value is not in the Job
+while IFS='|' read -r what want spec; do
+  at fence; o="$(STUB_JOB_SPEC="$spec" yes08 --stage bytes)"; rc=$?
+  if [[ -n "$want" ]]; then expect "Job scan: $what: refused, zero writes" '[[ $rc != 0 ]] && grep -qF "or may carry it (bootstrap/migration Jobs must not): agent-relay-hoopdb-migrate${want#refused}" <<<"$o" && still'
+  else expect "Job scan: $what: goes on" '[[ $rc == 0 ]] && grep -q "PASS  no Job of release agent-relay carries the fence" <<<"$o"'; fi
+done <<'EOF'
+the fence on an init container|refused|{"initContainers":[{"name":"i","env":[{"name":"SESSION_ERASE_FENCE_ENFORCED","value":"1"}]}]}
+the fence from valueFrom| [from valueFrom|{"containers":[{"name":"m","env":[{"name":"SESSION_ERASE_FENCE_ENFORCED","valueFrom":{"configMapKeyRef":{"name":"c","key":"k"}}}]}]}
+envFrom on a container| [uses envFrom|{"containers":[{"name":"m","envFrom":[{"configMapRef":{"name":"c"}}]}]}
+envFrom on an init container| [uses envFrom|{"initContainers":[{"name":"i","envFrom":[{"secretRef":{"name":"s"}}]}]}
+other settings from valueFrom, no envFrom||{"initContainers":[{"name":"i"}],"containers":[{"name":"m","env":[{"name":"DATABASE_URL","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}
+EOF
 for k in STUB_JOBS_FAIL STUB_JOB_FENCE; do
   at api; o="$(export $k=1; yes08 --stage api-off)"; rc1=$?
   o2="$(export $k=1; yes08 --stage bytes-off)"; rc2=$?

@@ -467,7 +467,8 @@ watch on `deployments` and `pods`, create, patch and delete on `jobs` and
 can't list `deployments`, `replicasets` or `pods`, the fence, bytes and api
 stages refuse. `--stage bytes-off` then refuses too, because it can't prove
 that the erase API is off. The same three stages refuse if `jobs` can't be
-listed or a Job carries the fence; the rollback stages only warn about it.
+listed, or a Job carries the fence or uses `envFrom` (which could bring it); the
+rollback stages only warn about it.
 
 **Before you activate it**, finish the
 [Before activation](../../../../docs/operator-session-erase-upgrade.md#before-activation)
