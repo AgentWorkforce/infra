@@ -74,11 +74,27 @@ measure pod memory in a test environment. Set
 off until the implementation, image, migration, workspace proof, fence
 record permissions and memory sizing pass review.
 
-Relaygate does not proxy the share-transcript read. On a gate-only install
-(`global.relaygate.gateOnly.enabled=true`), the chart refuses both Control's
-`sessionShares.enabled` and the read API's `sessionShareTranscript.enabled`,
-including the sessions-only gate scope. Keep Share off on those installs until
-Relaygate implements and reviews the route.
+On a gate-only install (`global.relaygate.gateOnly.enabled=true`), either
+Control's `sessionShares.enabled` or the read API's
+`sessionShareTranscript.enabled` requires a relaygate image containing the
+exact owner-scoped Share transcript proxy (relaygate 0.1.4 or later). Set
+`global.relaygate.gateOnly.relaygateImageVersion` to that image's verified
+source version and pin its digest in `relaygate.image.digest`. The chart rejects
+the current 0.1.3 digest even if a higher version is declared. The declared
+version is an operator assertion: verify the image's provenance and behavior
+before enabling Share. The read API continues to make the owner and withdrawal
+decision; relaygate forwards only the caller's mapped Control read credential.
+Use a relay-control version that mints its internal Share read token with
+`reader_kind: "share"` on mint and refresh; an older version cannot serve Share
+behind relaygate.
+If every relaygate `controlPrincipals` policy rule names `readerKinds`, a rule
+for that principal must list `share`. Point Control's Sessions read URL at
+relaygate's root Sessions listener (`SESSIONS_PORT`), which accepts the internal
+mint path; the public Sessions host does not accept that path.
+Upgrade the gate image before adding `share` to a `readerKinds` policy and then
+updating Control; roll back by removing `share` from the policy before
+downgrading the gate image.
+Both Share switches stay off by default.
 
 On a fresh install the migration builds its two partial indexes directly on
 empty tables. On a populated database, prebuild the exact indexes with
