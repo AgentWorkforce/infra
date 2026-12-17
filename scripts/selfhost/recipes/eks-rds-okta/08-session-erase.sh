@@ -162,6 +162,9 @@ load_release() {
 # namespace): role, replicas, whether its rollout finished, its pod labels and
 # which erase settings its template carries.
 REL_LABEL="app.kubernetes.io/instance=$RELEASE"
+# The worker subchart labels its Deployments with its alias in the sessions-pipeline chart (worker);
+# the chart's own name is accepted too.
+WORKER_APP_RE='^(worker|sessions-pipeline-worker)$'
 load_live() {
   local raw err; raw="$(private_tmp)"; err="$(private_tmp)"
   k get deploy -l "$REL_LABEL" -o json > "$raw" 2>"$err" || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
@@ -185,7 +188,7 @@ load_live() {
                  elif ($c == "search-indexer" or $c == "native-consumer" or ($n | test("(search-indexer|native-consumer)$"))) then "consumer"
                  elif ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
                  elif ($n | test("(^|-)relay-control$")) then "control"
-                 elif ($c == "alleyoop-ingest" or $l["app.kubernetes.io/name"] == "sessions-pipeline-worker") then "legacy"
+                 elif ($c == "alleyoop-ingest" or (($l["app.kubernetes.io/name"] // "") | test($wapp))) then "legacy"
                  else "" end),
           fence: val("SESSION_ERASE_FENCE_ENFORCED"), api: val("SESSION_ERASE_API_ENABLED"),
           bytes: val("SESSION_ERASE_BYTES_ENABLED"), apiUrl: val("SESSION_ERASE_API_URL"),
@@ -198,8 +201,21 @@ load_live() {
                elif ($n | test("(^|-)relay-webapp$") or $l["app.kubernetes.io/name"] == "relay-webapp") then "webapp"
                else "" end),
           images: [$d.spec.template.spec.initContainers[]?.image, $d.spec.template.spec.containers[]?.image] }
-      | if .transition == "" then del(.transition) else . end]' \
-    "$raw" > "$DSUM" || die "can't read the Deployment list"
+      | if .transition == "" then del(.transition) else . end
+      # the native session-brief beside the erase: what its pods run, and what the ingest edge
+      # runs, compared by brief_missing (below). No secret value: only env values and key names.
+      | if (.role == "ingest" or (.role == "legacy" and $c == "session-brief")) then . + { run: {
+          images: ([$d.spec.template.spec.containers[]?.image] | unique),
+          fence: ([$e[] | select(.name == "SESSION_ERASE_FENCE_ENFORCED") | .value // ""] | unique),
+          bucket: val("LOCKER_BUCKET"), endpoint: val("LOCKER_ENDPOINT"), region: val("LOCKER_REGION"),
+          provider: val("LOCKER_PROVIDER"), root: val("INGEST_KEY_ROOT"), prefix: val("PIPELINE_KEY_PREFIX"),
+          orgPrefix: val("PIPELINE_ORG_FROM_PREFIX"), canonical: val("SESSION_BRIEF_CANONICAL_INPUT"),
+          sweep: val("SESSION_BRIEF_SWEEP_SECONDS"), workspaces: val("SESSION_BRIEF_WORKSPACE_IDS"),
+          push: ([$e[] | select(.name == "SESSION_BRIEF_MAX_DELAY_SECONDS" or .name == "SESSION_BRIEF_IDLE_SECONDS")] | length > 0),
+          firstSummary: ([$e[] | select(.name | startswith("SESSION_BRIEF_FIRST_SUMMARY_"))] | length > 0),
+          modelKey: ref("OPENAI_API_KEY"), healthPort: val("WORKER_HEALTH_PORT"),
+          probe: ($d.spec.template.spec.containers[0].readinessProbe.httpGet // {}) } } else . end]' \
+    --arg wapp "$WORKER_APP_RE" "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
   if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
     jq '[.items[] | select([.spec.template.spec.containers[]?.env[]? | .name] | index("SESSION_ERASE_FENCE_ENFORCED")) | .metadata.name]' "$raw" > "$JSUM" || echo '[]' > "$JSUM"
@@ -224,6 +240,49 @@ fw_names() { live "[.[] | $FW_SEL | .name] | join(\" \")"; }
 fw_fenced() { [[ "$(live "[.[] | $FW_SEL] | all(.fence == \"1\" and .rolled)")" == true ]]; }
 fw_unfenced() { live "[.[] | $FW_SEL | select(.fence != \"1\") | .name] | join(\" \")"; }
 fw_unrolled() { live "[.[] | $FW_SEL | select(.rolled | not) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
+
+# The native session-brief (AI titles and summaries) beside the erase. It is never assumed: an
+# active one passes only when brief_missing finds nothing, that is when the LIVE Deployment meets
+# every condition the chart sets (_operator-session-erase.tpl fencedBrief, _env.tpl
+# validateEraseFence) and is ready. Otherwise it stays a legacy worker that must be at zero.
+BRIEF_SEL='select(.role == "legacy" and .replicas > 0 and .component == "session-brief")'
+brief_names() { live "[.[] | $BRIEF_SEL | .name] | join(\" \")"; }
+# What is missing, "; " separated; nothing when every condition holds. Read-only (DSUM + values).
+brief_missing() {
+  jq -r --slurpfile vals "$VALS_ALL" '
+    ($vals[0] // {}) as $v | ($v.global.operatorSessionErase // {}) as $g
+    | (($v["sessions-pipeline"].worker.components // {})["session-brief"] // {}) as $entry
+    | [.[] | '"$BRIEF_SEL"'] as $briefs | [.[] | select(.role == "ingest" and .replicas > 0)] as $ingest
+    | ($ingest | map(.run.images[]) | unique) as $ii
+    | ($ingest | map(.run) | first // {}) as $in
+    | [ (if $entry.eraseFence.enforced == true then empty else "sessions-pipeline.worker.components.session-brief.eraseFence.enforced is not true in the release" end),
+        (if ($briefs | length) == 0 then "no session-brief Deployment is running, so its fence cannot be verified" else empty end),
+        (if ($ingest | length) == 0 then "no ingest edge Deployment is running to compare its image with" else empty end),
+        ($briefs[] | .name as $n | .run as $r | ($r.images | join(", ")) as $img
+          | (if $r.fence == ["1"] then empty else "\($n) does not carry SESSION_ERASE_FENCE_ENFORCED=1" end),
+            (if (($r.images | length) == 1) and ($img | test("^[^@ ]+@sha256:[0-9a-f]{64}$")) then
+               (if $r.images == $ii then empty else "\($n) runs \($img) but the ingest edge runs \($ii | join(", ") | if . == "" then "nothing" else . end)" end),
+               (if (($g.fenceCapableBriefDigests // []) | index($img)) != null then empty
+                else "\($img) is not in global.operatorSessionErase.fenceCapableBriefDigests (fenceCapableWorkerDigests does not cover session-brief)" end)
+             else "\($n) is not pinned to one image digest (\(if $img == "" then "no image" else $img end))" end),
+            (if .rolled and .ready >= .replicas then empty else "\($n) is not ready (ready \(.ready)/\(.replicas), updated \(.updated)/\(.replicas), available \(.available))" end),
+            (if $r.probe.path == "/readyz" and (($r.probe.port | tostring) as $p | $p == "health" or ($p == $r.healthPort and $p != "")) then empty
+             else "\($n) has no readiness probe on /readyz, so ready does not prove the fence" end),
+            (if $r.provider == "" or $r.provider == "s3" then empty else "\($n) runs on Locker provider \($r.provider), not s3" end),
+            (("bucket", "endpoint", "region") as $f | if $r[$f] == $in[$f] then empty else "\($n) Locker \($f) differs from the ingest edge" end),
+            (if $r.bucket == "" then "\($n) has no LOCKER_BUCKET" else empty end),
+            (if $r.prefix != "" and $r.prefix == $in.root then empty else "\($n) key prefix (nativeBrief.keyPrefix) differs from ingestEdge.keyRoot" end),
+            (if $r.canonical == "true" and $r.orgPrefix == "true" and $r.workspaces != "" and (($r.sweep | tonumber? // 0) > 0) then empty
+             else "\($n) is not the canonical-input sweep worker (nativeBrief.enabled: canonical input, org-prefix keys, a workspace list and a sweep above 0)" end),
+            (if $r.push then "\($n) has push on (nativeBrief.push.enabled must be false)" else empty end),
+            (if $r.firstSummary then "\($n) has the first-summary lane on (nativeBrief.firstSummary.enabled must be false)" else empty end),
+            (if $r.modelKey == "" then "\($n) does not read OPENAI_API_KEY from a Secret" else empty end)) ]
+    | join("; ")' "$DSUM" 2>/dev/null || echo "the live session-brief state could not be read"
+}
+# "NO ..." with exactly what is missing, for an active session-brief that does not qualify.
+brief_refusal() {
+  echo "NO session-brief is not verified to run beside the erase. Missing: $1 :: set sessions-pipeline.worker.components.session-brief.replicas: 0, or fix every item above and let the worker become ready, then rerun (docs/operator-session-erase-upgrade.md)"
+}
 
 # Effective settings from the computed values.
 # The OpenSearch placeholders values-eks-rds-native.yaml ships (tests/session-erase.sh checks them).
@@ -416,16 +475,16 @@ worker_transition_prereqs() {
   local raw imgs bad_img want n owner key
   raw="$(private_tmp)"
   k get deploy -l "$REL_LABEL" -o json > "$raw" 2>/dev/null || { echo "NO can't list the Deployments of $RELEASE :: rerun when the cluster answers"; return 0; }
-  # the ingest edge and every ACTIVE fence-aware worker (bob-costas, referee): name, image, rollout, env
+  # the ingest edge and every ACTIVE fence-aware worker (bob-costas, referee, session-brief): name, image, rollout, env
   jq -c '[.items[] | (.metadata.labels // {}) as $l | ($l["app.kubernetes.io/component"] // "") as $c | .metadata.name as $n
       | (if ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
-         elif ($l["app.kubernetes.io/name"] == "sessions-pipeline-worker" and ($c | test("^(referee|bob-costas|session-status-worker|session-summary-worker)$"))
+         elif ((($l["app.kubernetes.io/name"] // "") | test($wapp)) and ($c | test("^(referee|bob-costas|session-status-worker|session-summary-worker|session-brief)$"))
                and ((.spec.replicas // 1) > 0)) then "worker" else empty end) as $role
       | { name: $n, role: $role, image: (.spec.template.spec.containers[0].image // ""),
           rolled: (((.status.observedGeneration // 0) >= (.metadata.generation // 0)) and ((.status.updatedReplicas // 0) == (.spec.replicas // 1))
                    and ((.status.replicas // 0) == (.status.updatedReplicas // 0)) and ((.status.availableReplicas // 0) == (.status.updatedReplicas // 0))),
           env: ([.spec.template.spec.containers[]?.env[]? | select(.name == $wt) | .value] | first // "") }]' \
-    --arg wt "$WT_INGEST_ENV" "$raw" > "$raw.s" 2>/dev/null || { echo "NO can't read the Deployment list :: rerun"; return 0; }
+    --arg wt "$WT_INGEST_ENV" --arg wapp "$WORKER_APP_RE" "$raw" > "$raw.s" 2>/dev/null || { echo "NO can't read the Deployment list :: rerun"; return 0; }
   [[ "$(jq '[.[] | select(.role == "ingest")] | length' "$raw.s")" -gt 0 ]] || echo "NO no ingest edge Deployment found :: the attestation covers the ingest edge; check the release"
   n="$(jq -r '[.[] | select(.rolled | not) | .name] | join(" ")' "$raw.s")"
   [[ -z "$n" ]] && echo "OK every ingest edge and fence-aware worker rollout has finished" \
@@ -441,6 +500,10 @@ worker_transition_prereqs() {
   n="$(jq -r --arg one 1 '[.[] | select(.role == "ingest" and .env != $one) | .name] | join(" ")' "$raw.s")"
   [[ -z "$n" ]] && echo "OK the ingest edge carries $WT_INGEST_ENV=1" \
     || echo "NO $n lacks $WT_INGEST_ENV=1 :: the fence-aware fence keys (global.operatorSessionErase.workerTransition.enabled) are not deployed; rerun --stage fence once they are"
+  # an active session-brief has more conditions than the shared image (its own digest list)
+  if [[ -n "$(brief_names)" ]]; then
+    n="$(brief_missing)"; [[ -z "$n" ]] && echo "OK session-brief ($(brief_names)) is fenced, qualified and ready" || brief_refusal "$n"
+  fi
   # Migrations: no cheap read of the applied migration list here (96bulls and upstream keep their
   # own ledgers). The function exists only once the release's migrations ran: the Job checks pg_proc.
   owner=""; key=""; read -r owner key <<<"$(migration_owner_ref)"
@@ -919,7 +982,7 @@ s3_instructions() {
 
 # --- Requirements, one line each: "OK <text>" or "NO <text> :: <fix>" ----------
 fence_prereqs() {
-  local m comps legacy
+  local m comps legacy brief="" bm=""
   vt "$SP.ingestEdge.enabled" && echo "OK native ingest edge enabled" \
     || echo "NO sessions-pipeline.ingestEdge.enabled is false :: the erase fence needs the native ingest edge (docs/self-hosted-native-ingest.md)"
   vt "$SP.sessionReadApi.enabled" && echo "OK Sessions read API enabled" \
@@ -937,6 +1000,20 @@ fence_prereqs() {
     echo "NO the legacy alleyoop ingest Deployment is on :: set sessions-pipeline.alleyoop.deployment.enabled: false (the native ingest edge is the only writer the fence covers)"
   else echo "OK legacy alleyoop ingest off"; fi
   comps="$(v "[($SP.worker.components // {}) | to_entries[] | select(.value.enabled == true and ((.value.replicas // 1) > 0)) | .key] | join(\" \")")"
+  # session-brief: left in the lists below (refused) unless its live state proves every condition
+  if [[ " $comps " == *" session-brief "* || -n "$(brief_names)" ]]; then
+    bm="$(brief_missing)"
+    if [[ -n "$bm" ]]; then brief_refusal "$bm"
+    else
+      brief="$(brief_names)"
+      echo "OK session-brief stays on: $brief is ready, carries the fence and runs the ingest edge's image, listed in fenceCapableBriefDigests"
+      comps="$(tr ' ' '\n' <<<"$comps" | grep -vx 'session-brief' | tr '\n' ' ' | sed 's/ *$//' || true)"
+      # the worker transition attests the one services image against fenceCapableWorkerDigests: say so before any change
+      m="$(live "[.[] | $BRIEF_SEL | .run.images[]] | unique | join(\" \")")"
+      [[ "$(v "(.global.operatorSessionErase.fenceCapableWorkerDigests // []) | index(\"$m\") != null")" == true ]] \
+        || echo "NO the services image $m is not in global.operatorSessionErase.fenceCapableWorkerDigests, which the worker transition checks :: upgrade to the release that qualifies it"
+    fi
+  fi
   if (( FAW )); then
     local kept="" c rest=""
     for c in $comps; do case "$c" in referee|bob-costas) kept="$kept $c" ;; *) rest="$rest $c" ;; esac; done
@@ -967,6 +1044,10 @@ fence_prereqs() {
   else
     legacy="$(live '[.[] | select(.role == "legacy" and .replicas > 0) | .name] | join(" ")')"
   fi
+  # a verified session-brief (only then) is not a Deployment to stop
+  if [[ -n "$brief" ]]; then
+    for m in $brief; do legacy="$(tr ' ' '\n' <<<"$legacy" | grep -vxF "$m" | tr '\n' ' ' | sed 's/ *$//' || true)"; done
+  fi
   [[ -z "$legacy" ]] && echo "OK no $( ((FAW)) && echo "other " )legacy writer Deployment running in the cluster" \
     || echo "NO legacy Deployments still running: $legacy :: they must be scaled to zero through the values above (helm), not by hand"
 }
@@ -976,6 +1057,8 @@ fence_live_ok() {
   local r
   for r in reader consumer ingest; do role_all "$r" fence && role_rolled "$r" || return 1; done
   if (( FAW )); then fw_fenced || return 1; fi   # and every active fence-aware worker, old pods gone
+  # an active session-brief: every condition, and the worker transition on the ingest edge
+  if [[ -n "$(brief_names)" ]]; then [[ -z "$(brief_missing)" ]] && role_all ingest transition || return 1; fi
 }
 # The erase API is off in what is SERVING: no ingest template with it, no Control
 # template with the URL, and both rollouts finished (old API pods gone).
@@ -1033,6 +1116,7 @@ bytes_prereqs() {
   local st pool
   (( FENCE )) && fence_live_ok && echo "OK fence enforced on every read API, consumer and ingest replica" \
     || echo "NO the fence is not on everywhere yet :: run --stage fence first (and let it verify)"
+  if [[ -n "$(brief_names)" ]]; then st="$(brief_missing)"; [[ -z "$st" ]] || brief_refusal "$st"; fi
   pool="$(v "$SP.ingestEdge.postgres.poolMax // 4")"
   (( pool >= 2 )) && echo "OK ingest Postgres poolMax $pool (>= 2)" \
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
@@ -1100,6 +1184,7 @@ bytes_prereqs() {
 api_prereqs() {
   local st
   (( FENCE )) && fence_live_ok && echo "OK fence enforced everywhere" || echo "NO the fence is not on everywhere :: --stage fence first"
+  if [[ -n "$(brief_names)" ]]; then st="$(brief_missing)"; [[ -z "$st" ]] || brief_refusal "$st"; fi
   (( BYTES )) && role_all ingest bytes && echo "OK byte deletion enabled on the ingest edge" \
     || echo "NO byte deletion is not on :: --stage bytes first (the documented order is fence, bytes, then API)"
   # role mode: bytes "on" is not enough, the serving ingest must have assumed the eraser role,
@@ -1550,6 +1635,12 @@ if [[ "$MODE" == check ]]; then
     elif (( FENCE )); then pend "fence-aware workers without SESSION_ERASE_FENCE_ENFORCED=1: $n (--stage fence turns it on: eraseFence.enforced)"
     else info "fence-aware workers ($n): no fence yet"; fi
   fi
+  if [[ -n "$(brief_names)" ]]; then   # session-brief: verified from its live state, never assumed
+    n="$(brief_missing)"
+    if [[ -z "$n" ]]; then ok "session-brief ($(brief_names)) is fenced, qualified and ready"
+    elif (( FENCE )); then bad "session-brief ($(brief_names)) runs beside the erase fence without being verified. Missing: $n"
+    else info "session-brief ($(brief_names)): not verified to run beside the erase. Missing: $n"; fi
+  fi
   if (( BYTES )); then role_all ingest bytes && ok "ingest carries SESSION_ERASE_BYTES_ENABLED=1" || bad "ingest lacks SESSION_ERASE_BYTES_ENABLED although the values enable it"
   else role_none ingest bytes && info "ingest: no byte deletion" || bad "ingest has SESSION_ERASE_BYTES_ENABLED but the values say off: drift"; fi
   if (( API )); then role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED although the values enable it"
@@ -1785,6 +1876,10 @@ if (( FAW )); then   # the fenced bob-costas/referee too: no old, unfenced worke
     else bad "fence-aware worker $d did not finish rolling out in $TIMEOUT (kubectl -n $NAMESPACE describe deploy/$d)"; fi
   done
 fi
+BRIEFS="$(brief_names)"
+for d in $BRIEFS; do
+  k rollout status "deploy/$d" --timeout="$TIMEOUT" >/dev/null 2>&1 || true   # judged by brief_missing below
+done
 load_live
 for r in reader consumer ingest; do
   role_all "$r" fence && ok "$r carries SESSION_ERASE_FENCE_ENFORCED=1" || bad "$r lacks SESSION_ERASE_FENCE_ENFORCED=1"
@@ -1793,6 +1888,15 @@ if (( FAW )) && [[ -n "$(fw_names)" ]]; then
   n="$(fw_unfenced)"; u="$(fw_unrolled)"
   if [[ -z "$n" ]]; then ok "fence-aware workers ($(fw_names)) carry SESSION_ERASE_FENCE_ENFORCED=1"; else bad "fence-aware workers lack SESSION_ERASE_FENCE_ENFORCED=1: $n"; fi
   [[ -z "$u" ]] || bad "fence-aware worker rollout not finished (old pods still run): $u"
+fi
+if [[ -n "$BRIEFS$(brief_names)" ]]; then   # still every condition after the upgrade
+  n="$(brief_missing)"
+  if [[ -z "$n" ]]; then ok "session-brief ($(brief_names)) is fenced, qualified and ready"
+  else
+    # a rollback stage did its work; the brief worker is still reported
+    case "$STAGE" in *-off) warn "session-brief is not verified to run beside the erase fence. Missing: $n" ;;
+      *) bad "session-brief is not verified to run beside the erase. Missing: $n" ;; esac
+  fi
 fi
 [[ "$(jq 'length' "$JSUM")" == 0 ]] && ok "no Job carries the fence" || bad "Jobs carry the fence: $(jq -r 'join(" ")' "$JSUM")"
 case "$STAGE" in

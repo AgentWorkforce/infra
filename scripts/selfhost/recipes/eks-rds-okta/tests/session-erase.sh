@@ -63,7 +63,8 @@ def values(s):
       "site": dict({"sessionsBucket": "site-bucket", "region": "eu-west-1"}, **({"opensearchUrl": "https://search.example.test"} if env("STUB_SITE_OS") else {})) if site else {"sessionsBucket": "", "region": ""},
       "components": {"sessionsPipeline": True, "control": True},
       "databaseGuard": {"enabled": True, "repair": {"enabled": env("STUB_REPAIR") == "1"}},
-      "global": {"operatorSessionErase": dict({"fenceEnforced": s["fence"]}, **({"fenceCapableWorkerDigests": [] if env("STUB_FAW_NODIGEST") else ["ghcr.io/example/img@sha256:" + "0" * 64]} if env("STUB_FAW") else {}))},
+      "global": {"operatorSessionErase": dict({"fenceEnforced": s["fence"]}, **({"fenceCapableWorkerDigests": [] if env("STUB_FAW_NODIGEST") else ["ghcr.io/example/img@sha256:" + "0" * 64]} if env("STUB_FAW") else {}),
+                                              **({"fenceCapableBriefDigests": [] if env("STUB_BRIEF_NODIGEST") else [env("STUB_BRIEF_LIST") or "ghcr.io/example/img@sha256:" + "0" * 64]} if env("STUB_BRIEF") else {}))},
       "sessions-pipeline": {
         "ingestEdge": {"enabled": True, "admission": {"mode": "sync"}, "uploadDirect": {"mode": "off"},
                        "postgres": {"poolMax": 4}, "keyRoot": "96bulls", "fullnameOverride": "",
@@ -75,7 +76,9 @@ def values(s):
         "searchIndexer": {"enabled": backend == "opensearch", "search": {"backend": "opensearch", "opensearch": dict({"region": os.environ.get("STUB_OS_REGION", "" if env("STUB_SITE_OS") else "us-west-2"), "indexPrefix": "relayhistory"}, **({"url": env("STUB_OS_URL")} if env("STUB_OS_URL") else {}))}},
         "nativeConsumer": {"enabled": backend == "postgres"},
         "alleyoop": {"deployment": {"enabled": False}, "ingest": {"replicas": 1}},
-        "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0}},
+        "worker": {"components": {"referee": {"enabled": True, "replicas": 1 if env("STUB_WORKER_ACTIVE") else 0},
+                                  # STUB_BRIEF: the native session-brief (STUB_BRIEF_NOENFORCE: without its erase fence opt-in)
+                                  **({"session-brief": {"enabled": True, "replicas": 1, "eraseFence": {"enforced": not env("STUB_BRIEF_NOENFORCE")}}} if env("STUB_BRIEF") else {})},
                    "sessionAnalysis": {"enabled": False},
                    # the migrate Job's connection, as helm get values --all shows it (chart defaults
                    # included): examples/aws sets migrations.hoopdb explicitly; STUB_MIG_EMPTY keeps
@@ -276,7 +279,26 @@ if "get" in a and "deploy" in a and "json" in a:
     if os.environ.get("STUB_WORKER_ACTIVE"):
         # referee as the worker chart names it; its fence env once eraseFence.enforced is deployed (st wfence)
         wenv = [{"name": "SESSION_ERASE_FENCE_ENFORCED", "value": "1"}] if st.get("wfence") and not os.environ.get("STUB_WORKER_NOFENCE") else []
-        items.append(deploy("agent-relay-session-status-worker", dict(inst, **{"app.kubernetes.io/name": "sessions-pipeline-worker", "app.kubernetes.io/component": "session-status-worker"}), wenv, "worker"))
+        items.append(deploy("agent-relay-session-status-worker", dict(inst, **{"app.kubernetes.io/name": os.environ.get("STUB_WORKER_APP", "sessions-pipeline-worker"), "app.kubernetes.io/component": "session-status-worker"}), wenv, "worker"))
+    if os.environ.get("STUB_BRIEF"):
+        # the Locker and key root the ingest edge renders, and the session-brief Deployment as the worker
+        # chart renders it. STUB_BRIEF_ENV: JSON env overrides (null drops one); STUB_BRIEF_GONE: not running
+        loc = {"LOCKER_BUCKET": "sessions-bucket", "LOCKER_REGION": "us-west-2"}
+        for i in items:
+            if i["metadata"]["name"].endswith("ingest-edge"):
+                i["spec"]["template"]["spec"]["containers"][0]["env"] += [{"name": k, "value": v} for k, v in dict(loc, LOCKER_PROVIDER="s3", INGEST_KEY_ROOT="96bulls").items()]
+        e = dict(loc, SERVICE="session-brief", PIPELINE_KEY_PREFIX="96bulls", PIPELINE_ORG_FROM_PREFIX="true", SESSION_BRIEF_CANONICAL_INPUT="true",
+                 SESSION_BRIEF_SWEEP_SECONDS="60", SESSION_BRIEF_WORKSPACE_IDS="workspace-a", WORKER_HEALTH_PORT="8081", SESSION_ERASE_FENCE_ENFORCED="1")
+        e.update(json.loads(os.environ.get("STUB_BRIEF_ENV") or "{}"))
+        benv = [{"name": k, "value": v} for k, v in e.items() if v is not None]
+        if not os.environ.get("STUB_BRIEF_NOKEY"): benv.append({"name": "OPENAI_API_KEY", "valueFrom": {"secretKeyRef": {"name": "model-key", "key": "OPENAI_API_KEY"}}})
+        b = deploy("agent-relay-worker-session-brief", dict(inst, **{"app.kubernetes.io/name": "worker", "app.kubernetes.io/component": "session-brief"}), benv, "brief")
+        c = b["spec"]["template"]["spec"]["containers"][0]
+        if os.environ.get("STUB_BRIEF_IMAGE"): c["image"] = os.environ["STUB_BRIEF_IMAGE"]
+        if not os.environ.get("STUB_BRIEF_NOPROBE"): c["readinessProbe"] = {"httpGet": {"path": "/readyz", "port": "health"}}
+        if os.environ.get("STUB_BRIEF_UNREADY"): b["status"].update(readyReplicas=0, availableReplicas=0)
+        if os.environ.get("STUB_BRIEF_GONE"): b["spec"]["replicas"] = 0; b["status"] = {"observedGeneration": 3}
+        items.append(b)
     if os.environ.get("STUB_WEBAPP_IMAGE"):
         items.append(deploy("agent-relay-relay-webapp", dict(inst, **{"app.kubernetes.io/name": "relay-webapp"}), [], "webapp"))
     if os.environ.get("STUB_OTHER_RELEASE"):
@@ -497,6 +519,8 @@ reset
 o="$(STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
 expect "check: active legacy worker is a TODO with the exact key" '[[ $rc == 0 ]] && grep -q "TODO  legacy worker Deployments active: referee" <<<"$o" && grep -q "worker.components.<name>.replicas: 0" <<<"$o"'
 expect "check: the running legacy Deployment is named" 'grep -q "agent-relay-session-status-worker" <<<"$o"'
+o2="$(STUB_WORKER_APP=worker STUB_WORKER_ACTIVE=1 run08 --check)"
+expect "check: the running legacy Deployment is named under the label the chart renders (the subchart alias, worker)" 'grep -q "legacy Deployments still running: agent-relay-session-status-worker" <<<"$o2"'
 expect "check: chart refusal for the next stage is reported, not fatal" 'grep -q "chart refuses the fence keys" <<<"$o"'
 reset
 o="$(STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
@@ -504,6 +528,67 @@ expect "check: fence-aware workers stay on (no TODO)" '[[ $rc == 0 ]] && grep -q
 reset
 o="$(STUB_FAW=1 STUB_FAW_NODIGEST=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
 expect "check: fence-aware mode without a capable image is a TODO" 'grep -q "no fence-capable worker image is listed" <<<"$o"'
+
+# --- session-brief beside the erase: only when its live state proves every condition -----------
+BI="ghcr.io/example/img@sha256:$(printf '0%.0s' {1..64})"; BO="ghcr.io/example/img@sha256:$(printf '1%.0s' {1..64})"
+reset
+o="$(STUB_BRIEF=1 STUB_FAW=1 run08 --check)"; rc=$?
+expect "brief check: fenced, qualified and ready: no TODO for it" \
+  '[[ $rc == 0 ]] && grep -q "PASS  session-brief stays on: agent-relay-worker-session-brief is ready" <<<"$o" && ! grep -q "legacy worker Deployments active" <<<"$o" && ! grep -q "legacy Deployments still running" <<<"$o" && ! grep -q "Missing:" <<<"$o"'
+expect "brief check: read-only (no Helm upgrade, no kubectl write, VALUES untouched)" \
+  '! changed && ! grep -qE " (apply|create|delete|patch|scale|rollout|annotate|edit|replace|set) " "$W/k.log" && ! grep -qE " (upgrade|install|rollback|uninstall) " "$W/helm.log" && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
+# each missing condition on its own: today's refusal, and exactly that condition named
+# shellcheck disable=SC2163  # "$@" holds NAME=value assignments
+brief_no() { # name, text that must be named, env assignments...
+  local n="$1" want="$2" o rc miss; shift 2
+  reset
+  o="$(export STUB_BRIEF=1 STUB_FAW=1 "$@"; run08 --check)"; rc=$?
+  miss="$(sed -n 's/^ *TODO  session-brief is not verified to run beside the erase. Missing: //p' <<<"$o")"
+  expect "brief check, $n: refused, names exactly that" \
+    '[[ $rc == 0 && "$miss" == *"$want"* && "$miss" != *"; "* ]] && grep -q "TODO  legacy worker Deployments active: session-brief$" <<<"$o" && grep -q "components.session-brief.replicas: 0" <<<"$o" && ! changed'
+  reset
+  o="$(export STUB_BRIEF=1 STUB_FAW=1 ERASE_AWS_ROLE_ARN=$WTR ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes "$@"; run08 --stage fence)"; rc=$?
+  expect "brief fence, $n: refused, nothing changed" \
+    '[[ $rc != 0 ]] && grep -q "stage fence refused" <<<"$o" && grep -qF -- "$want" <<<"$o" && ! changed && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]]'
+}
+brief_no "no fence env" "agent-relay-worker-session-brief does not carry SESSION_ERASE_FENCE_ENFORCED=1" 'STUB_BRIEF_ENV={"SESSION_ERASE_FENCE_ENFORCED":null}'
+brief_no "the opt-in is not in the release" "eraseFence.enforced is not true in the release" STUB_BRIEF_NOENFORCE=1 ERASE_FENCE_AWARE_WORKERS=1
+brief_no "image not listed for briefs" "$BI is not in global.operatorSessionErase.fenceCapableBriefDigests (fenceCapableWorkerDigests does not cover session-brief)" STUB_BRIEF_NODIGEST=1
+brief_no "another image than the ingest edge" "runs $BO but the ingest edge runs $BI" "STUB_BRIEF_IMAGE=$BO" "STUB_BRIEF_LIST=$BO"
+brief_no "a tag instead of a digest" "is not pinned to one image digest (ghcr.io/example/img:latest)" STUB_BRIEF_IMAGE=ghcr.io/example/img:latest
+brief_no "not ready" "agent-relay-worker-session-brief is not ready (ready 0/1" STUB_BRIEF_UNREADY=1
+brief_no "an old pod still runs" "agent-relay-worker-session-brief is not ready" STUB_UNROLLED=brief
+brief_no "no /readyz probe" "has no readiness probe on /readyz" STUB_BRIEF_NOPROBE=1
+brief_no "another bucket" "Locker bucket differs from the ingest edge" 'STUB_BRIEF_ENV={"LOCKER_BUCKET":"elsewhere"}'
+brief_no "another region" "Locker region differs from the ingest edge" 'STUB_BRIEF_ENV={"LOCKER_REGION":"eu-west-1"}'
+brief_no "another endpoint" "Locker endpoint differs from the ingest edge" 'STUB_BRIEF_ENV={"LOCKER_ENDPOINT":"https://s3.example.org"}'
+brief_no "another key root" "key prefix (nativeBrief.keyPrefix) differs from ingestEdge.keyRoot" 'STUB_BRIEF_ENV={"PIPELINE_KEY_PREFIX":"other"}'
+brief_no "another Locker provider" "runs on Locker provider azure-blob, not s3" 'STUB_BRIEF_ENV={"LOCKER_PROVIDER":"azure-blob"}'
+brief_no "not the canonical sweep" "is not the canonical-input sweep worker" 'STUB_BRIEF_ENV={"SESSION_BRIEF_SWEEP_SECONDS":"0"}'
+brief_no "push on" "has push on" 'STUB_BRIEF_ENV={"SESSION_BRIEF_MAX_DELAY_SECONDS":"900"}'
+brief_no "first-summary lane on" "has the first-summary lane on" 'STUB_BRIEF_ENV={"SESSION_BRIEF_FIRST_SUMMARY_LANE":"backfill"}'
+brief_no "model key not from a Secret" "does not read OPENAI_API_KEY from a Secret" STUB_BRIEF_NOKEY=1
+brief_no "on in the values but not running" "no session-brief Deployment is running, so its fence cannot be verified" STUB_BRIEF_GONE=1
+reset
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_BRIEF_NODIGEST=1 STUB_BRIEF_UNREADY=1 STUB_BRIEF_ENV='{"SESSION_ERASE_FENCE_ENFORCED":"0"}' run08 --check)"; rc=$?
+expect "brief check: several missing conditions are all named" 'grep "Missing:" <<<"$o" | grep "does not carry SESSION_ERASE_FENCE_ENFORCED=1" | grep "fenceCapableBriefDigests" | grep -q "is not ready"'
+reset
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_FAW_NODIGEST=1 run08 --check)"; rc=$?
+expect "brief check: an image the worker transition would refuse is named before any change" 'grep -q "TODO  the services image $BI is not in global.operatorSessionErase.fenceCapableWorkerDigests" <<<"$o"'
+# end to end: fence (and the worker transition), then bytes; then the brief loses its fence
+reset
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_WORKER_ACTIVE=1 ERASE_AWS_ROLE_ARN=$WTR ERASE_CONFIRM=yes ERASE_RECEIPT_READERS_CONFIRMED=yes run08 --stage fence)"; rc=$?
+expect "brief fence: a verified session-brief keeps running through the fence, with referee; the transition is selected" \
+  '[[ $rc == 0 ]] && changed && grep -q "PASS  session-brief (agent-relay-worker-session-brief) is fenced, qualified and ready" <<<"$o" && grep -q "PASS  fence-aware workers (agent-relay-session-status-worker) carry" <<<"$o" && [[ "$(jq -r .wtSelected "$W/state.json")" == true ]] && ! grep -q " scale " "$W/k.log"'
+expect "brief fence: the stage never writes the brief's own opt-in" '! grep -q "session-brief" "$T/values.yaml"'
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
+expect "brief check after the fence: verified, next is bytes" '[[ $rc == 0 ]] && grep -q "PASS  session-brief (agent-relay-worker-session-brief) is fenced, qualified and ready" <<<"$o" && grep -q "next: bash 08-session-erase.sh --stage bytes" <<<"$o"'
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_WORKER_ACTIVE=1 STUB_BRIEF_UNREADY=1 run08 --check)"; rc=$?
+expect "brief check after the fence: not ready is a FAIL and the fence does not count as live" '[[ $rc != 0 ]] && grep -q "FAIL  session-brief (agent-relay-worker-session-brief) runs beside the erase fence without being verified. Missing: agent-relay-worker-session-brief is not ready" <<<"$o" && grep -q "next: bash 08-session-erase.sh --stage fence" <<<"$o"'
+: > "$W/helm.log"; : > "$W/k.log"
+o="$(STUB_BRIEF=1 STUB_FAW=1 STUB_WORKER_ACTIVE=1 STUB_BRIEF_ENV='{"SESSION_ERASE_FENCE_ENFORCED":null}' ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "brief bytes: refused while the running session-brief lacks the fence" \
+  '[[ $rc != 0 ]] && grep -q "FAIL  session-brief is not verified to run beside the erase. Missing: agent-relay-worker-session-brief does not carry SESSION_ERASE_FENCE_ENFORCED=1" <<<"$o" && ! changed && [[ "$(jq -r .bytes "$W/state.json")" != true ]]'
 
 # --- fence ------------------------------------------------------------------------------
 reset
@@ -522,6 +607,8 @@ expect "fence: a fence-aware worker rollout not finished (old pods) fails the fe
 o="$(STUB_UNROLLED=worker STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 run08 --check)"; rc=$?
 expect "check: the fence is not live while a fence-aware worker rollout is unfinished: next stays fence" \
   'grep -q "fence-aware worker rollout not finished: agent-relay-session-status-worker" <<<"$o" && grep -q "next: bash 08-session-erase.sh --stage fence" <<<"$o"'
+o="$(STUB_WORKER_APP=worker STUB_WORKER_NOFENCE=1 STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
+expect "bytes: refused the same way under the chart's worker label" '[[ $rc != 0 ]] && grep -q "the fence is not on everywhere yet" <<<"$o"'
 o="$(STUB_WORKER_NOFENCE=1 STUB_FAW=1 ERASE_FENCE_AWARE_WORKERS=1 STUB_WORKER_ACTIVE=1 ERASE_CONFIRM=yes run08 --stage bytes </dev/null)"; rc=$?
 expect "bytes: refused while an active fence-aware worker lacks the fence (its pods may still write unfenced)" \
   '[[ $rc != 0 ]] && grep -q "the fence is not on everywhere yet" <<<"$o" && [[ "$(jq -r .bytes "$W/state.json")" != true ]]'

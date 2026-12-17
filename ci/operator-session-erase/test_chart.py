@@ -1,5 +1,7 @@
 """Operator session erase chart contract: default-off, secret-only, fail closed."""
 import copy
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -604,6 +606,56 @@ class OperatorSessionErase(unittest.TestCase):
         values = self.fenced_brief_values(native_consumer=True)
         values["nativeConsumer"]["extraEnv"] = [{"name": "SESSION_BRIEF_ENABLED", "value": "true"}]
         self.render("sessions-pipeline", values, fail="nativeConsumer does not accept extraEnv")
+
+    def recipe_check(self, values, docs):
+        """08-session-erase.sh --check over the rendered Deployments, as a cluster would report them once ready."""
+        kit = ROOT / "scripts/selfhost/recipes/eks-rds-okta"
+        items = []
+        for d in copy.deepcopy(self.deployments(docs)):
+            n = d["spec"].get("replicas", 1)
+            d["metadata"]["generation"] = 1
+            d["status"] = {"observedGeneration": 1, "replicas": n, "updatedReplicas": n, "readyReplicas": n, "availableReplicas": n}
+            items.append(d)
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            (tmp / "kit/vendor").mkdir(parents=True)
+            (tmp / "bin").mkdir()
+            for name in ("08-session-erase.sh", "lib.sh", "redact.py"):
+                (tmp / "kit" / name).write_text((kit / name).read_text())
+            (tmp / "kit/vendor/SHA256SUMS").write_text("")
+            (tmp / "kit/env.sh").write_text(f"export KUBE_CONTEXT=stub NAMESPACE=ci RELEASE=test STATE_DIR={tmp}/state\n")
+            (tmp / "deploy.json").write_text(json.dumps({"items": items}))
+            (tmp / "jobs.json").write_text('{"items": []}')
+            (tmp / "values.json").write_text(json.dumps({"global": values["global"], "sessions-pipeline": values, "relay-control": {}}))
+            (tmp / "history.json").write_text('[{"revision": 1, "status": "deployed", "chart": "agent-relay-0.0.0"}]')
+            stubs = {
+                "kubectl": f'case "$*" in *"get deploy"*json*) cat {tmp}/deploy.json ;; *"get jobs"*json*) cat {tmp}/jobs.json ;; *) exit 1 ;; esac',
+                "helm": f'case "$*" in *history*) cat {tmp}/history.json ;; *"get values"*) cat {tmp}/values.json ;; *) exit 1 ;; esac',
+                "aws": "exit 1", "curl": "exit 1",
+            }
+            for name, body in stubs.items():
+                path = tmp / "bin" / name
+                path.write_text(f"#!/bin/bash\n{body}\n")
+                path.chmod(0o755)
+            p = subprocess.run(["bash", str(tmp / "kit/08-session-erase.sh"), "--check"], text=True, capture_output=True,
+                               env={"PATH": f"{tmp}/bin:{os.environ['PATH']}", "HOME": folder})
+        return p.stdout + p.stderr
+
+    def test_recipe_verifies_the_rendered_session_brief(self):
+        # The script and the chart must agree: what the chart admits and renders is what 08 accepts from the cluster.
+        for native in (False, True):
+            with self.subTest(native_consumer=native):
+                values = self.fenced_brief_values(native_consumer=native)
+                docs = self.render("sessions-pipeline", values)
+                out = self.recipe_check(values, docs)
+                self.assertIn("PASS  session-brief (test-worker-session-brief) is fenced, qualified and ready", out)
+                self.assertNotIn("Missing:", out)
+                self.brief_component(docs)["spec"]["template"]["spec"]["containers"][0]["env"] = [
+                    e for e in self.brief_component(docs)["spec"]["template"]["spec"]["containers"][0]["env"]
+                    if e["name"] != "SESSION_ERASE_FENCE_ENFORCED"]
+                out = self.recipe_check(values, docs)
+                self.assertIn("FAIL  session-brief (test-worker-session-brief) runs beside the erase fence without being verified. "
+                              "Missing: test-worker-session-brief does not carry SESSION_ERASE_FENCE_ENFORCED=1", out)
 
     def test_session_brief_fence_is_off_by_default(self):
         worker = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/values.yaml").read_text())

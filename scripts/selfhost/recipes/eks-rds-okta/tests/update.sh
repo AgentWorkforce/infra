@@ -230,7 +230,8 @@ case "$1" in
     [[ -n "${STUB_CHECK_FAIL:-}" ]] && { echo "    FAIL  the ingest API and the Control handoff disagree"; exit 1; }
     echo "==> Next stage"
     if ! on fence; then echo "    next: bash 08-session-erase.sh --stage fence"
-      [[ -e "$W/legacy" ]] && { echo "    TODO  legacy worker Deployments active: $(cat "$W/legacy")"; echo "          fix: set sessions-pipeline.worker.components.<name>.replicas: 0"; }
+      [[ -e "$W/legacy" ]] && { echo "    TODO  legacy worker Deployments active: $(cat "$W/legacy")"; echo "          fix: set sessions-pipeline.worker.components.<name>.replicas: 0"
+        ! grep -qw session-brief "$W/legacy" || echo "    TODO  session-brief is not verified to run beside the erase. Missing: agent-relay-session-brief does not carry SESSION_ERASE_FENCE_ENFORCED=1"; }
     elif ! on bytes; then echo "    next: bash 08-session-erase.sh --stage bytes"
     elif ! on api; then echo "    next: bash 08-session-erase.sh --stage api"
     else echo "    PASS  all three stages are on"; fi
@@ -576,6 +577,11 @@ expect "the fence qualification list is not a stale pin (2 lines reported, not 3
 o="$(ERASER_ROLE_ARN=$ER run 2026.12.6 --fix-pins </dev/null)"; rc=$?
 expect "--fix-pins: the workload pins change, the fenceCapableWorkerDigests entry keeps its qualified digest" \
   '[[ $rc == 0 ]] && [[ "$(cat "$T/values.yaml")" == "$(sed "9s/$DOLD/$DCTL/;11s/$DOLD/$DWEB/" <<<"$QV")" ]]'
+QV="${QV/fenceCapableWorkerDigests/fenceCapableBriefDigests}"
+reset; printf '%s\n' "$QV" > "$T/values.yaml"
+o="$(ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
+expect "--fix-pins: the fenceCapableBriefDigests entry keeps its qualified digest too" \
+  '[[ $rc == 0 ]] && [[ "$(cat "$T/values.yaml")" == "$(sed "9s/$DOLD/$DCTL/;11s/$DOLD/$DWEB/" <<<"$QV")" ]]'
 reset; printf '%s\n' "$KEPTV" > "$T/values.yaml"
 o="$(STUB_09_RC=7 ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 --fix-pins </dev/null)"; rc=$?
 expect "--fix-pins, then 09 fails AFTER Helm applied a revision: VALUES keeps the new digests (no old pins put back), the original is named for a rollback" \
@@ -780,6 +786,11 @@ expect "fence-capable chart, one command: only hoopdb-indexer scaled, bob-costas
 expect "fence-capable chart: helm show values read once for the chart version, reused by every step" '[[ "$(wc -l < "$W/show-values.log" | tr -d " ")" == 1 && "$(wc -l < "$W/template.log" | tr -d " ")" == 1 ]]'
 expect "fence-capable chart, --create-eraser-role: the role gets the fence-aware permissions 08 prints (summary sentinel PutObject, bucket settings reads)" \
   'jq -e "[.Statement[] | select(.Action == \"s3:PutObject\" and .Resource == \"arn:aws:s3:::bkt/sessions/*/summary/*.json.enc\")] | length == 1" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null && jq -e "[.Statement[] | select(.Action == [\"s3:GetBucketVersioning\",\"s3:GetLifecycleConfiguration\",\"s3:GetEncryptionConfiguration\"] and .Resource == \"arn:aws:s3:::bkt\")] | length == 1" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null && jq -e --slurpfile w "$SK/eraser-iam-policy.json" ". == \$w[0].eraserRolePermissions" "$W/iam/pol-$EN-agent-relay-session-eraser" >/dev/null'
+# session-brief: 08 lists it only when it is not verified; it is never reported as a fence-aware worker that keeps running
+reset; echo "hoopdb-indexer referee session-brief" > "$W/legacy"
+o="$(STUB_FAW=1 STUB_IAM=store RDS_SNAPSHOT_ID=s1 RDS_ADMIN_SECRET_ARN=arn:aws:secretsmanager:us-west-2:111122223333:secret:x run 2026.12.6 --create-eraser-role </dev/null)"; rc=$?
+expect "fence-capable chart, an unverified session-brief: pauses before any change, names what is missing, no fence" \
+  '[[ $rc == 3 ]] && grep -q "PAUSED: session-brief must be verified by 08 --check or scaled to zero" <<<"$o" && grep -q "does not carry SESSION_ERASE_FENCE_ENFORCED=1" <<<"$o" && ! grep -q "fence-aware workers keep running" <<<"$o" && [[ "$(cat "$T/values.yaml")" == "$VALUES0" ]] && ! grep -qE "^(03|08 --stage)" "$W/calls.log"'
 M="123456789012.dkr.ecr.us-west-2.amazonaws.com/ghcr.io/example/worker@sha256:$(printf '0%.0s' {1..64})"
 reset; echo "hoopdb-indexer referee bob-costas" > "$W/legacy"
 o="$(STUB_FAW=1 STUB_RENDER_IMAGE=$M ERASER_ROLE_ARN=$ER RDS_SNAPSHOT_ID=s1 run 2026.12.6 </dev/null)"; rc=$?

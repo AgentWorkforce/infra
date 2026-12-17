@@ -437,7 +437,9 @@ components:
     # changed sessions) and nativeBrief.firstSummary.enabled=false. The
     # sessions-pipeline chart admits the worker beside the erase only with it
     # set and nativeBrief.image listed in
-    # global.operatorSessionErase.fenceCapableBriefDigests.
+    # global.operatorSessionErase.fenceCapableBriefDigests. While erase is on,
+    # never turn this off on a running worker: to roll back, set replicas to 0
+    # and keep it there until a fenced worker is ready again.
     eraseFence:
       enforced: false
     resources:

@@ -263,6 +263,11 @@ each worker's `eraseFence.enforced`.
       - The migrations have given the worker's database role EXECUTE on the
         fence-reader function. Do not grant it SELECT on the fence table.
 
+      On EKS with RDS, `08-session-erase.sh` (`--check` and every stage)
+      checks these conditions on the running `session-brief` and ingest edge
+      Deployments, and that the worker is ready. It names anything missing
+      and otherwise asks for zero replicas.
+
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.
 3. Enable the fence. Keep both API and byte deletion off.
@@ -324,3 +329,17 @@ database snapshot. After the first erase job or receipt exists, preserve the
 erase records and recover only with fence-capable images and values; never
 restore a pre-erase snapshot or reuse partially completed work with an older
 image.
+
+To roll back the fenced `session-brief` (its image, its fence-reader migration,
+or a worker that cannot verify the fence), keep the erase on and:
+
+1. Set `sessions-pipeline.worker.components.session-brief.replicas: 0`, for
+   every release and namespace that writes to this database, and wait until no
+   brief worker pod is left.
+2. Only then change the image or run the fence-reader rollback.
+3. Keep the workers at zero until a fence-capable image and the fence-reader
+   function are back. Then start one and wait for `/readyz` to pass.
+
+Never set `eraseFence.enforced: false` on a running worker, and never turn the
+erase off, to get briefs working again: an unfenced worker writes briefs for
+erased sessions. Existing titles and summaries stay while the worker is at zero.

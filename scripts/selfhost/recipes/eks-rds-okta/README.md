@@ -435,6 +435,17 @@ summary from `bob-costas` and no status from `referee`); agree it with the insta
 `sessions-pipeline.worker.components.<name>.replicas: 0` in `VALUES`, and run
 `03-install.sh` before `--stage fence`.
 
+**A running `session-brief`** (AI titles and summaries) counts as a legacy
+worker that must be at zero replicas, unless `08` verifies all of this on the
+running Deployments: it carries `SESSION_ERASE_FENCE_ENFORCED=1`
+(`components.session-brief.eraseFence.enforced: true` in the release), runs the
+ingest edge's image pinned by digest, that image is in
+`global.operatorSessionErase.fenceCapableBriefDigests`, its Locker and key root
+are the ingest edge's, push and the first-summary lane are off, and it is ready
+on `/readyz`. `08` names each missing condition and never turns the opt-in on
+itself. `update.sh` pauses at `legacy-workers` in the same case. To roll it
+back, scale it to zero; never turn its fence or the erase off while it runs.
+
 **S3 key or eraser role.** The eraser never reuses the ingest writer's
 identity. Pick one:
 - *Static key* (default): the AWS admin creates an IAM user with only the
