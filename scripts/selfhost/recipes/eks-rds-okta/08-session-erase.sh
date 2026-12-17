@@ -61,12 +61,12 @@
 #                      already names a role keeps it.
 #   ERASE_INGEST_ROLE_ARN  the ingest ServiceAccount's Pod Identity role, for the trust
 #                      policy (default: read from the EKS Pod Identity association)
-# Cluster access (namespace only): every action needs get/list on deployments, pods, jobs, configmaps
-# and secrets (Helm keeps its release in Secrets), and get on pods/log; --check needs create on
+# Cluster access (namespace only): every action needs get/list on deployments, replicasets,
+# pods, jobs, configmaps and secrets (Helm keeps its release in Secrets), and get on pods/log; --check needs create on
 # pods/exec once the API is on. A stage also needs watch on deployments and pods, create/patch/delete
 # on jobs and configmaps, create on secrets, and what helm upgrade of this chart needs.
-# A worker counts as stopped only when its pods were listed and none is left (terminating ones
-# included); if pods can't be listed, the fence, bytes and api stages refuse.
+# A pod counts only when its ReplicaSet and Deployment prove it current, and a stopped worker only when
+# none of its pods is left: if deployments, replicasets or pods can't be listed, the stages refuse.
 # Other knobs: ERASE_CONFIRM=yes (no prompt), ERASE_BUCKET_VERSIONED=yes (you confirmed
 # versioning when this login can't read it), ERASE_ROLLOUT_TIMEOUT (default 10m).
 source "$(dirname "$0")/lib.sh"
@@ -143,7 +143,7 @@ SP='.["sessions-pipeline"]'
 RC='.["relay-control"]'
 
 # --- What the cluster runs now (read-only) ---------------------------------
-VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"; WLEFT="$(private_tmp)"
+VALS_ALL="$(private_tmp)"; VALS_USER="$(private_tmp)"; DSUM="$(private_tmp)"; JSUM="$(private_tmp)"; SETTLE="$(private_tmp)"
 REV=""; RSTATUS=""; RCHART=""
 load_release() {
   local l err; err="$(private_tmp)"
@@ -171,13 +171,18 @@ REL_LABEL="app.kubernetes.io/instance=$RELEASE"
 # The worker subchart labels its Deployments with its alias in the sessions-pipeline chart (worker);
 # the chart's own name is accepted too.
 WORKER_APP_RE='^(worker|sessions-pipeline-worker)$'
-# One container of a pod spec decides what a fenced workload runs: the one with the literal
-# SERVICE=<service>. Its image, probe, fence and settings are read from it alone, so a sidecar can
-# neither supply a setting the worker lacks nor get the worker refused. bind(service; names) gives
-# {c: that container, why: [reasons it is not clear]}; with a reason, nothing about it is trusted.
-# Reasons carry container and setting names, never a value.
+# ONE RULE for every gated role (read API, search consumer, ingest edge, relay-control, the legacy
+# workers and the receipt readers), in two parts:
+#   1 bind: one container of the pod template decides what a Deployment runs, the one with the literal
+#     SERVICE=<service> (relay-control has no SERVICE: its container is named api). Its image, probe,
+#     fence and settings are read from it alone, so a container beside it can neither supply a setting
+#     it lacks nor get it refused. bind(service; names) gives {c: that container, why: [reasons it is
+#     not clear]}; with a reason, nothing about it is trusted. Reasons carry names, never a value.
+#   2 settle (SETTLE_JQ): a role runs what its template says only when every pod of it belongs to the
+#     current revision of a live Deployment, by owner UID, and none is terminating.
 BIND_JQ='
-  def worker_services: ["session-brief", "bob-costas", "referee", "hoopdb-indexer", "coordination-advisor", "session-analysis"];
+  def gated_services: ["session-brief", "bob-costas", "referee", "hoopdb-indexer", "coordination-advisor", "session-analysis",
+    "session-read-api", "session-pipeline-consumer", "session-ingest"];
   # a literal setting: {v: value ("" when absent), why: null or the reason it is not one literal}
   def lit($c; $n): [$c.env[]? | select(.name == $n)] as $m
     | if ($m | length) == 0 then { v: "", why: null }
@@ -188,40 +193,103 @@ BIND_JQ='
   def bind($svc; $names):
     # everything that runs beside it: the containers and the native sidecars (init containers that restart)
     ([.containers[]?, (.initContainers[]? | select(.restartPolicy == "Always"))]) as $all
-    | [$all[] | select(lit(.; "SERVICE") | .why == null and .v == $svc)] as $hit
+    | (if $svc == "relay-control" then [$all[] | select(.name == "api")]
+       else [$all[] | select(lit(.; "SERVICE") | .why == null and .v == $svc)] end) as $hit
     | [$all[] | . as $o | lit($o; "SERVICE") | select(.why != null) | "container \($o.name): \(.why)"] as $unclear
-    | if ($hit | length) == 0 then { c: {}, why: (["no container has the literal SERVICE=\($svc)"] + $unclear) }
+    | if ($hit | length) == 0 then { c: {}, why: ([if $svc == "relay-control" then "no container is named api" else "no container has the literal SERVICE=\($svc)" end] + $unclear) }
       elif ($hit | length) > 1 then { c: {}, why: ["\($hit | length) containers run SERVICE=\($svc) (\($hit | map(.name) | join(", ")))"] }
       else $hit[0] as $w | { c: $w, why: ($unclear
-        # another container that may be a worker too: a worker service, or the same image with no literal SERVICE
+        # another container that may serve or write too: a gated service, or the same image with no literal SERVICE
         + [$all[] | select(.name != $w.name) | . as $o | lit($o; "SERVICE") | select(.why == null)
-           | .v as $v | select((worker_services | index($v)) != null or ($v == "" and $o.image == $w.image))
-           | "container \($o.name) may run a second worker (\(if $v == "" then "the same image, no SERVICE" else "SERVICE=\($v)" end))"]
+           | .v as $v | select((gated_services | index($v)) != null or ($v == "" and $o.image == $w.image))
+           | "container \($o.name) may run a second one (\(if $v == "" then "the same image, no SERVICE" else "SERVICE=\($v)" end))"]
         + (if (($w.envFrom // []) | length) > 0 then ["container \($w.name) uses envFrom, so its settings are not all literal"] else [] end)
         + [$names[] as $n | lit($w; $n).why | select(. != null) | "container \($w.name): \(.)"]) } end;
 '
-# The service a fence-relevant Deployment runs, and the settings read from it.
-SERVICE_JQ='
+# The role of a Deployment or a pod, from its labels and (Deployment) name; the service its serving
+# container runs, and the literal settings read from that container.
+ROLE_JQ='
+  def role_of($l; $n): ($l["app.kubernetes.io/component"] // "") as $c | ($l["app.kubernetes.io/name"] // "") as $a
+    | if ($c == "read-api" or ($n | test("read-api$"))) then "reader"
+      elif (($c | test("^(search-indexer(-v2)?|native-consumer)$")) or ($n | test("(search-indexer|native-consumer)$"))) then "consumer"
+      elif ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
+      elif ($a == "relay-control" or ($n | test("(^|-)relay-control$"))) then "control"
+      elif ($a == "relay-webapp" or ($n | test("(^|-)relay-webapp$"))) then "webapp"
+      elif ($c == "alleyoop-ingest" or ($a | test($wapp))) then "legacy"
+      else "" end;
   def service_of($role; $comp):
-    if $role == "ingest" then "session-ingest"
-    elif $role != "legacy" then ""
-    else ({"session-brief": "session-brief", "bob-costas": "bob-costas", "session-summary-worker": "bob-costas",
-           "referee": "referee", "session-status-worker": "referee"}[$comp] // "") end;
+    { reader: "session-read-api", consumer: "session-pipeline-consumer", ingest: "session-ingest", control: "relay-control" }[$role]
+    // (if $role != "legacy" then ""
+        else ({"session-brief": "session-brief", "bob-costas": "bob-costas", "session-summary-worker": "bob-costas",
+               "referee": "referee", "session-status-worker": "referee"}[$comp] // "") end);
   def settings_of($svc):
+    if $svc == "relay-control" then ["SESSION_ERASE_API_URL"] else
     ["SESSION_ERASE_FENCE_ENFORCED"]
     + (if $svc == "session-brief" or $svc == "session-ingest" then ["LOCKER_BUCKET", "LOCKER_ENDPOINT", "LOCKER_REGION", "LOCKER_PROVIDER"] else [] end)
-    + (if $svc == "session-ingest" then ["INGEST_KEY_ROOT", "SESSION_ERASE_WORKER_TRANSITION"] else [] end)
+    + (if $svc == "session-ingest" then ["INGEST_KEY_ROOT", "SESSION_ERASE_WORKER_TRANSITION", "SESSION_ERASE_API_ENABLED", "SESSION_ERASE_BYTES_ENABLED",
+         "SESSION_ERASE_S3_AUTH", "SESSION_ERASE_OPENSEARCH_AUTH", "SESSION_ERASE_AWS_ROLE_ARN"] else [] end)
     + (if $svc == "session-brief" then ["PIPELINE_KEY_PREFIX", "PIPELINE_ORG_FROM_PREFIX", "SESSION_BRIEF_CANONICAL_INPUT",
-         "SESSION_BRIEF_SWEEP_SECONDS", "SESSION_BRIEF_WORKSPACE_IDS", "WORKER_HEALTH_PORT"] else [] end);
+         "SESSION_BRIEF_SWEEP_SECONDS", "SESSION_BRIEF_WORKSPACE_IDS", "WORKER_HEALTH_PORT"] else [] end) end;
+'
+# Part 2 of the rule. Input: the pod list; $ds the Deployment summary, $dl and $rl the Deployments and
+# ReplicaSets as listed. Output: {error, items: [{role, kind, rolling, pod, text}], pods: {Deployment: [pod]}}.
+# A pod is good only by proof: controller ReplicaSet (by UID) of the Deployment (by UID), at the
+# Deployment's current revision, and not terminating. kind says what is wrong otherwise:
+#   terminating  it may still serve or write, and no Deployment or ReplicaSet counts it
+#   old          an older revision, or its Deployment is set to 0 replicas
+#   orphan       no live Deployment of its role owns it (deleted, replaced, or created by hand)
+#   ended        Failed or Succeeded, without proof that its containers stopped
+#   zero, short  a scale-down not observed yet; fewer pods listed than the Deployment asks for
+# rolling marks what the rollout of a running Deployment replaces by itself.
+# Job pods (bootstrap, migrations) are no gated role, and a Failed or Succeeded pod whose containers
+# are all reported terminated is gone: neither counts.
+SETTLE_JQ='
+  def items_of: if (.items | type) == "array" then .items else error("no items") end;
+  def controller: [.metadata.ownerReferences[]? | select(.controller == true)] | first // {};
+  def revision: .metadata.annotations["deployment.kubernetes.io/revision"] // "";
+  def ended: (.status.phase == "Failed" or .status.phase == "Succeeded")
+    and ([.status.containerStatuses[]?, .status.initContainerStatuses[]?] as $cs
+      | (.spec.containers | length) as $n | $n > 0 and (.status.containerStatuses | length) >= $n and all($cs[]; .state.terminated != null));
+  ($ds[0] | map({ key: .name, value: . }) | from_entries) as $sum
+  | ($dl[0] | items_of | map({ key: .metadata.uid, value: . }) | from_entries) as $deps
+  | ($rl[0] | items_of | map({ key: .metadata.uid, value: . }) | from_entries) as $sets
+  | [ items_of[] | . as $p | (.metadata.labels // {}) as $l | controller as $o
+      | select($o.kind != "Job")
+      | (if $o.kind == "ReplicaSet" then $sets[$o.uid // ""] else null end) as $rs
+      | (($rs // {}) | controller) as $ro
+      | (if $rs != null and $ro.kind == "Deployment" then $deps[$ro.uid // ""] else null end) as $d
+      | (if $d == null then null else $sum[$d.metadata.name] end) as $s
+      # its role: by label, owner, the selector of a gated Deployment, or name
+      | ([ role_of($l; ""), ($s.role // ""),
+           ($deps[] | select((.spec.selector.matchLabels // {}) as $m | ($m | length) > 0 and all($m | to_entries[]; $l[.key] == .value)) | $sum[.metadata.name].role),
+           role_of({}; .metadata.name | sub("-[a-z0-9]+-[a-z0-9]+$"; "")) ] | map(select(. != "" and . != null)) | first // "") as $role
+      | select($role != "")
+      | { role: $role, pod: .metadata.name, dep: ($d.metadata.name // ""), phase: (.status.phase // "phase unknown"),
+          what: ($l["app.kubernetes.io/component"] // $role), live: ($s != null and $s.role == $role and $s.replicas > 0) }
+      | if $p.metadata.deletionTimestamp != null then .kind = "terminating"
+        elif ($p | ended) then empty
+        elif .phase == "Failed" or .phase == "Succeeded" then .kind = "ended" | .why = "its containers are not reported as stopped"
+        elif $o.kind == null then .kind = "orphan" | .why = "nothing owns it"
+        elif $rs == null then .kind = "orphan" | .why = "its \($o.kind) \($o.name // "?") is not a listed ReplicaSet"
+        elif $d == null then .kind = "orphan" | .why = "its ReplicaSet belongs to no listed Deployment"
+        elif $s.role != $role then .kind = "orphan" | .why = "its Deployment \(.dep) is not a \($role) Deployment"
+        elif $s.replicas == 0 then .kind = "old" | .why = "its Deployment \(.dep) is set to 0 replicas"
+        elif ($d | revision) == "" or ($rs | revision) != ($d | revision) then .kind = "old" | .why = "not the current revision of \(.dep)"
+        else .kind = "" end ] as $pods
+  | { error: "",
+      pods: ([$pods[] | select(.kind == "")] | group_by(.dep) | map({ key: .[0].dep, value: map(.pod) }) | from_entries),
+      items: ([ $ds[0][] | select(.role != "") | . as $s | ([$pods[] | select(.kind == "" and .dep == $s.name)] | length) as $n
+          | if .replicas == 0 then (select(.stopped | not) | { role, kind: "zero", rolling: false, pod: "", text: "\(.name) is set to 0 replicas but its scale-down is not observed yet" })
+            else (select($n < .replicas) | { role, kind: "short", rolling: true, pod: "", text: "\(.name) asks for \(.replicas) replica(s) but \($n) pod(s) of its current revision are listed" }) end ]
+        + [ $pods[] | select(.kind != "") | { role, kind, pod, rolling: (.live and (.kind == "terminating" or .kind == "old")),
+            text: "pod \(.pod) (\(.what), \(if .kind == "terminating" then "terminating" else .phase end))\(if .why then ": " + .why else "" end)" } ]) }
 '
 load_live() {
-  local raw err; raw="$(private_tmp)"; err="$(private_tmp)"
+  local raw err deps sets; raw="$(private_tmp)"; err="$(private_tmp)"; deps="$(private_tmp)"; sets="$(private_tmp)"
   k get deploy -l "$REL_LABEL" -o json > "$raw" 2>"$err" || die "can't list Deployments in $NAMESPACE ($(head -c 200 "$err"))"
-  jq "$BIND_JQ$SERVICE_JQ"'[.items[] | . as $d
-      | ([$d.spec.template.spec.containers[]?.env[]?]) as $e
-      | def val(n): ([$e[] | select(.name == n) | (.value // "secretRef")] | first) // "";
-        def ref(n): ([$e[] | select(.name == n) | .valueFrom.secretKeyRef.name // empty] | first) // "";
-      ($d.metadata.labels // {}) as $l
+  cp "$raw" "$deps"
+  jq "$BIND_JQ$ROLE_JQ"'[.items[] | . as $d
+      | ($d.metadata.labels // {}) as $l
       | ($l["app.kubernetes.io/component"] // "") as $c | $d.metadata.name as $n
       | { name: $n, component: $c, app: ($l["app.kubernetes.io/name"] // ""),
           replicas: ($d.spec.replicas // 1), ready: ($d.status.readyReplicas // 0),
@@ -236,35 +304,28 @@ load_live() {
                    and (($d.status.replicas // 0) == ($d.status.updatedReplicas // 0))
                    and (($d.status.availableReplicas // 0) == ($d.status.updatedReplicas // 0))),
           podLabels: ($d.spec.template.metadata.labels // {}),
-          role: (if ($c == "read-api" or ($n | test("read-api$"))) then "reader"
-                 elif ($c == "search-indexer" or $c == "native-consumer" or ($n | test("(search-indexer|native-consumer)$"))) then "consumer"
-                 elif ($c == "ingest-edge" or ($n | test("ingest-edge$"))) then "ingest"
-                 elif ($n | test("(^|-)relay-control$")) then "control"
-                 elif ($c == "alleyoop-ingest" or (($l["app.kubernetes.io/name"] // "") | test($wapp))) then "legacy"
-                 else "" end),
-          fence: val("SESSION_ERASE_FENCE_ENFORCED"), api: val("SESSION_ERASE_API_ENABLED"),
-          bytes: val("SESSION_ERASE_BYTES_ENABLED"), apiUrl: val("SESSION_ERASE_API_URL"),
-          apiSecret: ref("SESSION_ERASE_API_SECRET"), s3Secret: ref("SESSION_ERASE_S3_ACCESS_KEY_ID"),
-          pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME"),
-          s3Auth: val("SESSION_ERASE_S3_AUTH"), osAuth: val("SESSION_ERASE_OPENSEARCH_AUTH"),
-          roleArn: val("SESSION_ERASE_AWS_ROLE_ARN"), transition: val("SESSION_ERASE_WORKER_TRANSITION"),
+          role: role_of($l; $n),
           # receipt readers: every image the pods run (init containers included)
-          rr: (if ($n | test("(^|-)relay-control$") or $l["app.kubernetes.io/name"] == "relay-control") then "control"
-               elif ($n | test("(^|-)relay-webapp$") or $l["app.kubernetes.io/name"] == "relay-webapp") then "webapp"
-               else "" end),
+          rr: (role_of($l; $n) | if . == "control" or . == "webapp" then . else "" end),
           images: [$d.spec.template.spec.initContainers[]?.image, $d.spec.template.spec.containers[]?.image] }
-      | if .transition == "" then del(.transition) else . end
-      # The ingest edge, session-brief, bob-costas and referee: the fence (and the worker transition) and
-      # what is compared (brief_missing, worker_transition_prereqs) come from the one bound container.
-      # No secret value: only literal settings and the name of the model key Secret.
+      # Every gate setting comes from the one bound container. No secret value: only literal settings
+      # and Secret names.
       | service_of(.role; $c) as $svc
+      | (if $svc == "" then { c: {}, why: [] } else ($d.spec.template.spec | bind($svc; settings_of($svc))) end) as $b | $b.c as $w
+      | def set($n): if ($b.why | length) > 0 then "" else lit($w; $n).v end;
+        def ref($n): if ($b.why | length) > 0 then "" else ([$w.env[]? | select(.name == $n)] | if length == 1 then (.[0].valueFrom.secretKeyRef.name // "") else "" end) end;
+        # for "off": set on any container at all (or possibly, through envFrom on the serving one)
+        def anywhere($n): (($w.envFrom // []) | length) > 0
+          or any(($d.spec.template.spec.containers[]?, $d.spec.template.spec.initContainers[]?) | .env[]?; .name == $n and ((.value // "") != "" or .valueFrom != null));
+        . + { fence: set("SESSION_ERASE_FENCE_ENFORCED"), api: set("SESSION_ERASE_API_ENABLED"), bytes: set("SESSION_ERASE_BYTES_ENABLED"),
+              apiUrl: set("SESSION_ERASE_API_URL"), transition: set("SESSION_ERASE_WORKER_TRANSITION"),
+              s3Auth: set("SESSION_ERASE_S3_AUTH"), osAuth: set("SESSION_ERASE_OPENSEARCH_AUTH"), roleArn: set("SESSION_ERASE_AWS_ROLE_ARN"),
+              apiSecret: ref("SESSION_ERASE_API_SECRET"), s3Secret: ref("SESSION_ERASE_S3_ACCESS_KEY_ID"),
+              pgSecret: ref("SESSION_ERASE_SEARCH_POSTGRES_URL"), osSecret: ref("SESSION_ERASE_OPENSEARCH_USERNAME"),
+              any: { api: anywhere("SESSION_ERASE_API_ENABLED"), bytes: anywhere("SESSION_ERASE_BYTES_ENABLED"), apiUrl: anywhere("SESSION_ERASE_API_URL") } }
+      | if .transition == "" then del(.transition) else . end
       | if $svc == "" then . else
-          ($d.spec.template.spec | bind($svc; settings_of($svc))) as $b | $b.c as $w
-          | def set($n): if ($b.why | length) > 0 then "" else lit($w; $n).v end;
-          .fence = set("SESSION_ERASE_FENCE_ENFORCED")
-          | (if $svc != "session-ingest" then . elif set("SESSION_ERASE_WORKER_TRANSITION") == "" then del(.transition)
-             else .transition = set("SESSION_ERASE_WORKER_TRANSITION") end)
-          | . + { run: ({ why: $b.why, image: (if ($b.why | length) > 0 then "" else ($w.image // "") end) }
+          . + { run: ({ why: $b.why, container: ($w.name // ""), image: (if ($b.why | length) > 0 then "" else ($w.image // "") end) }
             + (if $svc == "session-brief" or $svc == "session-ingest" then {
                 bucket: set("LOCKER_BUCKET"), endpoint: set("LOCKER_ENDPOINT"), region: set("LOCKER_REGION"), provider: set("LOCKER_PROVIDER") } else {} end)
             + (if $svc == "session-ingest" then { root: set("INGEST_KEY_ROOT") } else {} end)
@@ -273,7 +334,7 @@ load_live() {
                 sweep: set("SESSION_BRIEF_SWEEP_SECONDS"), workspaces: set("SESSION_BRIEF_WORKSPACE_IDS"),
                 push: ([$w.env[]? | select(.name == "SESSION_BRIEF_MAX_DELAY_SECONDS" or .name == "SESSION_BRIEF_IDLE_SECONDS")] | length > 0),
                 firstSummary: ([$w.env[]? | select(.name | startswith("SESSION_BRIEF_FIRST_SUMMARY_"))] | length > 0),
-                modelKey: ([$w.env[]? | select(.name == "OPENAI_API_KEY")] | if length == 1 then (.[0].valueFrom.secretKeyRef.name // "") else "" end),
+                modelKey: ref("OPENAI_API_KEY"),
                 # /readyz on the port this container serves its health on (a named port is its own)
                 probed: (($w.readinessProbe.httpGet // {}) as $p | set("WORKER_HEALTH_PORT") as $hp
                   | ($p.port | tostring) as $pp
@@ -282,51 +343,57 @@ load_live() {
     --arg wapp "$WORKER_APP_RE" "$raw" > "$DSUM" || die "can't read the Deployment list"
   : > "$raw"
   if k get jobs -l "$REL_LABEL" -o json > "$raw" 2>/dev/null; then
-    jq '[.items[] | select([.spec.template.spec.containers[]?.env[]? | .name] | index("SESSION_ERASE_FENCE_ENFORCED")) | .metadata.name]' "$raw" > "$JSUM" || echo '[]' > "$JSUM"
-  else echo '[]' > "$JSUM"; fi
+    jq '[.items[] | select([.spec.template.spec.containers[]?.env[]? | .name] | index("SESSION_ERASE_FENCE_ENFORCED")) | .metadata.name]' "$raw" > "$JSUM" 2>/dev/null || echo '["(the Job list could not be read)"]' > "$JSUM"
+  else echo '["(the Jobs could not be listed)"]' > "$JSUM"; fi
   cp "$DSUM" "$EVID/deployments.json"
-  # Legacy workers that are not at zero although they may look it: a scale-down the controller has not
-  # observed, and any worker pod still there. A terminating pod is in no Deployment count and writes
-  # until it exits. A pod counts when it is terminating, or when no active Deployment has its component
-  # (so also after its Deployment was deleted). Job pods (migrations) are not workers.
-  : > "$err"
-  if ! k get pods -l "$REL_LABEL" -o json > "$raw" 2>"$err"; then
-    jq -n --arg e "$(head -c 200 "$err" | tr '\n' ' ')" '{ error: (if $e == "" then "kubectl get pods failed" else $e end), items: [] }' > "$WLEFT"
-  elif ! jq --slurpfile ds "$DSUM" --arg wapp "$WORKER_APP_RE" '
-      ($ds[0] | map(select(.role == "legacy"))) as $w | ($w | map(select(.replicas > 0) | .component)) as $active
-      | if (.items | type) != "array" then error("no items") else . end
-      | { error: "", items: ([ $w[] | select(.replicas == 0 and (.stopped | not)) | { pod: "", text: "\(.name) is set to 0 replicas but its scale-down is not observed yet" } ]
-        + [ .items[] | (.metadata.labels // {}) as $l | ($l["app.kubernetes.io/component"] // "") as $c
-            | select((($l["app.kubernetes.io/name"] // "") | test($wapp)) or $c == "alleyoop-ingest")
-            | select(any(.metadata.ownerReferences[]?; .kind == "Job") | not)
-            | (.metadata.deletionTimestamp != null) as $gone
-            | select($gone or (($active | index($c)) == null))
-            | { pod: .metadata.name, text: "pod \(.metadata.name) (\(if $c == "" then "worker" else $c end), \(if $gone then "terminating" else (.status.phase // "phase unknown") end))" } ]) }' \
-      "$raw" > "$WLEFT" 2>/dev/null; then
-    echo '{ "error": "the pod list could not be read", "items": [] }' > "$WLEFT"
+  settle_live "$deps" "$sets" "$raw" "$err"
+}
+# Part 2 of the rule, from three lists. Any of them unreadable is an error, and an error settles nothing.
+settle_live() { # deployments-file replicasets-file pods-file err-file
+  local e=""
+  if ! k get replicasets -l "$REL_LABEL" -o json > "$2" 2>"$4"; then e="the ReplicaSets of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
+  elif ! k get pods -l "$REL_LABEL" -o json > "$3" 2>"$4"; then e="the pods of the release could not be listed ($(head -c 200 "$4" | tr '\n' ' '))"
+  elif ! jq --slurpfile ds "$DSUM" --slurpfile dl "$1" --slurpfile rl "$2" --arg wapp "$WORKER_APP_RE" "$ROLE_JQ$SETTLE_JQ" "$3" > "$SETTLE" 2>/dev/null \
+    || ! jq -e '.items | type == "array"' "$SETTLE" >/dev/null 2>&1; then e="the Deployment, ReplicaSet and pod lists could not be read together"; fi
+  [[ -z "$e" ]] || jq -n --arg e "$e" '{ error: $e, items: [], pods: {} }' > "$SETTLE"
+  cp "$SETTLE" "$EVID/pods-not-settled.json"
+}
+# unsettled ROLE... : what keeps these roles from running only their current rollout, "; " separated;
+# nothing when all is proven. ROLE? leaves out what the rollout of a running Deployment replaces by
+# itself (its older and terminating pods): the preflight of a stage that rolls that role and then waits.
+WANTED_JQ='def wanted: ($want | split(" ")) as $w | [.items[] | . as $i
+  | select(($w | index($i.role)) != null or (($w | index($i.role + "?")) != null and ($i.rolling | not)))];'
+unsettled() {
+  jq -r --arg want "$*" "$WANTED_JQ"'if .error != "" then .error + ", so a current pod cannot be told from an old, orphaned or draining one"
+    else [wanted[].text] | join("; ") end' "$SETTLE" 2>/dev/null || echo "the pods of the release could not be read"
+}
+settled_line() { # ROLE... : one OK or NO line with what to do
+  local l pods fix; l="$(unsettled "$@")"
+  if [[ -z "$l" ]]; then echo "OK only pods of the current rollout run ($(sed 's/?//g' <<<"$*"))"; return 0; fi
+  if [[ "$(jq -r .error "$SETTLE" 2>/dev/null)" != "" ]]; then fix="this login needs list on deployments, replicasets and pods in $NAMESPACE, then rerun"
+  else
+    fix="a terminating pod goes by itself: wait, then rerun (kubectl -n $NAMESPACE get pods -l $REL_LABEL). If it stays, its node may be lost: confirm that, then delete the pod with --force"
+    pods="$(jq -r --arg want "$*" "$WANTED_JQ"'[wanted[] | select(.pod != "" and .kind != "terminating") | .pod] | join(" ")' "$SETTLE")"
+    [[ -z "$pods" ]] || fix="$fix. A pod that is not terminating never leaves by itself unless a rollout is still running: check that nothing needs it, then kubectl -n $NAMESPACE delete pod $pods"
   fi
-  cp "$WLEFT" "$EVID/workers-not-stopped.json"
+  echo "NO not only the current rollout runs: $l :: $fix"
 }
-# What is left of stopped (or replaced) legacy workers, "; " separated; nothing when all are gone.
-# A pod list that can't be read counts as left: zero is only accepted when it was seen.
-workers_left() {
-  jq -r 'if .error != "" then "the pods of the release could not be listed (\(.error)), so a stopped worker cannot be told from a draining one"
-         else [.items[].text] | join("; ") end' "$WLEFT" 2>/dev/null || echo "the worker pods could not be read"
-}
-workers_left_line() {
-  local l; l="$(workers_left)"
-  [[ -z "$l" ]] && echo "OK no legacy worker pod is left over or terminating" \
-    || echo "NO legacy workers are not stopped yet: $l :: wait until they are gone (kubectl -n $NAMESPACE get pods -l $REL_LABEL; this login needs list on pods), then rerun. A stopped pod that stays Failed or Succeeded can be deleted"
-}
+# the pods proven to be a Deployment's current ones
+current_pods() { jq -r --arg d "$1" '(.pods[$d] // []) | join(" ")' "$SETTLE" 2>/dev/null; }
 v()  { jq -r "$1" "$VALS_ALL"; }               # computed value (chart defaults included)
 vt() { [[ "$(jq -r "($1) == true" "$VALS_ALL")" == true ]]; }
 live() { jq -r "$1" "$DSUM"; }                 # query the Deployment summary
 role_names() { live "[.[] | select(.role == \"$1\") | .name] | join(\" \")"; }
 # every Deployment of a role carries setting $2 = "1" (and at least one exists)
 role_all() { [[ "$(live "[.[] | select(.role == \"$1\")] | (length > 0 and all(.$2 == \"1\"))")" == true ]]; }
-role_none() { [[ "$(live "[.[] | select(.role == \"$1\") | .$2 | select(. != \"\")] | length")" == 0 ]]; }
-# every Deployment of a role finished its rollout (old pods gone)
-role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | all(.rolled)")" == true ]]; }
+# no container of the role sets $2 at all
+role_none() { [[ "$(live "[.[] | select(.role == \"$1\" and .any.$2)] | length")" == 0 ]]; }
+# The role exists, every Deployment of it finished its rollout, and only that rollout's pods are left.
+role_rolled() { [[ "$(live "[.[] | select(.role == \"$1\")] | (length > 0 and all(.rolled))")" == true && -z "$(unsettled "$1")" ]]; }
+# Deployments of these roles whose serving container is not clear (its settings then read as absent)
+role_unclear() { live "(\"$*\" | split(\" \")) as \$w | [.[] | . as \$i | select((\$w | index(\$i.role)) != null and ((.run.why // []) | length) > 0) | \"\\(.name): \\(.run.why | join(\", \"))\"] | join(\"; \")"; }
+# one value of setting $2 on every Deployment of role $1 ("" when absent or when they differ)
+role_value() { live "[.[] | select(.role == \"$1\") | .$2] | unique | if length == 1 then .[0] else \"\" end"; }
 role_unrolled() { live "[.[] | select(.role == \"$1\" and (.rolled | not)) | \"\\(.name) (updated \\(.updated)/\\(.replicas), available \\(.available))\"] | join(\", \")"; }
 # Fence-aware workers (FAW): the ACTIVE bob-costas and referee Deployments (chart names
 # session-summary-worker and session-status-worker). Their chart renders SESSION_ERASE_FENCE_ENFORCED=1
@@ -597,7 +664,7 @@ worker_transition_prereqs() {
   n="$(jq -r --arg one 1 '[.[] | select(.role == "ingest" and .env != $one) | .name] | join(" ")' "$raw.s")"
   [[ -z "$n" ]] && echo "OK the ingest edge carries $WT_INGEST_ENV=1" \
     || echo "NO $n lacks $WT_INGEST_ENV=1 :: the fence-aware fence keys (global.operatorSessionErase.workerTransition.enabled) are not deployed; rerun --stage fence once they are"
-  workers_left_line
+  settled_line reader consumer ingest legacy
   # an active session-brief has more conditions than the shared image (its own digest list)
   if [[ -n "$(brief_names)" ]]; then
     n="$(brief_missing)"; [[ -z "$n" ]] && echo "OK session-brief ($(brief_names)) is fenced, qualified and ready" || brief_refusal "$n"
@@ -1018,24 +1085,17 @@ role_instructions() {
 # {...,"message":"session erase","outcome":"assumed"|"failed"}. "outcome":"assumed" is
 # logged only by that probe; a "session erase" line with "outcome":"failed" counts as a
 # failed probe (fail closed). Both forms are read.
-# The running pods of ingest Deployment $1 (its template labels, without pod-template-hash);
-# a Failed/Succeeded leftover (an evicted pod) serves nothing and is not read.
-ingest_pods() {
-  local sel
-  sel="$(live "[.[] | select(.name == \"$1\") | .podLabels | to_entries[] | select(.key != \"pod-template-hash\") | \"\\(.key)=\\(.value)\"] | join(\",\")")"
-  [[ -n "$sel" ]] || return 1
-  local out; out="$(k get pods -l "$sel" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)" || return 1
-  awk -v d="$1-" 'index($1, d) == 1 { print $1 }' <<<"$out"
-}
 # role_probe_line: that line from EVERY serving ingest pod (each must have one; the first
 # failed or missing one wins), empty when a pod has none.
 role_probe_line() {
-  local d pod pods line="" worst=""
+  local d c pod pods line="" worst=""
   for d in $(role_names ingest); do
-    # fail closed: no pod list (or no running pod) is no evidence, never one replica's log
-    pods="$(ingest_pods "$d")" && [[ -n "$pods" ]] || { echo ""; return; }
+    # the pods proven to be this rollout's, and the container that serves. Fail closed: no pod list
+    # (or no pod) is no evidence, never one replica's log
+    pods="$(current_pods "$d")"; c="$(live ".[] | select(.name == \"$d\") | .run.container")"
+    [[ -n "$pods" && -n "$c" ]] || { echo ""; return; }
     for pod in $pods; do
-      line="$(k logs "pod/$pod" 2>/dev/null | grep -E '"event":"session_erase_aws_role"|"message":"session erase".*"outcome":"(assumed|failed)"' | tail -n1 || true)"
+      line="$(k logs "pod/$pod" -c "$c" 2>/dev/null | grep -E '"event":"session_erase_aws_role"|"message":"session erase".*"outcome":"(assumed|failed)"' | tail -n1 || true)"
       case "$line" in *'"outcome":"assumed"'*) [[ -n "$worst" ]] || worst="$line" ;; *) printf '%s\n' "$line"; return ;; esac
     done
   done
@@ -1148,7 +1208,11 @@ fence_prereqs() {
   fi
   [[ -z "$legacy" ]] && echo "OK no $( ((FAW)) && echo "other " )legacy writer Deployment running in the cluster" \
     || echo "NO legacy Deployments still running: $legacy :: they must be scaled to zero through the values above (helm), not by hand"
-  workers_left_line   # at zero means gone: observed scale-down and no pod left, terminating ones included
+  # legacy workers at zero means gone: observed scale-down and no pod left. The roles this stage rolls
+  # itself: only pods that no rollout would replace.
+  settled_line 'legacy?' 'reader?' 'consumer?' 'ingest?'
+  m="$(role_unclear reader consumer ingest)"
+  [[ -z "$m" ]] || echo "NO the serving container is not clear, so its fence could not be verified: $m :: deploy the release's own template (one serving container with literal settings)"
   if (( FAW )); then
     m="$(fw_unclear)"
     [[ -z "$m" ]] || echo "NO the worker container of a fence-aware worker is not clear: $m :: deploy the release's own template (one worker container with literal settings)"
@@ -1159,7 +1223,7 @@ fence_prereqs() {
 fence_live_ok() {
   local r
   for r in reader consumer ingest; do role_all "$r" fence && role_rolled "$r" || return 1; done
-  [[ -z "$(workers_left)" ]] || return 1   # no stopped or replaced legacy worker still draining
+  [[ -z "$(unsettled legacy)" ]] || return 1   # no stopped or replaced legacy worker still draining
   if (( FAW )); then fw_fenced || return 1; fi   # and every active fence-aware worker, old pods gone
   # an active session-brief: every condition, and the worker transition on the ingest edge
   if [[ -n "$(brief_names)" ]]; then [[ -z "$(brief_missing)" ]] && role_all ingest transition || return 1; fi
@@ -1167,7 +1231,7 @@ fence_live_ok() {
 # The erase API is off in what is SERVING: no ingest template with it, no Control
 # template with the URL, and both rollouts finished (old API pods gone).
 api_live_off() {
-  role_none ingest api && [[ -z "$(live '[.[] | select(.role == "control") | .apiUrl | select(. != "")] | first // ""')" ]] \
+  role_none ingest api && role_none control apiUrl \
     && role_rolled ingest && role_rolled control
 }
 role_scope() {
@@ -1221,7 +1285,7 @@ bytes_prereqs() {
   (( FENCE )) && fence_live_ok && echo "OK fence enforced on every read API, consumer and ingest replica" \
     || echo "NO the fence is not on everywhere yet :: run --stage fence first (and let it verify)"
   if [[ -n "$(brief_names)" ]]; then st="$(brief_missing)"; [[ -z "$st" ]] || brief_refusal "$st"; fi
-  st="$(workers_left)"; [[ -z "$st" ]] || workers_left_line
+  settled_line reader consumer ingest legacy
   pool="$(v "$SP.ingestEdge.postgres.poolMax // 4")"
   (( pool >= 2 )) && echo "OK ingest Postgres poolMax $pool (>= 2)" \
     || echo "NO ingestEdge.postgres.poolMax is $pool :: set sessions-pipeline.ingestEdge.postgres.poolMax: 2 or more"
@@ -1290,7 +1354,7 @@ api_prereqs() {
   local st
   (( FENCE )) && fence_live_ok && echo "OK fence enforced everywhere" || echo "NO the fence is not on everywhere :: --stage fence first"
   if [[ -n "$(brief_names)" ]]; then st="$(brief_missing)"; [[ -z "$st" ]] || brief_refusal "$st"; fi
-  st="$(workers_left)"; [[ -z "$st" ]] || workers_left_line
+  settled_line reader consumer ingest legacy
   (( BYTES )) && role_all ingest bytes && echo "OK byte deletion enabled on the ingest edge" \
     || echo "NO byte deletion is not on :: --stage bytes first (the documented order is fence, bytes, then API)"
   # role mode: bytes "on" is not enough, the serving ingest must have assumed the eraser role,
@@ -1593,7 +1657,7 @@ sync_values() { # stage
 # relay-control and relay-webapp Deployment of this release finished its rollout and each of
 # their images is pinned to a listed digest, else "NO <why>".
 receipt_readers_live() {
-  jq -r --arg c "$RECEIPT_READERS_CONTROL_DIGESTS" --arg w "$RECEIPT_READERS_WEBAPP_DIGESTS" '
+  jq -r --arg c "$RECEIPT_READERS_CONTROL_DIGESTS" --arg w "$RECEIPT_READERS_WEBAPP_DIGESTS" --arg left "$(unsettled control webapp)" '
     def ok_digests($kind): (if $kind == "control" then $c else $w end) | split(" ") | map(select(. != ""));
     def digest: (capture("@(?<d>sha256:[0-9a-f]{64})$").d) // "";
     [ "control", "webapp" ] as $kinds
@@ -1602,6 +1666,7 @@ receipt_readers_live() {
           else ($ds[] | . as $d
             | if ((.replicas // 0) < 1 or (.available // 0) < 1) then "\(.name) runs no available pod (replicas \(.replicas), available \(.available))"
               elif (.rolled | not) then "\(.name) has not finished its rollout"
+              elif $left != "" then "relay-control and relay-webapp do not run only their current rollout (\($left))"
               elif ((.images | length) == 0) then "\(.name) lists no image"
               else (.images[] | select((digest) as $g | ok_digests($k) | index($g) | not)
                     | "\($d.name) runs \(.) (not a listed receipt-reader digest)")
@@ -1676,9 +1741,12 @@ create_pg_secret() {
 # Unauthenticated GET from a Control pod to the ingest erase route: 401 = on and
 # authenticating; 501 = the route is off. Proves Control's network path too.
 api_probe() {
-  local ctrl; ctrl="$(live '[.[] | select(.role == "control") | .name] | first // ""')"
+  local ctrl c pod; ctrl="$(live '[.[] | select(.role == "control") | .name] | first // ""')"
   [[ -n "$ctrl" ]] || { echo "ERROR no relay-control Deployment"; return 0; }
-  k exec "deploy/$ctrl" -- node -e '
+  # a pod proven to be the current rollout's, and its api container
+  pod="$(current_pods "$ctrl")"; pod="${pod%% *}"; c="$(live ".[] | select(.name == \"$ctrl\") | .run.container")"
+  [[ -n "$pod" && -n "$c" ]] || { echo "ERROR no current relay-control pod with an api container"; return 0; }
+  k exec "pod/$pod" -c "$c" -- node -e '
 const u = process.env.SESSION_ERASE_API_URL;
 if (!u) { console.log("ERROR no SESSION_ERASE_API_URL in this pod"); process.exit(0); }
 fetch(u.replace(/\/$/, "") + "/internal/v1/session-erase/organizations/kit-probe/workspaces/kit-probe/sources/kit-probe/sessions/kit-probe", { signal: AbortSignal.timeout(10000) })
@@ -1734,10 +1802,12 @@ if [[ "$MODE" == check ]]; then
                   || info "$r ($n): no fence yet"
     fi
   done
-  n="$(workers_left)"   # at zero means gone, terminating pods included
-  if [[ -z "$n" ]]; then ok "no legacy worker pod is left over or terminating"
-  elif (( FENCE )); then bad "legacy workers are not stopped beside the erase fence: $n"
-  else info "legacy workers not stopped yet: $n"; fi
+  n="$(role_unclear reader consumer ingest control)"
+  if [[ -n "$n" ]]; then (( FENCE )) && bad "the serving container is not clear, so its settings do not count: $n" || info "the serving container is not clear: $n"; fi
+  n="$(unsettled reader consumer ingest control legacy)"   # at zero means gone, terminating pods included
+  if [[ -z "$n" ]]; then ok "only pods of the current rollouts run (none terminating, orphaned or left over)"
+  elif (( FENCE )); then report bad < <(settled_line reader consumer ingest control legacy)
+  else info "not only the current rollouts run: $n"; fi
   if (( FAW )) && [[ -n "$(fw_names)" ]]; then   # the fence counts on the active fence-aware workers too
     n="$(fw_unrolled)"; [[ -z "$n" ]] || warn "fence-aware worker rollout not finished: $n (old, unfenced pods may still write; the fence counts only finished rollouts)"
     n="$(fw_unclear)"; [[ -z "$n" ]] || warn "the worker container of a fence-aware worker is not clear, so its fence does not count: $n"
@@ -1756,9 +1826,9 @@ if [[ "$MODE" == check ]]; then
   else role_none ingest bytes && info "ingest: no byte deletion" || bad "ingest has SESSION_ERASE_BYTES_ENABLED but the values say off: drift"; fi
   if (( API )); then role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED although the values enable it"
   else role_none ingest api && info "ingest: erase API off" || bad "ingest has SESSION_ERASE_API_ENABLED but the values say off: drift"; fi
-  cu="$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')"
+  cu="$(role_value control apiUrl)"
   if (( HANDOFF )); then [[ -n "$cu" ]] && ok "relay-control carries SESSION_ERASE_API_URL" || bad "relay-control lacks SESSION_ERASE_API_URL although the values enable the handoff"
-  else [[ -z "$cu" ]] && info "relay-control: no erase handoff" || bad "relay-control has SESSION_ERASE_API_URL but the values say off: drift"; fi
+  else role_none control apiUrl && info "relay-control: no erase handoff" || bad "relay-control has SESSION_ERASE_API_URL but the values say off: drift"; fi
   jobs="$(jq -r 'join(" ")' "$JSUM")"
   [[ -z "$jobs" ]] && ok "no Job carries the fence" || bad "Jobs carry SESSION_ERASE_FENCE_ENFORCED (bootstrap/migration Jobs must not): $jobs"
   if (( API && HANDOFF )); then
@@ -1890,7 +1960,7 @@ case "$STAGE" in
     # The database blockers first: "already on" is not success while every delete would fail.
     DBREQ="$(private_tmp)"; erase_db_prereqs > "$DBREQ"
     if (( FENCE && BYTES && API && HANDOFF )) && fence_live_ok && role_all ingest api && role_rolled control \
-      && [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
+      && [[ "$(role_value control apiUrl)" == "$API_URL" ]] \
       && live_role_settings_match && { (( ! ROLE )) || [[ "$(role_probe_state)" == assumed ]]; }; then
       report bad < "$DBREQ"
       (( FAILS == 0 )) || die "the API and the Control handoff are on, but the erase runtime refuses deletes: $FAILS database blocker(s) above. Fix them (each has its fix line), then rerun --stage api"
@@ -1904,7 +1974,7 @@ case "$STAGE" in
     if (( ! BYTES )) && role_none ingest bytes && role_rolled ingest; then ok "byte deletion is already off in every serving pod; no cluster change"; sync_values bytes-off; fi
     { if (( API || HANDOFF )); then echo "NO the API/handoff is still on in the values :: run --stage api-off first (the rollback order is API, then bytes)"
       elif ! api_live_off; then
-        echo "NO the erase API is still served: an ingest or relay-control pod still runs it, or their rollout has not finished ($(role_unrolled ingest) $(role_unrolled control)) :: rerun --stage api-off and let it finish (kubectl -n $NAMESPACE rollout status deploy/<name>), then bytes-off"
+        echo "NO the erase API is still served: an ingest or relay-control pod still runs it, or their rollout has not finished ($(role_unrolled ingest) $(role_unrolled control) $(unsettled ingest control)) :: rerun --stage api-off and let it finish (kubectl -n $NAMESPACE rollout status deploy/<name>), then bytes-off"
       else echo "OK the API and the handoff are off in every serving pod; the fence stays on"; fi; } > "$REQ" ;;
 esac
 report bad < "$REQ"
@@ -1992,22 +2062,28 @@ for d in $BRIEFS; do
   k rollout status "deploy/$d" --timeout="$TIMEOUT" >/dev/null 2>&1 || true   # judged by brief_missing below
 done
 load_live
-# a replaced worker pod terminates after the rollout is done: let it finish (read-only wait), then look again
-LEFT="$(jq -r '[.items[].pod | select(. != "") | "pod/" + .] | join(" ")' "$WLEFT")"
+# What this stage needs settled, and what it only reports (a rollback does its work regardless).
+case "$STAGE" in fence|bytes) NEED="reader consumer ingest legacy" ;; api) NEED="reader consumer ingest control legacy" ;;
+  api-off) NEED="ingest control" ;; *) NEED="ingest" ;; esac
+# A replaced pod terminates after its rollout is done: let it finish (a read-only wait), then look again.
+LEFT="$(jq -r --arg want "$NEED" '($want | split(" ")) as $w | [.items[] | . as $i | select(.kind == "terminating" and ($w | index($i.role)) != null) | "pod/" + .pod] | join(" ")' "$SETTLE")"
 if [[ -n "$LEFT" ]]; then
-  info "waiting for worker pods to finish: $LEFT"
-  for d in $LEFT; do k wait --for=delete "$d" --timeout="$TIMEOUT" >/dev/null 2>&1 || true; done   # judged by workers_left below
+  info "waiting for replaced pods to finish: $LEFT"
+  for d in $LEFT; do k wait --for=delete "$d" --timeout="$TIMEOUT" >/dev/null 2>&1 || true; done   # judged by settled_line below
   load_live
 fi
 for r in reader consumer ingest; do
   role_all "$r" fence && ok "$r carries SESSION_ERASE_FENCE_ENFORCED=1" || bad "$r lacks SESSION_ERASE_FENCE_ENFORCED=1"
 done
-n="$(workers_left)"
-if [[ -z "$n" ]]; then ok "no legacy worker pod is left over or terminating"
-else
-  case "$STAGE" in *-off) warn "legacy workers are not stopped yet: $n" ;;
-    *) bad "legacy workers are not stopped yet: $n" ;; esac
-fi
+n="$(role_unclear reader consumer ingest control)"
+[[ -z "$n" ]] || bad "the serving container is not clear, so its settings do not count: $n"
+for r in $NEED; do
+  [[ "$r" != legacy ]] || continue
+  n="$(role_unrolled "$r")"; [[ -z "$n" ]] || bad "$r rollout not finished: $n"
+done
+# shellcheck disable=SC2086  # one role per word
+report bad < <(settled_line $NEED)
+case "$STAGE" in *-off) n="$(unsettled reader consumer legacy)"; [[ -z "$n" ]] || warn "not only the current rollouts run: $n" ;; esac
 if (( FAW )) && [[ -n "$(fw_names)" ]]; then
   n="$(fw_unclear)"; [[ -z "$n" ]] || bad "the worker container of a fence-aware worker is not clear: $n"
   n="$(fw_unfenced)"; u="$(fw_unrolled)"
@@ -2047,7 +2123,7 @@ case "$STAGE" in
     info "and search rows are gone while the erase receipt stays (docs/operator-session-erase-upgrade.md, Roll out 4)." ;;
   api)
     role_all ingest api && ok "ingest carries SESSION_ERASE_API_ENABLED=1" || bad "ingest lacks SESSION_ERASE_API_ENABLED=1"
-    [[ "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" == "$API_URL" ]] \
+    [[ "$(role_value control apiUrl)" == "$API_URL" ]] \
       && ok "relay-control calls $API_URL" || bad "relay-control does not carry SESSION_ERASE_API_URL=$API_URL"
     # the API rollout replaced the ingest pods: they run the release's eraser settings and assume the role
     live_role_settings_match && ok "ingest runs the release's eraser role and store modes" \
@@ -2058,7 +2134,7 @@ case "$STAGE" in
       || bad "erase route probe from Control: $p (want STATUS 401)" ;;
   api-off)
     role_none ingest api && ok "ingest: erase API off" || bad "ingest still carries SESSION_ERASE_API_ENABLED"
-    [[ -z "$(live '[.[] | select(.role == "control") | .apiUrl] | first // ""')" ]] && ok "relay-control: handoff off" || bad "relay-control still carries SESSION_ERASE_API_URL" ;;
+    role_none control apiUrl && ok "relay-control: handoff off" || bad "relay-control still carries SESSION_ERASE_API_URL" ;;
   bytes-off)
     role_none ingest bytes && ok "ingest: byte deletion off" || bad "ingest still carries SESSION_ERASE_BYTES_ENABLED" ;;
 esac

@@ -444,21 +444,29 @@ ingest edge's image pinned by digest, that image is in
 are the ingest edge's, push and the first-summary lane are off, and it is ready
 on `/readyz`. `08` names each missing condition and never turns the opt-in on
 itself. Each setting is read from the one container with the literal
-`SERVICE=session-brief` (the ingest edge, `bob-costas` and `referee` likewise).
+`SERVICE=session-brief` (every gated role likewise).
 A sidecar with its own image is ignored; a second worker container, `envFrom`,
-`valueFrom` or a repeated setting is refused. `update.sh` pauses at `legacy-workers` in the same case. To roll it
-back, scale it to zero; never turn its fence or the erase off while it runs.
+`valueFrom` or a repeated setting is refused. `update.sh` pauses at
+`legacy-workers` in the same case. To roll it back, scale it to zero; never
+turn its fence or the erase off while it runs.
 
-**Zero replicas means gone.** For every legacy worker, `08` accepts zero only
-when the controller has observed the scale-down and no worker pod is left,
-terminating ones included. If it names a pod, wait for it and rerun.
+**Only the current rollout counts.** One rule covers the read API, the search
+consumer, the ingest edge, relay-control and the legacy workers. Every pod must
+belong to the current revision of a running Deployment, by owner UID, and none
+may be terminating. Zero replicas counts only when the scale-down is observed
+and no pod is left. A stage waits for the pods it replaces, so a normal upgrade
+needs no cleanup. If `08` names a pod that will not go by itself (an orphan, or
+a `Failed` pod not reported as stopped), it prints the delete command. A
+`Failed` or `Succeeded` pod whose containers are all reported stopped is ignored.
 
 **Cluster access for `08`** (the namespace only): get and list on
-`deployments`, `pods`, `jobs`, `configmaps` and `secrets`, get on `pods/log`,
-and create on `pods/exec` for `--check` once the API is on. A stage also needs
-watch on `deployments` and `pods`, create, patch and
-delete on `jobs` and `configmaps`, create on `secrets`, and what
-`helm upgrade` needs. If the login can't list pods, the stages refuse.
+`deployments`, `replicasets`, `pods`, `jobs`, `configmaps` and `secrets`, get
+on `pods/log`, and create on `pods/exec` for `--check` once the API is on. A stage also needs
+watch on `deployments` and `pods`, create, patch and delete on `jobs` and
+`configmaps`, create on `secrets`, and what `helm upgrade` needs. If the login
+can't list `deployments`, `replicasets` or `pods`, the fence, bytes and api
+stages refuse. `--stage bytes-off` then refuses too, because it can't prove
+that the erase API is off.
 
 **S3 key or eraser role.** The eraser never reuses the ingest writer's
 identity. Pick one:

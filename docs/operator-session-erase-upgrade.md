@@ -268,7 +268,9 @@ each worker's `eraseFence.enforced`.
       Deployments, and that the worker is ready. It names anything missing
       and otherwise asks for zero replicas. Zero counts only once the
       scale-down is observed and no worker pod is left, terminating ones
-      included; the script needs list access to pods for that.
+      included. The same rule covers the read API, consumer, ingest edge and
+      relay-control: only pods of the current revision of a running Deployment
+      count. The script needs list access to Deployments, ReplicaSets and pods.
 
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.

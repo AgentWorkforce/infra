@@ -610,12 +610,18 @@ class OperatorSessionErase(unittest.TestCase):
     def recipe_check(self, values, docs, pods=()):
         """08-session-erase.sh --check over the rendered Deployments, as a cluster would report them once ready."""
         kit = ROOT / "scripts/selfhost/recipes/eks-rds-okta"
-        items = []
+        items, sets, running = [], [], []
         for d in copy.deepcopy(self.deployments(docs)):
             n = d["spec"].get("replicas", 1)
-            d["metadata"]["generation"] = 1
+            d["metadata"].update(generation=1, uid="uid-" + d["metadata"]["name"], annotations={"deployment.kubernetes.io/revision": "1"})
             d["status"] = {"observedGeneration": 1, "replicas": n, "updatedReplicas": n, "readyReplicas": n, "availableReplicas": n}
             items.append(d)
+            labels = d["spec"]["template"]["metadata"]["labels"]
+            own = lambda kind, name: [{"kind": kind, "name": name, "uid": "uid-" + name, "controller": True}]
+            sets.append({"metadata": {"name": d["metadata"]["name"] + "-rs", "uid": "uid-" + d["metadata"]["name"] + "-rs", "labels": labels,
+                                      "annotations": {"deployment.kubernetes.io/revision": "1"}, "ownerReferences": own("Deployment", d["metadata"]["name"])}})
+            running += [{"metadata": {"name": f"{d['metadata']['name']}-rs-{i}", "labels": labels, "ownerReferences": own("ReplicaSet", d["metadata"]["name"] + "-rs")},
+                         "spec": d["spec"]["template"]["spec"], "status": {"phase": "Running"}} for i in range(n)]
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             (tmp / "kit/vendor").mkdir(parents=True)
@@ -626,11 +632,12 @@ class OperatorSessionErase(unittest.TestCase):
             (tmp / "kit/env.sh").write_text(f"export KUBE_CONTEXT=stub NAMESPACE=ci RELEASE=test STATE_DIR={tmp}/state\n")
             (tmp / "deploy.json").write_text(json.dumps({"items": items}))
             (tmp / "jobs.json").write_text('{"items": []}')
-            (tmp / "pods.json").write_text(json.dumps({"items": list(pods)}))
+            (tmp / "sets.json").write_text(json.dumps({"items": sets}))
+            (tmp / "pods.json").write_text(json.dumps({"items": running + list(pods)}))
             (tmp / "values.json").write_text(json.dumps({"global": values["global"], "sessions-pipeline": values, "relay-control": {}}))
             (tmp / "history.json").write_text('[{"revision": 1, "status": "deployed", "chart": "agent-relay-0.0.0"}]')
             stubs = {
-                "kubectl": f'case "$*" in *"get deploy"*json*) cat {tmp}/deploy.json ;; *"get jobs"*json*) cat {tmp}/jobs.json ;; *"get pods"*json*) cat {tmp}/pods.json ;; *) exit 1 ;; esac',
+                "kubectl": f'case "$*" in *"get deploy"*json*) cat {tmp}/deploy.json ;; *"get jobs"*json*) cat {tmp}/jobs.json ;; *"get replicasets"*json*) cat {tmp}/sets.json ;; *"get pods"*json*) cat {tmp}/pods.json ;; *) exit 1 ;; esac',
                 "helm": f'case "$*" in *history*) cat {tmp}/history.json ;; *"get values"*) cat {tmp}/values.json ;; *) exit 1 ;; esac',
                 "aws": "exit 1", "curl": "exit 1",
             }
@@ -669,11 +676,11 @@ class OperatorSessionErase(unittest.TestCase):
         template["spec"]["containers"].insert(0, {"name": "proxy", "image": "example.org/proxy:1"})
         out = self.recipe_check(values, docs)
         self.assertIn("PASS  session-brief (test-worker-session-brief) is fenced, qualified and ready", out)
-        self.assertIn("PASS  no legacy worker pod is left over or terminating", out)
+        self.assertIn("PASS  only pods of the current rollouts run", out)
         brief["spec"]["replicas"] = 0
         values["worker"]["components"]["session-brief"]["replicas"] = 0
-        self.assertIn("FAIL  legacy workers are not stopped beside the erase fence: pod old (session-brief, terminating)", self.recipe_check(values, docs, [pod]))
-        self.assertIn("PASS  no legacy worker pod is left over or terminating", self.recipe_check(values, docs))
+        self.assertIn("FAIL  not only the current rollout runs: pod old (session-brief, terminating)", self.recipe_check(values, docs, [pod]))
+        self.assertIn("PASS  only pods of the current rollouts run", self.recipe_check(values, docs))
         # bob-costas and referee, as the chart renders them
         values = self.fenced_worker_values()
         docs = self.render("sessions-pipeline", values)
@@ -691,6 +698,31 @@ class OperatorSessionErase(unittest.TestCase):
                 spec["containers"][0]["env"] = [e for e in spec["containers"][0]["env"] if e["name"] != "SESSION_ERASE_FENCE_ENFORCED"]
                 spec["containers"].append(other)
                 self.assertIn(f"without SESSION_ERASE_FENCE_ENFORCED=1: {d['metadata']['name']} ", self.recipe_check(values, changed))
+
+    def test_recipe_proves_every_gated_role_on_the_rendered_chart(self):
+        # The labels, names and containers the recipe's rule relies on are the chart's: each role binds to its serving
+        # container, passes clean, and a pod with its labels that no current rollout owns is named.
+        control = self.render("relay-control", yaml.safe_load((ROOT / "charts/relay-control/ci/default-values.yaml").read_text()))
+        gated = {"read-api", "search-indexer", "native-consumer", "ingest-edge", "session-brief", "session-summary-worker", "session-status-worker"}
+        seen = set()
+        for native in (False, True):
+            values = self.fenced_brief_values(native_consumer=native)
+            docs = self.render("sessions-pipeline", values) + control
+            out = self.recipe_check(values, docs)
+            self.assertIn("PASS  only pods of the current rollouts run", out)
+            self.assertNotIn("is not clear", out)
+            for role in ("reader", "consumer", "ingest"):
+                self.assertRegex(out, rf"PASS  {role} \(\S+\) carries SESSION_ERASE_FENCE_ENFORCED=1")
+            for d in self.deployments(docs):
+                labels = d["spec"]["template"]["metadata"]["labels"]
+                role = labels.get("app.kubernetes.io/component")
+                if role in seen or (role not in gated and labels.get("app.kubernetes.io/name") != "relay-control"):
+                    continue
+                with self.subTest(native_consumer=native, role=role):
+                    seen.add(role)
+                    orphan = {"metadata": {"name": "orphan", "labels": labels}, "spec": {"containers": [{"name": "c"}]}, "status": {"phase": "Running"}}
+                    self.assertIn(f"FAIL  not only the current rollout runs: pod orphan ({role}, Running): nothing owns it", self.recipe_check(values, docs, [orphan]))
+        self.assertEqual(gated | {"api"}, seen)  # api: relay-control's component
 
     def test_session_brief_fence_is_off_by_default(self):
         worker = yaml.safe_load((ROOT / "charts/sessions-pipeline-worker/values.yaml").read_text())
