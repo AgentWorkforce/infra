@@ -192,9 +192,12 @@ test("Relay sessions: dev uses the staging profile (endpoint and alpha socket) a
       // "register": a rotated session may take the name back. "hold-file": production replies stay on.
       assert.match(rendered.envFile, /^RELAY_ALSO_PRODUCTION=register$/m);
       assert.match(rendered.envFile, /^RELAY_PRODUCTION_MESSAGING=hold-file$/m);
-      // The socket matches the MCP: register and reply go to the staging Desktop.
+      // The socket matches the MCP: the lead registers on the staging Desktop. Replies go through
+      // the kit's relay-reply, which holds the sockets; no send command is left to fill in by hand.
       const start = renderLeadStart(template, "1001", "layered-infra-ops", "d", rendered.relaySessions.profile as "staging");
-      assert.deepEqual(sockets(start), ["/run/user/1001/agent-relay-alpha/relay.sock", "/run/user/1001/agent-relay-alpha/relay.sock"]);
+      assert.deepEqual(sockets(start), ["/run/user/1001/agent-relay-alpha/relay.sock"]);
+      assert.match(start, /^~\/state\/lead\/relay-reply <</m);
+      assert.doesNotMatch(start, /relay\/send/);
     } else {
       assert.equal(rendered.relaySessions.url, undefined, "production uses the kit's default endpoint");
       assert.equal(rendered.relaySessions.profile, undefined);
