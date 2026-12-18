@@ -98,9 +98,29 @@ needs its main listener.
    access via a localhost-bound pod port-forward. Keep the endpoint off public routes.
 3. Only after these checks, supply the approved admin Secret reference in a
    separate change. Keep isolation enabled throughout adoption.
-4. Remove the admin reference first. Verify the replacement pod has no admin
-   token and no active admin endpoint before removing isolation. Never roll
-   back directly to a revision with admin enabled and isolation disabled.
+4. Pause uploads on every direct path and freeze membership changes. Drain
+   in-flight writes and wait until accepted uploads appear in the reader.
+   Run the final adoption pass during this freeze. Reconcile all pages against
+   the accepted inventory and verify that every session is already owned on
+   a repeat pass. Stop on any gap, error, or ambiguous uploader.
+5. Keep the freeze in place. Remove the admin reference and verify the
+   replacement pod has no admin token or active admin endpoint before
+   removing isolation. Never roll back directly to a revision with admin
+   enabled and isolation disabled.
+6. Switch traffic to the gate, confirm direct uploads are blocked, and verify
+   existing sessions are visible to the intended readers before resuming
+   uploads and membership changes. If direct writes resume before cutover,
+   repeat the freeze, drain, and adoption checks under isolation.
+
+### First-claim verification
+
+For relaygate v0.1.6 or later, set `relaygate.secrets.claimCheckToken`
+to a Secret reference with `name` and `key` if the reader rejects upload
+credentials. Store one read service token per workspace in the referenced
+key, separated by commas. The gate uses these only when checking first
+claims. Keep them separate from the upload fallback and the admin Secret.
+Verify each workspace before switching traffic. Roll the pod when rotating
+the tokens. The default chart image predates this support.
 
 ## Built in: sessions-only
 

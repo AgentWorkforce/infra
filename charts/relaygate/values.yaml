@@ -196,6 +196,9 @@ secrets:
   # Optional, with proxy.sessionsUrl: an rth_st_ service token with rth:sync
   # and rth:read, for callers that send no Sessions credential of their own.
   sessionsToken: { name: "", key: token }
+  # Relaygate v0.1.6+. Comma-separated workspace read service tokens for
+  # first-claim verification only. Never set these as the upload fallback.
+  claimCheckToken: { name: "", key: token }
   # Optional: enables the admin endpoints: POST /admin/v1/explain ("may X do
   # op on Y, and why"), GET /admin/v1/audit and POST /admin/v1/sessions/adopt.
   adminToken: { name: "", key: token }

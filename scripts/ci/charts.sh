@@ -1083,6 +1083,13 @@ for chart in "${charts[@]}"; do
         [ "$(env_value SESSIONS_READ_URL)" = http://session-read-api:8080 ] || err "$chart: SESSIONS_READ_URL not rendered"
         [ "$(env_value SESSIONS_HOSTS)" = history.example.com,history.internal.example.com ] || err "$chart: SESSIONS_HOSTS not comma-joined"
         grep -A1 -F -- '- name: SESSIONS_TOKEN' <<<"$out" | grep -Fq 'name: relaygate-sessions' || err "$chart: named sessionsToken not rendered"
+        ! grep -q SESSIONS_CLAIM_CHECK_TOKEN <<<"$out" || err "$chart: claim credential must be opt-in"
+        legacy=$(render "$chart" "$v" --set privateAdoption=null --set secrets.claimCheckToken=null)
+        [ "$legacy" = "$out" ] || err "$chart: missing opt-in keys must preserve the default render"
+        claims=$(render "$chart" "$v" --set secrets.claimCheckToken.name=workspace-reads --set secrets.claimCheckToken.key=read-list)
+        [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "SESSIONS_CLAIM_CHECK_TOKEN") | .valueFrom.secretKeyRef | [.name,.key] | join("/")' <<<"$claims" | sed '/^---$/d;/^$/d')" = "workspace-reads/read-list" ] || err "$chart: missing claim-check Secret reference"
+        expect_render_failure "$chart" "$v" "claim-check token without key" "claimCheckToken needs" --set secrets.claimCheckToken.name=workspace-reads --set secrets.claimCheckToken.key=
+        expect_render_failure "$chart" charts/relaygate/ci/default-values.yaml "claim-check token without Sessions" "claimCheckToken needs" --set secrets.claimCheckToken.name=workspace-reads
         out=$(render "$chart" charts/relaygate/ci/proxy-values.yaml)
         ! grep -Eq 'name: SESSIONS_(TOKEN|UPLOAD_URL|READ_URL|HOSTS)$' <<<"$out" || err "$chart: unset Sessions settings rendered"
         expect_render_failure "$chart" "$v" "split upstream without sessionsUrl" "need proxy.sessionsUrl" --set proxy.sessionsUrl=
