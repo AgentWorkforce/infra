@@ -1084,6 +1084,9 @@ for chart in "${charts[@]}"; do
         [ "$(env_value SESSIONS_HOSTS)" = history.example.com,history.internal.example.com ] || err "$chart: SESSIONS_HOSTS not comma-joined"
         grep -A1 -F -- '- name: SESSIONS_TOKEN' <<<"$out" | grep -Fq 'name: relaygate-sessions' || err "$chart: named sessionsToken not rendered"
         ! grep -qE 'SESSIONS_CLAIM_CHECK_TOKEN|^kind: NetworkPolicy' <<<"$out" || err "$chart: adoption and claim credential must be opt-in"
+        legacy=$(render "$chart" "$v" --set privateAdoption=null --set secrets.claimCheckToken=null)
+        [ "$legacy" = "$out" ] || err "$chart: missing opt-in keys must preserve the default render"
+        expect_render_failure "$chart" "$v" "string adoption flag" "privateAdoption must be boolean" --set-string privateAdoption=false
         private=$(render "$chart" "$v" --set privateAdoption=true)
         [ "$(yq 'select(.kind == "NetworkPolicy") | [.spec.policyTypes[0], (.spec.ingress | to_json(0)), .spec.podSelector.matchLabels."app.kubernetes.io/name"] | join(" ")' <<<"$private" | sed '/^---$/d;/^$/d')" = "Ingress [] relaygate" ] || err "$chart: private adoption must deny pod ingress"
         ! grep -q RELAYGATE_ADMIN_TOKEN <<<"$private" || err "$chart: private adoption must not enable admin"
