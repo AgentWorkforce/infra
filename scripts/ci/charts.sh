@@ -1083,6 +1083,14 @@ for chart in "${charts[@]}"; do
         [ "$(env_value SESSIONS_READ_URL)" = http://session-read-api:8080 ] || err "$chart: SESSIONS_READ_URL not rendered"
         [ "$(env_value SESSIONS_HOSTS)" = history.example.com,history.internal.example.com ] || err "$chart: SESSIONS_HOSTS not comma-joined"
         grep -A1 -F -- '- name: SESSIONS_TOKEN' <<<"$out" | grep -Fq 'name: relaygate-sessions' || err "$chart: named sessionsToken not rendered"
+        ! grep -qE 'SESSIONS_CLAIM_CHECK_TOKEN|^kind: NetworkPolicy' <<<"$out" || err "$chart: adoption and claim credential must be opt-in"
+        private=$(render "$chart" "$v" --set privateAdoption=true)
+        [ "$(yq 'select(.kind == "NetworkPolicy") | [.spec.policyTypes[0], (.spec.ingress | to_json(0)), .spec.podSelector.matchLabels."app.kubernetes.io/name"] | join(" ")' <<<"$private" | sed '/^---$/d;/^$/d')" = "Ingress [] relaygate" ] || err "$chart: private adoption must deny pod ingress"
+        ! grep -q RELAYGATE_ADMIN_TOKEN <<<"$private" || err "$chart: private adoption must not enable admin"
+        claims=$(render "$chart" "$v" --set secrets.claimCheckToken.name=workspace-reads --set secrets.claimCheckToken.key=read-list)
+        [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "SESSIONS_CLAIM_CHECK_TOKEN") | .valueFrom.secretKeyRef | [.name,.key] | join("/")' <<<"$claims" | sed '/^---$/d;/^$/d')" = "workspace-reads/read-list" ] || err "$chart: missing claim-check Secret reference"
+        expect_render_failure "$chart" "$v" "private adoption with gate enabled" "privateAdoption requires" --set privateAdoption=true --set global.relaygate.gateOnly.enabled=true
+        expect_render_failure "$chart" "$v" "claim-check token without key" "claimCheckToken needs" --set secrets.claimCheckToken.name=workspace-reads --set secrets.claimCheckToken.key=
         out=$(render "$chart" charts/relaygate/ci/proxy-values.yaml)
         ! grep -Eq 'name: SESSIONS_(TOKEN|UPLOAD_URL|READ_URL|HOSTS)$' <<<"$out" || err "$chart: unset Sessions settings rendered"
         expect_render_failure "$chart" "$v" "split upstream without sessionsUrl" "need proxy.sessionsUrl" --set proxy.sessionsUrl=

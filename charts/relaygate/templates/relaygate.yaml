@@ -138,6 +138,12 @@ spec:
             - name: SESSIONS_INTERNAL_SECRET
               valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.sessionsInternalSecret.name }}, key: {{ $.Values.secrets.sessionsInternalSecret.key }} } }
             {{- end }}
+            {{- with $.Values.secrets.claimCheckToken }}
+            {{- if .name }}
+            - name: SESSIONS_CLAIM_CHECK_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .name | quote }}, key: {{ .key | quote }} } }
+            {{- end }}
+            {{- end }}
             {{- if $.Values.secrets.sessionsToken.name }}
             - name: SESSIONS_TOKEN
               valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.sessionsToken.name }}, key: {{ $.Values.secrets.sessionsToken.key }} } }
@@ -271,4 +277,19 @@ spec:
     - from:
         {{- toYaml .Values.sessionsListener.controlFrom | nindent 8 }}
       ports: [{ port: sessions, protocol: TCP }]
+{{- end }}
+{{- if .Values.privateAdoption }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "relaygate.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "relaygate.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress: []
 {{- end }}

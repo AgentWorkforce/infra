@@ -181,6 +181,11 @@ sessionsListener:
   controlFrom:
     - podSelector: { matchLabels: { app.kubernetes.io/name: relay-control } }
 
+# Temporary preparation only. Deny all pod ingress to the gate while
+# reads are direct. Prove enforcement before enabling admin separately.
+# Requires an enforcing CNI and no other policy allowing traffic.
+privateAdoption: false
+
 secrets:
   # With proxy.relaycastUrl: the rk_live_ workspace key relaygate registers agents with upstream.
   relaycastWorkspaceKey: { name: "", key: workspace-key }
@@ -190,6 +195,9 @@ secrets:
   # Optional, with proxy.sessionsUrl: an rth_st_ service token with rth:sync
   # and rth:read, for callers that send no Sessions credential of their own.
   sessionsToken: { name: "", key: token }
+  # Relaygate v0.1.6+. Comma-separated workspace read service tokens for
+  # first-claim verification only. Never set these as the upload fallback.
+  claimCheckToken: { name: "", key: token }
   # Optional: enables the admin endpoints: POST /admin/v1/explain ("may X do
   # op on Y, and why"), GET /admin/v1/audit and POST /admin/v1/sessions/adopt.
   adminToken: { name: "", key: token }

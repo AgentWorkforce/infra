@@ -202,6 +202,29 @@ values and [adopt the existing sessions](#existing-sessions-adopt-them-once)
 (dry run first). Sessions uploaded before the switch are invisible through the
 gate until they are adopted.
 
+## Private adoption before cutover
+
+For a Sessions-only installation with traffic still going directly to the
+upstreams, set `relaygate.privateAdoption: true` with admin disabled.
+This denies **all** pod ingress to the gate, including its main port.
+The Service remains present. Verify the CNI enforces policy, check for
+other additive allow rules and confirm a separate pod cannot reach the
+Service or pod IP while an authorized operator can port-forward to the
+pod. If any check fails, leave admin disabled.
+
+Keep isolation in place when enabling a dedicated temporary admin Secret.
+Use a localhost-only operator port-forward for adoption. Disable admin
+and verify the new pod has no admin credential before removing isolation.
+Never combine private adoption with gate-only routing or a Relaycast proxy.
+
+For relaygate v0.1.6 or later, set `relaygate.secrets.claimCheckToken`
+to a Secret reference with `name` and `key` if the reader rejects upload
+credentials. Store one read service token per workspace in the referenced
+key, separated by commas. The gate uses these only when checking first
+claims. Keep them separate from the upload fallback and the admin Secret.
+Verify each workspace before switching traffic. Roll the pod when rotating
+the tokens. The default chart image predates this support.
+
 ## Upstream verification (off by default)
 
 NetworkPolicy keeps other pods away from the Sessions reader and ingest edge
