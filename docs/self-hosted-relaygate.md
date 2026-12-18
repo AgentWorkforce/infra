@@ -80,6 +80,48 @@ Relaycast and Sessions only through the gate and need no Relaycast credential
 of their own (Relaycast should then accept traffic only from the gate, by
 NetworkPolicy).
 
+## Private adoption during direct reads
+
+Set `relaygate.privateAdoption: true` in the umbrella or `privateAdoption: true`
+in the standalone chart. The default is false. This adds an ingress-only
+NetworkPolicy selecting this release’s Relaygate pods. It grants no ingress
+on any port and leaves outbound access unchanged. Gate-only mode is incompatible.
+Use this only while clients and uploads bypass Relaygate and no other client
+needs its main listener.
+
+1. Install isolation first with admin disabled. Verify NetworkPolicy enforcement,
+   including during pod startup. Check that no other policy grants access to
+   the selected pods. Node traffic and authorized Kubernetes port forwarding
+   need separate controls. Stop if enforcement or access controls are uncertain.
+2. Confirm a previously reachable untrusted client can no longer reach port 8080
+   through either the Service or the pod IP. Verify readiness and operator-only
+   access via a localhost-bound pod port-forward. Keep the endpoint off public routes.
+3. Only after these checks, supply the approved admin Secret reference in a
+   separate change. Keep isolation enabled throughout adoption.
+4. Pause uploads on every direct path and freeze membership changes. Drain
+   in-flight writes and wait until accepted uploads appear in the reader.
+   Run the final adoption pass during this freeze. Reconcile all pages against
+   the accepted inventory and verify that every session is already owned on
+   a repeat pass. Stop on any gap, error, or ambiguous uploader.
+5. Keep the freeze in place. Remove the admin reference and verify the
+   replacement pod has no admin token or active admin endpoint before
+   removing isolation. Never roll back directly to a revision with admin
+   enabled and isolation disabled.
+6. Switch traffic to the gate, confirm direct uploads are blocked, and verify
+   existing sessions are visible to the intended readers before resuming
+   uploads and membership changes. If direct writes resume before cutover,
+   repeat the freeze, drain, and adoption checks under isolation.
+
+### First-claim verification
+
+For relaygate v0.1.6 or later, set `relaygate.secrets.claimCheckToken`
+to a Secret reference with `name` and `key` if the reader rejects upload
+credentials. Store one read service token per workspace in the referenced
+key, separated by commas. The gate uses these only when checking first
+claims. Keep them separate from the upload fallback and the admin Secret.
+Verify each workspace before switching traffic. Roll the pod when rotating
+the tokens. The default chart image predates this support.
+
 ## Built in: sessions-only
 
 The umbrella deploys relaygate and routes `history.*` through it on every
@@ -201,29 +243,6 @@ Control-principal mapping, prepare the policy, then upgrade with the example
 values and [adopt the existing sessions](#existing-sessions-adopt-them-once)
 (dry run first). Sessions uploaded before the switch are invisible through the
 gate until they are adopted.
-
-## Private adoption before cutover
-
-For a Sessions-only installation with traffic still going directly to the
-upstreams, set `relaygate.privateAdoption: true` with admin disabled.
-This denies **all** pod ingress to the gate, including its main port.
-The Service remains present. Verify the CNI enforces policy, check for
-other additive allow rules and confirm a separate pod cannot reach the
-Service or pod IP while an authorized operator can port-forward to the
-pod. If any check fails, leave admin disabled.
-
-Keep isolation in place when enabling a dedicated temporary admin Secret.
-Use a localhost-only operator port-forward for adoption. Disable admin
-and verify the new pod has no admin credential before removing isolation.
-Never combine private adoption with gate-only routing or a Relaycast proxy.
-
-For relaygate v0.1.6 or later, set `relaygate.secrets.claimCheckToken`
-to a Secret reference with `name` and `key` if the reader rejects upload
-credentials. Store one read service token per workspace in the referenced
-key, separated by commas. The gate uses these only when checking first
-claims. Keep them separate from the upload fallback and the admin Secret.
-Verify each workspace before switching traffic. Roll the pod when rotating
-the tokens. The default chart image predates this support.
 
 ## Upstream verification (off by default)
 

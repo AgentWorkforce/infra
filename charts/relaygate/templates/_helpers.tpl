@@ -109,18 +109,18 @@ proxied Sessions requests. "enabled" without a current key fails the render. */ 
 {{- end }}
 
 {{- define "relaygate.validate" -}}
-{{- include "relaygate.validateUpstreamAuth" . -}}
-{{- if and (hasKey .Values "privateAdoption") (not (kindIs "bool" .Values.privateAdoption)) }}{{ fail "relaygate: privateAdoption must be boolean" }}{{ end }}
-{{- if .Values.privateAdoption }}
-{{- if or (include "relaygate.gateOnly" .) (trim .Values.proxy.relaycastUrl) (not (trim .Values.proxy.sessionsUrl)) }}
-{{- fail "relaygate: privateAdoption requires a Sessions proxy with gate-only and Relaycast proxy off" }}
+{{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
+{{- fail "relaygate: privateAdoption must be a boolean" }}
 {{- end }}
+{{- if and .Values.privateAdoption (include "relaygate.gateOnly" .) }}
+{{- fail "relaygate: privateAdoption requires direct reads with gateOnly disabled" }}
 {{- end }}
 {{- with .Values.secrets.claimCheckToken }}
 {{- if and .name (or (not (trim $.Values.proxy.sessionsUrl)) (not (trim (default "" .key)))) }}
 {{- fail "relaygate: claimCheckToken needs proxy.sessionsUrl and a Secret key" }}
 {{- end }}
 {{- end }}
+{{- include "relaygate.validateUpstreamAuth" . -}}
 {{- $cp := include "relaygate.controlPolicy" . | fromJson -}}
 {{- if dig "enabled" false $cp }}
 {{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: global.relaygate.controlPolicy.enabled needs global.relaygate.gateOnly.enabled (relay-control manages the policy only on gate-only installs)" }}{{ end }}

@@ -12,6 +12,12 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Temporary direct-read preparation only. Deny all pod ingress to this gate.
+# Verify enforcement from an unrelated pod BEFORE supplying secrets.adminToken.
+# Use an authorized pod port-forward. Other NetworkPolicies can still grant access.
+# This does not enable admin endpoints or restrict node traffic.
+privateAdoption: false
+
 # The gate's policy (relaygate examples/policy.pit.json): groups, enrollment
 # keys (sha256 of each key only, never the key), stream defaults and
 # overrides, and the classifier. Rendered to a ConfigMap; relaygate reloads it
@@ -180,11 +186,6 @@ control:
 sessionsListener:
   controlFrom:
     - podSelector: { matchLabels: { app.kubernetes.io/name: relay-control } }
-
-# Temporary preparation only. Deny all pod ingress to the gate while
-# reads are direct. Prove enforcement before enabling admin separately.
-# Requires an enforcing CNI and no other policy allowing traffic.
-privateAdoption: false
 
 secrets:
   # With proxy.relaycastUrl: the rk_live_ workspace key relaygate registers agents with upstream.
