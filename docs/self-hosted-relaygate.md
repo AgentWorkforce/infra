@@ -80,6 +80,28 @@ Relaycast and Sessions only through the gate and need no Relaycast credential
 of their own (Relaycast should then accept traffic only from the gate, by
 NetworkPolicy).
 
+## Private adoption during direct reads
+
+Set `relaygate.privateAdoption: true` in the umbrella or `privateAdoption: true`
+in the standalone chart. The default is false. This adds an ingress-only
+NetworkPolicy selecting this release’s Relaygate pods. It grants no ingress
+on any port and leaves outbound access unchanged. Gate-only mode is incompatible.
+Use this only while clients and uploads bypass Relaygate and no other client
+needs its main listener.
+
+1. Install isolation first with admin disabled. Verify NetworkPolicy enforcement,
+   including during pod startup. Check that no other policy grants access to
+   the selected pods. Node traffic and authorized Kubernetes port forwarding
+   need separate controls. Stop if enforcement or access controls are uncertain.
+2. Confirm a previously reachable untrusted client can no longer reach port 8080
+   through either the Service or the pod IP. Verify readiness and operator-only
+   access via a localhost-bound pod port-forward. Keep the endpoint off public routes.
+3. Only after these checks, supply the approved admin Secret reference in a
+   separate change. Keep isolation enabled throughout adoption.
+4. Remove the admin reference first. Verify the replacement pod has no admin
+   token and no active admin endpoint before removing isolation. Never roll
+   back directly to a revision with admin enabled and isolation disabled.
+
 ## Built in: sessions-only
 
 The umbrella deploys relaygate and routes `history.*` through it on every
