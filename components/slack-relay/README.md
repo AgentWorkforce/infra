@@ -51,9 +51,10 @@ and verifies them (docs/self-hosted-slack-relay.md, "GitHub repos").
 ## Publish
 
 A merge to main publishes `:sha-<short>` and `:main` through
-`.github/workflows/slack-relay.yml` on GitHub-hosted runners. When that queue
-is too slow, the infra fast path runs the same tests and image build on
-Blacksmith, after Khaliq approves the `fast-path` environment:
+`.github/workflows/slack-relay.yml` on GitHub-hosted runners. Use the infra
+fast path to test and build a specific commit on demand. It shares the
+GitHub-hosted runner queue and requires Khaliq's approval through the
+`fast-path` environment:
 
 ```sh
 gh workflow run fast-path.yml -R AgentWorkforce/infra \
