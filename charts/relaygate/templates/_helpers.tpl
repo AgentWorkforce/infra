@@ -109,6 +109,12 @@ proxied Sessions requests. "enabled" without a current key fails the render. */ 
 {{- end }}
 
 {{- define "relaygate.validate" -}}
+{{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
+{{- fail "relaygate: privateAdoption must be a boolean" }}
+{{- end }}
+{{- if and .Values.privateAdoption (include "relaygate.gateOnly" .) }}
+{{- fail "relaygate: privateAdoption requires direct reads with gateOnly disabled" }}
+{{- end }}
 {{- include "relaygate.validateUpstreamAuth" . -}}
 {{- $cp := include "relaygate.controlPolicy" . | fromJson -}}
 {{- if dig "enabled" false $cp }}

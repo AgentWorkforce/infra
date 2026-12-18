@@ -272,3 +272,19 @@ spec:
         {{- toYaml .Values.sessionsListener.controlFrom | nindent 8 }}
       ports: [{ port: sessions, protocol: TCP }]
 {{- end }}
+{{- if .Values.privateAdoption }}
+---
+# Install before the admin token is configured. NetworkPolicy grants are additive.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "relaygate.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "relaygate.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress: []
+{{- end }}
