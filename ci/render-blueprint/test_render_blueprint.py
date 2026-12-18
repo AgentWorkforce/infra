@@ -155,6 +155,29 @@ class Blueprint(unittest.TestCase):
         self.assertEqual({n for n, s in SERVICES.items() if s["type"] == "web"}, {"agent-relay", "relaycast"})
         self.assertEqual(env_entries("relaycast")["RELAYCAST_PUBLIC_WORKSPACE_CREATE"].get("value"), "false")
 
+    def test_no_slug_references_outside_workflows(self):
+        # Render resolves fromService `slug` for workflow services only; the
+        # JSON Schema does not check the target type.
+        for name in SERVICES:
+            for key, entry in env_entries(name).items():
+                ref = entry.get("fromService", {})
+                if ref.get("property") == "slug":
+                    self.assertEqual(ref["type"], "workflow", f"{name}.{key}")
+
+    def test_public_hostnames_come_from_self_references(self):
+        # Each web service copies its own RENDER_EXTERNAL_HOSTNAME (Render's
+        # documented self-reference) into a declared key that Control reads.
+        control = env_entries("relay-control")
+        for key, service in (("EDGE_PUBLIC_HOSTNAME", "agent-relay"), ("RELAYCAST_PUBLIC_HOSTNAME", "relaycast")):
+            ref = control[key]["fromService"]
+            self.assertEqual((ref["name"], ref["type"]), (service, "web"), key)
+            own = env_entries(service)[ref["envVarKey"]]["fromService"]
+            self.assertEqual(
+                (own["name"], own["type"], own.get("envVarKey")),
+                (service, "web", "RENDER_EXTERNAL_HOSTNAME"),
+                f"{service}.{ref['envVarKey']} must self-reference RENDER_EXTERNAL_HOSTNAME",
+            )
+
     def test_control_migrates_before_deploy(self):
         self.assertEqual(
             SERVICES["relay-control"].get("preDeployCommand"),
@@ -166,8 +189,10 @@ class Blueprint(unittest.TestCase):
         required = set()
         for line in re.findall(r"^\s*require ([A-Z_ ]+)$", script, re.M):
             required.update(line.split())
-        self.assertTrue({"RENDER_DB_PASSWORD", "EDGE_SLUG", "RELAYCAST_SLUG", "RELAYCAST_HOSTPORT"} <= required)
+        self.assertTrue({"RENDER_DB_PASSWORD", "CONTROL_RUNTIME_DB_PASSWORD"} <= required)
         self.assertLessEqual(required, set(env_entries("relay-control")))
+        for name in ("EDGE_PUBLIC_HOSTNAME", "RELAYCAST_PUBLIC_HOSTNAME", "RELAYCAST_HOSTPORT"):
+            self.assertIn(name, script)
         control = env_entries("relay-control")
         self.assertEqual(control["RELAYCAST_INTERNAL_SECRET"]["fromService"]["envVarKey"], "RELAYCAST_INTERNAL_SECRET")
         self.assertTrue(env_entries("relaycast")["RELAYCAST_INTERNAL_SECRET"].get("generateValue"))

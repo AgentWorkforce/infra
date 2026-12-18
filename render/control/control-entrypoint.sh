@@ -1,9 +1,11 @@
 #!/bin/sh
 # Render entrypoint for relay-control (see ../../render.yaml).
 #
-#   control-entrypoint.sh migrate   the service's preDeployCommand: create or
-#                                   re-key the runtime login, then run the
-#                                   forward-only migrations as the owner
+#   control-entrypoint.sh migrate   the service's preDeployCommand: create the
+#                                   runtime login on first deploy, run the
+#                                   forward-only migrations as the owner, and
+#                                   re-key the login only when asked to
+#                                   (CONTROL_RUNTIME_DB_REKEY=true)
 #   control-entrypoint.sh [serve]   start the API as the runtime login
 #
 # relay-control reads every secret either from NAME or from NAME_FILE, so the
@@ -12,9 +14,10 @@
 # express directly:
 #   - the two database URLs (owner for migrations, runtime for the API) from
 #     the fromDatabase properties, with the passwords URL-encoded;
-#   - the public https://<slug>.onrender.com origins of the edge and Relaycast
-#     from their service slugs, unless SELFHOST_PUBLIC_URL / RELAYCAST_PUBLIC_URL
-#     name a custom domain;
+#   - the public https:// origins of the edge and Relaycast from their
+#     onrender.com hostnames (EDGE_PUBLIC_HOSTNAME, RELAYCAST_PUBLIC_HOSTNAME),
+#     unless SELFHOST_PUBLIC_URL / RELAYCAST_PUBLIC_URL are set (custom domains,
+#     or when Render leaves a hostname reference empty);
 #   - the core-only Sessions placeholders (see docs/render-install.md).
 # Database passwords are removed from the environment before the API starts.
 set -eu
@@ -34,11 +37,16 @@ require() {
   done
 }
 
-onrender_origin() {
-  case "$1" in
-    *[!a-z0-9-]* | "") die "service slug '$1' is not a valid onrender.com label" ;;
+# public_origin <hostname variable> <URL variable to set instead>
+public_origin() {
+  host=""
+  eval "host=\${$1:-}"
+  case "$host" in
+    "") die "$1 is empty: Render did not resolve the service's hostname reference. Set $2 on relay-control to the service's https:// URL from the Render Dashboard (docs/render-install.md, Troubleshooting)." ;;
+    *[!a-z0-9.-]* | .* | *. | *..*) die "$1 '$host' is not a DNS hostname" ;;
+    *.*) printf 'https://%s' "$host" ;;
+    *) die "$1 '$host' is not a public multi-label hostname" ;;
   esac
-  printf 'https://%s.onrender.com' "$1"
 }
 
 require RENDER_DB_HOST RENDER_DB_PORT RENDER_DB_NAME RENDER_DB_USER RENDER_DB_PASSWORD CONTROL_RUNTIME_DB_PASSWORD
@@ -46,16 +54,14 @@ CONTROL_RUNTIME_DB_ROLE="${CONTROL_RUNTIME_DB_ROLE:-relay_control_runtime}"
 export CONTROL_RUNTIME_DB_ROLE
 
 if [ -z "${SELFHOST_PUBLIC_URL:-}" ]; then
-  require EDGE_SLUG
-  SELFHOST_PUBLIC_URL="$(onrender_origin "$EDGE_SLUG")"
+  SELFHOST_PUBLIC_URL="$(public_origin EDGE_PUBLIC_HOSTNAME SELFHOST_PUBLIC_URL)"
 fi
 SELFHOST_PUBLIC_URL="${SELFHOST_PUBLIC_URL%/}"
 export SELFHOST_PUBLIC_URL
 export SELFHOST_DASHBOARD_URL="${SELFHOST_DASHBOARD_URL:-$SELFHOST_PUBLIC_URL/}"
 
 if [ -z "${RELAYCAST_PUBLIC_URL:-}" ]; then
-  require RELAYCAST_SLUG
-  RELAYCAST_PUBLIC_URL="$(onrender_origin "$RELAYCAST_SLUG")"
+  RELAYCAST_PUBLIC_URL="$(public_origin RELAYCAST_PUBLIC_HOSTNAME RELAYCAST_PUBLIC_URL)"
 fi
 export RELAYCAST_PUBLIC_URL
 if [ -z "${RELAYCAST_URL:-}" ]; then
@@ -85,12 +91,17 @@ fi
 
 case "${1:-serve}" in
   migrate)
+    # Creates the login on first deploy. If it exists but the configured
+    # password no longer works, this fails before migrating unless
+    # CONTROL_RUNTIME_DB_REKEY=true: re-keying cuts off the running API.
     node "$here/render-db.mjs" ensure-runtime-role
-    DATABASE_MIGRATIONS_URL="$(node "$here/render-db.mjs" url owner)"
-    export DATABASE_MIGRATIONS_URL
-    export SELFHOST_RUNTIME_DATABASE_ROLE="$CONTROL_RUNTIME_DB_ROLE"
-    unset RENDER_DB_PASSWORD CONTROL_RUNTIME_DB_PASSWORD
-    exec node "$control/migrate-cli.js"
+    owner_url="$(node "$here/render-db.mjs" url owner)"
+    env -u RENDER_DB_PASSWORD -u CONTROL_RUNTIME_DB_PASSWORD \
+      DATABASE_MIGRATIONS_URL="$owner_url" SELFHOST_RUNTIME_DATABASE_ROLE="$CONTROL_RUNTIME_DB_ROLE" \
+      node "$control/migrate-cli.js"
+    # Only after the migrations succeeded, so a failed deploy leaves the
+    # running API's password valid.
+    exec node "$here/render-db.mjs" rekey-runtime-role
     ;;
   serve)
     DATABASE_URL="$(node "$here/render-db.mjs" url runtime)"

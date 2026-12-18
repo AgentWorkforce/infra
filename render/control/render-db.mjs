@@ -8,12 +8,15 @@
 // runtime login from the owner, and builds the two connection URLs from the
 // Blueprint's fromDatabase properties.
 //
-//   node render-db.mjs ensure-runtime-role   create or re-key the runtime login
+//   node render-db.mjs ensure-runtime-role   before migrating: create the runtime login, or
+//                                            check it (see the function's comment)
+//   node render-db.mjs rekey-runtime-role    after migrating: re-key it when requested
 //   node render-db.mjs url owner|runtime     print a connection URL on stdout
 //
 // Inputs (environment): RENDER_DB_HOST, RENDER_DB_PORT, RENDER_DB_NAME,
 // RENDER_DB_USER, RENDER_DB_PASSWORD (all fromDatabase), CONTROL_RUNTIME_DB_ROLE
-// and CONTROL_RUNTIME_DB_PASSWORD. Nothing secret is ever logged.
+// CONTROL_RUNTIME_DB_PASSWORD and CONTROL_RUNTIME_DB_REKEY. Nothing secret is
+// ever logged.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 
@@ -96,7 +99,15 @@ async function runtimeLoginWorks(pg) {
   }
 }
 
-async function ensureRuntimeRole() {
+function rekeyRequested() {
+  const value = process.env.CONTROL_RUNTIME_DB_REKEY?.trim().toLowerCase() ?? "";
+  if (!["", "true", "false"].includes(value)) fail("CONTROL_RUNTIME_DB_REKEY must be true or false");
+  return value === "true";
+}
+
+// Runs `work` as the database owner, mapping a
+// missing CREATEROLE privilege to the documented guidance.
+async function asOwner(work) {
   const role = runtimeRole();
   const password = env("CONTROL_RUNTIME_DB_PASSWORD");
   if (Buffer.byteLength(password) < 32) fail("CONTROL_RUNTIME_DB_PASSWORD must be at least 32 bytes");
@@ -104,27 +115,7 @@ async function ensureRuntimeRole() {
   const client = new pg.Client({ connectionString: ownerUrl(), connectionTimeoutMillis: 10_000 });
   await client.connect();
   try {
-    const exists = await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
-    // A login that already works (every later deploy, or one an administrator
-    // created by hand) needs no DDL, and none that needs CREATEROLE.
-    if (exists.rowCount === 1 && (await runtimeLoginWorks(pg))) {
-      console.error(`render-db: runtime login ${role} ready`);
-      return;
-    }
-    // format() quotes the identifier and the verifier literal server-side.
-    const verb = exists.rowCount === 0 ? "CREATE" : "ALTER";
-    const options = verb === "CREATE" ? "LOGIN NOINHERIT" : "LOGIN";
-    const statement = await client.query(
-      `SELECT format('${verb} ROLE %I ${options} PASSWORD %L', $1::text, $2::text) AS sql`,
-      [role, scramVerifier(password)],
-    );
-    await client.query(statement.rows[0].sql);
-    const database = await client.query("SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text) AS sql", [role]);
-    await client.query(database.rows[0].sql);
-    // PostgreSQL 15+ already withholds CREATE on schema public from PUBLIC;
-    // the migrator refuses a runtime role that could create objects there.
-    await client.query("REVOKE CREATE ON SCHEMA public FROM PUBLIC");
-    console.error(`render-db: runtime login ${role} ${verb === "CREATE" ? "created" : "re-keyed"}`);
+    await work({ client, pg, role, password });
   } catch (error) {
     if (error?.code === "42501") {
       fail(
@@ -138,13 +129,73 @@ async function ensureRuntimeRole() {
   }
 }
 
+// format() quotes the identifier and the verifier literal server-side.
+async function setRolePassword(client, verb, role, password) {
+  const options = verb === "CREATE" ? "LOGIN NOINHERIT" : "LOGIN";
+  const statement = await client.query(
+    `SELECT format('${verb} ROLE %I ${options} PASSWORD %L', $1::text, $2::text) AS sql`,
+    [role, scramVerifier(password)],
+  );
+  await client.query(statement.rows[0].sql);
+}
+
+// Before the migrations. Creates the login when it does not exist (the first
+// deploy: no API is running yet). A login that works (every later deploy, or
+// one an administrator created by hand) needs nothing, and nothing that needs
+// CREATEROLE. A login whose password no longer works is re-keyed only after the
+// migrations, and only on request: re-keying cuts the running API off from new
+// database connections until the new deploy is live.
+async function ensureRuntimeRole() {
+  await asOwner(async ({ client, pg, role, password }) => {
+    const exists = await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
+    if (exists.rowCount === 0) {
+      await setRolePassword(client, "CREATE", role, password);
+      const grant = await client.query(
+        "SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text) AS sql",
+        [role],
+      );
+      await client.query(grant.rows[0].sql);
+      // PostgreSQL 15+ already withholds CREATE on schema public from PUBLIC;
+      // the migrator refuses a runtime role that could create objects there.
+      await client.query("REVOKE CREATE ON SCHEMA public FROM PUBLIC");
+      console.error(`render-db: runtime login ${role} created`);
+      return;
+    }
+    if (await runtimeLoginWorks(pg)) {
+      console.error(`render-db: runtime login ${role} ready`);
+      return;
+    }
+    if (!rekeyRequested()) {
+      fail(
+        `the runtime login ${role} exists but CONTROL_RUNTIME_DB_PASSWORD does not open it. ` +
+          "If you changed the password on purpose, set CONTROL_RUNTIME_DB_REKEY=true for this deploy " +
+          "(the running API loses new database connections until the deploy is live); otherwise restore " +
+          "the previous value. See docs/render-install.md.",
+      );
+    }
+    console.error(`render-db: runtime login ${role} will be re-keyed after the migrations`);
+  });
+}
+
+// After the migrations succeeded.
+async function rekeyRuntimeRole() {
+  await asOwner(async ({ client, pg, role, password }) => {
+    if (await runtimeLoginWorks(pg)) return;
+    if (!rekeyRequested()) fail(`the runtime login ${role} does not open with CONTROL_RUNTIME_DB_PASSWORD`);
+    await setRolePassword(client, "ALTER", role, password);
+    console.error(`render-db: runtime login ${role} re-keyed`);
+  });
+}
+
 const [command, which] = process.argv.slice(2);
 if (command === "ensure-runtime-role") {
   await ensureRuntimeRole();
+} else if (command === "rekey-runtime-role") {
+  await rekeyRuntimeRole();
 } else if (command === "url" && which === "owner") {
   process.stdout.write(ownerUrl());
 } else if (command === "url" && which === "runtime") {
   process.stdout.write(runtimeUrl());
 } else {
-  fail("usage: render-db.mjs ensure-runtime-role | url owner|runtime");
+  fail("usage: render-db.mjs ensure-runtime-role | rekey-runtime-role | url owner|runtime");
 }

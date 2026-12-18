@@ -19,8 +19,9 @@ limits and upgrades.
 
 This repository is BUSL-1.1 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)), and
 the deployed images carry their own licenses. Self-hosting for your
-organization's internal use is permitted. A hosted or managed offering to
-third parties is not, and Enterprise (`ee/`) features are not included. See
+organization's internal use is permitted within each license's free-use terms,
+including any limits on production use. A hosted or managed offering to third
+parties is not, and Enterprise (`ee/`) features are not included. See
 [Licensing](docs/render-install.md#licensing).
 
 ## Local application development

@@ -8,9 +8,11 @@ service with exactly the environment the Blueprint declares:
   generateValue     -> base64 of 32 random bytes (Render's 256-bit value)
   sync: false       -> SMOKE_<KEY> from this process's environment
   fromDatabase      -> the compose `db` service (owner password: SMOKE_DB_OWNER_PASSWORD)
-  fromService       -> hostport: <compose service>:<its PORT>; slug: <name>-smoke;
-                       envVarKey: that service's resolved value
-  (web services)    -> RENDER_EXTERNAL_URL=https://<name>-smoke.onrender.com
+  fromService       -> hostport: <compose service>:<its PORT>; envVarKey: that
+                       service's resolved value, including Render's defaults and
+                       self-references; `slug` is refused (workflow services only)
+  (web services)    -> Render's defaults RENDER_EXTERNAL_HOSTNAME=<name>-smoke.onrender.com
+                       and RENDER_EXTERNAL_URL=https://<that hostname>
 
 Usage: blueprint_env.py <render.yaml> <output dir>
 Writes <output dir>/<service name>.env (mode 0600). Values are never printed.
@@ -36,8 +38,16 @@ def fail(message):
     sys.exit(f"blueprint_env: {message}")
 
 
-def slug(name):
-    return f"{name}-smoke"
+def external_hostname(name):
+    return f"{name}-smoke.onrender.com"
+
+
+# Render-provided variables a Blueprint can reference with envVarKey.
+def render_defaults(service):
+    if service["type"] != "web":
+        return {}
+    host = external_hostname(service["name"])
+    return {"RENDER_EXTERNAL_HOSTNAME": host, "RENDER_EXTERNAL_URL": f"https://{host}"}
 
 
 def main(blueprint_path, out_dir):
@@ -73,8 +83,7 @@ def main(blueprint_path, out_dir):
     # Pass 1: literal, generated and prompted values.
     for name, svc in services.items():
         env = resolved[name]
-        if svc["type"] == "web":
-            env["RENDER_EXTERNAL_URL"] = f"https://{slug(name)}.onrender.com"
+        env.update(render_defaults(svc))
         for entry in svc.get("envVars", []):
             key = entry["key"]
             if key in env:
@@ -88,31 +97,43 @@ def main(blueprint_path, out_dir):
                 if not value:
                     fail(f"{name}.{key} is sync: false; set SMOKE_{key}")
                 env[key] = value
-    # Pass 2: references, which may point at pass-1 values.
-    for name, svc in services.items():
-        env = resolved[name]
-        for entry in svc.get("envVars", []):
-            key = entry["key"]
+    # Pass 2: references, repeated so a reference may point at another one
+    # (a self-reference to a Render default, read by a second service).
+    pending = [
+        (name, entry)
+        for name, svc in services.items()
+        for entry in svc.get("envVars", [])
+        if "fromDatabase" in entry or "fromService" in entry
+    ]
+    while pending:
+        unresolved = []
+        for name, entry in pending:
+            key, env = entry["key"], resolved[name]
             if "fromDatabase" in entry:
                 ref = entry["fromDatabase"]
                 env[key] = database_property(ref["name"], ref["property"])
-            elif "fromService" in entry:
-                ref = entry["fromService"]
-                target = services.get(ref["name"]) or fail(f"{name}.{key} names an undeclared service {ref['name']}")
-                if target["type"] != ref["type"]:
-                    fail(f"{name}.{key}: {ref['name']} is {target['type']}, not {ref['type']}")
-                if "envVarKey" in ref:
-                    if ref["envVarKey"] not in resolved[ref["name"]]:
-                        fail(f"{name}.{key}: {ref['name']} declares no {ref['envVarKey']}")
-                    env[key] = resolved[ref["name"]][ref["envVarKey"]]
-                elif ref.get("property") == "hostport":
-                    env[key] = f"{COMPOSE_SERVICE[ref['name']]}:{declared_port(ref['name'])}"
-                elif ref.get("property") == "slug":
-                    if target["type"] != "web":
-                        fail(f"{name}.{key}: only web services have an onrender.com slug")
-                    env[key] = slug(ref["name"])
+                continue
+            ref = entry["fromService"]
+            target = services.get(ref["name"]) or fail(f"{name}.{key} names an undeclared service {ref['name']}")
+            if target["type"] != ref["type"]:
+                fail(f"{name}.{key}: {ref['name']} is {target['type']}, not {ref['type']}")
+            if "envVarKey" in ref:
+                source = resolved[ref["name"]]
+                if ref["envVarKey"] in source:
+                    env[key] = source[ref["envVarKey"]]
+                elif any(e["key"] == ref["envVarKey"] for e in target.get("envVars", [])):
+                    unresolved.append((name, entry))
                 else:
-                    fail(f"{name}.{key}: unsupported fromService reference {ref}")
+                    fail(f"{name}.{key}: {ref['name']} declares no {ref['envVarKey']}")
+            elif ref.get("property") == "hostport":
+                env[key] = f"{COMPOSE_SERVICE[ref['name']]}:{declared_port(ref['name'])}"
+            elif ref.get("property") == "slug":
+                fail(f"{name}.{key}: Render resolves `slug` for workflow services only")
+            else:
+                fail(f"{name}.{key}: unsupported fromService reference {ref}")
+        if len(unresolved) == len(pending):
+            fail(f"circular references: {[f'{n}.{e['key']}' for n, e in unresolved]}")
+        pending = unresolved
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

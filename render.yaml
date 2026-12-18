@@ -51,6 +51,13 @@ services:
     envVars:
       - key: PORT
         value: "10000"
+      # Self-reference: exposes this service's onrender.com hostname under a
+      # declared key, so relay-control can read it with envVarKey.
+      - key: EDGE_EXTERNAL_HOSTNAME
+        fromService:
+          type: web
+          name: agent-relay
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
       - key: CONTROL_HOSTPORT
         fromService:
           type: pserv
@@ -78,6 +85,13 @@ services:
     envVars:
       - key: PORT
         value: "8787"
+      # Self-reference: this service's onrender.com hostname under a declared
+      # key, which relay-control reads with envVarKey.
+      - key: RELAYCAST_EXTERNAL_HOSTNAME
+        fromService:
+          type: web
+          name: relaycast
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
       # /internal admin API: Control creates the default workspace's Relaycast
       # workspace through it. On a public URL it is protected only by this
       # secret.
@@ -158,31 +172,31 @@ services:
         value: relay_control_runtime
       - key: CONTROL_RUNTIME_DB_PASSWORD
         generateValue: true
-      # Relaycast: private address for API calls, slug for the public origin
-      # handed to agents, and its /internal secret.
+      # Relaycast: private address for API calls, public hostname for the
+      # origin handed to agents, and its /internal secret.
       - key: RELAYCAST_HOSTPORT
         fromService:
           type: web
           name: relaycast
           property: hostport
-      - key: RELAYCAST_SLUG
+      - key: RELAYCAST_PUBLIC_HOSTNAME
         fromService:
           type: web
           name: relaycast
-          property: slug
+          envVarKey: RELAYCAST_EXTERNAL_HOSTNAME
       - key: RELAYCAST_INTERNAL_SECRET
         fromService:
           type: web
           name: relaycast
           envVarKey: RELAYCAST_INTERNAL_SECRET
-      # The edge's slug gives the public origin (SELFHOST_PUBLIC_URL). For a
-      # custom domain set SELFHOST_PUBLIC_URL (and RELAYCAST_PUBLIC_URL)
+      # The edge's hostname gives the public origin (SELFHOST_PUBLIC_URL). For
+      # a custom domain set SELFHOST_PUBLIC_URL (and RELAYCAST_PUBLIC_URL)
       # instead; see docs/render-install.md.
-      - key: EDGE_SLUG
+      - key: EDGE_PUBLIC_HOSTNAME
         fromService:
           type: web
           name: agent-relay
-          property: slug
+          envVarKey: EDGE_EXTERNAL_HOSTNAME
 
   - type: pserv
     name: relay-webapp

@@ -50,7 +50,10 @@ persistent disks, its services sleep, and free databases expire.
 
 Keep all resources in the Blueprint's region: the services reach each other and
 the database over Render's private network, which does not cross regions. To
-use another region, change every `region:` in a fork of `render.yaml`.
+use another region, fork this repository and change every `region:` in your
+fork's `render.yaml`. Then deploy the fork rather than the button above: in the
+Render Dashboard choose **New → Blueprint** and select your fork, or open
+`https://render.com/deploy?repo=https://github.com/<you>/<fork>`.
 
 ## First sign-in
 
@@ -75,13 +78,17 @@ On its first start, Control creates the organization, makes the configured
 email its owner, and creates a **Default** workspace bound to a new workspace
 on your Relaycast engine.
 
-## Connect Desktop, the CLI and agents
+## What connects to it
 
-- Point Agent Relay Desktop and the CLI at your Agent Relay URL, the
-  `agent-relay` service. That URL serves the dashboard and the Control API
-  (`/cloud/api`, `/api`, `/login`, `/mcp`, OAuth and device sign-in).
-- Agents talk to the `relaycast` service. Control hands its public URL to
+- **People** use the dashboard in a browser at your Agent Relay URL, the
+  `agent-relay` service. That origin also serves the Control API (`/cloud/api`,
+  `/api`, `/login`, `/mcp`, OAuth and device sign-in).
+- **Agents** talk to the `relaycast` service. Control hands its public URL to
   clients when they sign in, so you never configure it by hand.
+- **Agent Relay Desktop** has its site compiled in at build time. The public
+  Desktop app connects to the hosted service and cannot be pointed at your
+  Render URL, and this Blueprint ships no Desktop build for it. Desktop builds
+  for your own site are Enterprise tooling (see [Licensing](#licensing)).
 
 ## Custom domains
 
@@ -131,7 +138,10 @@ backup; redeploying an older image is not enough.
 - **Client addresses.** Rate limits and password lockout use the client
   address from `X-Forwarded-For`. The Blueprint assumes two hops, Render's
   proxy and the Caddy edge (`SELFHOST_TRUSTED_PROXIES=2`). Not yet verified on
-  Render; see [Open questions](#open-questions).
+  Render; see [Open questions](#open-questions). Any other service in the same
+  Render workspace and region can reach `relay-control` directly on the
+  private network and choose that address, so deploy into a workspace that
+  runs no untrusted services.
 
 ## Sessions tier (not in the Blueprint)
 
@@ -148,7 +158,7 @@ A Render layout that follows the
 
 | Piece | Render resource | Notes |
 | --- | --- | --- |
-| History edge | Web service (Caddy) | The one public History origin. `/v1/delivery/batches`, `/v1/turns/batches` and `/v1/delivery/limits` (exact) go to the ingest edge; the rest of `/v1` goes to the read API. |
+| History edge | Web service (Caddy) | The one public History origin. `/v1/delivery/batches`, `/v1/turns/batches`, `/v1/delivery/limits` and `/v1/auth/token/refresh` (exact) go to the ingest edge, which answers a refresh with the refusal that makes Desktop renew; the rest of `/v1` goes to the read API. |
 | Read API, ingest edge | Private services | `ghcr.io/agentworkforce/sessions-pipeline` at the digest in `customer-images.yaml`. The ingest edge introspects every upload with Control (`RELAYCONTROL_INTROSPECT_SECRET`, already generated on `relay-control`). |
 | Summary, metadata, status workers; search indexer | Background workers | The summary worker needs a model provider API key. |
 | HoopDb | A second Render Postgres (16 or later), or a second database | **Standard search profile:** PostgreSQL with `pg_trgm` (`searchIndexer.search.backend: postgres`). No OpenSearch or ClickHouse. Render Postgres supports `pg_trgm` and `btree_gin`. |
@@ -175,6 +185,23 @@ owner login, and that login is not a superuser. So:
 
 ## Troubleshooting
 
+**`relay-control` pre-deploy fails with "EDGE_PUBLIC_HOSTNAME is empty" (or
+"RELAYCAST_PUBLIC_HOSTNAME is empty").** Control learns the public URLs of the
+`agent-relay` and `relaycast` services from their `onrender.com` hostnames,
+which each service exposes to the Blueprint as a self-reference. If Render
+leaves the reference empty, copy each service's URL from the top of its page in
+the Render Dashboard into `relay-control`'s Environment tab:
+`SELFHOST_PUBLIC_URL` for `agent-relay`, `RELAYCAST_PUBLIC_URL` for
+`relaycast`. Then redeploy.
+
+**`relay-control` pre-deploy fails with "exists but CONTROL_RUNTIME_DB_PASSWORD
+does not open it".** The runtime password changed after the first deploy.
+Re-keying the login cuts the running API off from new database connections
+until the new deploy is live, so the pre-deploy step does it only on request.
+Restore the previous value, or set `CONTROL_RUNTIME_DB_REKEY=true`, deploy, and
+remove it again. The step re-keys only after the migrations succeed, so a
+failed migration leaves the running API's password valid.
+
 **`relay-control` pre-deploy fails with "the database owner may not create
 roles (CREATEROLE)".** relay-control keeps its migration owner and its runtime
 login separate, and the pre-deploy step creates the runtime login
@@ -190,8 +217,7 @@ GRANT CONNECT ON DATABASE relay_control TO relay_control_runtime;
 
 Then redeploy `relay-control`. Once the runtime login can sign in, the
 pre-deploy step runs no role statements, so the owner needs no `CREATEROLE`.
-Do not change `CONTROL_RUNTIME_DB_PASSWORD` afterwards: re-keying needs that
-privilege again.
+Re-keying it later (above) needs that privilege again.
 
 **The edge returns 502.** `relay-control` or `relay-webapp` is not running
 yet; check their logs. Control refuses to start, and names the variable,
@@ -203,6 +229,10 @@ Each of these can only be settled by deploying on a real Render account:
 
 - Whether the Render Postgres owner login has `CREATEROLE`. The core tier needs
   it once; the Sessions tier needs it for several roles.
+- Whether a cross-service `envVarKey` reference resolves to a value the other
+  service self-references from `RENDER_EXTERNAL_HOSTNAME`. Render documents
+  each half but not the combination. If it does not resolve, Control fails
+  with the guidance above.
 - The exact `X-Forwarded-For` chain from Render's proxy, which decides
   `SELFHOST_TRUSTED_PROXIES`.
 - WebSocket and server-sent-event behaviour through the Render proxy and the

@@ -4,8 +4,11 @@
 # (blueprint_env.py), and walks the documented first run on a stand-in for
 # Render Postgres whose owner is not a superuser:
 #   - the pre-deploy step refuses an owner without CREATEROLE, with guidance;
-#   - it creates the runtime login and migrates; re-keys it after a password
-#     change; runs no role statement when nothing changed;
+#   - it creates the runtime login and migrates; refuses a changed password
+#     unless re-keying is requested, and then re-keys only after migrating;
+#     runs no role statement when nothing changed;
+#   - a hostname reference Render leaves empty fails with guidance, and the
+#     documented URL override works;
 #   - Relaycast chowns its root-owned disk and runs as node;
 #   - the edge serves the dashboard, routes Control paths, refuses /v1;
 #   - first sign-in with the generated setup key sets a password and creates
@@ -15,7 +18,9 @@
 # Secrets are generated per run and never printed.
 #
 # Usage: ci/render-blueprint/smoke.sh   (needs docker compose, python3 + PyYAML, curl)
-# KEEP_STACK=1 leaves the stack running for inspection.
+# KEEP_STACK=1 leaves the stack running for inspection. Each run is its own
+# Compose project on free host ports, so runs on one Docker daemon never share
+# containers.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,10 +28,13 @@ HERE="$ROOT/ci/render-blueprint"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/render-smoke.XXXXXX")
 chmod 700 "$WORK"
 export SMOKE_ENV_DIR="$WORK/env"
-export SMOKE_EDGE_PORT="${SMOKE_EDGE_PORT:-18080}"
-export SMOKE_CAST_PORT="${SMOKE_CAST_PORT:-18787}"
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+SMOKE_EDGE_PORT="${SMOKE_EDGE_PORT:-$(free_port)}"
+SMOKE_CAST_PORT="${SMOKE_CAST_PORT:-$(free_port)}"
+export SMOKE_EDGE_PORT SMOKE_CAST_PORT
+project="render-smoke-$(basename "$WORK" | tr -dc 'a-z0-9' | tail -c 8)$$"
 
-compose() { docker compose -f "$HERE/compose.yaml" "$@"; }
+compose() { docker compose -p "$project" -f "$HERE/compose.yaml" "$@"; }
 rand() { openssl rand -base64 32; }
 fail=0
 err() { echo "::error::$*"; fail=1; }
@@ -42,7 +50,7 @@ cleanup() {
     compose --profile migrate down -v --remove-orphans >/dev/null 2>&1 || true
     rm -rf "$WORK"
   else
-    echo "KEEP_STACK=1: stack left running; env files in $SMOKE_ENV_DIR"
+    echo "KEEP_STACK=1: project $project left running (edge :$SMOKE_EDGE_PORT); env files in $SMOKE_ENV_DIR"
   fi
 }
 trap cleanup EXIT
@@ -90,7 +98,7 @@ out=$(compose run --rm --no-deps -e RENDER_DB_USER=no_createrole_owner -e RENDER
   || err "migrate failed with a pre-created runtime login: $(tail -3 <<<"$out")"
 grep -q '"applied"' <<<"$out" || err "migrate with a pre-created runtime login printed no applied list"
 
-step "pre-deploy: create, re-key on a password change, then a no-op"
+step "pre-deploy: create; refuse a changed password; re-key only on request; then a no-op"
 migrate_expect() { # <label> <expected render-db outcome> [compose run args]
   local label=$1 outcome=$2 out; shift 2
   if ! out=$(compose run --rm --no-deps "$@" control-migrate 2>&1); then
@@ -100,10 +108,30 @@ migrate_expect() { # <label> <expected render-db outcome> [compose run args]
   grep -q "render-db: runtime login $runtime $outcome" <<<"$out" || err "migrate ($label): runtime login not $outcome"
   grep -q '"applied"' <<<"$out" || err "migrate ($label) printed no applied list"
 }
+migrate_refuses() { # <label> <expected message> [compose run args]
+  local label=$1 expected=$2 out; shift 2
+  if out=$(compose run --rm --no-deps "$@" control-migrate 2>&1); then
+    err "migrate ($label) succeeded; expected a refusal"
+  elif ! grep -qF -- "$expected" <<<"$out"; then
+    err "migrate ($label) failed without '$expected': $(tail -3 <<<"$out")"
+  elif grep -q '"applied"' <<<"$out"; then
+    err "migrate ($label) ran migrations before refusing"
+  fi
+}
 migrate_expect "first deploy" created
-migrate_expect "rotated password" re-keyed -e "CONTROL_RUNTIME_DB_PASSWORD=$(rand)"
-migrate_expect "back to the Blueprint's password" re-keyed
+rotated=$(rand)
+migrate_refuses "changed password, no re-key requested" "set CONTROL_RUNTIME_DB_REKEY=true" \
+  -e "CONTROL_RUNTIME_DB_PASSWORD=$rotated"
+migrate_expect "changed password, re-key requested" re-keyed \
+  -e "CONTROL_RUNTIME_DB_PASSWORD=$rotated" -e CONTROL_RUNTIME_DB_REKEY=true
+migrate_expect "back to the Blueprint's password" re-keyed -e CONTROL_RUNTIME_DB_REKEY=true
 migrate_expect "unchanged redeploy" ready
+
+step "an empty hostname reference fails with guidance; the URL override works"
+migrate_refuses "no edge hostname" "Set SELFHOST_PUBLIC_URL on relay-control" -e EDGE_PUBLIC_HOSTNAME=
+migrate_refuses "no Relaycast hostname" "Set RELAYCAST_PUBLIC_URL on relay-control" -e RELAYCAST_PUBLIC_HOSTNAME=
+migrate_expect "URL overrides" ready -e EDGE_PUBLIC_HOSTNAME= -e RELAYCAST_PUBLIC_HOSTNAME= \
+  -e SELFHOST_PUBLIC_URL=https://agent-relay-smoke.onrender.com -e RELAYCAST_PUBLIC_URL=https://relaycast-smoke.onrender.com
 # render.yaml's preDeployCommand, passed as arguments to the image ENTRYPOINT.
 predeploy=$(python3 -c 'import sys, yaml; print({s["name"]: s for s in yaml.safe_load(open(sys.argv[1]))["services"]}["relay-control"]["preDeployCommand"])' "$ROOT/render.yaml")
 read -r -a predeploy_args <<<"$predeploy"
@@ -117,6 +145,23 @@ fi
 
 step "start relaycast, webapp, control and the edge"
 compose up -d --wait --wait-timeout 180 relaycast webapp control edge
+# The images have no health checks, so --wait only means "running": wait for
+# the servers (and Control's first-start bootstrap) before asserting.
+wait_for() { # <label> <command...>
+  local label=$1; shift
+  for _ in $(seq 1 90); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  err "$label did not become ready in 180s"
+  return 1
+}
+wait_for "relaycast" curl -fsS "http://127.0.0.1:$SMOKE_CAST_PORT/health/ready"
+wait_for "Control through the edge" curl -fsS -H "Host: agent-relay-smoke.onrender.com" \
+  "http://127.0.0.1:$SMOKE_EDGE_PORT/cloud/api/health"
+wait_for "the dashboard through the edge" curl -fsS "http://127.0.0.1:$SMOKE_EDGE_PORT/runtime-config.js"
+control_bootstrapped() { compose logs --no-color control 2>&1 | grep -q 'bootstrap: default workspace'; }
+wait_for "Control's first-start bootstrap" control_bootstrapped
 
 step "relaycast: disk chowned, engine runs as node"
 [ "$(compose exec -T relaycast stat -c %U /data)" = node ] || err "/data is not owned by node"
