@@ -1,8 +1,9 @@
 # macOS fleet runners
 
+For SF and Dogpatch use [disposable VM runners](VM-RUNNERS.md). The direct host installation below is legacy for these slots.
+
 Ephemeral, per-job GitHub Actions runners on the company's Apple-silicon Macs,
-for the macOS CI lanes of `relay-app` and `relay` that queue for hours behind
-the hosted macOS concurrency cap. Each Mac runs one or more *slots*; a slot is
+for selected lanes of `relay-app`, `relay` and `cloud`. Each Mac runs one or more *slots*; a slot is
 an unprivileged user plus a root LaunchDaemon that, for every job, mints a
 single-use just-in-time (JIT) runner config from a small Cloudflare Worker,
 runs a fresh copy of the pinned `actions/runner` as that user, then wipes the
@@ -12,7 +13,7 @@ user's state. No long-lived GitHub credential ever reaches a Mac.
 Mac (root LaunchDaemon)                 Cloudflare Worker (fleet-runner-jit)         GitHub
 fleet-runner-supervisor.sh <slot>       POST /mint  (Bearer <this Mac's key>)        App: fleet-runner-jit
   xcode-parity.sh  ok? ─────────────►   sha256(key) -> {repo, installation, name}    Administration: RW on
-  mint ◄──────── encoded JIT config ──  App JWT -> installation token (one repo)      relay-app, relay only
+  mint ◄──────── encoded JIT config ──  App JWT -> installation token (one repo)      selected repositories
   fresh runner as ghrunner-<slot>       -> generate-jitconfig(labels, group 1)
   ./run.sh  (config via ACTIONS_RUNNER_INPUT_JITCONFIG, one job)
   kill leftovers, wipe caches, repeat
@@ -67,7 +68,7 @@ Files in this directory:
 
 ## What Khaliq creates once (GitHub App, not a PAT)
 
-A GitHub App is the right credential: it is org-owned, scoped to two repos,
+A GitHub App is the right credential: it is org-owned, scoped to selected repos,
 carries only the `Administration` permission the JIT API needs, and rotates
 without touching anyone's account. A fine-grained PAT would be tied to one
 person and expire.
@@ -81,7 +82,7 @@ person and expire.
    `.pem`). Convert it to PKCS#8 (WebCrypto needs that form):
    `openssl pkcs8 -topk8 -nocrypt -in fleet-runner-jit.*.pem -out fleet-runner-jit.pkcs8.pem`
 3. *Install App* → the org → **Only select repositories**: `relay-app` and
-   `relay`. The **Installation ID** is the number at the end of the resulting
+   `relay`, plus `cloud` for the dedicated Cloud slot. The **Installation ID** is the number at the end of the resulting
    URL (`…/settings/installations/<id>`).
 4. Put the PKCS#8 key in AWS Secrets Manager in the infra-ops agent's account
    (the agent has no other way to receive a secret; nothing crosses Relay):
@@ -204,19 +205,10 @@ fleet. Remove a slot with `sudo ./setup-mac.sh --slot a --uninstall`.
 
 ## Rollout
 
-1. **Canary**: two Macs, slot `a` (relay-app) only. Route one lane,
-   `macos-core-tests`, by setting the repo variable `CI_MACOS_ARM64_RUNNER`
-   to `fleet-macos-arm64` (desktop-ci reads it; unset or any other value =
-   hosted/Blacksmith, so rollback is the variable). Record each canary Mac's
-   external drive name and size in the fleet notes (not in this public repo).
-   Watch a day of runs: queue time, pass rate against the known flaky
-   suites, cache wipe cost, and `du -sh` of the slot home after a job.
-2. **Route step** (phase 2, owned by layered-relay-app): the `changes` job
-   checks fleet health (`GET /repos/{repo}/actions/runners`, any online runner
-   with the label, plus queue age) and emits the matrix with the fleet label
-   or the hosted label per job, so a dead fleet falls back to hosted
-   automatically. Then `macos-swift-tests`, then `macos-package`.
-3. Add slot `b` (relay) on the same Macs for the `relay` test/swift lanes.
+Use [dedicated CI slots](VM-RUNNERS.md) for the current canary.
+Leave CI_MACOS_ARM64_RUNNER unchanged because the release workflow also
+uses it. Track queue time, build duration, failures and cleanup time before
+expanding the lanes.
 
 ### Never route to the fleet
 
