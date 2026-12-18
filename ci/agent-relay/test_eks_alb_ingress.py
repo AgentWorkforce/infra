@@ -360,6 +360,25 @@ class EksExtraEdges(unittest.TestCase):
         for a, b in zip(primary['spec']['rules'], extra['spec']['rules']):
             self.assertEqual(a['http'], b['http'])
 
+    def test_dashboard_alias_uses_the_existing_extra_edge(self):
+        values = chart_values({'EKS_ALB_CHIEF_SERVICE': 'relaychief-control', 'EKS_ALB_HISTORY_READ_ONLY': 'true'})
+        edge = pattern_edge('public.example.com')
+        edge['dashboardAliases'] = ['app.example.com']
+        alias_cert = 'arn:aws:acm:us-east-1:111111111111:certificate/22222222-2222-2222-2222-222222222222'
+        edge['additionalCertificateArns'] = [alias_cert]
+        values['extraEdges'] = [edge]
+        got = helm(values)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        primary, extra = ingresses(got.stdout)
+        self.assertEqual([primary['metadata']['name'], extra['metadata']['name']], ['agent-relay', 'agent-relay-public'])
+        self.assertEqual(extra['metadata']['annotations']['alb.ingress.kubernetes.io/certificate-arn'],
+                         f'{EXTRA_CERT},{alias_cert}')
+        self.assertEqual(extra['spec']['tls'][0]['hosts'][:2], ['public.example.com', 'app.example.com'])
+        dashboard, alias = extra['spec']['rules'][:2]
+        self.assertEqual([dashboard['host'], alias['host']], ['public.example.com', 'app.example.com'])
+        self.assertEqual(alias['http'], dashboard['http'])
+        self.assertEqual(primary['spec']['rules'][0]['host'], 'relay.example.com')
+
     def test_none_by_default(self):
         got = helm(chart_values({}))
         self.assertEqual(len(ingresses(got.stdout)), 1)
@@ -382,6 +401,8 @@ class EksExtraEdges(unittest.TestCase):
             'certificate not an ARN': ({'extraEdges': [{**edge, 'certificateArn': 'cert'}]}, 'certificateArn must be an ACM certificate ARN'),
             'bad name': ({'extraEdges': [{**edge, 'name': 'Public_Edge'}]}, 'name must be a DNS subdomain name'),
             'history host with history off': ({'history': {'enabled': False}, 'extraEdges': [edge]}, 'history.enabled is false'),
+            'alias without certificate': ({'extraEdges': [{**edge, 'dashboardAliases': ['app.example.com']}]}, 'dashboardAliases needs additionalCertificateArns'),
+            'alias repeats an existing host': ({'extraEdges': [{**edge, 'dashboardAliases': ['api.public.example.com'], 'additionalCertificateArns': [EXTRA_CERT]}]}, 'must not repeat a hostname'),
         }
         for name, (extra, message) in bad.items():
             with self.subTest(case=name):

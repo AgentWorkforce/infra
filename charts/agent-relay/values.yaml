@@ -224,6 +224,8 @@ eksIngress:
   # Chart only (the script prints the primary edge). Example:
   #   - name: agent-relay-public
   #     certificateArn: arn:aws:acm:...
+  #     dashboardAliases: [app.example.com]       # optional: same Ingress/ALB and dashboard paths
+  #     additionalCertificateArns: [arn:aws:acm:...] # required for aliases; appended to certificateArn
   #     hosts: { dashboard: app.example.com, api: api.example.com,
   #              cast: cast.example.com, history: history.example.com }
   # hosts.history is required when history.enabled and refused otherwise.
