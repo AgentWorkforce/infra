@@ -4,6 +4,7 @@ Public chart names and existing-release compatibility: [Control/Webapp rename](c
 
 Terraform modules and Helm charts for customer-owned Agent Relay installations on AWS and GCP. Terraform provisions cloud foundations and managed services; Helm installs the application workloads.
 
+- [Deploy to Render](render-install.md): one-click core stack (dashboard, Control API, Relaycast, Postgres) from [`render.yaml`](../render.yaml) in your own Render account; Sessions is a separate tier.
 - [Terraform modules and examples](../terraform/README.md): network, Kubernetes, PostgreSQL, object storage, optional search and functions.
 - [Optional VPN connector networking](vpn-networking.md): default-off AWS, GCP and Azure network prerequisites for an existing corporate VPN, with separate state and explicit routing/edge integration.
 - [Helm charts](#charts): application configuration, deployment and versioned dependencies under `charts/<service-name>/`.

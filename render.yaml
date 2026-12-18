@@ -1,0 +1,197 @@
+# Agent Relay on Render: the core stack as one Blueprint (Deploy to Render).
+# Setup, first sign-in, costs, limits and licensing: docs/render-install.md.
+#
+#   agent-relay      public web   Caddy edge: dashboard + Control API on one origin
+#   relaycast        public web   Relaycast engine, SQLite on a 1 GB disk (agents connect here)
+#   relay-control    private      Control API; preDeployCommand runs its migrations
+#   relay-webapp     private      Dashboard (static SPA)
+#   agent-relay-db   Postgres     Control's database, private network only
+#
+# The Sessions pipeline (session history upload, read API and search) is not
+# part of this Blueprint; see docs/render-install.md "Sessions tier".
+#
+# Images: relaycast, relay-control and relay-webapp are the public GHCR images
+# pinned by the digests in self-hosted/customer-images.yaml (CI checks this).
+# relaycast, relay-control and the edge are thin Dockerfiles under render/
+# that add a Render entrypoint or the Caddy config; nothing is built from
+# application source. autoDeployTrigger is off: an infra commit never redeploys
+# your stack; upgrade with a manual deploy (docs/render-install.md "Upgrades").
+#
+# Licensing: this Blueprint and render/ are BUSL-1.1, like the rest of
+# AgentWorkforce/infra (see LICENSE and NOTICE). On their main branches today,
+# Relaycast's server packages are BUSL-1.1 and relay-control and relay-webapp
+# are FSL-1.1-ALv2; docs/render-install.md#licensing has the per-image detail.
+# Self-hosting for your organization's internal use is permitted under those
+# terms. Offering Agent Relay to third parties as a hosted or managed service
+# is not. Enterprise (ee/) features are not part of this deploy.
+#
+# Keep every resource in one region: services reach each other and the
+# database over Render's private network, which does not span regions.
+
+databases:
+  - name: agent-relay-db
+    databaseName: relay_control
+    user: relay_control_owner
+    region: oregon
+    plan: basic-1gb
+    postgresMajorVersion: "17"
+    # Private network only: no external connections.
+    ipAllowList: []
+
+services:
+  - type: web
+    name: agent-relay
+    runtime: docker
+    region: oregon
+    plan: starter
+    dockerfilePath: ./render/edge/Dockerfile
+    dockerContext: ./render/edge
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: CONTROL_HOSTPORT
+        fromService:
+          type: pserv
+          name: relay-control
+          property: hostport
+      - key: WEBAPP_HOSTPORT
+        fromService:
+          type: pserv
+          name: relay-webapp
+          property: hostport
+
+  - type: web
+    name: relaycast
+    runtime: docker
+    region: oregon
+    plan: starter # persistent disks need a paid plan
+    dockerfilePath: ./render/relaycast/Dockerfile
+    dockerContext: ./render/relaycast
+    healthCheckPath: /health/ready
+    autoDeployTrigger: "off"
+    disk:
+      name: relaycast-data
+      mountPath: /data # SQLite database and uploaded files
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "8787"
+      # /internal admin API: Control creates the default workspace's Relaycast
+      # workspace through it. On a public URL it is protected only by this
+      # secret.
+      - key: RELAYCAST_INTERNAL_SECRET
+        generateValue: true
+      # Close anonymous POST /v1/workspaces on a public URL.
+      - key: RELAYCAST_PUBLIC_WORKSPACE_CREATE
+        value: "false"
+      # The public origin comes from RENDER_EXTERNAL_URL
+      # (render/relaycast/render-entrypoint.sh). Set RELAYCAST_BASE_URL only
+      # when serving from a custom domain.
+
+  - type: pserv
+    name: relay-control
+    runtime: docker
+    region: oregon
+    plan: starter
+    dockerfilePath: ./render/control/Dockerfile
+    dockerContext: ./render/control
+    # Creates the runtime login on first deploy, then runs the forward-only
+    # migrations as the database owner. A failure stops the deploy.
+    preDeployCommand: /opt/agent-relay-render/control-entrypoint.sh migrate
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PORT
+        value: "3000"
+      # First boot creates this organization and makes this email its owner.
+      - key: SELFHOST_BOOTSTRAP_ORG_NAME
+        sync: false
+      - key: SELFHOST_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      # One-time first-admin setup key: copy it from this service's
+      # Environment tab at <edge URL>/login (docs/render-install.md).
+      - key: SELFHOST_SETUP_KEY
+        generateValue: true
+      - key: SELFHOST_SIGNIN_METHODS
+        value: password
+      # Render's proxy and the Caddy edge each add an X-Forwarded-For hop.
+      - key: SELFHOST_TRUSTED_PROXIES
+        value: "2"
+      - key: SELFHOST_ENCRYPTION_KEY_ID
+        value: render-1
+      - key: SELFHOST_ENCRYPTION_KEY
+        generateValue: true
+      - key: SELFHOST_BOOTSTRAP_TOKEN
+        generateValue: true
+      - key: RELAYCONTROL_INTROSPECT_SECRET
+        generateValue: true
+      - key: SESSION_READ_API_SECRET
+        generateValue: true
+      - key: SELFHOST_TELEMETRY_LEVEL
+        value: "off"
+      - key: SELFHOST_FLOWS_STORAGE
+        value: postgres
+      # Database: the owner runs migrations; the API logs in as a separate
+      # runtime role that the pre-deploy step creates with this password.
+      - key: RENDER_DB_HOST
+        fromDatabase:
+          name: agent-relay-db
+          property: host
+      - key: RENDER_DB_PORT
+        fromDatabase:
+          name: agent-relay-db
+          property: port
+      - key: RENDER_DB_NAME
+        fromDatabase:
+          name: agent-relay-db
+          property: database
+      - key: RENDER_DB_USER
+        fromDatabase:
+          name: agent-relay-db
+          property: user
+      - key: RENDER_DB_PASSWORD
+        fromDatabase:
+          name: agent-relay-db
+          property: password
+      - key: CONTROL_RUNTIME_DB_ROLE
+        value: relay_control_runtime
+      - key: CONTROL_RUNTIME_DB_PASSWORD
+        generateValue: true
+      # Relaycast: private address for API calls, slug for the public origin
+      # handed to agents, and its /internal secret.
+      - key: RELAYCAST_HOSTPORT
+        fromService:
+          type: web
+          name: relaycast
+          property: hostport
+      - key: RELAYCAST_SLUG
+        fromService:
+          type: web
+          name: relaycast
+          property: slug
+      - key: RELAYCAST_INTERNAL_SECRET
+        fromService:
+          type: web
+          name: relaycast
+          envVarKey: RELAYCAST_INTERNAL_SECRET
+      # The edge's slug gives the public origin (SELFHOST_PUBLIC_URL). For a
+      # custom domain set SELFHOST_PUBLIC_URL (and RELAYCAST_PUBLIC_URL)
+      # instead; see docs/render-install.md.
+      - key: EDGE_SLUG
+        fromService:
+          type: web
+          name: agent-relay
+          property: slug
+
+  - type: pserv
+    name: relay-webapp
+    runtime: image
+    region: oregon
+    plan: starter
+    image:
+      url: ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996
+    envVars:
+      # nginx in the image listens on 8080.
+      - key: PORT
+        value: "8080"

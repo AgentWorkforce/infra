@@ -6,6 +6,23 @@ Install Agent Relay in your own cloud account. This repository provides the infr
 
 Start with the [Agent Relay getting-started guide](https://agentrelay.com/docs/getting-started). See the [repository guide](docs/repository-guide.md) for supported install paths, platform guides, requirements and releases.
 
+## Deploy to Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/AgentWorkforce/infra)
+
+One click creates the core Agent Relay stack (dashboard, Control API,
+Relaycast and Postgres) in your own Render account from
+[`render.yaml`](render.yaml). It costs roughly $50 a month in paid Render
+plans. Session history is a separate, optional tier. See
+[Deploy Agent Relay on Render](docs/render-install.md) for first sign-in,
+limits and upgrades.
+
+This repository is BUSL-1.1 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)), and
+the deployed images carry their own licenses. Self-hosting for your
+organization's internal use is permitted. A hosted or managed offering to
+third parties is not, and Enterprise (`ee/`) features are not included. See
+[Licensing](docs/render-install.md#licensing).
+
 ## Local application development
 
 For application development with the sibling Next app, editable dashboard and
