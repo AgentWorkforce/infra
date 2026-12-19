@@ -160,9 +160,22 @@ edges may share a hostname or an Ingress name. */ -}}
 {{- if not (include "agent-relay.isDnsName" (dict "name" $xn "max" 253)) }}{{ fail (printf "eksIngress.extraEdges[%d].name must be a DNS subdomain name" $i) }}{{ end -}}
 {{- $xc := dig "certificateArn" "" $x | toString -}}
 {{- if not (regexMatch "^arn:[^\\s'\"]+$" $xc) }}{{ fail (printf "eksIngress.extraEdges[%d].certificateArn must be an ACM certificate ARN (arn:...)" $i) }}{{ end -}}
+{{- $aliasCerts := dig "additionalCertificateArns" list $x -}}
+{{- if kindIs "invalid" $aliasCerts }}{{ $aliasCerts = list }}{{ end -}}
+{{- if not (kindIs "slice" $aliasCerts) }}{{ fail (printf "eksIngress.extraEdges[%d].additionalCertificateArns must be a list" $i) }}{{ end -}}
+{{- range $arn := $aliasCerts }}
+{{- if not (and (kindIs "string" $arn) (regexMatch "^arn:aws(-[a-z0-9]+)*:acm:[^,\\s'\"]+$" $arn)) }}{{ fail (printf "eksIngress.extraEdges[%d].additionalCertificateArns must contain ACM ARNs" $i) }}{{ end -}}
+{{- end -}}
+{{- $aliases := dig "dashboardAliases" list $x -}}
+{{- if kindIs "invalid" $aliases }}{{ $aliases = list }}{{ end -}}
+{{- if not (kindIs "slice" $aliases) }}{{ fail (printf "eksIngress.extraEdges[%d].dashboardAliases must be a list" $i) }}{{ end -}}
+{{- range $alias := $aliases }}
+{{- if not (and (kindIs "string" $alias) (include "agent-relay.isDnsName" (dict "name" $alias "max" 253))) }}{{ fail (printf "eksIngress.extraEdges[%d].dashboardAliases must contain lowercase DNS names" $i) }}{{ end -}}
+{{- end -}}
+{{- if and $aliases (not $aliasCerts) }}{{ fail (printf "eksIngress.extraEdges[%d].dashboardAliases needs additionalCertificateArns" $i) }}{{ end -}}
 {{- $xh := dig "hosts" dict $x -}}
 {{- if not (kindIs "map" $xh) }}{{ fail (printf "eksIngress.extraEdges[%d].hosts must be a map" $i) }}{{ end -}}
-{{- $edge := dict "name" $xn "cert" $xc -}}
+{{- $edge := dict "name" $xn "cert" (join "," (concat (list $xc) $aliasCerts)) "dashboardAliases" $aliases -}}
 {{- $roles := list "dashboard" "api" "cast" -}}
 {{- if $history }}{{ $roles = append $roles "history" }}{{ end -}}
 {{- range $r := $roles }}
@@ -178,6 +191,7 @@ edges may share a hostname or an Ingress name. */ -}}
 {{- range $edge := $edges }}
 {{- $allNames = append $allNames $edge.name -}}
 {{- $allHosts = concat $allHosts (list $edge.dashboard $edge.api $edge.cast) -}}
+{{- $allHosts = concat $allHosts (dig "dashboardAliases" list $edge) -}}
 {{- if $history }}{{ $allHosts = append $allHosts $edge.history }}{{ end -}}
 {{- end -}}
 {{- if ne (len $allNames) (len (uniq $allNames)) }}{{ fail "eksIngress.extraEdges names must differ from eksIngress.name and from each other" }}{{ end -}}
@@ -213,13 +227,18 @@ spec:
   tls:
     - hosts:
         - {{ $edge.dashboard }}
+        {{- range $alias := dig "dashboardAliases" list $edge }}
+        - {{ $alias }}
+        {{- end }}
         - {{ $edge.api }}
         - {{ $edge.cast }}
         {{- if $history }}
         - {{ $edge.history }}
         {{- end }}
   rules:
-    - host: {{ $edge.dashboard }}
+    {{- $dashboardHosts := concat (list $edge.dashboard) (dig "dashboardAliases" list $edge) }}
+    {{- range $dashboardHost := $dashboardHosts }}
+    - host: {{ $dashboardHost }}
       http:
         paths:
           {{- range $r := $flowsRoutes }}
@@ -262,6 +281,7 @@ spec:
             pathType: Prefix
             backend: { service: { name: {{ $webappSvc }}, port: { number: 8080 } } }
           {{- end }}
+    {{- end }}
     - host: {{ $edge.api }}
       http:
         paths:
