@@ -478,6 +478,12 @@ that pattern can become the primary through `domain`; any other set (for
 example `app.example.com` for the dashboard beside `api.example.com`) becomes
 the primary through `hosts`, after which the old names can move to
 `extraEdges` or be dropped.
+An extra edge may also set `dashboardAliases` to give its existing dashboard
+routes another Host on the **same Ingress and ALB**. Each alias must be unique
+across all edges. Set `additionalCertificateArns` with the ACM certificate for
+each new hostname; these ARNs are appended to the Ingress certificate annotation
+for ALB SNI. The chart refuses aliases without an additional certificate. Check
+the existing ALB's listener-rule capacity before applying an alias.
 `ci/agent-relay/test_eks_alb_ingress.py` proves that an extra edge whose hosts
 follow the `<domain>` pattern is exactly the script's output for that domain.
 
