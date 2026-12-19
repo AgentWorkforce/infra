@@ -379,6 +379,19 @@ class EksExtraEdges(unittest.TestCase):
         self.assertEqual(alias['http'], dashboard['http'])
         self.assertEqual(primary['spec']['rules'][0]['host'], 'relay.example.com')
 
+    def test_dashboard_alias_accepts_govcloud_certificate(self):
+        values = chart_values({})
+        edge = pattern_edge('public.example.com')
+        edge['dashboardAliases'] = ['dashboard.example.com']
+        alias_cert = 'arn:aws-us-gov:acm:us-gov-west-1:111111111111:certificate/22222222-2222-2222-2222-222222222222'
+        edge['additionalCertificateArns'] = [alias_cert]
+        values['extraEdges'] = [edge]
+        result = helm(values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        extra = ingresses(result.stdout)[1]
+        self.assertEqual(extra['metadata']['annotations']['alb.ingress.kubernetes.io/certificate-arn'],
+                         f'{EXTRA_CERT},{alias_cert}')
+
     def test_none_by_default(self):
         got = helm(chart_values({}))
         self.assertEqual(len(ingresses(got.stdout)), 1)
