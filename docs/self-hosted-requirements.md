@@ -4389,10 +4389,15 @@ address and the firewall rule from the subnet to the nodes.
 
 components.relayflows adds the relayflows subchart to the agent-relay
 suite; relayflows.* values pass through to it unchanged. Off by default.
-standalone mode runs a flow Job/CronJob entirely in-cluster today.
-cloudWorker mode enrolls against worker.cloudUrl and is blocked until
-the self-host API implements the /api/v1/workers/* enroll, queue and
-assignment endpoints. See docs/self-hosted-relayflows.md.
+standalone mode runs a flow Job/CronJob entirely in-cluster.
+cloudWorker mode enrolls against worker.cloudUrl; relay-control serves
+the /api/v1/workers/* enroll, queue and assignment endpoints once flows
+is in relay-control.selectedFeatures (otherwise 403
+feature_not_enabled). The worker's bearer token and assignment
+payloads travel on that link, so worker.cloudUrl must be an HTTPS
+endpoint; the in-cluster HTTP Service is allowed only when the whole
+worker-to-relay-control path is encrypted below HTTP (for example a
+service mesh enforcing mTLS). See docs/self-hosted-relayflows.md.
 
 - Default: `disabled`
 - Choices: `enabled`; `disabled`
