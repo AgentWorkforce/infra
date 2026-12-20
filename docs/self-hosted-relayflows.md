@@ -103,10 +103,11 @@ To run a worker against the suite:
    hosted Agent Relay Cloud URL.
    Transport: on `http://`, the worker's bearer token and every assignment
    payload (workspace env vars and integration tokens) cross the pod network
-   unencrypted. Use the in-cluster HTTP Service only when that network is
-   trusted or encrypted (for example node-to-node encryption or a service
-   mesh with mTLS). Otherwise point `cloudUrl` at an HTTPS endpoint, such as
-   the public API URL.
+   unencrypted. Use the in-cluster HTTP Service only when the whole
+   worker-to-relay-control path is encrypted below HTTP (for example
+   node-to-node encryption or a service mesh enforcing mTLS between the two
+   pods). A network that is only trusted is not enough. Otherwise
+   `cloudUrl` must be an HTTPS endpoint, such as the public API URL.
    Egress: with `relayflows.networkPolicy.enabled`, setting
    `relayflows.networkPolicy.egress` replaces the default port-443 rule; only
    DNS stays allowed. The custom list must allow the relay-control pods and
