@@ -13,7 +13,7 @@ dependencies:
   version: 0.4.37
 - name: relay-webapp
   repository: file://../relay-webapp
-  version: 0.2.10
+  version: 0.2.11
 - name: relayflows
   repository: file://../relayflows
   version: 0.2.5
@@ -35,5 +35,5 @@ dependencies:
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.18
-digest: sha256:61c1818cd1f80017fc133bade294e6e21868fe6d713a0514342faeead1d203d8
-generated: "2026-12-18T13:04:53.054192+01:00"
+digest: sha256:173521453d301c61b7430f61a4e086e260b68ae9c6c0a178e7cf2941667a35ec
+generated: "2026-12-20T14:57:11.253333+01:00"

@@ -65,6 +65,12 @@ spec:
             {{- if .Values.runtime.sessionReadApiEnabled }}
             - { name: DASHBOARD_SESSION_READ_API_ENABLED, value: "true" }
             {{- end }}
+            {{- if not (kindIs "bool" .Values.runtime.approvalsViewEnabled) }}
+            {{- fail "runtime.approvalsViewEnabled must be a boolean" }}
+            {{- end }}
+            {{- if .Values.runtime.approvalsViewEnabled }}
+            - { name: DASHBOARD_APPROVALS_VIEW_ENABLED, value: "true" }
+            {{- end }}
             {{- if not (kindIs "bool" .Values.runtime.coordinationOverlapsEnabled) }}
             {{- fail "runtime.coordinationOverlapsEnabled must be a boolean" }}
             {{- end }}
