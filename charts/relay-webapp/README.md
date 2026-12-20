@@ -139,6 +139,11 @@ global:
 
 ## Session read API
 
+`runtime.approvalsViewEnabled` is a strict boolean and defaults to `false`.
+Set it to `true` to render `DASHBOARD_APPROVALS_VIEW_ENABLED=true` and show the
+Needs your input inbox in a compatible dashboard image. The linked approval
+request page remains available when the inbox is hidden.
+
 `runtime.sessionReadApiEnabled: true` renders `DASHBOARD_SESSION_READ_API_ENABLED=true`, so the page reads session lists, search, activity, turns and events directly from the session read API with the access token Control hands it. It needs relay-webapp main `53e39ca9` or later, and the read API's `cors.allowedOrigins` must name this dashboard's origin.
 
 `runtime.coordinationOverlapsEnabled` is a strict boolean and defaults to

@@ -31,6 +31,8 @@ runtime:
   # read API with the access token Control hands the page. Needs relay-webapp
   # main 53e39ca9 or later and the read API's CORS allowlist to name this origin.
   sessionReadApiEnabled: false
+  # Show the Needs your input inbox. Self-hosted dashboard images default it off.
+  approvalsViewEnabled: false
   # DASHBOARD_COORDINATION_OVERLAPS_ENABLED: show the coordination-overlaps view.
   # Default off even when the sessions-pipeline backend endpoint is enabled.
   # Requires a dashboard image containing relay-webapp #124.
