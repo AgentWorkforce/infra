@@ -138,9 +138,11 @@ flowchart TB
 
 ## Optional: Relayflows execution modes
 
-`components.relayflows` is off by default. Standalone mode works against a
-self-hosted install today; `cloudWorker` mode renders but cannot enroll until
-the self-host control plane implements the `/api/v1/workers/*` family.
+`components.relayflows` is off by default. Standalone mode runs a flow
+entirely in-cluster. `cloudWorker` mode enrolls against `relay-control`, which
+serves the `/api/v1/workers/*` family once `flows` is in
+`relay-control.selectedFeatures` (otherwise `403 feature_not_enabled`); see
+[self-hosted Relayflows](../self-hosted-relayflows.md).
 
 ```mermaid
 flowchart LR
@@ -150,12 +152,12 @@ flowchart LR
     Job -->|"explicit endpoints + creds via env<br/>no control-plane contact"| Suite
   end
 
-  subgraph Blocked["Blocked — mode: cloudWorker"]
+  subgraph Worker["Shipped — mode: cloudWorker"]
     W["relayflows worker Deployment<br/>cloud worker register → start"]
-    Routes["control plane /api/v1/workers/*<br/>register · heartbeat · queue (SSE)<br/>assignments ack | status | storage"]
-    Gap["selfhost-api today: 404 not_found<br/>works only against hosted Agent Relay Cloud"]
-    W -->|"Bearer workerToken"| Routes
-    Routes -.-> Gap
+    Routes["relay-control /api/v1/workers/*<br/>register · heartbeat · queue (SSE)<br/>assignments ack | status | storage"]
+    Gate["needs flows in selectedFeatures<br/>else 403 feature_not_enabled"]
+    W -->|"worker.cloudUrl http://relay-control<br/>Bearer workerToken"| Routes
+    Routes -.-> Gate
   end
 ```
 

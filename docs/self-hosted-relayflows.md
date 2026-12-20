@@ -1,13 +1,14 @@
 # Self-hosted Relayflows
 
-Status: partially shipped. `components.relayflows` adds the `relayflows` chart
-to the `agent-relay` suite as an opt-in component (off by default). Standalone
-mode works against a self-hosted install today; `cloudWorker` mode is blocked
-on control-plane endpoints the self-host API does not yet implement.
+Status: shipped. `components.relayflows` adds the `relayflows` chart to the
+`agent-relay` suite as an opt-in component (off by default). Standalone mode
+runs a flow entirely in-cluster. `cloudWorker` mode enrolls against the
+suite's own control plane (`relay-control`), which serves the Relayflows worker
+protocol once the `flows` feature is selected.
 
 ## Wiring
 
-`charts/agent-relay/Chart.yaml` depends on `relayflows` 0.2.4 under the
+`charts/agent-relay/Chart.yaml` depends on `relayflows` 0.2.5 under the
 `components.relayflows` condition. `relayflows.*` values pass through to the
 subchart unchanged; `charts/agent-relay/values-gcp.yaml` carries a commented
 reference block. Relayfile remains outside the suite.
@@ -43,49 +44,79 @@ their observed Service names (for example `relaycontrol` or `relay-cloud-api`).
 Use those names in endpoint values; see the
 [Control/Webapp rename guide](control-webapp-chart-rename.md).
 
-## What is blocked: cloudWorker mode
+## cloudWorker mode against relay-control
 
 `mode: cloudWorker` renders a long-running Deployment that runs
 `agent-relay cloud worker register` (once, persisting registration to the PVC)
 then `agent-relay cloud worker start` against `worker.cloudUrl`
 (`charts/relayflows/templates/_helpers.tpl` `relayflows.workerScript`). The CLI
-speaks the hosted worker assignment protocol — all paths are appended to
-`cloudUrl` (`relay` repo, `packages/cloud/src/worker.ts`):
+speaks the worker assignment protocol, appending every path to `cloudUrl`
+(`relay` repo, `packages/cloud/src/worker.ts`):
 
 - `POST {cloudUrl}/api/v1/workers/register` — body `{enrollmentToken, name,
-  hostInfo?}`; returns `{workerId, workerToken, heartbeatIntervalMs}`
-  (worker.ts:332).
-- `POST {cloudUrl}/api/v1/workers/{workerId}/heartbeat` (worker.ts:382).
+  hostInfo?}`; returns `{workerId, workerToken, heartbeatIntervalMs}`.
+- `POST {cloudUrl}/api/v1/workers/{workerId}/heartbeat`.
 - `GET {cloudUrl}/api/v1/workers/{workerId}/queue` — SSE stream of `ping`,
-  `assignment`, `timeout`, `revoke` events (worker.ts:599).
-- `POST {cloudUrl}/api/v1/workers/{workerId}/assignments/{runId}/ack`
-  (worker.ts:413) and `.../status` (worker.ts:438).
+  `assignment`, `timeout`, `revoke` events.
+- `POST {cloudUrl}/api/v1/workers/{workerId}/assignments/{runId}/ack` and
+  `.../status`.
 - `GET|HEAD {cloudUrl}/api/v1/workers/{workerId}/assignments/{runId}/storage/
-  {objectKey}` — assignment artifacts (worker.ts:465, :493).
+  {objectKey}` — assignment artifacts.
 
 Every post-registration call authenticates with `Authorization: Bearer
-{workerToken}` (worker.ts:282). The hosted control plane also exposes
-`POST /api/v1/workers/enrollment-tokens` (session auth, org owner/admin) to
-mint the one-time enrollment token
-(`cloud` repo, `packages/web/app/api/v1/workers/`).
+{workerToken}`.
 
-The self-host control plane (`relay-control`, source
-`cloud-selfhost-current/packages/selfhost-api/src/app.ts`) implements none of
-this family. Its route table covers auth/device flow, organizations,
-memberships, workspace resolve/runtime, session search and History
-session issuance only — a request to `/api/v1/workers/*` (or
-`/cloud/api/v1/workers/*`, which `normalizeRoutePath` maps onto the same
-table) returns `404 not_found`. `store.ts` has no worker or enrollment state.
+`relay-control` serves this family (`relay-control` repo,
+`src/flows/routes.ts`), plus `.../assignments/{runId}/cli-credentials`,
+`PUT` on assignment storage, `GET /api/v1/workers`, enrollment-token minting
+and revocation, and the `/api/v1/flows*` and `/api/v1/workflows/*` run routes.
+The same paths answer under `/cloud/api/v1/...`. The routes serve only when
+`flows` is selected; otherwise they answer `403 feature_not_enabled`
+(relay-control `docs/features.md`).
 
-Until selfhost-api grows `POST /api/v1/workers/register`, the per-worker
-`heartbeat`, `queue`, `assignments/{runId}/ack|status|storage` endpoints and
-an enrollment-token minting path, `cloudWorker` can only point at a control
-plane that already implements the protocol (today: hosted Agent Relay Cloud —
-the chart's default `worker.cloudUrl`). On a fresh layout, pointing it at `http://relay-control` (or the observed
-retained Service name on an existing release; see the
-[rename guide](control-webapp-chart-rename.md))
-renders and deploys but the worker exits: `register` gets a 404 and no
-registration state is persisted.
+To run a worker against the suite:
+
+1. Select `flows` in `relay-control.selectedFeatures`. A list is exact: the
+   `null` default (with no `SELFHOST_FEATURES` in extraEnv) selects only
+   `usage` and `usage_people`, so list those too to keep them (for example
+   `[usage, usage_people, flows]`).
+   Run artifacts are stored by `relay-control.flows.storage`: `postgres`
+   (default, inline) or `gcs` with `relay-control.flows.gcsBucket` through the
+   pod's Workload Identity.
+2. Set `relay-control.secretKeys.internalToken`. Without it relay-control
+   cannot read the workspace runtime environment, and assignments carry no
+   workspace env vars or integration tokens (relay-control
+   `src/flows/config.ts`).
+3. Mint an enrollment token with `POST /api/v1/workers/enrollment-tokens`
+   (a signed-in workspace owner or admin; body `{name?, tags?,
+   expiresInMinutes?}`). The token is single-use and expires after 60 minutes
+   by default (1–10080 minutes per request). The response also carries
+   ready-made `register` and `start` commands against the public URL;
+   `DELETE /api/v1/workers/enrollment-tokens/{id}` revokes an unused token.
+4. Put the token in the Secret named by `relayflows.credentials.existingSecret`
+   (key `AGENT_RELAY_WORKER_ENROLLMENT_TOKEN`) and set `relayflows.mode:
+   cloudWorker`.
+5. Point `relayflows.worker.cloudUrl` at the control plane. In-cluster that is
+   `http://relay-control` on a fresh layout (or the retained Service name on
+   an existing release; see the
+   [rename guide](control-webapp-chart-rename.md)); the chart default is the
+   hosted Agent Relay Cloud URL. With `relayflows.networkPolicy.enabled`, add
+   an egress rule for the relay-control pods: the default policy allows only
+   DNS and port 443.
+
+Through the GKE ingress, the long-lived queue stream relies on the api
+BackendConfig timeout (`gkeIngress.backends.api.timeoutSec`, default 3600);
+keep `relay-control.flows.queuePingMs` below every proxy idle timeout in front
+of the API.
+
+Integrations: hosted Agent Relay brokers provider OAuth through Nango;
+relay-control replaces that with bring-your-own OAuth apps. Configure each
+provider under `relay-control.integrations.<provider>.existingSecret` (client
+ID and secret from an existing Secret) and register
+`<publicUrl>/api/v1/integrations/oauth/callback` in each provider app. A
+provider without an entry tells users their administrator must configure it.
+Newer relay-control builds add a GitLab provider; it is in the relay-control
+build pinned by release `agent-relay-2026.12.11` and later, not 2026.12.10.
 
 ## Security model
 
@@ -126,6 +157,6 @@ relayflows:
       path: /opt/flows/example.flow.ts
 ```
 
-See `charts/agent-relay/values-gcp.yaml` for the commented cloudWorker shape
-and `self-hosted/requirements.yaml` (`opt.agent-relay.relayflows`,
+See the cloudWorker section above for the worker values and
+`self-hosted/requirements.yaml` (`opt.agent-relay.relayflows`,
 `opt.relayflows.*`, `req.relayflows.*`) for the full requirement model.
