@@ -162,16 +162,44 @@ A Render layout that follows the
 | Read API, ingest edge | Private services | `ghcr.io/agentworkforce/sessions-pipeline` at the digest in `customer-images.yaml`. The ingest edge introspects every upload with Control (`RELAYCONTROL_INTROSPECT_SECRET`, already generated on `relay-control`). |
 | Summary, metadata, status workers; search indexer | Background workers | The summary worker needs a model provider API key. |
 | HoopDb | A second Render Postgres (16 or later), or a second database | **Standard search profile:** PostgreSQL with `pg_trgm` (`searchIndexer.search.backend: postgres`). No OpenSearch or ClickHouse. Render Postgres supports `pg_trgm` and `btree_gin`. |
-| Locker (session objects) | External S3-compatible bucket (AWS S3 or Cloudflare R2) | `LOCKER_PROVIDER=s3`, `LOCKER_BUCKET`, `LOCKER_REGION`, `LOCKER_ENDPOINT` (for R2: `https://<account>.r2.cloudflarestorage.com`), and static keys `LOCKER_ACCESS_KEY_ID` / `LOCKER_SECRET_ACCESS_KEY` as `sync: false` secrets. Render has no workload identity, so static keys are the only option. |
+| Locker (session objects) | External S3-compatible bucket: AWS S3 or Cloudflare R2 (recommended) | `LOCKER_PROVIDER=s3`, `LOCKER_BUCKET`, `LOCKER_REGION`, `LOCKER_ENDPOINT` (for R2: `https://<account>.r2.cloudflarestorage.com`). Credentials: see [Locker storage and credentials](#locker-storage-and-credentials). |
 
-Then set these on `relay-control`:
+### Locker storage and credentials
+
+- **Where to store objects.** Use AWS S3 or Cloudflare R2 for production or
+  shared Locker storage. [Render Object Storage](https://render.com/object-storage)
+  is S3-compatible but in early access: it is not generally available, and it
+  is not a resource a `render.yaml` Blueprint can declare. For an all-Render
+  setup, a single-instance MinIO private service on a Render persistent disk
+  also works. It has no replication, and its only backups are Render's daily
+  disk snapshots.
+- **AWS S3 with OIDC, not yet verified.** Render-to-AWS OIDC authentication
+  has been generally available for Pro workspaces and higher since July 2026
+  (see Render's [OIDC docs](https://render.com/docs/oidc)). You set
+  `AWS_ROLE_ARN` on a service, and Render provides a web-identity token through
+  `AWS_WEB_IDENTITY_TOKEN_FILE`, so no static AWS keys are needed. It is set up
+  in the AWS console and the Render Dashboard, not in `render.yaml`. In the
+  pipeline the matching mode is `credentials.mode: podIdentity` (no keys; the
+  AWS credential chain). Whether every Sessions service accepts web-identity
+  credentials through that chain has not been verified. The chart notes that
+  the re-arm sweeper and session analysis do not support web identity (IRSA).
+  Prove it on a test install before relying on it.
+- **Static keys.** `LOCKER_ACCESS_KEY_ID` and `LOCKER_SECRET_ACCESS_KEY`, as
+  `sync: false` secrets, are required for R2, MinIO and any setup without OIDC.
+  They are the verified path today.
+
+### Connect relay-control
+
+Set these on `relay-control`:
 
 - `SESSION_READ_API_PUBLIC_URL`: the History edge's origin.
 - `SESSION_READ_API_URL`: the read API's private `http://<hostport>`.
 
 `SESSION_READ_API_SECRET` must also be shared with the read API.
 
-**Database roles: the unverified blocker.** The pipeline's bootstrap creates
+### Database roles: the unverified blocker
+
+The pipeline's bootstrap creates
 several roles (runtime, search, read, ingest) and, for an in-cluster HoopDb,
 sets function privilege defaults as a superuser. Render Postgres gives you one
 owner login, and that login is not a superuser. So:
