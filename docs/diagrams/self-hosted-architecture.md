@@ -142,7 +142,11 @@ flowchart TB
 entirely in-cluster. `cloudWorker` mode enrolls against `relay-control`, which
 serves the `/api/v1/workers/*` family once `flows` is in
 `relay-control.selectedFeatures` (otherwise `403 feature_not_enabled`); see
-[self-hosted Relayflows](../self-hosted-relayflows.md).
+[self-hosted Relayflows](../self-hosted-relayflows.md). The worker's bearer
+token and assignment payloads travel on this link, so `worker.cloudUrl` must
+be an HTTPS endpoint. The in-cluster HTTP Service is allowed only when the
+whole worker-to-relay-control path is encrypted below HTTP (for example a
+service mesh enforcing mTLS between the two pods).
 
 ```mermaid
 flowchart LR
@@ -156,7 +160,7 @@ flowchart LR
     W["relayflows worker Deployment<br/>cloud worker register → start"]
     Routes["relay-control /api/v1/workers/*<br/>register · heartbeat · queue (SSE)<br/>assignments ack | status | storage"]
     Gate["needs flows in selectedFeatures<br/>else 403 feature_not_enabled"]
-    W -->|"worker.cloudUrl http://relay-control<br/>Bearer workerToken"| Routes
+    W -->|"worker.cloudUrl: HTTPS endpoint<br/>Bearer workerToken"| Routes
     Routes -.-> Gate
   end
 ```

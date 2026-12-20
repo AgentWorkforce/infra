@@ -96,18 +96,16 @@ To run a worker against the suite:
 4. Put the token in the Secret named by `relayflows.credentials.existingSecret`
    (key `AGENT_RELAY_WORKER_ENROLLMENT_TOKEN`) and set `relayflows.mode:
    cloudWorker`.
-5. Point `relayflows.worker.cloudUrl` at the control plane. In-cluster that is
-   `http://relay-control` on a fresh layout (or the retained Service name on
-   an existing release; see the
-   [rename guide](control-webapp-chart-rename.md)); the chart default is the
-   hosted Agent Relay Cloud URL.
-   Transport: on `http://`, the worker's bearer token and every assignment
-   payload (workspace env vars and integration tokens) cross the pod network
-   unencrypted. Use the in-cluster HTTP Service only when the whole
-   worker-to-relay-control path is encrypted below HTTP (for example
+5. Point `relayflows.worker.cloudUrl` at the control plane over HTTPS, such
+   as the suite's public API URL; the chart default is the hosted Agent Relay
+   Cloud URL. The worker's bearer token and every assignment payload
+   (workspace env vars and integration tokens) travel on this link.
+   The in-cluster HTTP Service (`relay-control` on a fresh layout, or the
+   retained Service name on an existing release; see the
+   [rename guide](control-webapp-chart-rename.md)) is allowed only when the
+   whole worker-to-relay-control path is encrypted below HTTP, for example
    node-to-node encryption or a service mesh enforcing mTLS between the two
-   pods). A network that is only trusted is not enough. Otherwise
-   `cloudUrl` must be an HTTPS endpoint, such as the public API URL.
+   pods. A network that is only trusted is not enough.
    Egress: with `relayflows.networkPolicy.enabled`, setting
    `relayflows.networkPolicy.egress` replaces the default port-443 rule; only
    DNS stays allowed. The custom list must allow the relay-control pods and
