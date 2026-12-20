@@ -100,9 +100,19 @@ To run a worker against the suite:
    `http://relay-control` on a fresh layout (or the retained Service name on
    an existing release; see the
    [rename guide](control-webapp-chart-rename.md)); the chart default is the
-   hosted Agent Relay Cloud URL. With `relayflows.networkPolicy.enabled`, add
-   an egress rule for the relay-control pods: the default policy allows only
-   DNS and port 443.
+   hosted Agent Relay Cloud URL.
+   Transport: on `http://`, the worker's bearer token and every assignment
+   payload (workspace env vars and integration tokens) cross the pod network
+   unencrypted. Use the in-cluster HTTP Service only when that network is
+   trusted or encrypted (for example node-to-node encryption or a service
+   mesh with mTLS). Otherwise point `cloudUrl` at an HTTPS endpoint, such as
+   the public API URL.
+   Egress: with `relayflows.networkPolicy.enabled`, setting
+   `relayflows.networkPolicy.egress` replaces the default port-443 rule; only
+   DNS stays allowed. The custom list must allow the relay-control pods and
+   every HTTPS destination the worker still needs: model and provider APIs,
+   and the npm registry when `runtimeInstaller.enabled`. Otherwise the
+   worker cannot reach registration.
 
 Through the GKE ingress, the long-lived queue stream relies on the api
 BackendConfig timeout (`gkeIngress.backends.api.timeoutSec`, default 3600);
