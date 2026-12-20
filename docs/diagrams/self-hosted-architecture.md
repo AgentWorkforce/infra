@@ -151,16 +151,16 @@ service mesh enforcing mTLS between the two pods).
 ```mermaid
 flowchart LR
   subgraph Today["Shipped — mode: standalone"]
-    Job["relayflows Job / CronJob<br/>flows run · flows resume<br/>RWO journal PVC"]
+    Job["relayflows Job / CronJob<br/>flows run · flows resume<br/>RWOP journal PVC"]
     Suite["in-cluster suite<br/>relaycast · relay-cloud-api · read API<br/>plain ClusterIP DNS"]
     Job -->|"explicit endpoints + creds via env<br/>no control-plane contact"| Suite
   end
 
   subgraph Worker["Shipped — mode: cloudWorker"]
-    W["relayflows worker Deployment<br/>cloud worker register → start"]
+    W["relayflows worker Deployment<br/>cloud worker register → start<br/>RWOP registration PVC"]
     Routes["relay-control /api/v1/workers/*<br/>register · heartbeat · queue (SSE)<br/>assignments ack | status | storage"]
     Gate["needs flows in selectedFeatures<br/>else 403 feature_not_enabled"]
-    W -->|"worker.cloudUrl: HTTPS endpoint<br/>Bearer workerToken"| Routes
+    W -->|"worker.cloudUrl: HTTPS endpoint<br/>register: enrollmentToken<br/>then Bearer workerToken"| Routes
     Routes -.-> Gate
   end
 ```
