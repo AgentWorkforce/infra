@@ -127,6 +127,7 @@ right type, so false, "" or 0 never pass as an empty list, an empty object or fa
 {{- $selected := or $erase.api.enabled $erase.bytes.enabled -}}
 {{- $scoped := eq (include "sessions-pipeline.operatorSessionErase.stages" .) "scoped" -}}
 {{- if and $scoped (not $global.fenceEnforced) }}{{ fail "operatorSessionErase.stages=scoped requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
+{{- if and $scoped (or (ne (.Values.ingestEdge.ledger | default "sql") "s3") (ne (include "sessions-pipeline.ingestEdge.s3EraseFence" .) "true")) }}{{ fail "operatorSessionErase.stages=scoped requires ingestEdge.ledger=s3 and ingestEdge.s3EraseFence=true (the binary refuses it otherwise)" }}{{ end -}}
 {{- /* The services erase Azure Blob through their own SESSION_ERASE_AZURE_* runtime, which this chart does not wire yet. */ -}}
 {{- if and (or $selected $global.fenceEnforced) (eq .Values.ingestEdge.locker.provider "azure") }}{{ fail "ingestEdge.locker.provider=azure does not support the operator session erase in this chart yet" }}{{ end -}}
 {{- if and $selected (not $global.fenceEnforced) }}{{ fail "operatorSessionErase API or bytes requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}

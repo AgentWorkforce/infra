@@ -849,7 +849,7 @@ class OperatorSessionErase(unittest.TestCase):
             (lambda v: v["operatorSessionErase"].update(stages="on"), "operatorSessionErase.stages must be global or scoped"),
             (lambda v: v["operatorSessionErase"].update(stages=True), "operatorSessionErase.stages must be global or scoped"),
             (lambda v: v["ingestEdge"].update(s3EraseFence="true"), "ingestEdge.s3EraseFence must be a boolean"),
-            # Async admission on the SQL ledger also needs scoped stages (the global proof needs an empty inbox).
+            # Async admission on the SQL ledger: global stages refuse it; scoped needs the S3 ledger.
             (lambda v: (v["ingestEdge"].update(ledger="sql", s3EraseFence=False), v["operatorSessionErase"].update(stages="global"), v.pop("rearmSweeper")), "admission.mode=sync"),
         ]
         for mutate, message in cases:
@@ -858,13 +858,11 @@ class OperatorSessionErase(unittest.TestCase):
                 mutate(values)
                 self.render("sessions-pipeline", values, fail=message)
 
-    def test_scoped_stages_lift_only_admission_and_direct_upload(self):
+    def test_scoped_stages_need_the_s3_ledger_and_its_fence(self):
         values = self.direct_s3_values()
         values["ingestEdge"].update(ledger="sql", s3EraseFence=False)
         values.pop("rearmSweeper")
-        env = self.ingest_env(self.render("sessions-pipeline", values))
-        self.assertEqual(env["SESSION_ERASE_STAGES"]["value"], "scoped")
-        self.assertNotIn("INGEST_S3_ERASE_FENCE", env)
+        self.render("sessions-pipeline", values, fail="operatorSessionErase.stages=scoped requires ingestEdge.ledger=s3 and ingestEdge.s3EraseFence=true")
         # Scoped stages without the fence: refused, as the binary refuses it.
         values["global"]["operatorSessionErase"]["fenceEnforced"] = False
         values["operatorSessionErase"]["api"]["enabled"] = False

@@ -434,20 +434,23 @@ Both values are off by default, and the default render is unchanged.
   the async consumer, upload promotion) refuses a tombstoned session with 409
   `operator_session_erased`. Needs `ledger: s3`.
 - `operatorSessionErase.stages: scoped` renders `SESSION_ERASE_STAGES=scoped`.
-  The erase worker then handles staged payloads per workspace
-  (`src/session-erase/scoped-stages.ts`), not by requiring an empty
-  admission inbox, which never holds on the S3 ledger. It also lifts the
-  `admission.mode: sync` and `uploadDirect.mode: off` requirements on either
-  ledger.
-  - It waits while a payload queued before the erase is still unprocessed.
-  - It then deletes the noncurrent versions of processed inbox and upload-inbox
-    payloads in that workspace. It never deletes the current version, the
-    ledger, the journal or the fences.
-- Needs a services image with `SESSION_ERASE_STAGES`. An older image refuses
-  startup.
-- The eraser's existing `<keyRoot>/*` grants (`s3:ListBucketVersions`,
-  `s3:DeleteObjectVersion`) already cover `<keyRoot>/.admission-inbox/` and
-  `<keyRoot>/.upload-inbox/`. No new permission is needed.
+  - **Requirements.** It needs `ledger: s3`, `s3EraseFence: true`, the worker
+    transition, and a services image with `SESSION_ERASE_STAGES`. An older
+    image refuses startup.
+  - **What it lifts.** The `admission.mode: sync` and `uploadDirect.mode: off`
+    requirements.
+  - **The lifecycle rule.** Processed payload copies (the noncurrent versions an
+    async attempt or a promoted upload leaves) are expired by a bucket lifecycle
+    rule on exactly `<keyRoot>/.admission-inbox/` and `<keyRoot>/.upload-inbox/`.
+    The rule must be `NoncurrentVersionExpiration` with `NoncurrentDays` 1 to 7,
+    with no tag or size filter. It never touches a current version: queued
+    attempts, the S3 ledger, the journal and the fences stay.
+  - **The eraser check.** The eraser reads the rule before each erase. Without
+    it, the receipt fails retryably with `staged_lifecycle_missing`. The
+    standard eraser policy already grants `s3:GetLifecycleConfiguration`.
+  - **Self-host kit.** The kit's doctor and `08-session-erase.sh` still flag
+    any expiring rule under `<keyRoot>/`, so the kit does not support scoped
+    yet.
 - The ClickHouse read index is still refused.
 
 ### Operator steps on self-host
