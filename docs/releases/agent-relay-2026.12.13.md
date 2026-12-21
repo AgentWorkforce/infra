@@ -108,10 +108,17 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
 1. **Back up the Control database first.** relay-control applies migrations
    `0112` to `0145` on start, forward only. A Helm rollback leaves them
    applied; running 0.5.49 again needs the backup restored.
-2. Mirror the relay-control `0.5.62` digest into your registry if you pin a
-   mirror, and the relay-webapp digest (sessions-pipeline is unchanged).
-3. Upgrade as usual (`helm upgrade` with your values, or the recipe's
-   `update.sh 2026.12.13`; its kit is unchanged from 2026.12.12).
+2. Mirror the relay-control and relay-webapp digests from
+   [`pins.json`](../../releases/agent-relay-2026.12.13/pins.json) into your
+   registry if you pin a mirror (sessions-pipeline is unchanged).
+3. Upgrade with the recipe's `update.sh 2026.12.13` (its kit is unchanged
+   from 2026.12.12), or with `helm upgrade` and the release's image overlay
+   after your profile:
+   `-f values-<platform>.yaml -f releases/agent-relay-2026.12.13/values.yaml`
+   (then your own values). The `values-gcp.yaml`, `values-eks.yaml` and
+   `values-eks-rds-native.yaml` profiles still pin the 2026.12.12
+   relay-control and relay-webapp images, so a profile alone keeps the old
+   ones. If you mirror, point the overlay's repositories at your mirror.
 
 Migration notes:
 
