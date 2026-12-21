@@ -51,13 +51,6 @@ services:
     envVars:
       - key: PORT
         value: "10000"
-      # Self-reference: exposes this service's onrender.com hostname under a
-      # declared key, so relay-control can read it with envVarKey.
-      - key: EDGE_EXTERNAL_HOSTNAME
-        fromService:
-          type: web
-          name: agent-relay
-          envVarKey: RENDER_EXTERNAL_HOSTNAME
       - key: CONTROL_HOSTPORT
         fromService:
           type: pserv
@@ -85,13 +78,6 @@ services:
     envVars:
       - key: PORT
         value: "8787"
-      # Self-reference: this service's onrender.com hostname under a declared
-      # key, which relay-control reads with envVarKey.
-      - key: RELAYCAST_EXTERNAL_HOSTNAME
-        fromService:
-          type: web
-          name: relaycast
-          envVarKey: RENDER_EXTERNAL_HOSTNAME
       # /internal admin API: Control creates the default workspace's Relaycast
       # workspace through it. On a public URL it is protected only by this
       # secret.
@@ -179,11 +165,14 @@ services:
           type: web
           name: relaycast
           property: hostport
+      # Render's default variable on the relaycast service (its onrender.com
+      # hostname). Render refuses a reference to another service's reference
+      # variable, so this points at the default directly.
       - key: RELAYCAST_PUBLIC_HOSTNAME
         fromService:
           type: web
           name: relaycast
-          envVarKey: RELAYCAST_EXTERNAL_HOSTNAME
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
       - key: RELAYCAST_INTERNAL_SECRET
         fromService:
           type: web
@@ -196,7 +185,7 @@ services:
         fromService:
           type: web
           name: agent-relay
-          envVarKey: EDGE_EXTERNAL_HOSTNAME
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
 
   - type: pserv
     name: relay-webapp

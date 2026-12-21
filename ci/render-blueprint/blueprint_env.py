@@ -9,8 +9,9 @@ service with exactly the environment the Blueprint declares:
   sync: false       -> SMOKE_<KEY> from this process's environment
   fromDatabase      -> the compose `db` service (owner password: SMOKE_DB_OWNER_PASSWORD)
   fromService       -> hostport: <compose service>:<its PORT>; envVarKey: that
-                       service's resolved value, including Render's defaults and
-                       self-references; `slug` is refused (workflow services only)
+                       service's value or one of Render's defaults; a reference
+                       to another reference variable is refused (Render's
+                       validator refuses it too), and so is `slug` (workflows only)
   (web services)    -> Render's defaults RENDER_EXTERNAL_HOSTNAME=<name>-smoke.onrender.com
                        and RENDER_EXTERNAL_URL=https://<that hostname>
 
@@ -97,43 +98,38 @@ def main(blueprint_path, out_dir):
                 if not value:
                     fail(f"{name}.{key} is sync: false; set SMOKE_{key}")
                 env[key] = value
-    # Pass 2: references, repeated so a reference may point at another one
-    # (a self-reference to a Render default, read by a second service).
-    pending = [
-        (name, entry)
-        for name, svc in services.items()
-        for entry in svc.get("envVars", [])
-        if "fromDatabase" in entry or "fromService" in entry
-    ]
-    while pending:
-        unresolved = []
-        for name, entry in pending:
-            key, env = entry["key"], resolved[name]
+    # Pass 2: references. Like Render, an envVarKey may name a literal,
+    # generated or prompted variable, or a Render default, but not another
+    # reference variable ("cannot refer to reference env vars").
+    for name, svc in services.items():
+        env = resolved[name]
+        for entry in svc.get("envVars", []):
+            key = entry["key"]
             if "fromDatabase" in entry:
                 ref = entry["fromDatabase"]
                 env[key] = database_property(ref["name"], ref["property"])
+                continue
+            if "fromService" not in entry:
                 continue
             ref = entry["fromService"]
             target = services.get(ref["name"]) or fail(f"{name}.{key} names an undeclared service {ref['name']}")
             if target["type"] != ref["type"]:
                 fail(f"{name}.{key}: {ref['name']} is {target['type']}, not {ref['type']}")
             if "envVarKey" in ref:
-                source = resolved[ref["name"]]
-                if ref["envVarKey"] in source:
-                    env[key] = source[ref["envVarKey"]]
-                elif any(e["key"] == ref["envVarKey"] for e in target.get("envVars", [])):
-                    unresolved.append((name, entry))
-                else:
+                declared = {e["key"]: e for e in target.get("envVars", [])}
+                target_entry = declared.get(ref["envVarKey"], {})
+                if "fromService" in target_entry or "fromDatabase" in target_entry:
+                    fail(f"{name}.{key}: Render cannot refer to reference env var {ref['name']}.{ref['envVarKey']}")
+                source = {**render_defaults(target), **{k: v for k, v in resolved[ref["name"]].items() if k in declared}}
+                if ref["envVarKey"] not in source:
                     fail(f"{name}.{key}: {ref['name']} declares no {ref['envVarKey']}")
+                env[key] = source[ref["envVarKey"]]
             elif ref.get("property") == "hostport":
                 env[key] = f"{COMPOSE_SERVICE[ref['name']]}:{declared_port(ref['name'])}"
             elif ref.get("property") == "slug":
                 fail(f"{name}.{key}: Render resolves `slug` for workflow services only")
             else:
                 fail(f"{name}.{key}: unsupported fromService reference {ref}")
-        if len(unresolved) == len(pending):
-            fail(f"circular references: {[f'{n}.{e['key']}' for n, e in unresolved]}")
-        pending = unresolved
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

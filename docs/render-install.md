@@ -167,7 +167,8 @@ A Render layout that follows the
 ### Locker storage and credentials
 
 - **Where to store objects.** Use AWS S3 or Cloudflare R2 for production or
-  shared Locker storage. [Render Object Storage](https://render.com/object-storage)
+  shared Locker storage (see Render's
+  [AWS mapping guide](https://render.com/articles/how-does-render-map-to-aws-lambda-sqs-sns-and-s3)). [Render Object Storage](https://render.com/object-storage)
   is S3-compatible but in early access: it is not generally available, and it
   is not a resource a `render.yaml` Blueprint can declare. For an all-Render
   setup, a single-instance MinIO private service on a Render persistent disk
@@ -216,8 +217,8 @@ owner login, and that login is not a superuser. So:
 **`relay-control` pre-deploy fails with "EDGE_PUBLIC_HOSTNAME is empty" (or
 "RELAYCAST_PUBLIC_HOSTNAME is empty").** Control learns the public URLs of the
 `agent-relay` and `relaycast` services from their `onrender.com` hostnames,
-which each service exposes to the Blueprint as a self-reference. If Render
-leaves the reference empty, copy each service's URL from the top of its page in
+which the Blueprint reads from each service's `RENDER_EXTERNAL_HOSTNAME`. If
+Render leaves the reference empty, copy each service's URL from the top of its page in
 the Render Dashboard into `relay-control`'s Environment tab:
 `SELFHOST_PUBLIC_URL` for `agent-relay`, `RELAYCAST_PUBLIC_URL` for
 `relaycast`. Then redeploy.
@@ -257,10 +258,10 @@ Each of these can only be settled by deploying on a real Render account:
 
 - Whether the Render Postgres owner login has `CREATEROLE`. The core tier needs
   it once; the Sessions tier needs it for several roles.
-- Whether a cross-service `envVarKey` reference resolves to a value the other
-  service self-references from `RENDER_EXTERNAL_HOSTNAME`. Render documents
-  each half but not the combination. If it does not resolve, Control fails
-  with the guidance above.
+- Whether a cross-service `envVarKey` reference to another service's
+  `RENDER_EXTERNAL_HOSTNAME` resolves at deploy time. Render's Blueprint
+  validator accepts it (a reference to another service's *reference* variable
+  is refused). If it resolves empty, Control fails with the guidance above.
 - The exact `X-Forwarded-For` chain from Render's proxy, which decides
   `SELFHOST_TRUSTED_PROXIES`.
 - WebSocket and server-sent-event behaviour through the Render proxy and the

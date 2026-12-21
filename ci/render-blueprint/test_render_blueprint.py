@@ -164,19 +164,26 @@ class Blueprint(unittest.TestCase):
                 if ref.get("property") == "slug":
                     self.assertEqual(ref["type"], "workflow", f"{name}.{key}")
 
-    def test_public_hostnames_come_from_self_references(self):
-        # Each web service copies its own RENDER_EXTERNAL_HOSTNAME (Render's
-        # documented self-reference) into a declared key that Control reads.
+    def test_public_hostnames_reference_render_defaults(self):
+        # Control reads each web service's own RENDER_EXTERNAL_HOSTNAME. Render's
+        # validator refuses a reference to another service's reference variable
+        # ("cannot refer to reference env vars"), so no copy in between.
         control = env_entries("relay-control")
         for key, service in (("EDGE_PUBLIC_HOSTNAME", "agent-relay"), ("RELAYCAST_PUBLIC_HOSTNAME", "relaycast")):
             ref = control[key]["fromService"]
-            self.assertEqual((ref["name"], ref["type"]), (service, "web"), key)
-            own = env_entries(service)[ref["envVarKey"]]["fromService"]
-            self.assertEqual(
-                (own["name"], own["type"], own.get("envVarKey")),
-                (service, "web", "RENDER_EXTERNAL_HOSTNAME"),
-                f"{service}.{ref['envVarKey']} must self-reference RENDER_EXTERNAL_HOSTNAME",
-            )
+            self.assertEqual((ref["name"], ref["type"], ref.get("envVarKey")), (service, "web", "RENDER_EXTERNAL_HOSTNAME"), key)
+
+    def test_no_references_to_reference_variables(self):
+        for name in SERVICES:
+            for key, entry in env_entries(name).items():
+                ref = entry.get("fromService", {})
+                if "envVarKey" not in ref:
+                    continue
+                target = env_entries(ref["name"]).get(ref["envVarKey"], {})
+                self.assertFalse(
+                    "fromService" in target or "fromDatabase" in target,
+                    f"{name}.{key} refers to the reference variable {ref['name']}.{ref['envVarKey']}",
+                )
 
     def test_control_migrates_before_deploy(self):
         self.assertEqual(
