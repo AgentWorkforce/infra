@@ -7,14 +7,15 @@ Tag `agent-relay-2026.12.13`.
 | Component | Image | Source |
 | --- | --- | --- |
 | relay-control | `sha256:c854d2165e29…` (0.5.62) | relay-control `bb40dd23` |
-| relay-webapp | `sha256:26a88b8645f4…` (unchanged) | relay-web `00d5db54` |
+| relay-webapp | `sha256:974986dfc274…` | relay-web `7491cff5` |
 | sessions-pipeline | `sha256:10848c5ea79c…` (unchanged) | relayhistory-pipeline `36d1e3d4` |
 
 The full digests are in
 [`releases/agent-relay-2026.12.13/pins.json`](../../releases/agent-relay-2026.12.13/pins.json).
 
 relay-control moves from 0.5.49 (`0de8e2c8`) to 0.5.62: 71 commits and 28
-forward-only migrations (`0112` to `0145`). The chart moves from 0.7.135 to
+forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
+`00d5db54` to `7491cff5` (16 commits). The chart moves from 0.7.135 to
 0.7.151.
 
 ## What changed since 2026.12.12
@@ -60,6 +61,27 @@ forward-only migrations (`0112` to `0145`). The chart moves from 0.7.135 to
   class; environment-scoped self-redeem.
 - **Identity:** AWS login aligned; Microsoft scoped to the app host.
 
+### Dashboard (relay-web `00d5db54` → `7491cff5`)
+
+- **Sign-in:** signed-out visitors go to relay-control's `/login`, which
+  offers every configured method, invite redemption and the forced password
+  change. `#/sign-in` links hand over to it; the in-app sign-in card is
+  removed. The chart already routes `/login` to relay-control (#235).
+- **Sharing:** share one session by link and read sessions shared with you;
+  choose whether a link shows a short preview before sign-in; share with a
+  directory group by its display name (#220, #230, #213).
+- **Relay Connect:** pages to create, read along and end Connect chats, one
+  agent code at a time, and the host can remove the guest (#228, #231, #232).
+- **Settings:** the `guest` organization role (#225).
+- **Sessions:** retry an empty event history when recorded turns are missing,
+  and clearer empty results and labels (#215, #226). Delete own session
+  (#206) shows only when Control reports `session_delete_own`, which it does
+  when the sessions pipeline advertises owner-only erase.
+- **Public `/downloads`:** a signed-out page listing Desktop builds (#235,
+  #236). It reads relay-control's site-downloads feed, which 0.5.62 does not
+  have yet, so it shows "Desktop downloads aren't available yet."; signed-in
+  users still get the workspace downloads card.
+
 ### Chart (0.7.135 → 0.7.151)
 
 - Public session share links route to Control (#788). The Share transcript
@@ -86,10 +108,17 @@ forward-only migrations (`0112` to `0145`). The chart moves from 0.7.135 to
 1. **Back up the Control database first.** relay-control applies migrations
    `0112` to `0145` on start, forward only. A Helm rollback leaves them
    applied; running 0.5.49 again needs the backup restored.
-2. Mirror the relay-control `0.5.62` digest into your registry if you pin a
-   mirror (relay-webapp and sessions-pipeline are unchanged).
-3. Upgrade as usual (`helm upgrade` with your values, or the recipe's
-   `update.sh 2026.12.13`; its kit is unchanged from 2026.12.12).
+2. Mirror the relay-control and relay-webapp digests from
+   [`pins.json`](../../releases/agent-relay-2026.12.13/pins.json) into your
+   registry if you pin a mirror (sessions-pipeline is unchanged).
+3. Upgrade with the recipe's `update.sh 2026.12.13` (its kit is unchanged
+   from 2026.12.12), or with `helm upgrade` and the release's image overlay
+   after your profile:
+   `-f values-<platform>.yaml -f releases/agent-relay-2026.12.13/values.yaml`
+   (then your own values). The `values-gcp.yaml`, `values-eks.yaml` and
+   `values-eks-rds-native.yaml` profiles still pin the 2026.12.12
+   relay-control and relay-webapp images, so a profile alone keeps the old
+   ones. If you mirror, point the overlay's repositories at your mirror.
 
 Migration notes:
 
@@ -113,8 +142,8 @@ Upgrading from 2026.12.11 or earlier also needs the steps in
 
 ## Not verified
 
-- No replica or customer install has run relay-control 0.5.62 or chart
-  0.7.151 yet; this release was not upgrade-tested on the verification
+- No replica or customer install has run relay-control 0.5.62, relay-webapp
+  `974986df` or chart 0.7.151 yet; this release was not upgrade-tested on the verification
   replica.
 - The 28 migrations have not been applied to a copy of a production Control
   database.
