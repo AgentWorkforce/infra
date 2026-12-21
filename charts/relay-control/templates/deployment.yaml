@@ -91,6 +91,10 @@ spec:
             - name: SELFHOST_RELAYGATE_POLICY_SECRET
               valueFrom: { secretKeyRef: { name: {{ $cp.policySecret.name | quote }}, key: {{ $cp.policySecret.key | quote }} } }
             {{- end }}
+            {{- /* relaygate's session access writers, only when a secret is set. */}}
+            {{- with include "relay-control.relaygateSessionAccessEnv" . | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if ne .Values.services.relayhistoryBackend "native" }}
             - { name: RELAYHISTORY_URL, value: {{ .Values.services.relayhistoryUrl | quote }} }
             - { name: RELAYHISTORY_PUBLIC_URL, value: {{ .Values.services.relayhistoryPublicUrl | quote }} }

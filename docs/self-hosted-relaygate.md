@@ -695,6 +695,28 @@ global:
 
 Both Secrets are read by relaygate and relay-control from this one place, so they can't drift. Network paths: relaygate reaches relay-control on its Service port (relay-control's NetworkPolicy admits relaygate under gate-only when it lists `ingressFrom`, and the default admits the namespace), and relay-control reaches the admin API on relaygate's main port, which relaygate's policy leaves open; relaygate's internal Sessions listener stays relay-control-only. Rendering fails without gate-only or components.control, without either Secret, with `pull` but not `enabled`, with a Control Service name or port that doesn't match relay-control's, with the policy secret equal to the introspection secret, with a second `relaygate.secrets.adminToken`, and with `pull` plus `relaygate.existingConfigMap`. Every relay-control URL env, `SELFHOST_RELAYGATE_ADMIN_URL` included, is checked in CI to be a bare origin.
 
+### Session access writers (opt-in)
+
+relaygate main 4913a75 and later has two service principals that write session access for relay-control when no person's credential is involved (relaygate `docs/contract.md`, "Runtime session access"): the deny-only recovery writer (`svc:session-recovery`, `RELAYGATE_SESSION_RECOVERY_SECRET`) and the defaults writer (`svc:session-defaults`, `RELAYGATE_SESSION_DEFAULTS_SECRET`). Each has its own secret, and a `_PREVIOUS` secret is accepted during a rotation. They're served only on relaygate's internal Sessions listener (`SESSIONS_PORT`), so they need gate-only. With a secret unset, its routes answer 404. Nothing renders by default. The chart's pinned v0.1.3 image doesn't read them, and relay-control needs an image that does. The chart can't check either image.
+
+Create each Secret first. Every value must be at least 32 characters and differ from each other and from every other relaygate secret, or relaygate refuses to start. Then set:
+
+```yaml
+relaygate:
+  secrets:
+    sessionRecoverySecret: { name: relaygate-session-recovery, key: current }
+    # sessionRecoverySecretPrevious: { name: relaygate-session-recovery, key: previous }  # rotation only
+    sessionDefaultsSecret: { name: relaygate-session-defaults, key: current }
+    # sessionDefaultsSecretPrevious: { name: relaygate-session-defaults, key: previous }  # rotation only
+relay-control:
+  relaygateSessionAccess:
+    recoverySecret: { name: relaygate-session-recovery, key: current }  # = relaygate's; checked
+    defaultsSecret: { name: relaygate-session-defaults, key: current }  # = relaygate's; checked
+    # sessionsUrl: ""   # RELAYGATE_SESSIONS_URL; empty derives http://<relaygate>-sessions.<ns>.svc.cluster.local:<sessionsPort>
+```
+
+relay-control gets `RELAYGATE_SESSIONS_URL` (relaygate's internal Sessions listener, the same origin as its gate-only `SESSION_READ_API_URL`) and the current secret of each writer it holds. relaygate may hold a secret before relay-control does. To roll out or rotate, first upgrade with relaygate holding the new secret (and the old one as `*Previous`), then switch relay-control, then clear `*Previous`. Rendering fails when a `*Previous` is set without its current secret, when the writer secrets are set without gate-only or `proxy.sessionsUrl`, when two relaygate secrets share one Secret key, when relay-control's reference isn't relaygate's current one, and when relay-control's `sessionsUrl` isn't relaygate's listener.
+
 ### Existing sessions: adopt them once
 
 Sessions uploaded before relaygate was in front of Sessions have no relaygate

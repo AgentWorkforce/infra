@@ -59,6 +59,7 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- with include "relay-control.sessionReadApiUrl" . }}{{ if not (regexMatch "^https?://[^/?#@]+/?$" .) }}{{ fail (printf "relay-control: SESSION_READ_API_URL would be %s; it must be an http(s) origin with no path, credentials, query or fragment" .) }}{{ end }}{{ end -}}
 {{- include "relay-control.historyUpload.validate" . -}}
 {{- include "relay-control.validateAdapters" . -}}
+{{- include "relay-control.validateRelaygateSessionAccess" . -}}
 {{- $image := include "relay-control.image" . -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) -}}
 {{- if not (kindIs "slice" .Values.selectedFeatures) }}{{ fail "selectedFeatures must be a list or null" }}{{ end -}}
@@ -210,6 +211,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_DELEGATION_SIGNING_KEY_FILE" "SELFHOST_SKIP_CHAT_KEY" "SELFHOST_SKIP_CHAT_KEY_FILE"
   "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" "SESSION_SHARES_ENABLED" -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) }}{{ $managed = append $managed "SELFHOST_FEATURES" }}{{ end -}}
+{{- if include "relay-control.relaygateSessionAccess" . | fromJson }}{{ $managed = concat $managed (list "RELAYGATE_SESSIONS_URL" "RELAYGATE_SESSION_RECOVERY_SECRET" "RELAYGATE_SESSION_DEFAULTS_SECRET") }}{{ end -}}
 {{- if .Values.services.sessionReadMintIncludeRole }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_ROLE" }}{{ end -}}
 {{- if not (kindIs "invalid" .Values.services.sessionReadMintIncludeReaderKind) }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_READER_KIND" }}{{ end -}}
 {{- if .Values.services.relayhistoryReadApiUrl }}{{ $managed = concat $managed (list "RELAYHISTORY_READ_API_URL" "RELAYHISTORY_READ_API_EVENTS") }}{{ end -}}
@@ -789,6 +791,67 @@ agent-relay umbrella, gate-only installs). */ -}}
 {{- $g := dig "relaygate" dict (.Values.global | default dict) | default dict -}}
 {{- if and (dig "controlPolicy" "enabled" false $g) (dig "gateOnly" "enabled" false $g) }}true{{ end -}}
 {{- end }}
+
+{{- /* relaygate's session access writers (relaygateSessionAccess): the env this
+renders, as JSON {url, recovery, defaults} with each secret {name, key}, or
+"{}" when neither secret is set (nothing renders). url is sessionsUrl, else
+relaygate's internal Sessions listener derived from global.relaygate.gateOnly. */ -}}
+{{- define "relay-control.relaygateSessionAccess" -}}
+{{- $a := .Values.relaygateSessionAccess | default dict -}}
+{{- if not (kindIs "map" $a) }}{{ fail "relaygateSessionAccess must be an object" }}{{ end -}}
+{{- $refs := dict -}}
+{{- range $name := list "recoverySecret" "defaultsSecret" }}
+{{- $ref := index $a $name | default dict -}}
+{{- if not (kindIs "map" $ref) }}{{ fail (printf "relaygateSessionAccess.%s must be {name, key}" $name) }}{{ end -}}
+{{- if dig "name" "" $ref }}{{ $_ := set $refs $name (dict "name" (toString $ref.name) "key" (toString (dig "key" "" $ref | default ""))) }}{{ end -}}
+{{- end }}
+{{- if $refs -}}
+{{- $url := trim (toString (dig "sessionsUrl" "" $a | default "")) -}}
+{{- $g := dig "relaygate" "gateOnly" dict (.Values.global | default dict) | default dict -}}
+{{- if and (not $url) (dig "enabled" false $g) -}}
+{{- $gate := dig "serviceName" "" $g | default (ternary .Release.Name (printf "%s-relaygate" .Release.Name) (contains "relaygate" .Release.Name)) | trunc 63 | trimSuffix "-" -}}
+{{- $url = printf "http://%s-sessions.%s.svc.cluster.local:%d" ($gate | trunc 54 | trimSuffix "-") .Release.Namespace (int (dig "sessionsPort" 0 $g)) -}}
+{{- end -}}
+{{- $_ := set $refs "url" $url -}}
+{{- end -}}
+{{- $refs | toJson -}}
+{{- end }}
+
+{{- define "relay-control.validateRelaygateSessionAccess" -}}
+{{- $w := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- if $w -}}
+{{- $object := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" -}}
+{{- range $name := list "recoverySecret" "defaultsSecret" }}
+{{- with index $w $name }}
+{{- if or (gt (len .name) 253) (not (regexMatch $object .name)) }}{{ fail (printf "relaygateSessionAccess.%s.name must be a Kubernetes Secret name" $name) }}{{ end -}}
+{{- if or (not .key) (gt (len .key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" .key)) }}{{ fail (printf "relaygateSessionAccess.%s.key must be a Kubernetes Secret data key" $name) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- if and $w.recoverySecret $w.defaultsSecret (eq $w.recoverySecret.name $w.defaultsSecret.name) (eq $w.recoverySecret.key $w.defaultsSecret.key) }}{{ fail "relaygateSessionAccess.recoverySecret and defaultsSecret must be different Secret keys: relaygate refuses two writers with one secret" }}{{ end -}}
+{{- if not $w.url }}{{ fail "relaygateSessionAccess needs sessionsUrl (relaygate's internal Sessions listener) unless global.relaygate.gateOnly.enabled derives it" }}{{ end -}}
+{{- if not (regexMatch "^https?://[^/?#@]+/?$" $w.url) }}{{ fail (printf "relay-control: RELAYGATE_SESSIONS_URL would be %s; it must be an http(s) origin with no path, credentials, query or fragment" $w.url) }}{{ end -}}
+{{- if and (dig "relaygate" "gateOnly" "enabled" false (.Values.global | default dict)) (lt (int (dig "relaygate" "gateOnly" "sessionsPort" 0 (.Values.global | default dict))) 1) (not (trim (toString (dig "sessionsUrl" "" (.Values.relaygateSessionAccess | default dict) | default "")))) }}{{ fail "relay-control: relaygateSessionAccess with global.relaygate.gateOnly.enabled needs global.relaygate.gateOnly.sessionsPort (relaygate's internal Sessions listener)" }}{{ end -}}
+{{- else if trim (toString (dig "sessionsUrl" "" (.Values.relaygateSessionAccess | default dict) | default "")) -}}
+{{- fail "relaygateSessionAccess.sessionsUrl needs relaygateSessionAccess.recoverySecret or defaultsSecret" -}}
+{{- end -}}
+{{- end }}
+
+{{- define "relay-control.relaygateSessionAccessEnv" -}}
+{{- $w := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- if $w }}
+- { name: RELAYGATE_SESSIONS_URL, value: {{ $w.url | quote }} }
+{{- with $w.recoverySecret }}
+- name: RELAYGATE_SESSION_RECOVERY_SECRET
+  valueFrom:
+    secretKeyRef: { name: {{ .name | quote }}, key: {{ .key | quote }} }
+{{- end }}
+{{- with $w.defaultsSecret }}
+- name: RELAYGATE_SESSION_DEFAULTS_SECRET
+  valueFrom:
+    secretKeyRef: { name: {{ .name | quote }}, key: {{ .key | quote }} }
+{{- end }}
+{{- end }}
+{{- end -}}
 
 {{- /* relaygate's in-cluster admin origin (its main Service; the admin API is on it). */ -}}
 {{- define "relay-control.relaygateAdminUrl" -}}

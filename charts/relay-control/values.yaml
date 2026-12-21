@@ -413,6 +413,25 @@ sessionErasureApi:
   existingSecret: ""
   secretKey: SESSION_ERASE_API_SECRET
 
+# relaygate's session access writers (relaygate 4913a75 or later; relay-control
+# #546), unset by default: nothing renders until a secret is set. Control calls
+# them on relaygate's internal Sessions listener when no person's credential
+# is involved. Each secret must be the same Secret key as relaygate's (in the
+# agent-relay umbrella, relaygate.secrets.sessionRecoverySecret and
+# sessionDefaultsSecret; the umbrella checks). Needs a relay-control image
+# that reads them; older images ignore them.
+relaygateSessionAccess:
+  # RELAYGATE_SESSIONS_URL, rendered with either secret: relaygate's internal
+  # Sessions listener, an http(s) origin with no path. Empty derives it from
+  # global.relaygate.gateOnly (http://<relaygate>-sessions.<ns>.svc.cluster.local:<sessionsPort>,
+  # the same origin as SESSION_READ_API_URL); required without gate-only.
+  sessionsUrl: ""
+  # RELAYGATE_SESSION_RECOVERY_SECRET: the deny-only recovery writer
+  # (svc:session-recovery).
+  recoverySecret: { name: "", key: secret }
+  # RELAYGATE_SESSION_DEFAULTS_SECRET: the defaults writer (svc:session-defaults).
+  defaultsSecret: { name: "", key: secret }
+
 # Deployment default for session sharing. Both unset by default, which keeps
 # Control's built-in behaviour. Needs a Control image that implements them;
 # an image without it ignores the variables.

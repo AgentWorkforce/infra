@@ -21,6 +21,7 @@
 {{- include "agent-relay.validateOperatorSessionErase" . }}
 {{- include "agent-relay.validateGateOnly" . }}
 {{- include "agent-relay.validateControlPolicy" . }}
+{{- include "agent-relay.validateRelaygateSessionAccess" . }}
 {{- if and (eq (dig "relaygate" "upstreamAuth" "enabled" false (.Values.global | default dict) | toString) "true") (not (dig "relaygate" false (.Values.components | default dict))) }}{{ fail "global.relaygate.upstreamAuth.enabled requires components.relaygate (relaygate signs the upstream requests)" }}{{ end }}
 {{- include "agent-relay.validateUpstreamAuth" . }}
 {{- end }}
@@ -347,6 +348,36 @@ can't derive for its children: the Control Service relaygate pulls from. */ -}}
 {{- $want := dig "controlServiceName" "" $cp | default (printf "%s-relay-control" .Release.Name | trunc 63 | trimSuffix "-") -}}
 {{- if ne $want $controlService }}{{ fail (printf "global.relaygate.controlPolicy.controlServiceName must be the relay-control Service %s (relaygate pulls the policy from it)" $controlService) }}{{ end -}}
 {{- if ne (int (dig "controlServicePort" 80 $cp)) (int (dig "service" "port" 80 $control)) }}{{ fail (printf "global.relaygate.controlPolicy.controlServicePort must equal relay-control.service.port (%v)" (dig "service" "port" 80 $control)) }}{{ end -}}
+{{- end -}}
+{{- end }}
+
+{{- /* relaygate's session access writers: with relaygate built in, each secret
+relay-control holds (relay-control.relaygateSessionAccess) must be the same
+Secret key relaygate holds as its current one (relaygate.secrets), and
+relay-control calls relaygate's own internal Sessions listener. relaygate may
+hold a secret relay-control doesn't yet (rotation and rollout set relaygate
+first). */ -}}
+{{- define "agent-relay.validateRelaygateSessionAccess" -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $access := dig "relaygateSessionAccess" dict $control | default dict -}}
+{{- if and (kindIs "map" $access) (dig "control" true (.Values.components | default dict)) (dig "relaygate" false (.Values.components | default dict)) -}}
+{{- $gate := .Values.relaygate | default dict -}}
+{{- $any := false -}}
+{{- range $pair := list (list "recoverySecret" "sessionRecoverySecret") (list "defaultsSecret" "sessionDefaultsSecret") }}
+{{- $have := index $access (index $pair 0) | default dict -}}
+{{- if and (kindIs "map" $have) (dig "name" "" $have) }}
+{{- $any = true -}}
+{{- $want := dig "secrets" (index $pair 1) dict $gate | default dict -}}
+{{- if or (ne (toString (dig "name" "" $have)) (toString (dig "name" "" $want))) (ne (toString (dig "key" "secret" $have)) (toString (dig "key" "secret" $want))) }}{{ fail (printf "relay-control.relaygateSessionAccess.%s must be relaygate.secrets.%s {name: %s, key: %s}: relay-control calls relaygate's session access writer with relaygate's own secret" (index $pair 0) (index $pair 1) (toString (dig "name" "" $want)) (toString (dig "key" "secret" $want))) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- if $any }}
+{{- if not (include "agent-relay.gateOnly" .) }}{{ fail "relay-control.relaygateSessionAccess with the built-in relaygate needs global.relaygate.gateOnly.enabled: the writers are served only on relaygate's internal Sessions listener" }}{{ end -}}
+{{- $url := trim (toString (dig "sessionsUrl" "" $access | default "")) -}}
+{{- $g := .Values.global.relaygate.gateOnly -}}
+{{- $listener := printf "http://%s-sessions.%s.svc.cluster.local:%d" (include "agent-relay.gate.serviceName" . | trunc 54 | trimSuffix "-") .Release.Namespace (int (dig "sessionsPort" 0 $g)) -}}
+{{- if and $url (ne (trimSuffix "/" $url) $listener) }}{{ fail (printf "relay-control.relaygateSessionAccess.sessionsUrl must be empty or relaygate's internal Sessions listener %s" $listener) }}{{ end -}}
+{{- end }}
 {{- end -}}
 {{- end }}
 

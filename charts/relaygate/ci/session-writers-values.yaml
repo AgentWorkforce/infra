@@ -1,0 +1,31 @@
+# Session access writers (relaygate 4913a75 or later) on a sessions-only
+# gate: the recovery and defaults writers' secrets, each with a previous one
+# for a rotation, served on the internal Sessions listener (SESSIONS_PORT).
+image:
+  digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
+policy:
+  enrollmentKeys:
+    - { id: slack-bridge, gid: 22, sha256: "1111111111111111111111111111111111111111111111111111111111111111", namePrefix: "slack-" }
+  controlPrincipals:
+    - { match: { orgIds: ["org_example"] }, gid: 11 }
+proxy:
+  sessionsUrl: https://history.example.com
+  sessionsUploadUrl: http://session-ingest-api:8080
+  sessionsReadUrl: http://session-read-api:8080
+  sessionsHosts: [history.example.com]
+control:
+  introspectUrl: http://relay-control:8080/internal/v1/auth/introspect
+  sessionIngestAudience: https://history.example.com
+secrets:
+  relaycontrolIntrospectSecret: { name: relaygate-control, key: introspect-secret }
+  sessionsInternalSecret: { name: relaygate-sessions-internal, key: secret }
+  sessionRecoverySecret: { name: relaygate-session-recovery, key: current }
+  sessionRecoverySecretPrevious: { name: relaygate-session-recovery, key: previous }
+  sessionDefaultsSecret: { name: relaygate-session-defaults, key: current }
+  sessionDefaultsSecretPrevious: { name: relaygate-session-defaults, key: previous }
+global:
+  relaygate:
+    gateOnly:
+      enabled: true
+      scope: sessions
+      sessionsPort: 8081

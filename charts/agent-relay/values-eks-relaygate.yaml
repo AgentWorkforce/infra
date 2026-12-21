@@ -80,6 +80,22 @@ relaygate:
     # session adopt. Create the Secret first (at least 24 characters); reach
     # the endpoints only through kubectl port-forward, /admin is never routed.
     adminToken: { name: relaygate-admin, key: token }
+    # Optional, unset by default: the session access writers' secrets
+    # (relaygate 4913a75 or later; charts/relaygate/values.yaml). Create each
+    # Secret first: at least 32 characters, different from every other
+    # relaygate secret. A *Previous only during a rotation.
+    # sessionRecoverySecret: { name: relaygate-session-recovery, key: current }
+    # sessionRecoverySecretPrevious: { name: relaygate-session-recovery, key: previous }
+    # sessionDefaultsSecret: { name: relaygate-session-defaults, key: current }
+    # sessionDefaultsSecretPrevious: { name: relaygate-session-defaults, key: previous }
+# Optional, with the writer secrets above (a relay-control image that reads
+# them): relay-control calls the writers with the same Secret keys (the chart
+# checks) on relaygate's internal Sessions listener (RELAYGATE_SESSIONS_URL,
+# derived). Merge into your relay-control values.
+# relay-control:
+#   relaygateSessionAccess:
+#     recoverySecret: { name: relaygate-session-recovery, key: current }
+#     defaultsSecret: { name: relaygate-session-defaults, key: current }
 sessions-pipeline:
   ingestEdge:
     networkPolicy:
