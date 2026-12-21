@@ -112,6 +112,12 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
           days = expiration.value
         }
       }
+      dynamic "noncurrent_version_expiration" {
+        for_each = rule.value.noncurrent_expiration_days == null ? [] : [rule.value.noncurrent_expiration_days]
+        content {
+          noncurrent_days = noncurrent_version_expiration.value
+        }
+      }
       dynamic "transition" {
         for_each = rule.value.transitions
         content {

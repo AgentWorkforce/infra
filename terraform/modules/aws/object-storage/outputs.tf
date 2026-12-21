@@ -49,10 +49,10 @@ output "versioning_status" {
 }
 
 output "expiring_lifecycle_rule_ids" {
-  description = "IDs of the lifecycle rules this module manages that expire current objects or noncurrent versions (empty when the lifecycle configuration is unmanaged). Known at plan time. Operator session erase refuses such a rule over the session key root, so the sessions bucket keeps this empty."
+  description = "IDs of the lifecycle rules this module manages that expire current objects or noncurrent versions (empty when the lifecycle configuration is unmanaged). Known at plan time. Operator session erase refuses such a rule over the session key root, except the direct-to-S3 path's noncurrent-only rules on <keyRoot>/.admission-inbox/ and <keyRoot>/.upload-inbox/ (sessions-pipeline operatorSessionErase.stages=scoped)."
   value = contains(var.unmanaged, "lifecycle_configuration") ? [] : concat(
     var.versioning_enabled && var.noncurrent_version_expiration_days > 0 ? ["expire-noncurrent-versions"] : [],
-    [for r in var.lifecycle_rules : r.id if r.expiration_days != null],
+    [for r in var.lifecycle_rules : r.id if r.expiration_days != null || r.noncurrent_expiration_days != null],
   )
 }
 

@@ -49,17 +49,23 @@ variable "abort_incomplete_multipart_upload_days" {
 }
 
 variable "lifecycle_rules" {
-  description = "Extra lifecycle rules: id, optional prefix, and optional expiration_days / transition (days, storage_class)."
+  description = "Extra lifecycle rules: id, optional prefix, and optional expiration_days, noncurrent_expiration_days (noncurrent versions only, e.g. a sessions bucket's processed inbox copies) / transition (days, storage_class)."
   type = list(object({
-    id              = string
-    prefix          = optional(string, "")
-    expiration_days = optional(number)
+    id                         = string
+    prefix                     = optional(string, "")
+    expiration_days            = optional(number)
+    noncurrent_expiration_days = optional(number)
     transitions = optional(list(object({
       days          = number
       storage_class = string
     })), [])
   }))
   default = []
+
+  validation {
+    condition     = alltrue([for r in var.lifecycle_rules : r.noncurrent_expiration_days == null || try(r.noncurrent_expiration_days >= 1, false)])
+    error_message = "lifecycle_rules noncurrent_expiration_days must be 1 or more."
+  }
 }
 
 variable "access_log_bucket" {

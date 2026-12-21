@@ -260,6 +260,38 @@ run "expiring_lifecycle_rule_ids_match_the_rules" {
   }
 }
 
+# Operator session erase on the direct-to-S3 path (sessions-pipeline operatorSessionErase.stages=scoped): processed
+# admission-inbox and upload-inbox payload copies expire by a noncurrent-only rule on exactly those dot prefixes,
+# while the bucket-wide noncurrent expiry stays off.
+run "prefix_scoped_noncurrent_expiry" {
+  command = plan
+  variables {
+    noncurrent_version_expiration_days = 0
+    lifecycle_rules = [
+      { id = "expire-admission-inbox-noncurrent", prefix = "96bulls/.admission-inbox/", noncurrent_expiration_days = 1 },
+      { id = "expire-upload-inbox-noncurrent", prefix = "96bulls/.upload-inbox/", noncurrent_expiration_days = 1 },
+    ]
+  }
+  assert {
+    condition = length([for r in aws_s3_bucket_lifecycle_configuration.this[0].rule : r if
+      r.id == "expire-admission-inbox-noncurrent" && r.filter[0].prefix == "96bulls/.admission-inbox/" &&
+      length(r.expiration) == 0 && r.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1
+    error_message = "A prefix rule with noncurrent_expiration_days expires only noncurrent versions under its prefix."
+  }
+  assert {
+    condition     = toset(output.expiring_lifecycle_rule_ids) == toset(["expire-admission-inbox-noncurrent", "expire-upload-inbox-noncurrent"])
+    error_message = "Only the two prefix-scoped noncurrent rules expire anything."
+  }
+}
+
+run "prefix_noncurrent_expiry_needs_a_positive_day_count" {
+  command = plan
+  variables {
+    lifecycle_rules = [{ id = "bad", prefix = "96bulls/.admission-inbox/", noncurrent_expiration_days = 0 }]
+  }
+  expect_failures = [var.lifecycle_rules]
+}
+
 run "no_expiring_rule_without_noncurrent_expiry" {
   command = plan
   variables { noncurrent_version_expiration_days = 0 }
