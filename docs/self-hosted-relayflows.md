@@ -87,11 +87,25 @@ To run a worker against the suite:
    cannot read the workspace runtime environment, and assignments carry no
    workspace env vars or integration tokens (relay-control
    `src/flows/config.ts`).
-3. Mint an enrollment token with `POST /api/v1/workers/enrollment-tokens`
-   (a signed-in workspace owner or admin; body `{name?, tags?,
-   expiresInMinutes?}`). The token is single-use and expires after 60 minutes
-   by default (1–10080 minutes per request). The response also carries
-   ready-made `register` and `start` commands against the public URL;
+3. Mint an enrollment token. As an operator with cluster access, no user
+   session is needed: run the relay-control operator command and pipe the
+   token straight into the Secret, so it is never printed (relay-control
+   0.5.61 or later; do not pass `-t`, which mixes terminal output into the
+   token):
+
+   ```sh
+   kubectl -n <ns> exec deploy/<release>-relay-control -- \
+     agent-relay-selfhost-worker-enrollment create --workspace <ws> --name <worker> \
+     | kubectl -n <ns> create secret generic relayflows-enrollment \
+         --from-file=AGENT_RELAY_WORKER_ENROLLMENT_TOKEN=/dev/stdin
+   ```
+
+   `agent-relay-selfhost-worker-enrollment workspaces` lists workspace ids and
+   names; `list` and `revoke` manage unused tokens. A signed-in workspace
+   owner or admin can instead call `POST /api/v1/workers/enrollment-tokens`
+   (body `{name?, tags?, expiresInMinutes?}`). Either way the token is
+   single-use and expires after 60 minutes by default (1–10080 minutes); the
+   HTTP response also carries ready-made `register` and `start` commands, and
    `DELETE /api/v1/workers/enrollment-tokens/{id}` revokes an unused token.
 4. Put the token in the Secret named by `relayflows.credentials.existingSecret`
    (key `AGENT_RELAY_WORKER_ENROLLMENT_TOKEN`) and set `relayflows.mode:
@@ -112,6 +126,20 @@ To run a worker against the suite:
    every HTTPS destination the worker still needs: model and provider APIs,
    and the npm registry when `runtimeInstaller.enabled`. Otherwise the
    worker cannot reach registration.
+
+To check a worker end to end without a user session, start a run from the
+relay-control pod (relay-control 0.5.62 or later):
+
+```sh
+kubectl -n <ns> exec -i deploy/<release>-relay-control -- \
+  agent-relay-selfhost-flows run --workspace <ws> --file - --wait < hello.yaml
+```
+
+`--file -` reads the flow from stdin, so pass `-i`, never `-t`. The same
+command's `workspaces`, `workers`, `flows`, `runs`, `status [--logs]` and
+`cancel` inspect workspaces, workers and runs. The run is queued through the
+same path as `POST /api/v1/workflows/run`, so it gets the workspace's saved
+variables (model keys) and integrations, as a dashboard run does.
 
 Through the GKE ingress, the long-lived queue stream relies on the api
 BackendConfig timeout (`gkeIngress.backends.api.timeoutSec`, default 3600);
