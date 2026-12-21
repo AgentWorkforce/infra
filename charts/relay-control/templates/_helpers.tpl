@@ -59,6 +59,7 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- with include "relay-control.sessionReadApiUrl" . }}{{ if not (regexMatch "^https?://[^/?#@]+/?$" .) }}{{ fail (printf "relay-control: SESSION_READ_API_URL would be %s; it must be an http(s) origin with no path, credentials, query or fragment" .) }}{{ end }}{{ end -}}
 {{- include "relay-control.historyUpload.validate" . -}}
 {{- include "relay-control.validateAdapters" . -}}
+{{- include "relay-control.validateRelaygateSessionAccess" . -}}
 {{- $image := include "relay-control.image" . -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) -}}
 {{- if not (kindIs "slice" .Values.selectedFeatures) }}{{ fail "selectedFeatures must be a list or null" }}{{ end -}}
@@ -210,6 +211,8 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_DELEGATION_SIGNING_KEY_FILE" "SELFHOST_SKIP_CHAT_KEY" "SELFHOST_SKIP_CHAT_KEY_FILE"
   "RELAYHISTORY_BACKEND" "SESSION_ERASE_API_URL" "SESSION_ERASE_API_SECRET" "SESSION_SHARES_ENABLED" -}}
 {{- if not (kindIs "invalid" .Values.selectedFeatures) }}{{ $managed = append $managed "SELFHOST_FEATURES" }}{{ end -}}
+{{- /* relaygateSessionAccess owns the writer secrets (and their _FILE forms) whether or not they are set. */ -}}
+{{- $managed = concat $managed (list "RELAYGATE_SESSION_RECOVERY_SECRET" "RELAYGATE_SESSION_RECOVERY_SECRET_FILE" "RELAYGATE_SESSION_DEFAULTS_SECRET" "RELAYGATE_SESSION_DEFAULTS_SECRET_FILE") -}}
 {{- if .Values.services.sessionReadMintIncludeRole }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_ROLE" }}{{ end -}}
 {{- if not (kindIs "invalid" .Values.services.sessionReadMintIncludeReaderKind) }}{{ $managed = append $managed "SESSION_READ_MINT_INCLUDE_READER_KIND" }}{{ end -}}
 {{- if .Values.services.relayhistoryReadApiUrl }}{{ $managed = concat $managed (list "RELAYHISTORY_READ_API_URL" "RELAYHISTORY_READ_API_EVENTS") }}{{ end -}}
@@ -789,6 +792,53 @@ agent-relay umbrella, gate-only installs). */ -}}
 {{- $g := dig "relaygate" dict (.Values.global | default dict) | default dict -}}
 {{- if and (dig "controlPolicy" "enabled" false $g) (dig "gateOnly" "enabled" false $g) }}true{{ end -}}
 {{- end }}
+
+{{- /* relaygate's session access writers (relaygateSessionAccess): the secrets
+that render, as JSON {recoverySecret, defaultsSecret} with each {name, key}, or
+"{}" when neither is set (nothing renders). relay-control calls the writers at
+SESSION_READ_API_URL, which gate-only points at relaygate's internal Sessions
+listener (relay-control.sessionReadApiUrl). */ -}}
+{{- define "relay-control.relaygateSessionAccess" -}}
+{{- $a := .Values.relaygateSessionAccess | default dict -}}
+{{- if not (kindIs "map" $a) }}{{ fail "relaygateSessionAccess must be an object" }}{{ end -}}
+{{- $refs := dict -}}
+{{- range $name := list "recoverySecret" "defaultsSecret" }}
+{{- $ref := index $a $name | default dict -}}
+{{- if not (kindIs "map" $ref) }}{{ fail (printf "relaygateSessionAccess.%s must be {name, key}" $name) }}{{ end -}}
+{{- if dig "name" "" $ref }}{{ $_ := set $refs $name (dict "name" (toString $ref.name) "key" (toString (dig "key" "" $ref | default ""))) }}{{ end -}}
+{{- end }}
+{{- $refs | toJson -}}
+{{- end }}
+
+{{- define "relay-control.validateRelaygateSessionAccess" -}}
+{{- $w := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- if $w -}}
+{{- $object := "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" -}}
+{{- range $name := list "recoverySecret" "defaultsSecret" }}
+{{- with index $w $name }}
+{{- if or (gt (len .name) 253) (not (regexMatch $object .name)) }}{{ fail (printf "relaygateSessionAccess.%s.name must be a Kubernetes Secret name" $name) }}{{ end -}}
+{{- if or (not .key) (gt (len .key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" .key)) }}{{ fail (printf "relaygateSessionAccess.%s.key must be a Kubernetes Secret data key" $name) }}{{ end -}}
+{{- if and $.Values.secretKeys.sessionReadApiSecret (eq .name $.Values.existingSecret) (eq .key (toString $.Values.secretKeys.sessionReadApiSecret)) }}{{ fail (printf "relaygateSessionAccess.%s must not be secretKeys.sessionReadApiSecret: relay-control refuses a writer secret equal to SESSION_READ_API_SECRET" $name) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- if and $w.recoverySecret $w.defaultsSecret (eq $w.recoverySecret.name $w.defaultsSecret.name) (eq $w.recoverySecret.key $w.defaultsSecret.key) }}{{ fail "relaygateSessionAccess.recoverySecret and defaultsSecret must be different Secret keys: relaygate refuses two writers with one secret" }}{{ end -}}
+{{- if not (include "relay-control.sessionReadApiUrl" .) }}{{ fail "relaygateSessionAccess needs services.sessionReadApiUrl: relay-control calls relaygate's session access writers at SESSION_READ_API_URL, relaygate's internal Sessions listener (derived with global.relaygate.gateOnly.enabled)" }}{{ end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "relay-control.relaygateSessionAccessEnv" -}}
+{{- $w := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- with $w.recoverySecret }}
+- name: RELAYGATE_SESSION_RECOVERY_SECRET
+  valueFrom:
+    secretKeyRef: { name: {{ .name | quote }}, key: {{ .key | quote }} }
+{{- end }}
+{{- with $w.defaultsSecret }}
+- name: RELAYGATE_SESSION_DEFAULTS_SECRET
+  valueFrom:
+    secretKeyRef: { name: {{ .name | quote }}, key: {{ .key | quote }} }
+{{- end }}
+{{- end -}}
 
 {{- /* relaygate's in-cluster admin origin (its main Service; the admin API is on it). */ -}}
 {{- define "relay-control.relaygateAdminUrl" -}}

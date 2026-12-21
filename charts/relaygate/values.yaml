@@ -207,6 +207,30 @@ secrets:
   # Optional, with the Sessions proxy: the read API's internal secret; relaygate
   # then checks relay-control's read-token mint calls against it.
   sessionsInternalSecret: { name: "", key: secret }
+  # Optional, unset by default: the session access writers' secrets
+  # (relaygate main 4913a75 or later; the pinned v0.1.3 image ignores them).
+  # relay-control calls two relaygate service principals with them when no
+  # person's credential is involved:
+  # - sessionRecoverySecret: RELAYGATE_SESSION_RECOVERY_SECRET, the deny-only
+  #   recovery writer (svc:session-recovery): POST
+  #   /internal/v1/session-access/<id>/narrow and .../tombstone.
+  # - sessionDefaultsSecret: RELAYGATE_SESSION_DEFAULTS_SECRET, the defaults
+  #   writer (svc:session-defaults): POST /internal/v1/session-defaults/<id>.
+  # Each *Previous is the _PREVIOUS secret accepted during a rotation and
+  # needs its current secret. Every value must be at least 32 characters and
+  # differ from each other and from every other relaygate secret (relaygate
+  # refuses to start otherwise). The routes are served only on the internal
+  # Sessions listener (SESSIONS_PORT), so these need gate-only
+  # (global.relaygate.gateOnly.enabled) and proxy.sessionsUrl; unset, the
+  # routes answer 404. relay-control reads the current two from the same
+  # Secrets (relay-control.relaygateSessionAccess). Rotation, one upgrade
+  # each: the new Secret key here as current with the old one as previous
+  # (relay-control keeps the old one meanwhile), switch relay-control to the
+  # new key, then clear previous.
+  sessionRecoverySecret: { name: "", key: secret }
+  sessionRecoverySecretPrevious: { name: "", key: secret }
+  sessionDefaultsSecret: { name: "", key: secret }
+  sessionDefaultsSecretPrevious: { name: "", key: secret }
   # REQUIRED when policy.classifier.model.enabled: an Anthropic API key (use a
   # zero-data-retention key where regulated data may be classified).
   anthropicApiKey: { name: "", key: api-key }
