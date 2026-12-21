@@ -972,6 +972,11 @@ rearmSweeper:
   # (1..10000); null keeps the binary defaults (4 and 500).
   concurrency: null
   maxMarkers: null
+  # INGEST_REARM_ORG_RECEIPTS=on (needs a services image with relayhistory-pipeline per-org coverage receipts): also
+  # write each fully swept org's own pass receipt, timed by that org's key range, so an every-org sweeper whose passes
+  # resume or outlast the fence-authority marker's freshness limit still proves each org. Writes about one small
+  # object per covered org per pass under <keyRoot>/.ledger/rearm-sweeper/passes/<org>/. false: unchanged.
+  orgReceipts: false
   # Optional image for the sweeper CronJob only ({repository, digest, pullPolicy}). Each unset
   # field falls back to ingestEdge.image, so {} keeps the sweeper on the ingest image. Lets the
   # sweeper take a newer services image without rolling the ingest-edge Deployment.
