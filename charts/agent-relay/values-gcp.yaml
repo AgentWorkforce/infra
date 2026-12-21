@@ -569,10 +569,9 @@ relay-webapp:
 #    in-cluster. Works against this suite today; supply exactly one flow
 #    source and an image containing the flow and every harness CLI.
 #  - cloudWorker: a long-running assignment worker that enrolls with
-#    `agent-relay cloud worker register` against worker.cloudUrl. The
-#    self-hosted control plane does not yet implement the /api/v1/workers/*
-#    enroll, queue and assignment endpoints, so this mode only works pointed
-#    at a control plane that does (for example hosted Agent Relay Cloud).
+#    `agent-relay cloud worker register` against worker.cloudUrl. relay-control
+#    serves the worker endpoints once `flows` is in
+#    relay-control.selectedFeatures and secretKeys.internalToken is set.
 #    See docs/self-hosted-relayflows.md.
 #relayflows:
 #  mode: standalone
@@ -594,15 +593,24 @@ relay-webapp:
 #      existingConfigMap: ""
 #  # cloudWorker mode only. REQUIRED OVERRIDE: enrollment token Secret;
 #  # the worker reads AGENT_RELAY_WORKER_ENROLLMENT_TOKEN from
-#  # credentials.existingSecretKey. cloudUrl is the control-plane base URL the
-#  # CLI appends /api/v1/workers/* to: http://relay-control (or
-#  # http://relay-control/cloud) in-cluster, https://<gkeIngress.hosts.api>
-#  # from outside — once selfhost-api implements the worker endpoints.
+#  # credentials.existingSecretKey. Mint it without a user session with
+#  # relay-control's agent-relay-selfhost-worker-enrollment (relay-control
+#  # 0.5.61 or later; 2026.12.12 and earlier pin 0.5.49, which lacks it). The
+#  # Deployment is relay-control here (fullnameOverride); an older release may
+#  # keep another name. See docs/self-hosted-relayflows.md step 3 for the
+#  # command, which writes the Secret only after minting succeeds.
+#  # cloudUrl is the control-plane base URL the CLI appends /api/v1/workers/*
+#  # to. Use HTTPS (for example https://<gkeIngress.hosts.api>); the
+#  # in-cluster http Service only over an encrypted pod-to-pod path. Per-run
+#  # CLI credentials need agent-relay 18.24.0 or later in the worker: bake it
+#  # into the image, or with runtimeInstaller.enabled set
+#  # runtimeInstaller.agentRelayVersion.
 #  # mode: cloudWorker
 #  # worker:
-#  #   cloudUrl: http://relay-control
+#  #   name: flows-worker-1
+#  #   cloudUrl: https://api.example.com
 #  # credentials:
-#  #   existingSecret: example-agent-relay-secrets
+#  #   existingSecret: relayflows-enrollment
 #  #   existingSecretKey: AGENT_RELAY_WORKER_ENROLLMENT_TOKEN
 #  # extraEnvFrom carries model/provider credentials (for example an
 #  # ESO-created Secret with ANTHROPIC_API_KEY).
