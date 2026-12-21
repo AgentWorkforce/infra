@@ -275,7 +275,7 @@ run "prefix_scoped_noncurrent_expiry" {
   assert {
     condition = length([for r in aws_s3_bucket_lifecycle_configuration.this[0].rule : r if
       r.id == "expire-admission-inbox-noncurrent" && r.filter[0].prefix == "96bulls/.admission-inbox/" &&
-      length(r.expiration) == 0 && r.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1
+    length(r.expiration) == 0 && r.noncurrent_version_expiration[0].noncurrent_days == 1]) == 1
     error_message = "A prefix rule with noncurrent_expiration_days expires only noncurrent versions under its prefix."
   }
   assert {
