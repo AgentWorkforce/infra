@@ -588,6 +588,22 @@ class ReadApi(unittest.TestCase):
         self.assertIn("duplicates a managed or repeated variable: READ_API_SESSION_PARTIAL_RETRYABLE",
                       self.render(overlay={"extraEnv": [{"name": "READ_API_SESSION_PARTIAL_RETRYABLE", "value": "true"}]}, fail=True))
 
+    def test_session_open_canonical_is_a_dedicated_default_off_boolean(self):
+        def entries(documents):
+            deployment = next(d for d in documents if d["kind"] == "Deployment")
+            return [e for e in deployment["spec"]["template"]["spec"]["containers"][0]["env"] if e["name"] == "READ_API_SESSION_OPEN_CANONICAL"]
+        self.assertEqual(entries(self.render()), [])
+        self.assertEqual(entries(self.render(overlay={"search": {"sessionOpenCanonical": False}})), [])
+        self.assertEqual(entries(self.render(overlay={"search": {"sessionOpenCanonical": True}})),
+                         [{"name": "READ_API_SESSION_OPEN_CANONICAL", "value": "true"}])
+        for bad in ("true", "false", 1):
+            self.assertIn("search.sessionOpenCanonical must be a boolean", self.render(overlay={"search": {"sessionOpenCanonical": bad}}, fail=True))
+        # extraEnv cannot inject it, whether the setting is off or on.
+        for enabled in (False, True):
+            self.assertIn("duplicates a managed or repeated variable: READ_API_SESSION_OPEN_CANONICAL",
+                          self.render(overlay={"search": {"sessionOpenCanonical": enabled},
+                                               "extraEnv": [{"name": "READ_API_SESSION_OPEN_CANONICAL", "value": "true"}]}, fail=True))
+
     def test_coordination_overlaps_defaults_on_in_pipeline_with_postgres_backend(self):
         env = self.env_of(self.render())
         self.assertEqual(env["READ_API_COORDINATION_OVERLAPS_ENABLED"]["value"], "true")
