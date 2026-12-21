@@ -113,6 +113,9 @@ spec:
             {{- if eq (dig "sessionPartialRetryable" false $c.search) true }}
             - { name: READ_API_SESSION_PARTIAL_RETRYABLE, value: "true" }
             {{- end }}
+            {{- if eq (dig "sessionOpenCanonical" false $c.search) true }}
+            - { name: READ_API_SESSION_OPEN_CANONICAL, value: "true" }
+            {{- end }}
             {{- if eq $backend "opensearch" }}
             - { name: SEARCH_INDEX_OPENSEARCH_URL, value: {{ $c.search.opensearch.url | quote }} }
             {{- with $c.search.opensearch.indexVersion }}

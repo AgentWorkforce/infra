@@ -201,6 +201,16 @@ search:
   # and these answers count as 5xx. Needs a services image whose read API
   # accepts the variable; an older image ignores it.
   sessionPartialRetryable: false
+  # READ_API_SESSION_OPEN_CANONICAL. false (the default) renders nothing. true
+  # renders "true": GET /v1/sessions/:id/events with `source` serves every
+  # session that has a live pointer from its canonical objects (the database
+  # pointer to S3), whatever the search backend, the session's age or the index
+  # state, so opening a session never waits on the indexer; only search does. A
+  # first page the objects cannot answer falls back to the index. Needs
+  # directoryWorkspaces to cover the workspace and a services image whose read
+  # API accepts the variable (relayhistory-pipeline session-open-canonical); an
+  # older image refuses to start, so set it only with such an image.
+  sessionOpenCanonical: false
   # Used only when backend=opensearch. Auth is sigv4, so serviceAccountName needs
   # an AWS identity (agent-relay-session-read in the agent-relay composition).
   opensearch:
