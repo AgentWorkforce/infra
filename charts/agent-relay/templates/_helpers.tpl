@@ -21,6 +21,7 @@
 {{- include "agent-relay.validateOperatorSessionErase" . }}
 {{- include "agent-relay.validateGateOnly" . }}
 {{- include "agent-relay.validateControlPolicy" . }}
+{{- include "agent-relay.validateRelaygateSessionAccess" . }}
 {{- if and (eq (dig "relaygate" "upstreamAuth" "enabled" false (.Values.global | default dict) | toString) "true") (not (dig "relaygate" false (.Values.components | default dict))) }}{{ fail "global.relaygate.upstreamAuth.enabled requires components.relaygate (relaygate signs the upstream requests)" }}{{ end }}
 {{- include "agent-relay.validateUpstreamAuth" . }}
 {{- end }}
@@ -347,6 +348,35 @@ can't derive for its children: the Control Service relaygate pulls from. */ -}}
 {{- $want := dig "controlServiceName" "" $cp | default (printf "%s-relay-control" .Release.Name | trunc 63 | trimSuffix "-") -}}
 {{- if ne $want $controlService }}{{ fail (printf "global.relaygate.controlPolicy.controlServiceName must be the relay-control Service %s (relaygate pulls the policy from it)" $controlService) }}{{ end -}}
 {{- if ne (int (dig "controlServicePort" 80 $cp)) (int (dig "service" "port" 80 $control)) }}{{ fail (printf "global.relaygate.controlPolicy.controlServicePort must equal relay-control.service.port (%v)" (dig "service" "port" 80 $control)) }}{{ end -}}
+{{- end -}}
+{{- end }}
+
+{{- /* relaygate's session access writers: with relaygate built in, each secret
+relay-control holds (relay-control.relaygateSessionAccess) must be a Secret key
+relaygate accepts for that writer: its current one, or its *Previous during a
+rotation (relaygate first takes the new secret as current and keeps the old
+one as previous, then relay-control switches). relay-control calls them at its
+gate-only SESSION_READ_API_URL, relaygate's internal Sessions listener. relaygate may hold a secret relay-control
+doesn't yet (rollout sets relaygate first). */ -}}
+{{- define "agent-relay.validateRelaygateSessionAccess" -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $access := dig "relaygateSessionAccess" dict $control | default dict -}}
+{{- if and (kindIs "map" $access) (dig "control" true (.Values.components | default dict)) (dig "relaygate" false (.Values.components | default dict)) -}}
+{{- $gate := .Values.relaygate | default dict -}}
+{{- $any := false -}}
+{{- range $pair := list (list "recoverySecret" "sessionRecoverySecret") (list "defaultsSecret" "sessionDefaultsSecret") }}
+{{- $have := index $access (index $pair 0) | default dict -}}
+{{- if and (kindIs "map" $have) (dig "name" "" $have) }}
+{{- $any = true -}}
+{{- $id := printf "%s/%s" (toString (dig "name" "" $have)) (toString (dig "key" "secret" $have)) -}}
+{{- $want := dig "secrets" (index $pair 1) dict $gate | default dict -}}
+{{- $prev := dig "secrets" (printf "%sPrevious" (index $pair 1)) dict $gate | default dict -}}
+{{- $accepted := list -}}
+{{- range $ref := list $want $prev }}{{ if and (kindIs "map" $ref) (dig "name" "" $ref) }}{{ $accepted = append $accepted (printf "%s/%s" (toString (dig "name" "" $ref)) (toString (dig "key" "secret" $ref))) }}{{ end }}{{ end -}}
+{{- if not (has $id $accepted) }}{{ fail (printf "relay-control.relaygateSessionAccess.%s (%s) must be relaygate.secrets.%s, or %sPrevious during a rotation (relaygate accepts %s): relay-control calls relaygate's session access writer with a secret relaygate holds" (index $pair 0) $id (index $pair 1) (index $pair 1) (ternary "none" (join ", " $accepted) (empty $accepted))) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- if and $any (not (include "agent-relay.gateOnly" .)) }}{{ fail "relay-control.relaygateSessionAccess with the built-in relaygate needs global.relaygate.gateOnly.enabled: the writers are served only on relaygate's internal Sessions listener, which relay-control's SESSION_READ_API_URL then reaches" }}{{ end }}
 {{- end -}}
 {{- end }}
 

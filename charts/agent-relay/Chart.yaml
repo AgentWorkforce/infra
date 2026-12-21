@@ -29,7 +29,7 @@ dependencies:
     repository: file://../sessions-pipeline
     condition: components.sessionsPipeline
   - name: relay-control
-    version: 0.4.37
+    version: 0.4.38
     repository: file://../relay-control
     condition: components.control
   - name: relay-webapp
@@ -63,6 +63,6 @@ dependencies:
     repository: file://../slack-relay
     condition: components.slackRelay
   - name: relaygate
-    version: 0.1.18
+    version: 0.1.19
     repository: file://../relaygate
     condition: components.relaygate

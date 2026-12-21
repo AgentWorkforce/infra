@@ -3275,10 +3275,10 @@ compatibility:
     - id: agent-relay-0.7.150
       status: unreleased
       current: true
-      charts: { agent-relay: 0.7.150, relay-control: 0.4.37, relay-webapp: 0.2.11 }
+      charts: { agent-relay: 0.7.150, relay-control: 0.4.38, relay-webapp: 0.2.11 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
-        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.95, relay-control: 0.4.37, relay-webapp: 0.2.11, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.18 }
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.95, relay-control: 0.4.38, relay-webapp: 0.2.11, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.19 }
       images:
         relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
         relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
@@ -3286,7 +3286,7 @@ compatibility:
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
       images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
-      notes: 'Carries 0.7.149. The values-gcp.yaml relayflows comment describes relay-control''s worker endpoints, HTTPS cloudUrl, the operator enrollment command (relay-control 0.5.61 or later) and the runtime pin (#807); comment only, renders unchanged.'
+      notes: 'Carries 0.7.149 with relay-control 0.4.38 and relaygate 0.1.19: optional references to the relaygate session access writer secrets (relaygate.secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous; relay-control.relaygateSessionAccess), checked to be Secret keys relaygate holds, on gate-only installs. Unset by default; needs relaygate main 4913a75 or later and a relay-control image that reads them. No default render, image, migration or route change.'
     - id: agent-relay-0.7.149
       status: planned
       current: false
@@ -5966,9 +5966,17 @@ compatibility:
       charts: { relay-chief: 0.1.0 }
       app_versions: { relay-chief: 0.1.0 }
       notes: First chart, rendered only. No Relay Chief image is published and the digest is operator-supplied until one exists.
-    - id: relaygate-0.1.18
+    - id: relaygate-0.1.19
       status: unreleased
       current: true
+      charts: { relaygate: 0.1.19 }
+      app_versions: { relaygate: 0.1.0 }
+      images:
+        relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2 }
+      notes: 'Carries 0.1.18 with optional Secret references for the session access writers (secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous; RELAYGATE_SESSION_*_SECRET), rendered only when set and only with gate-only and the Sessions proxy. Needs relaygate main 4913a75 or later. The default image and render are unchanged.'
+    - id: relaygate-0.1.18
+      status: planned
+      current: false
       charts: { relaygate: 0.1.18 }
       app_versions: { relaygate: 0.1.0 }
       images:
@@ -11313,6 +11321,71 @@ entries:
     sources:
       - charts/relay-control/templates/deployment.yaml
       - charts/relay-control/templates/_helpers.tpl
+
+  - id: opt.relaygate.session-access-writers
+    kind: option
+    title: relaygate session access writers (recovery and defaults)
+    description: 'Off by default; needs gate-only, the Sessions proxy and relaygate main 4913a75 or later (the pinned v0.1.3 image ignores them). secrets.sessionRecoverySecret and secrets.sessionDefaultsSecret give relaygate RELAYGATE_SESSION_RECOVERY_SECRET (the deny-only recovery writer, svc:session-recovery) and RELAYGATE_SESSION_DEFAULTS_SECRET (the defaults writer, svc:session-defaults); each *Previous gives its _PREVIOUS secret, accepted during a rotation. Each renders only when set. The routes are served only on the internal Sessions listener (SESSIONS_PORT); unset, they answer 404. Every value must be at least 32 characters and differ from every other relaygate secret, or relaygate refuses to start.'
+    chart: relaygate
+    values: ["secrets.sessionRecoverySecret.*", "secrets.sessionRecoverySecretPrevious.*", "secrets.sessionDefaultsSecret.*", "secrets.sessionDefaultsSecretPrevious.*"]
+    env: [RELAYGATE_SESSION_RECOVERY_SECRET, RELAYGATE_SESSION_RECOVERY_SECRET_PREVIOUS, RELAYGATE_SESSION_DEFAULTS_SECRET, RELAYGATE_SESSION_DEFAULTS_SECRET_PREVIOUS]
+    profiles: [relaygate]
+    status: shipped
+    provided_by: operator
+    default: off
+    choices:
+      - { value: off }
+      - { value: on, note: needs global.relaygate.gateOnly.enabled and proxy.sessionsUrl }
+    secrets:
+      - name: "<secrets.sessionRecoverySecret.name>"
+        keys:
+          - { key: secret, key_path: secrets.sessionRecoverySecret.key }
+        note: optional; the recovery writer's secret, at least 32 characters
+      - name: "<secrets.sessionRecoverySecretPrevious.name>"
+        keys:
+          - { key: secret, key_path: secrets.sessionRecoverySecretPrevious.key }
+        note: optional, during a rotation only; needs sessionRecoverySecret
+      - name: "<secrets.sessionDefaultsSecret.name>"
+        keys:
+          - { key: secret, key_path: secrets.sessionDefaultsSecret.key }
+        note: optional; the defaults writer's secret, at least 32 characters
+      - name: "<secrets.sessionDefaultsSecretPrevious.name>"
+        keys:
+          - { key: secret, key_path: secrets.sessionDefaultsSecretPrevious.key }
+        note: optional, during a rotation only; needs sessionDefaultsSecret
+    verify: scripts/ci/charts.sh static relaygate renders each set writer secret from its own Secret key (charts/relaygate/ci/session-writers-values.yaml) and none by default, and refuses a *Previous without its current secret, a reference without a key, the secrets without gate-only or proxy.sessionsUrl, and two relaygate secrets sharing one Secret key
+    sources:
+      - "charts/relaygate/values.yaml"
+      - "charts/relaygate/templates/relaygate.yaml"
+      - "charts/relaygate/templates/_helpers.tpl"
+
+  - id: opt.relay-control.relaygate-session-access
+    kind: option
+    title: relay-control calls relaygate's session access writers
+    description: 'Off by default; needs a relay-control image that reads them. relaygateSessionAccess.recoverySecret and defaultsSecret give relay-control RELAYGATE_SESSION_RECOVERY_SECRET and RELAYGATE_SESSION_DEFAULTS_SECRET, each from a Secret key relaygate holds for that writer, its current one or its *Previous mid-rotation (the agent-relay umbrella checks). relay-control calls the writers at SESSION_READ_API_URL, which gate-only points at relaygate''s internal Sessions listener (http://<relaygate>-sessions.<ns>.svc.cluster.local:<sessionsPort>), so they need services.sessionReadApiUrl. The names and their _FILE forms are reserved from extraEnv. The relay-control image also gates them behind SESSION_AUDIENCE_FENCES_ENABLED (and SESSION_CREATED_INTAKE_ENABLED with SESSION_CREATED_INTAKE_SECRET for the defaults writer), set through extraEnv. Nothing renders until a secret is set.'
+    chart: relay-control
+    values: ["relaygateSessionAccess.recoverySecret.*", "relaygateSessionAccess.defaultsSecret.*"]
+    env: [RELAYGATE_SESSION_RECOVERY_SECRET, RELAYGATE_SESSION_DEFAULTS_SECRET, RELAYGATE_SESSION_RECOVERY_SECRET_FILE, RELAYGATE_SESSION_DEFAULTS_SECRET_FILE]
+    profiles: [relay-control, agent-relay, agent-relay-aks-native]
+    status: shipped
+    provided_by: operator
+    default: off
+    choices: [{ value: off }, { value: on, note: "the same Secret keys as relaygate.secrets.sessionRecoverySecret and sessionDefaultsSecret" }]
+    secrets:
+      - name: "<relaygate recovery writer Secret>"
+        name_paths: ["relay-control:relaygateSessionAccess.recoverySecret.name"]
+        keys:
+          - { key: secret, key_path: "relay-control:relaygateSessionAccess.recoverySecret.key" }
+      - name: "<relaygate defaults writer Secret>"
+        name_paths: ["relay-control:relaygateSessionAccess.defaultsSecret.name"]
+        keys:
+          - { key: secret, key_path: "relay-control:relaygateSessionAccess.defaultsSecret.key" }
+    verify: scripts/ci/charts.sh static relay-control and agent-relay render both secrets (charts/relay-control/ci/relaygate-session-access-values.yaml, charts/agent-relay/ci/gate-sessions-access-writers-values.yaml) with SESSION_READ_API_URL on relaygate's Sessions listener and none by default, and refuse no SESSION_READ_API_URL, one Secret key for both writers, SESSION_READ_API_SECRET's key, the names in extraEnv, and a reference that is neither relaygate's current nor previous secret (the previous one renders, mid-rotation)
+    sources:
+      - charts/relay-control/values.yaml
+      - charts/relay-control/templates/deployment.yaml
+      - charts/relay-control/templates/_helpers.tpl
+      - charts/agent-relay/templates/_helpers.tpl
 
   - id: opt.relaygate.control-policy-pull
     kind: option

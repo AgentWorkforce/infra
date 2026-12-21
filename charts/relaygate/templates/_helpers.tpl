@@ -108,6 +108,61 @@ proxied Sessions requests. "enabled" without a current key fails the render. */ 
 {{- end }}
 {{- end }}
 
+{{- /* The session access writers' Secret references (secrets.session*Secret*),
+keyed by the env var each sets: {name, key}, name empty when unset. */ -}}
+{{- define "relaygate.sessionAccessWriters" -}}
+{{- $refs := dict "sessionRecoverySecret" .Values.secrets.sessionRecoverySecret "sessionRecoverySecretPrevious" .Values.secrets.sessionRecoverySecretPrevious "sessionDefaultsSecret" .Values.secrets.sessionDefaultsSecret "sessionDefaultsSecretPrevious" .Values.secrets.sessionDefaultsSecretPrevious -}}
+{{- $out := dict -}}
+{{- range $env, $value := dict "RELAYGATE_SESSION_RECOVERY_SECRET" "sessionRecoverySecret" "RELAYGATE_SESSION_RECOVERY_SECRET_PREVIOUS" "sessionRecoverySecretPrevious" "RELAYGATE_SESSION_DEFAULTS_SECRET" "sessionDefaultsSecret" "RELAYGATE_SESSION_DEFAULTS_SECRET_PREVIOUS" "sessionDefaultsSecretPrevious" }}
+{{- $ref := index $refs $value | default dict -}}
+{{- if not (kindIs "map" $ref) }}{{ fail (printf "relaygate: secrets.%s must be {name, key}" $value) }}{{ end -}}
+{{- $_ := set $out $env (dict "value" $value "name" (toString (dig "name" "" $ref | default "")) "key" (toString (dig "key" "" $ref | default ""))) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end }}
+
+{{- /* Session access writers: each set reference needs a key, a _PREVIOUS needs
+its current secret, they need the internal Sessions listener (gate-only) and
+the Sessions proxy, and no two relaygate secrets may share a Secret key
+(relaygate refuses a writer secret equal to any other secret it holds). */ -}}
+{{- define "relaygate.validateSessionAccessWriters" -}}
+{{- $w := include "relaygate.sessionAccessWriters" . | fromJson -}}
+{{- $any := false -}}
+{{- range $env, $ref := $w }}
+{{- if $ref.name }}
+{{- $any = true -}}
+{{- if not $ref.key }}{{ fail (printf "relaygate: secrets.%s.name needs secrets.%s.key" $ref.value $ref.value) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- range $base := list "RELAYGATE_SESSION_RECOVERY_SECRET" "RELAYGATE_SESSION_DEFAULTS_SECRET" }}
+{{- if and (index $w (printf "%s_PREVIOUS" $base)).name (not (index $w $base).name) }}{{ fail (printf "relaygate: secrets.%s (%s_PREVIOUS) needs secrets.%s (%s)" (index $w (printf "%s_PREVIOUS" $base)).value $base (index $w $base).value $base) }}{{ end -}}
+{{- end }}
+{{- if $any }}
+{{- if not (trim .Values.proxy.sessionsUrl) }}{{ fail "relaygate: the session access writer secrets (secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous) need proxy.sessionsUrl" }}{{ end -}}
+{{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: the session access writer secrets (secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous) need global.relaygate.gateOnly.enabled: their routes are served only on the internal Sessions listener (SESSIONS_PORT)" }}{{ end -}}
+{{- /* The other secrets relaygate loads in this render (src/service-principals.ts compares the writers with these). */ -}}
+{{- $named := dict "sessionsToken" .Values.secrets.sessionsToken "claimCheckToken" .Values.secrets.claimCheckToken "sessionsInternalSecret" .Values.secrets.sessionsInternalSecret -}}
+{{- if trim .Values.proxy.relaycastUrl }}{{ $_ := set $named "relaycastWorkspaceKey" .Values.secrets.relaycastWorkspaceKey }}{{ $_ := set $named "relaygateSecret" .Values.secrets.relaygateSecret }}{{ end -}}
+{{- if trim .Values.control.introspectUrl }}{{ $_ := set $named "relaycontrolIntrospectSecret" .Values.secrets.relaycontrolIntrospectSecret }}{{ end -}}
+{{- $others := dict -}}
+{{- range $name, $ref := $named }}
+{{- $ref = $ref | default dict -}}
+{{- if and (kindIs "map" $ref) (dig "name" "" $ref) }}{{ $_ := set $others (printf "%s/%s" (toString $ref.name) (toString (dig "key" "" $ref))) (printf "secrets.%s" $name) }}{{ end -}}
+{{- end }}
+{{- with include "relaygate.adminToken" . | fromJson }}{{ $_ := set $others (printf "%s/%s" (toString .name) (toString .key)) "the admin token (RELAYGATE_ADMIN_TOKEN)" }}{{ end -}}
+{{- if include "relaygate.controlPolicy.pull" . }}{{ $_ := set $others (printf "%s/%s" (toString .Values.global.relaygate.controlPolicy.policySecret.name) (toString .Values.global.relaygate.controlPolicy.policySecret.key)) "global.relaygate.controlPolicy.policySecret" }}{{ end -}}
+{{- $ua := include "relaygate.upstreamAuth" . | fromJson -}}
+{{- if and (dig "enabled" false $ua) (dig "privateKey" "name" "" $ua) }}{{ $_ := set $others (printf "%s/%s" (toString $ua.privateKey.name) (toString (dig "privateKey" "key" "" $ua))) "global.relaygate.upstreamAuth.privateKey" }}{{ end -}}
+{{- range $env, $ref := $w }}
+{{- if $ref.name }}
+{{- $id := printf "%s/%s" $ref.name $ref.key -}}
+{{- with index $others $id }}{{ fail (printf "relaygate: secrets.%s must be a different Secret key from %s (%s): %s must differ from every other relaygate secret" $ref.value . $id $env) }}{{ end -}}
+{{- $_ := set $others $id (printf "secrets.%s" $ref.value) -}}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- define "relaygate.validate" -}}
 {{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
 {{- fail "relaygate: privateAdoption must be a boolean" }}
@@ -121,6 +176,7 @@ proxied Sessions requests. "enabled" without a current key fails the render. */ 
 {{- end }}
 {{- end }}
 {{- include "relaygate.validateUpstreamAuth" . -}}
+{{- include "relaygate.validateSessionAccessWriters" . -}}
 {{- $cp := include "relaygate.controlPolicy" . | fromJson -}}
 {{- if dig "enabled" false $cp }}
 {{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: global.relaygate.controlPolicy.enabled needs global.relaygate.gateOnly.enabled (relay-control manages the policy only on gate-only installs)" }}{{ end }}
