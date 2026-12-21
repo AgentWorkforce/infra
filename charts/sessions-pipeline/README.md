@@ -445,9 +445,9 @@ Both values are off by default, and the default render is unchanged.
     ledger, the journal or the fences.
 - Needs a services image with `SESSION_ERASE_STAGES`. An older image refuses
   startup.
-- The eraser role also needs `s3:ListBucketVersions` and
-  `s3:DeleteObjectVersion` on `<keyRoot>/.admission-inbox/*` and
-  `<keyRoot>/.upload-inbox/*`.
+- The eraser's existing `<keyRoot>/*` grants (`s3:ListBucketVersions`,
+  `s3:DeleteObjectVersion`) already cover `<keyRoot>/.admission-inbox/` and
+  `<keyRoot>/.upload-inbox/`. No new permission is needed.
 - The ClickHouse read index is still refused.
 
 ### Operator steps on self-host
