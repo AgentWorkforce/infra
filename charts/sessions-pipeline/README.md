@@ -519,6 +519,10 @@ completion. It is a precondition of the marker's `rearmSweeper: "live"`.
   - `orgs` (`INGEST_REARM_ORGS`);
   - `dryRun` (`INGEST_REARM_DRY_RUN=1`, no write and no delete, so not live);
   - `concurrency` (1-16) and `maxMarkers` (1-10000).
+  - `orgReceipts` (`INGEST_REARM_ORG_RECEIPTS=on`): also write a pass receipt per
+    fully swept org, timed by that org's key range, so a long or resumed every-org
+    pass still proves each org (needs a services image with per-org coverage
+    receipts; about one small object per covered org per pass).
 - **Credentials.** `credentials.mode` is `secret` (the default) or
   `podIdentity`:
   - `secret`: set a dedicated `existingSecret`. The chart mounts it as files and
