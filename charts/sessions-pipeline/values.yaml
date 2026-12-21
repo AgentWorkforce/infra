@@ -668,8 +668,9 @@ operatorSessionErase:
   # ingestEdge.s3EraseFence, and allows async admission and uploadDirect. Processed
   # payload copies in <keyRoot>/.admission-inbox/ and <keyRoot>/.upload-inbox/ are
   # expired by a bucket lifecycle rule on exactly those prefixes
-  # (NoncurrentVersionExpiration, NoncurrentDays 1-7). The eraser reads the rule
-  # before each erase and refuses without it. The standard eraser policy already
+  # (NoncurrentVersionExpiration only, NoncurrentDays 1; copies are gone within
+  # about 48 h). The eraser reads the configuration before each erase and refuses
+  # unless it has exactly that scope and nothing else expires under <keyRoot>/. The standard eraser policy already
   # grants s3:GetLifecycleConfiguration. Needs a services image with
   # SESSION_ERASE_STAGES (an older one refuses startup) and the worker transition.
   stages: global

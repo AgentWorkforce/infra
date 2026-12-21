@@ -441,12 +441,15 @@ Both values are off by default, and the default render is unchanged.
     requirements.
   - **The lifecycle rule.** Processed payload copies (the noncurrent versions an
     async attempt or a promoted upload leaves) are expired by a bucket lifecycle
-    rule on exactly `<keyRoot>/.admission-inbox/` and `<keyRoot>/.upload-inbox/`.
-    The rule must be `NoncurrentVersionExpiration` with `NoncurrentDays` 1 to 7,
-    with no tag or size filter. It never touches a current version: queued
-    attempts, the S3 ledger, the journal and the fences stay.
-  - **The eraser check.** The eraser reads the rule before each erase. Without
-    it, the receipt fails retryably with `staged_lifecycle_missing`. The
+    rule on exactly `<keyRoot>/.admission-inbox/` and `<keyRoot>/.upload-inbox/`
+    (one rule per prefix). The rule must be `NoncurrentVersionExpiration` only,
+    with `NoncurrentDays` 1 and no tag or size filter. Copies are gone within
+    about 48 hours, counting S3's lifecycle lag. It never touches a current
+    version: queued attempts, the S3 ledger, the journal and the fences stay.
+    No other rule may expire anything under `<keyRoot>/`.
+  - **The eraser check.** The eraser reads the configuration before each erase.
+    Unless it has exactly that scope, the receipt fails retryably with
+    `staged_lifecycle_missing`. The
     standard eraser policy already grants `s3:GetLifecycleConfiguration`.
   - **Self-host kit.** The kit's doctor and `08-session-erase.sh` still flag
     any expiring rule under `<keyRoot>/`, so the kit does not support scoped
