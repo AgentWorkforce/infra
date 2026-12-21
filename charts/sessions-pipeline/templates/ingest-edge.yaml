@@ -61,6 +61,28 @@
 {{- if or (not (regexMatch "^[0-9]+$" (toString $upload.scanBatch))) (lt (int $upload.scanBatch) 1) (gt (int $upload.scanBatch) 2000) }}{{ fail "ingestEdge.uploadDirect.scanBatch must be 1..2000" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $upload.promoteConcurrency)) (or (not (regexMatch "^[0-9]+$" (toString $upload.promoteConcurrency))) (lt (int $upload.promoteConcurrency) 1) (gt (int $upload.promoteConcurrency) 64)) }}{{ fail "ingestEdge.uploadDirect.promoteConcurrency must be 1..64" }}{{ end -}}
 {{- end -}}
+{{- $rth := $upload.rthVerifier | default dict -}}
+{{- $rthOn := dig "enabled" false $rth -}}
+{{- if not (kindIs "bool" $rthOn) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.enabled must be a boolean" }}{{ end -}}
+{{- if $rthOn -}}
+{{- if or (eq $upload.mode "off") (ne $ledger "s3") }}{{ fail "ingestEdge.uploadDirect.rthVerifier requires uploadDirect.mode allowlist or on and ingestEdge.ledger=s3 (the edge uses it only for the direct upload readiness query)" }}{{ end -}}
+{{- /* The edge's own destination policy (relayhistory-pipeline shared/destination-url.ts): https, http to
+loopback, or http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp. */ -}}
+{{- $rthUrl := toString $rth.url -}}
+{{- $rthLabel := "[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?" -}}
+{{- $rthLoopback := "^http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]{1,5})?(/[^\\s'\"]*)?$" -}}
+{{- $rthService := printf "^http://%s\\.%s\\.svc(\\.cluster\\.local)?(:[0-9]{1,5})?(/[^\\s'\"]*)?$" $rthLabel $rthLabel -}}
+{{- if not (or (regexMatch "^https://[^\\s'\"/]+(/[^\\s'\"]*)?$" $rthUrl) (regexMatch $rthLoopback $rthUrl) (and $c.allowInClusterHttp (regexMatch $rthService $rthUrl))) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.url must be the PostgREST base URL over https (plain http only to loopback, or to <svc>.<ns>.svc[.cluster.local] with ingestEdge.allowInClusterHttp=true)" }}{{ end -}}
+{{- if not (regexMatch "^https?://[^\\s'\"]+$" (toString $rth.issuer)) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.issuer must start with http:// or https://" }}{{ end -}}
+{{- if not (regexMatch "^[^\\s'\"]+$" (toString $rth.audience)) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.audience is required" }}{{ end -}}
+{{- $rthSecret := $rth.jwtSecret | default dict -}}
+{{- if or (not $rthSecret.existingSecret) (not (regexMatch "^[A-Za-z0-9._-]+$" (toString $rthSecret.key))) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.jwtSecret needs an existingSecret and data key" }}{{ end -}}
+{{- if has $rthSecret.existingSecret (compact (list $upload.witness.existingSecret $c.config.existingSecret)) }}{{ fail "ingestEdge.uploadDirect.rthVerifier.jwtSecret must be a dedicated Secret, never the upload witness or ingest runtime Secret" }}{{ end -}}
+{{- range $t := list (list "positiveTtlMs" 60000) (list "negativeTtlMs" 5000) }}
+{{- $v := index $rth (index $t 0) -}}
+{{- if not (kindIs "invalid" $v) }}{{ if or (not (regexMatch "^[0-9]+$" (toString $v))) (gt (int64 $v) (int64 (index $t 1))) }}{{ fail (printf "ingestEdge.uploadDirect.rthVerifier.%s must be an integer 0..%d" (index $t 0) (index $t 1)) }}{{ end }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if not (kindIs "bool" $c.allowInClusterHttp) }}{{ fail "ingestEdge.allowInClusterHttp must be a boolean" }}{{ end -}}
 {{- if hasKey $c "extraEnv" }}{{ fail "ingestEdge.extraEnv is not supported; use the managed configuration and Secret references" }}{{ end -}}
 {{- if not (kindIs "bool" $c.networkPolicy.enabled) }}{{ fail "ingestEdge.networkPolicy.enabled must be a boolean" }}{{ end -}}
@@ -417,6 +439,23 @@ spec:
             - name: UPLOAD_WITNESS_KEY
               valueFrom:
                 secretKeyRef: { name: {{ $upload.witness.existingSecret | quote }}, key: {{ $upload.witness.key | quote }} }
+            {{- if $rthOn }}
+            {{- /* History bearers (rth_at_) for the readiness query only (relayhistory-pipeline rth-verifier.ts,
+            selfhost-server.ts): every other route keeps relay-control introspection. */}}
+            - { name: INGEST_EDGE_RTH_VERIFIER, value: "supabase" }
+            - { name: INGEST_EDGE_RTH_VERIFIER_URL, value: {{ $rth.url | quote }} }
+            - { name: INGEST_EDGE_RTH_VERIFIER_ISSUER, value: {{ $rth.issuer | quote }} }
+            - { name: INGEST_EDGE_RTH_VERIFIER_AUDIENCE, value: {{ $rth.audience | quote }} }
+            - name: INGEST_EDGE_RTH_VERIFIER_JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ $rth.jwtSecret.existingSecret | quote }}, key: {{ $rth.jwtSecret.key | quote }} }
+            {{- if not (kindIs "invalid" $rth.positiveTtlMs) }}
+            - { name: INGEST_EDGE_RTH_VERIFIER_POSITIVE_TTL_MS, value: {{ $rth.positiveTtlMs | toString | quote }} }
+            {{- end }}
+            {{- if not (kindIs "invalid" $rth.negativeTtlMs) }}
+            - { name: INGEST_EDGE_RTH_VERIFIER_NEGATIVE_TTL_MS, value: {{ $rth.negativeTtlMs | toString | quote }} }
+            {{- end }}
+            {{- end }}
             {{- end }}
           startupProbe:
             {{- if eq $admission.mode "sync" }}
