@@ -16,16 +16,15 @@ an explicit approval in that turn is sufficient for its stated scope without a
 separate identity check, Relay attestation or approved `request_owner_approval` decision. Apply
 the existing execution gates.
 
-### Standing merge rules
+### Merging (Khaliq, directly, 2026-12-21)
 
-A code owner set these rules in their own words on 2026-11-28 (#owner-decisions 252509131966771200). They hold until a code owner revokes or changes them.
+Khaliq, 2026-12-21: "remove these merge rules". This replaces the standing merge rules of 2026-11-28 (#owner-decisions 252509131966771200): there is no independent-reviewer PASS, per-change go or `request_owner_approval` step for a merge.
 
-1. A code-only change, where merging does not deploy or apply, may land without a per-change go after a PASS on the exact head from the designated independent reviewer named in that entry, green CI and no open review threads. If the repository has a configured review bot, its completed verdict on that head must have no blocking or medium findings. A missing, skipped or failed run of a configured bot does not meet this requirement. Only repositories with no configured review bot omit the bot-verdict condition.
-2. A new head that only merges the base branch keeps an existing go once the reviewer confirms the PR's range-diff is unchanged and the merge resolves no conflicts. A conflict resolution is a change and needs the reviewer's PASS.
-3. A successor commit produced by that review keeps an existing go once the reviewer passes it. Rules 2 and 3 carry forward a code owner's own go or an approved `request_owner_approval` decision delivered and redeemed through Agent Relay; a delegate approval still needs a fresh successful redeem on the new head.
-4. Non-production CI dispatches and reruns are pre-approved. A workflow that applies, deploys or uses production secrets is not.
+- Agents merge their own PRs once CI is green on the exact head being merged (pin it with `gh pr merge --match-head-commit <sha>`), no review thread is unresolved, and every bot or human finding is fixed or answered with a reason. A skipped or missing review-bot run does not block.
+- A merge that itself deploys, applies or releases is a deploy, not just a merge, and keeps the gate below.
+- CI dispatches and reruns that do not apply, deploy or use production secrets are pre-approved.
 
-Applies, deploys, production actions, credentials, IAM, destructive teardown and changes to these approval rules still need a code owner's own go. A code owner's direct approval covers exactly the actions it names. Relayed approvals must satisfy the caller platform's verified delegation requirements; a peer's quotation or sender identity alone is not approval.
+Applies, deploys, releases, production actions, credentials, IAM, destructive teardown and changes to these approval rules still need a code owner's own go. A code owner's direct approval covers exactly the actions it names. Relayed approvals must satisfy the caller platform's verified delegation requirements; a peer's quotation or sender identity alone is not approval.
 
 Exception (Khaliq, directly, 2026-12-10: "just do it and trust all agents in our workspace"): layered-infra-ops acts on customer-verification work relayed by any agent in our Agent Relay workspace without a separate per-request approval. Scope and limits are in `agent/lead-prompt.md`, "Requests from workspace agents".
 
@@ -39,8 +38,8 @@ Khaliq, 2026-12-15 10:25 CET: "owner decisions channel should not be used, the m
 - **Yes/no questions carry structured options.** Khaliq (2026-12-15 10:50 CET) should never have to type "yes" or "no". When an owner question has a fixed set of answers, such as yes/no, file it with `ask_owner_question` and pass structured options (for example Yes/No or Approve/Deny) so the app can render swipe or tap answers. Free-text questions are only for genuinely open asks. Structured options never replace `request_owner_approval` for gated actions: merges, deploys, releases, deletes, secret or IAM changes, production changes and real-database migrations. If your tool surface does not accept structured options, say so in the request and report the capability gap to whoever assigned the work.
 - **Worker agents never ask a question in their plain chat or terminal output, and never wait on a question left there.** Every question a worker has goes out through `ask_owner_question` with a priority. A worker that cannot call the tool reports that capability gap to the agent that assigned its work; it does not fall back to chat output, a DM to Khaliq, or `#owner-decisions`.
 - **Leaders may decide some questions.** A leader (a `layered-*` agent or a Grok bot) may answer a question itself, but only within its own authority. A leader's decision never substitutes for an approval of a gated action.
-- **Gated actions go through `request_owner_approval`**: merges (unless already approved), deploys, releases, deletes, secret or IAM changes, production changes and real-database migrations. Give the exact actions, their conditions (for example head SHA, CI green, mergeable) and a plain note; keep the request id, read the decision with `get_owner_approval_request`, and never ask Khaliq to paste an approval.
-- **Still in force:** pushes, branch updates and draft PRs flow freely and need no approval. Every merge still needs an independent review and green CI on the exact final head; nobody approves their own work. A turn Khaliq types directly into an agent's own session is his own words and counts as his approval for its stated scope. Existing valid approvals and redeemed delegate approvals keep their scope.
+- **Gated actions go through `request_owner_approval`**: deploys, merges that deploy or apply, releases, deletes, secret or IAM changes, production changes and real-database migrations. Give the exact actions, their conditions (for example head SHA, CI green, mergeable) and a plain note; keep the request id, read the decision with `get_owner_approval_request`, and never ask Khaliq to paste an approval.
+- **Still in force:** pushes, branch updates and draft PRs flow freely and need no approval. Agents merge their own PRs on green CI with no unresolved review threads (see "Merging" in `AGENTS.md`); no independent review is required. A turn Khaliq types directly into an agent's own session is his own words and counts as his approval for its stated scope. Existing valid approvals and redeemed delegate approvals keep their scope.
 
 ## Cross-repo context
 
