@@ -70,7 +70,8 @@ forward-only migrations (`0112` to `0145`). The chart moves from 0.7.135 to
   for private adoption on direct reads (#804), first-claim reader
   credentials (#803), and gated History work-group reads through relaygate
   (#793). Relaygate stays opt-in.
-- `relay-webapp.approvalsInbox` exposes the dashboard approvals inbox (#808).
+- `relay-webapp.runtime.approvalsViewEnabled` (default `false`) exposes the
+  dashboard approvals inbox (#808).
 - Optional extra-edge `dashboardAliases` with `additionalCertificateArns`
   on the same Ingress and ALB (#809).
 - The Skip chat provider key and the optional delegation signing key reach
