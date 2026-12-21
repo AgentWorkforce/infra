@@ -56,9 +56,24 @@ Returns sql or s3. */}}
 {{- $c := .Values.ingestEdge -}}
 {{- $ledger := $c.ledger | default "sql" -}}
 {{- if not (has $ledger (list "sql" "s3")) }}{{ fail "ingestEdge.ledger must be sql or s3" }}{{ end -}}
+{{- $s3Fence := include "sessions-pipeline.ingestEdge.s3EraseFence" . -}}
+{{- if and $c.enabled (eq $s3Fence "true") (ne $ledger "s3") }}{{ fail "ingestEdge.s3EraseFence=true requires ingestEdge.ledger=s3 (INGEST_S3_ERASE_FENCE): the binary refuses it on the SQL ledger" }}{{ end -}}
 {{- if and $c.enabled (eq $ledger "s3") -}}
 {{- if $c.sessionSelection }}{{ fail "ingestEdge.ledger=s3 refuses ingestEdge.sessionSelection=true (RELAYHISTORY_SELFHOST_SESSION_SELECTION): its state is SQL-only, and the binary refuses this combination at startup" }}{{ end -}}
-{{- if or .Values.global.operatorSessionErase.fenceEnforced .Values.operatorSessionErase.api.enabled .Values.operatorSessionErase.bytes.enabled }}{{ fail "ingestEdge.ledger=s3 refuses the operator session erase (global.operatorSessionErase.fenceEnforced, operatorSessionErase.api.enabled, operatorSessionErase.bytes.enabled): its state is SQL-only, and the binary refuses this combination at startup" }}{{ end -}}
+{{- /* The operator erase on the S3 ledger (pipeline INGEST_S3_ERASE_FENCE + SESSION_ERASE_STAGES=scoped): S3 tombstones
+fence every admission path, and the scoped staged-payload step replaces the proof that the admission inbox (which holds
+the S3 ledger) is empty. Either missing, the binary refuses at startup. */ -}}
+{{- $scoped := eq (include "sessions-pipeline.operatorSessionErase.stages" .) "scoped" -}}
+{{- if and (or .Values.global.operatorSessionErase.fenceEnforced .Values.operatorSessionErase.api.enabled .Values.operatorSessionErase.bytes.enabled) (not (and (eq $s3Fence "true") $scoped)) }}{{ fail "ingestEdge.ledger=s3 refuses the operator session erase (global.operatorSessionErase.fenceEnforced, operatorSessionErase.api.enabled, operatorSessionErase.bytes.enabled) unless ingestEdge.s3EraseFence=true and operatorSessionErase.stages=scoped (a services image with SESSION_ERASE_STAGES): the binary refuses this combination at startup" }}{{ end -}}
 {{- end -}}
 {{- $ledger -}}
+{{- end -}}
+
+
+{{/* ingestEdge.s3EraseFence (pipeline INGEST_S3_ERASE_FENCE=on): a strict boolean, default false. Returns "true" or "false". */}}
+{{- define "sessions-pipeline.ingestEdge.s3EraseFence" -}}
+{{- $v := false -}}
+{{- if and (hasKey .Values.ingestEdge "s3EraseFence") (not (kindIs "invalid" .Values.ingestEdge.s3EraseFence)) }}{{ $v = .Values.ingestEdge.s3EraseFence }}{{ end -}}
+{{- if not (kindIs "bool" $v) }}{{ fail "ingestEdge.s3EraseFence must be a boolean" }}{{ end -}}
+{{- $v -}}
 {{- end -}}

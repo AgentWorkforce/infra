@@ -408,7 +408,9 @@ byte-identical to the chart before they existed.
   whose state is SQL-only:
   - `ingestEdge.sessionSelection: true` (`RELAYHISTORY_SELFHOST_SESSION_SELECTION`);
   - the operator session erase (`global.operatorSessionErase.fenceEnforced`,
-    `operatorSessionErase.api.enabled`, `operatorSessionErase.bytes.enabled`).
+    `operatorSessionErase.api.enabled`, `operatorSessionErase.bytes.enabled`),
+    unless `ingestEdge.s3EraseFence: true` and `operatorSessionErase.stages: scoped`
+    (see "Operator session erase on the S3 ledger" below).
   - Upload consent (`INGEST_UPLOAD_CONSENT`) is never rendered by this chart and
     `ingestEdge.extraEnv` is refused, so it is always `off` here.
 - With `s3`, `ingestEdge.maxPerUser` and `maxPerOrg` no longer bound the sync
@@ -421,6 +423,32 @@ byte-identical to the chart before they existed.
   `<keyRoot>/.ledger/fence-authority.json` and
   `<keyRoot>/.ledger/fence-authority/*`. Nothing in the S3 ledger is ever
   deleted (pipeline `docs/selfhost-composition.md`).
+
+### Operator session erase on the S3 ledger
+
+Both values are off by default, and the default render is unchanged.
+
+- `ingestEdge.s3EraseFence: true` renders `INGEST_S3_ERASE_FENCE=on` (pipeline
+  `s3-erase-fence.ts`). The erase route writes create-only tombstones under
+  `<keyRoot>/.ledger/session-erase/`, and every S3-ledger admission path (sync,
+  the async consumer, upload promotion) refuses a tombstoned session with 409
+  `operator_session_erased`. Needs `ledger: s3`.
+- `operatorSessionErase.stages: scoped` renders `SESSION_ERASE_STAGES=scoped`.
+  The erase worker then handles staged payloads per workspace
+  (`src/session-erase/scoped-stages.ts`), not by requiring an empty
+  admission inbox, which never holds on the S3 ledger. It also lifts the
+  `admission.mode: sync` and `uploadDirect.mode: off` requirements on either
+  ledger.
+  - It waits while a payload queued before the erase is still unprocessed.
+  - It then deletes the noncurrent versions of processed inbox and upload-inbox
+    payloads in that workspace. It never deletes the current version, the
+    ledger, the journal or the fences.
+- Needs a services image with `SESSION_ERASE_STAGES`. An older image refuses
+  startup.
+- The eraser role also needs `s3:ListBucketVersions` and
+  `s3:DeleteObjectVersion` on `<keyRoot>/.admission-inbox/*` and
+  `<keyRoot>/.upload-inbox/*`.
+- The ClickHouse read index is still refused.
 
 ### Operator steps on self-host
 

@@ -125,16 +125,20 @@ right type, so false, "" or 0 never pass as an empty list, an empty object or fa
 {{- if not (kindIs "bool" $ownerOn) }}{{ fail "operatorSessionErase.api.ownerEnabled must be a boolean" }}{{ end -}}
 {{- if and $ownerOn (not $erase.api.enabled) }}{{ fail "operatorSessionErase.api.ownerEnabled=true requires operatorSessionErase.api.enabled=true" }}{{ end -}}
 {{- $selected := or $erase.api.enabled $erase.bytes.enabled -}}
+{{- $scoped := eq (include "sessions-pipeline.operatorSessionErase.stages" .) "scoped" -}}
+{{- if and $scoped (not $global.fenceEnforced) }}{{ fail "operatorSessionErase.stages=scoped requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
 {{- /* The services erase Azure Blob through their own SESSION_ERASE_AZURE_* runtime, which this chart does not wire yet. */ -}}
 {{- if and (or $selected $global.fenceEnforced) (eq .Values.ingestEdge.locker.provider "azure") }}{{ fail "ingestEdge.locker.provider=azure does not support the operator session erase in this chart yet" }}{{ end -}}
 {{- if and $selected (not $global.fenceEnforced) }}{{ fail "operatorSessionErase API or bytes requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
 
 {{- if $global.fenceEnforced -}}
 {{- if not .Values.ingestEdge.enabled }}{{ fail "global.operatorSessionErase.fenceEnforced=true requires ingestEdge.enabled=true" }}{{ end -}}
-{{- if ne .Values.ingestEdge.admission.mode "sync" }}{{ fail "operator session erase requires ingestEdge.admission.mode=sync; async and drain have no writer-drain protocol" }}{{ end -}}
-{{- if ne .Values.ingestEdge.uploadDirect.mode "off" }}{{ fail "operator session erase requires ingestEdge.uploadDirect.mode=off (HISTORY_UPLOAD_DIRECT must remain off)" }}{{ end -}}
+{{- /* operatorSessionErase.stages=scoped (pipeline SESSION_ERASE_STAGES): the async consumer and promotion deliver through
+the same fenced writer as sync admission, and the scoped staged-payload step erases the inbox copies they leave. */ -}}
+{{- if and (ne .Values.ingestEdge.admission.mode "sync") (not $scoped) }}{{ fail "operator session erase requires ingestEdge.admission.mode=sync, or operatorSessionErase.stages=scoped: the global staged-objects proof needs an empty admission inbox" }}{{ end -}}
+{{- if and (ne .Values.ingestEdge.uploadDirect.mode "off") (not $scoped) }}{{ fail "operator session erase requires ingestEdge.uploadDirect.mode=off (HISTORY_UPLOAD_DIRECT must remain off), or operatorSessionErase.stages=scoped" }}{{ end -}}
 {{- if not .Values.sessionReadApi.enabled }}{{ fail "operator session erase requires sessionReadApi.enabled=true so every read replica enforces the permanent fence" }}{{ end -}}
-{{- if .Values.sessionReadApi.search.clickhouse.enabled }}{{ fail "operator session erase requires sessionReadApi.search.clickhouse.enabled=false; the eraser supports only PostgreSQL or OpenSearch projections" }}{{ end -}}
+{{- if dig "clickhouse" "enabled" false (.Values.sessionReadApi.search | default dict) }}{{ fail "operator session erase requires sessionReadApi.search.clickhouse.enabled=false; the eraser supports only PostgreSQL or OpenSearch projections" }}{{ end -}}
 {{- if and .Values.alleyoop.deployment.enabled (gt (int .Values.alleyoop.ingest.replicas) 0) }}{{ fail "operator session erase requires every legacy ingest Deployment scaled to zero; only the fenced ingestEdge may write canonical storage" }}{{ end -}}
 {{- range $component, $entry := .Values.worker.components -}}
 {{- if and $entry.enabled (gt (int $entry.replicas) 0) -}}
@@ -268,6 +272,9 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 
 {{- define "sessions-pipeline.operatorSessionErase.ingestEnv" -}}
 {{- include "sessions-pipeline.operatorSessionErase.fenceEnv" . }}
+{{- if and .Values.global.operatorSessionErase.fenceEnforced (eq (include "sessions-pipeline.operatorSessionErase.stages" .) "scoped") }}
+- { name: SESSION_ERASE_STAGES, value: "scoped" }
+{{- end }}
 {{- if dig "unverifiedOutcome" "enabled" false .Values.global.operatorSessionErase }}
 - { name: SESSION_ERASE_UNVERIFIED_OUTCOME, value: "1" }
 {{- end }}
@@ -340,4 +347,14 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end -}}
+
+
+{{/* operatorSessionErase.stages (pipeline SESSION_ERASE_STAGES): global (default) or scoped. Returns the mode. */}}
+{{- define "sessions-pipeline.operatorSessionErase.stages" -}}
+{{- $erase := .Values.operatorSessionErase | default dict -}}
+{{- $s := "global" -}}
+{{- if and (hasKey $erase "stages") (not (kindIs "invalid" $erase.stages)) }}{{ $s = $erase.stages }}{{ end -}}
+{{- if not (and (kindIs "string" $s) (has $s (list "global" "scoped"))) }}{{ fail "operatorSessionErase.stages must be global or scoped" }}{{ end -}}
+{{- $s -}}
 {{- end -}}

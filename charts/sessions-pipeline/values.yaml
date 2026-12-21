@@ -661,6 +661,17 @@ searchPreflight:
 # The chart renders only Secret references; create the Secrets separately and
 # keep their values out of values files and command arguments.
 operatorSessionErase:
+  # SESSION_ERASE_STAGES on ingestEdge: how the erase worker handles staged payloads.
+  # global (default): the original proof that no staged payload exists anywhere;
+  # it needs synchronous admission, uploadDirect off and the SQL ledger.
+  # scoped: the per-workspace staged-payload step (pipeline
+  # src/session-erase/scoped-stages.ts). It allows async admission and uploadDirect,
+  # and, with ingestEdge.s3EraseFence, ingestEdge.ledger=s3. It deletes the
+  # noncurrent versions of already-processed inbox and upload-inbox payloads in the
+  # erased session's workspace, so the eraser role needs ListBucketVersions,
+  # DeleteObjectVersion on <keyRoot>/.admission-inbox/* and <keyRoot>/.upload-inbox/*.
+  # Needs a services image with SESSION_ERASE_STAGES; an older one refuses startup.
+  stages: global
   api:
     # SESSION_ERASE_API_ENABLED=1 on ingestEdge. Control needs the matching
     # relay-control.sessionErasureApi URL and Secret reference.
@@ -905,6 +916,11 @@ ingestEdge:
   # the operator session erase and upload consent. Needs a services image from
   # pipeline 8b2430c7 or later.
   ledger: sql
+  # INGEST_S3_ERASE_FENCE=on (pipeline #613, s3-erase-fence.ts): the operator erase
+  # writes create-only S3 tombstones and every S3-ledger admission path refuses a
+  # tombstoned session 409. Needs ledger: s3. The operator erase on the S3 ledger
+  # needs this plus operatorSessionErase.stages: scoped.
+  s3EraseFence: false
   # Answers the Desktop's POST /v1/onboarding/heartbeat 204 and discards it
   # (RELAYHISTORY_SELFHOST_HEARTBEAT_ACCEPT). Needs a services image from pipeline
   # #431 or later.

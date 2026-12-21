@@ -823,5 +823,74 @@ class OperatorSessionErase(unittest.TestCase):
         self.render("agent-relay", values)
 
 
+    # ---- direct-to-S3 path: S3 ledger, async admission, direct upload (pipeline SESSION_ERASE_STAGES=scoped) ----
+
+    def direct_s3_values(self):
+        values, _ = self.opensearch_values()
+        ledger = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-s3-ledger-values.yaml").read_text())
+        values["ingestEdge"].update(ledger="s3", admission={"mode": "async"}, s3EraseFence=True)
+        values["rearmSweeper"] = copy.deepcopy(ledger["rearmSweeper"])
+        values["operatorSessionErase"]["stages"] = "scoped"
+        return values
+
+    def test_direct_s3_path_renders_with_scoped_stages_and_the_s3_fence(self):
+        env = self.ingest_env(self.render("sessions-pipeline", self.direct_s3_values()))
+        self.assertEqual(env["INGEST_LEDGER"]["value"], "s3")
+        self.assertEqual(env["INGEST_S3_ERASE_FENCE"]["value"], "on")
+        self.assertEqual(env["SESSION_ERASE_STAGES"]["value"], "scoped")
+        self.assertEqual(env["SESSION_ERASE_BYTES_ENABLED"]["value"], "1")
+        self.assertEqual(env["SESSION_ERASE_FENCE_ENFORCED"]["value"], "1")
+
+    def test_direct_s3_path_fail_closed(self):
+        cases = [
+            (lambda v: v["ingestEdge"].update(s3EraseFence=False), "ingestEdge.ledger=s3 refuses the operator session erase"),
+            (lambda v: v["operatorSessionErase"].update(stages="global"), "ingestEdge.ledger=s3 refuses the operator session erase"),
+            (lambda v: v["operatorSessionErase"].pop("stages"), "ingestEdge.ledger=s3 refuses the operator session erase"),
+            (lambda v: v["operatorSessionErase"].update(stages="on"), "operatorSessionErase.stages must be global or scoped"),
+            (lambda v: v["operatorSessionErase"].update(stages=True), "operatorSessionErase.stages must be global or scoped"),
+            (lambda v: v["ingestEdge"].update(s3EraseFence="true"), "ingestEdge.s3EraseFence must be a boolean"),
+            # Async admission on the SQL ledger also needs scoped stages (the global proof needs an empty inbox).
+            (lambda v: (v["ingestEdge"].update(ledger="sql", s3EraseFence=False), v["operatorSessionErase"].update(stages="global"), v.pop("rearmSweeper")), "admission.mode=sync"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.direct_s3_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+
+    def test_scoped_stages_lift_only_admission_and_direct_upload(self):
+        values = self.direct_s3_values()
+        values["ingestEdge"].update(ledger="sql", s3EraseFence=False)
+        values.pop("rearmSweeper")
+        env = self.ingest_env(self.render("sessions-pipeline", values))
+        self.assertEqual(env["SESSION_ERASE_STAGES"]["value"], "scoped")
+        self.assertNotIn("INGEST_S3_ERASE_FENCE", env)
+        # Scoped stages without the fence: refused, as the binary refuses it.
+        values["global"]["operatorSessionErase"]["fenceEnforced"] = False
+        values["operatorSessionErase"]["api"]["enabled"] = False
+        values["operatorSessionErase"]["bytes"]["enabled"] = False
+        self.render("sessions-pipeline", values, fail="operatorSessionErase.stages=scoped requires global.operatorSessionErase.fenceEnforced=true")
+
+    def test_s3_fence_key_mirrors_the_binary(self):
+        ledger = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-s3-ledger-values.yaml").read_text())
+        # Reader-only (no erase on this release): allowed on s3, refused on sql.
+        env = self.ingest_env(self.render("sessions-pipeline", {**ledger, "ingestEdge": {**ledger["ingestEdge"], "s3EraseFence": True}}))
+        self.assertEqual(env["INGEST_S3_ERASE_FENCE"]["value"], "on")
+        self.assertNotIn("SESSION_ERASE_STAGES", env)
+        sql = {**ledger, "ingestEdge": {**ledger["ingestEdge"], "ledger": "sql", "s3EraseFence": True}}
+        sql.pop("rearmSweeper")
+        self.render("sessions-pipeline", sql, fail="ingestEdge.s3EraseFence=true requires ingestEdge.ledger=s3")
+
+    def test_direct_s3_keys_default_off_render_unchanged(self):
+        ledger = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-s3-ledger-values.yaml").read_text())
+        base = self.render("sessions-pipeline", ledger)
+        explicit = self.render("sessions-pipeline", {**ledger, "ingestEdge": {**ledger["ingestEdge"], "s3EraseFence": False},
+                                                     "operatorSessionErase": {"stages": "global"}})
+        self.assertEqual(base, explicit)
+        env = self.ingest_env(base)
+        self.assertNotIn("INGEST_S3_ERASE_FENCE", env)
+        self.assertNotIn("SESSION_ERASE_STAGES", env)
+
+
 if __name__ == "__main__":
     unittest.main()
