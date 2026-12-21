@@ -593,16 +593,18 @@ relay-webapp:
 #      existingConfigMap: ""
 #  # cloudWorker mode only. REQUIRED OVERRIDE: enrollment token Secret;
 #  # the worker reads AGENT_RELAY_WORKER_ENROLLMENT_TOKEN from
-#  # credentials.existingSecretKey. Mint the token without a user session:
-#  #   kubectl -n <ns> exec deploy/<release>-relay-control -- \
-#  #     agent-relay-selfhost-worker-enrollment create --workspace <ws> --name <worker> \
-#  #     | kubectl -n <ns> create secret generic relayflows-enrollment \
-#  #         --from-file=AGENT_RELAY_WORKER_ENROLLMENT_TOKEN=/dev/stdin
+#  # credentials.existingSecretKey. Mint it without a user session with
+#  # relay-control's agent-relay-selfhost-worker-enrollment (relay-control
+#  # 0.5.61 or later; 2026.12.12 and earlier pin 0.5.49, which lacks it). The
+#  # Deployment is relay-control here (fullnameOverride); an older release may
+#  # keep another name. See docs/self-hosted-relayflows.md step 3 for the
+#  # command, which writes the Secret only after minting succeeds.
 #  # cloudUrl is the control-plane base URL the CLI appends /api/v1/workers/*
 #  # to. Use HTTPS (for example https://<gkeIngress.hosts.api>); the
-#  # in-cluster http Service only over an encrypted pod-to-pod path. Pin
-#  # runtimeInstaller.agentRelayVersion to 18.24.0 or later for per-run CLI
-#  # credentials.
+#  # in-cluster http Service only over an encrypted pod-to-pod path. Per-run
+#  # CLI credentials need agent-relay 18.24.0 or later in the worker: bake it
+#  # into the image, or with runtimeInstaller.enabled set
+#  # runtimeInstaller.agentRelayVersion.
 #  # mode: cloudWorker
 #  # worker:
 #  #   name: flows-worker-1

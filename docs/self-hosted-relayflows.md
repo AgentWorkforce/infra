@@ -88,17 +88,27 @@ To run a worker against the suite:
    workspace env vars or integration tokens (relay-control
    `src/flows/config.ts`).
 3. Mint an enrollment token. As an operator with cluster access, no user
-   session is needed: run the relay-control operator command and pipe the
-   token straight into the Secret, so it is never printed (relay-control
-   0.5.61 or later; do not pass `-t`, which mixes terminal output into the
-   token):
+   session is needed: run relay-control's operator command (relay-control
+   0.5.61 or later; release 2026.12.12 and earlier pin 0.5.49, which lacks
+   it). The token goes to a private temporary file and becomes the Secret only
+   if minting succeeded, so it is never printed and a failure leaves no empty
+   Secret behind. Do not pass `-t` to `kubectl exec`: a terminal mixes its
+   output into the token.
 
    ```sh
-   kubectl -n <ns> exec deploy/<release>-relay-control -- \
-     agent-relay-selfhost-worker-enrollment create --workspace <ws> --name <worker> \
-     | kubectl -n <ns> create secret generic relayflows-enrollment \
-         --from-file=AGENT_RELAY_WORKER_ENROLLMENT_TOKEN=/dev/stdin
+   umask 077; tok=$(mktemp)
+   kubectl -n <ns> exec deploy/relay-control -- \
+     agent-relay-selfhost-worker-enrollment create --workspace <ws> --name <worker> > "$tok" \
+     && grep -q '^sh_wrk_enr_' "$tok" \
+     && kubectl -n <ns> create secret generic relayflows-enrollment \
+          --from-file=AGENT_RELAY_WORKER_ENROLLMENT_TOKEN="$tok"
+   rm -f "$tok"
    ```
+
+   `deploy/relay-control` is the Deployment on a fresh layout (the GCP and EKS
+   profiles set `relay-control.fullnameOverride: relay-control`); an existing
+   release may keep another name (`kubectl -n <ns> get deploy`, and the
+   [rename guide](control-webapp-chart-rename.md)).
 
    `agent-relay-selfhost-worker-enrollment workspaces` lists workspace ids and
    names; `list` and `revoke` manage unused tokens. A signed-in workspace
@@ -131,7 +141,7 @@ To check a worker end to end without a user session, start a run from the
 relay-control pod (relay-control 0.5.62 or later):
 
 ```sh
-kubectl -n <ns> exec -i deploy/<release>-relay-control -- \
+kubectl -n <ns> exec -i deploy/relay-control -- \
   agent-relay-selfhost-flows run --workspace <ws> --file - --wait < hello.yaml
 ```
 
