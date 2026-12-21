@@ -89,8 +89,11 @@ relaygate:
     # sessionDefaultsSecretPrevious: { name: relaygate-session-defaults, key: previous }
 # Optional, with the writer secrets above (a relay-control image that reads
 # them): relay-control calls the writers with the same Secret keys (the chart
-# checks) on relaygate's internal Sessions listener (RELAYGATE_SESSIONS_URL,
-# derived). Merge into your relay-control values.
+# checks; relaygate's *Previous is accepted mid-rotation) at its
+# SESSION_READ_API_URL, relaygate's internal Sessions listener. That image
+# also needs SESSION_AUDIENCE_FENCES_ENABLED (and, for the defaults writer,
+# SESSION_CREATED_INTAKE_ENABLED and SESSION_CREATED_INTAKE_SECRET) through
+# relay-control.extraEnv. Merge into your relay-control values.
 # relay-control:
 #   relaygateSessionAccess:
 #     recoverySecret: { name: relaygate-session-recovery, key: current }

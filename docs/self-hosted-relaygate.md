@@ -710,12 +710,17 @@ relaygate:
     # sessionDefaultsSecretPrevious: { name: relaygate-session-defaults, key: previous }  # rotation only
 relay-control:
   relaygateSessionAccess:
-    recoverySecret: { name: relaygate-session-recovery, key: current }  # = relaygate's; checked
-    defaultsSecret: { name: relaygate-session-defaults, key: current }  # = relaygate's; checked
-    # sessionsUrl: ""   # RELAYGATE_SESSIONS_URL; empty derives http://<relaygate>-sessions.<ns>.svc.cluster.local:<sessionsPort>
+    recoverySecret: { name: relaygate-session-recovery, key: current }  # relaygate's current (or *Previous mid-rotation); checked
+    defaultsSecret: { name: relaygate-session-defaults, key: current }  # relaygate's current (or *Previous mid-rotation); checked
 ```
 
-relay-control gets `RELAYGATE_SESSIONS_URL` (relaygate's internal Sessions listener, the same origin as its gate-only `SESSION_READ_API_URL`) and the current secret of each writer it holds. relaygate may hold a secret before relay-control does. To roll out or rotate, first upgrade with relaygate holding the new secret (and the old one as `*Previous`), then switch relay-control, then clear `*Previous`. Rendering fails when a `*Previous` is set without its current secret, when the writer secrets are set without gate-only or `proxy.sessionsUrl`, when two relaygate secrets share one Secret key, when relay-control's reference isn't relaygate's current one, and when relay-control's `sessionsUrl` isn't relaygate's listener.
+relay-control gets `RELAYGATE_SESSION_RECOVERY_SECRET` and `RELAYGATE_SESSION_DEFAULTS_SECRET` for each writer it holds. Both names, and their `_FILE` forms, are reserved from `extraEnv`. relay-control calls the writers at its `SESSION_READ_API_URL`, which gate-only already points at relaygate's internal Sessions listener (`http://<relaygate>-sessions.<ns>.svc.cluster.local:<sessionsPort>`), so it needs `relay-control.services.sessionReadApiUrl`. In relay-control, the writers are also behind off-by-default flags: `SESSION_AUDIENCE_FENCES_ENABLED=true`, plus `SESSION_CREATED_INTAKE_ENABLED=true` and `SESSION_CREATED_INTAKE_SECRET` for the defaults writer. Set these through `relay-control.extraEnv`, the secret with `valueFrom.secretKeyRef`. Each writer secret must also differ from `SESSION_READ_API_SECRET`. relaygate may hold a secret before relay-control does. To roll out, set relaygate's secret, then relay-control's. To rotate, put the new value in a new Secret key, then upgrade three times:
+
+1. relaygate takes the new key as current and the old key as `*Previous`. relay-control stays on the old key, which relaygate still accepts.
+2. relay-control switches to the new key.
+3. relaygate clears `*Previous`.
+
+Rendering fails when a `*Previous` is set without its current secret, when the writer secrets are set without gate-only or `proxy.sessionsUrl`, when two relaygate secrets share one Secret key, when relay-control's reference is neither relaygate's current nor its `*Previous` for that writer, when relay-control's reference is its `secretKeys.sessionReadApiSecret`, and when relay-control has no `SESSION_READ_API_URL`.
 
 ### Existing sessions: adopt them once
 

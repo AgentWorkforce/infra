@@ -1,6 +1,6 @@
 # relaygate session access writers (relaygateSessionAccess) on a gate-only
-# install: RELAYGATE_SESSIONS_URL is derived from global.relaygate.gateOnly
-# (relaygate's internal Sessions listener) and both writer secrets render.
+# install: both writer secrets render, and relay-control reaches them at
+# SESSION_READ_API_URL, relaygate's internal Sessions listener.
 image:
   repository: example.invalid/relay-control
   digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
@@ -14,6 +14,8 @@ services:
   relaycastPublicUrl: https://cast.gcp-proof.agentrelay.com
   relayhistoryUrl: http://ci-agent-relay-relayhistory:8080
   relayhistoryPublicUrl: https://history.gcp-proof.agentrelay.com
+  sessionReadApiUrl: http://read-api
+  sessionReadApiPublicUrl: https://history.gcp-proof.agentrelay.com
 ingress:
   enabled: true
   className: gce
@@ -31,6 +33,8 @@ networkPolicy:
   allowAllEgress: true
 encryption:
   keyId: ci-1
+secretKeys:
+  sessionReadApiSecret: session-read-api-secret
 relaygateSessionAccess:
   recoverySecret: { name: relaygate-session-recovery, key: current }
   defaultsSecret: { name: relaygate-session-defaults, key: current }

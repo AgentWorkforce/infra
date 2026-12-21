@@ -140,17 +140,19 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- if $any }}
 {{- if not (trim .Values.proxy.sessionsUrl) }}{{ fail "relaygate: the session access writer secrets (secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous) need proxy.sessionsUrl" }}{{ end -}}
 {{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: the session access writer secrets (secrets.sessionRecoverySecret, sessionDefaultsSecret and their *Previous) need global.relaygate.gateOnly.enabled: their routes are served only on the internal Sessions listener (SESSIONS_PORT)" }}{{ end -}}
+{{- /* The other secrets relaygate loads in this render (src/service-principals.ts compares the writers with these). */ -}}
+{{- $named := dict "sessionsToken" .Values.secrets.sessionsToken "claimCheckToken" .Values.secrets.claimCheckToken "sessionsInternalSecret" .Values.secrets.sessionsInternalSecret -}}
+{{- if trim .Values.proxy.relaycastUrl }}{{ $_ := set $named "relaycastWorkspaceKey" .Values.secrets.relaycastWorkspaceKey }}{{ $_ := set $named "relaygateSecret" .Values.secrets.relaygateSecret }}{{ end -}}
+{{- if trim .Values.control.introspectUrl }}{{ $_ := set $named "relaycontrolIntrospectSecret" .Values.secrets.relaycontrolIntrospectSecret }}{{ end -}}
 {{- $others := dict -}}
-{{- $named := dict "relaycastWorkspaceKey" .Values.secrets.relaycastWorkspaceKey "relaygateSecret" .Values.secrets.relaygateSecret "sessionsToken" .Values.secrets.sessionsToken "claimCheckToken" .Values.secrets.claimCheckToken "adminToken" .Values.secrets.adminToken "relaycontrolIntrospectSecret" .Values.secrets.relaycontrolIntrospectSecret "sessionsInternalSecret" .Values.secrets.sessionsInternalSecret "anthropicApiKey" .Values.secrets.anthropicApiKey -}}
 {{- range $name, $ref := $named }}
 {{- $ref = $ref | default dict -}}
 {{- if and (kindIs "map" $ref) (dig "name" "" $ref) }}{{ $_ := set $others (printf "%s/%s" (toString $ref.name) (toString (dig "key" "" $ref))) (printf "secrets.%s" $name) }}{{ end -}}
 {{- end }}
-{{- $g := dig "relaygate" dict ($.Values.global | default dict) | default dict -}}
-{{- range $path := list (list "controlPolicy" "adminToken") (list "controlPolicy" "policySecret") (list "upstreamAuth" "privateKey") }}
-{{- $ref := dig (index $path 0) (index $path 1) dict $g | default dict -}}
-{{- if and (kindIs "map" $ref) (dig "name" "" $ref) }}{{ $_ := set $others (printf "%s/%s" (toString $ref.name) (toString (dig "key" "" $ref))) (printf "global.relaygate.%s.%s" (index $path 0) (index $path 1)) }}{{ end -}}
-{{- end }}
+{{- with include "relaygate.adminToken" . | fromJson }}{{ $_ := set $others (printf "%s/%s" (toString .name) (toString .key)) "the admin token (RELAYGATE_ADMIN_TOKEN)" }}{{ end -}}
+{{- if include "relaygate.controlPolicy.pull" . }}{{ $_ := set $others (printf "%s/%s" (toString .Values.global.relaygate.controlPolicy.policySecret.name) (toString .Values.global.relaygate.controlPolicy.policySecret.key)) "global.relaygate.controlPolicy.policySecret" }}{{ end -}}
+{{- $ua := include "relaygate.upstreamAuth" . | fromJson -}}
+{{- if and (dig "enabled" false $ua) (dig "privateKey" "name" "" $ua) }}{{ $_ := set $others (printf "%s/%s" (toString $ua.privateKey.name) (toString (dig "privateKey" "key" "" $ua))) "global.relaygate.upstreamAuth.privateKey" }}{{ end -}}
 {{- range $env, $ref := $w }}
 {{- if $ref.name }}
 {{- $id := printf "%s/%s" $ref.name $ref.key -}}

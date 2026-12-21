@@ -45,7 +45,7 @@ render() { # chart valuesfile [extra helm args]
 # Every such env it is rendered with must be a bare http(s) origin.
 check_control_origins() { # label rendered-manifests
   local bad
-  bad=$(yq 'select(.kind == "Deployment" and (.spec.template.spec.containers[0].env // [] | map(.name) | contains(["RELAYCAST_URL"]))) | .spec.template.spec.containers[0].env[] | select(.name == "SELFHOST_PUBLIC_URL" or .name == "RELAYCAST_URL" or .name == "RELAYCAST_PUBLIC_URL" or .name == "RELAYHISTORY_URL" or .name == "SESSION_READ_API_URL" or .name == "SESSION_READ_API_PUBLIC_URL" or .name == "SESSION_ERASE_API_URL" or .name == "SELFHOST_RELAYGATE_PUBLIC_URL" or .name == "SELFHOST_RELAYGATE_ADMIN_URL" or .name == "RELAYGATE_SESSIONS_URL" or .name == "SELFHOST_CUSTOMER_SUPPORT_URL") | select(has("value") and .value != "") | select(.value | test("^https?://[^/?#@]+/?$") | not) | .name + "=" + .value' <<<"$2" | sed '/^---$/d;/^$/d')
+  bad=$(yq 'select(.kind == "Deployment" and (.spec.template.spec.containers[0].env // [] | map(.name) | contains(["RELAYCAST_URL"]))) | .spec.template.spec.containers[0].env[] | select(.name == "SELFHOST_PUBLIC_URL" or .name == "RELAYCAST_URL" or .name == "RELAYCAST_PUBLIC_URL" or .name == "RELAYHISTORY_URL" or .name == "SESSION_READ_API_URL" or .name == "SESSION_READ_API_PUBLIC_URL" or .name == "SESSION_ERASE_API_URL" or .name == "SELFHOST_RELAYGATE_PUBLIC_URL" or .name == "SELFHOST_RELAYGATE_ADMIN_URL" or .name == "SELFHOST_CUSTOMER_SUPPORT_URL") | select(has("value") and .value != "") | select(.value | test("^https?://[^/?#@]+/?$") | not) | .name + "=" + .value' <<<"$2" | sed '/^---$/d;/^$/d')
   [ -z "$bad" ] || err "$1: relay-control URL env must be a bare origin (Control refuses a path): $bad"
 }
 
@@ -722,28 +722,29 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$v" "reader kind also in extraEnv" "SESSION_READ_MINT_INCLUDE_READER_KIND is managed by structured chart values" --set services.sessionReadMintIncludeReaderKind=false --set-json 'extraEnv=[{"name":"SESSION_READ_MINT_INCLUDE_READER_KIND","value":"true"}]'
         render "$chart" "$v" --set-json 'extraEnv=[{"name":"SESSION_READ_MINT_INCLUDE_READER_KIND","value":"false"}]' >/dev/null || err "$chart: with the key unset, extraEnv may still carry SESSION_READ_MINT_INCLUDE_READER_KIND"
         # relaygateSessionAccess (relaygate's session access writers): unset renders
-        # nothing and leaves the names to extraEnv; set, RELAYGATE_SESSIONS_URL is
-        # derived from gate-only (or sessionsUrl) and each secret renders from its
-        # own Secret key; refused without a URL, with one Secret key for both
-        # writers, a URL with a path, or a URL without a secret.
+        # nothing; set, each secret renders from its own Secret key, and Control
+        # reaches the writers at SESSION_READ_API_URL (relaygate's listener under
+        # gate-only). The names and their _FILE forms are reserved from extraEnv.
+        # Refused without SESSION_READ_API_URL, with one Secret key for both
+        # writers, or with SESSION_READ_API_SECRET's key.
         ! grep -q 'RELAYGATE_SESSION' <<<"$(render "$chart" "$v")" || err "$chart: relaygateSessionAccess must render nothing by default"
         ! grep -q 'RELAYGATE_SESSION' <<<"$(render "$chart" "$v" "${rkgate[@]}")" || err "$chart: gate-only without writer secrets must render no relaygate session access env"
-        render "$chart" "$v" --set-json 'extraEnv=[{"name":"RELAYGATE_SESSIONS_URL","value":"http://gate-sessions:8081"}]' >/dev/null || err "$chart: with relaygateSessionAccess unset, extraEnv may still carry RELAYGATE_SESSIONS_URL"
         sa=charts/relay-control/ci/relaygate-session-access-values.yaml
         sa_env() { yq "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"$1\") | (.value // (.valueFrom.secretKeyRef.name + \"/\" + .valueFrom.secretKeyRef.key))" <<<"$out" | sed '/^---$/d;/^ *$/d'; }
         out=$(render "$chart" "$sa") || err "$chart: relaygateSessionAccess did not render"
-        [ "$(sa_env RELAYGATE_SESSIONS_URL)|$(sa_env RELAYGATE_SESSION_RECOVERY_SECRET)|$(sa_env RELAYGATE_SESSION_DEFAULTS_SECRET)" = "http://ci-relaygate-sessions.ci.svc.cluster.local:8081|relaygate-session-recovery/current|relaygate-session-defaults/current" ] \
-          || err "$chart: relaygateSessionAccess must render the derived Sessions listener URL and both secrets"
+        [ "$(sa_env SESSION_READ_API_URL)|$(sa_env RELAYGATE_SESSION_RECOVERY_SECRET)|$(sa_env RELAYGATE_SESSION_DEFAULTS_SECRET)" = "http://ci-relaygate-sessions.ci.svc.cluster.local:8081|relaygate-session-recovery/current|relaygate-session-defaults/current" ] \
+          || err "$chart: relaygateSessionAccess must render both secrets, with SESSION_READ_API_URL on relaygate's Sessions listener"
         ! yq 'select(.kind == "Job") | .spec.template.spec.containers[].env[]?.name' <<<"$out" | grep -q '^RELAYGATE_SESSION' || err "$chart: the writer secrets belong to the API container only"
-        out=$(render "$chart" "$v" --set relaygateSessionAccess.defaultsSecret.name=gate-defaults --set relaygateSessionAccess.sessionsUrl=http://gate-sessions.example.svc:8081) || err "$chart: relaygateSessionAccess with sessionsUrl did not render"
-        [ "$(sa_env RELAYGATE_SESSIONS_URL)|$(sa_env RELAYGATE_SESSION_RECOVERY_SECRET)|$(sa_env RELAYGATE_SESSION_DEFAULTS_SECRET)" = "http://gate-sessions.example.svc:8081||gate-defaults/secret" ] \
-          || err "$chart: relaygateSessionAccess must render only the set secret, with sessionsUrl as given"
-        expect_render_failure "$chart" "$v" "writer secret without a Sessions URL" "relaygateSessionAccess needs sessionsUrl" --set relaygateSessionAccess.recoverySecret.name=gate-recovery
+        out=$(render "$chart" "$sa" --set relaygateSessionAccess.recoverySecret.name=) || err "$chart: the defaults writer alone did not render"
+        [ "$(sa_env RELAYGATE_SESSION_RECOVERY_SECRET)|$(sa_env RELAYGATE_SESSION_DEFAULTS_SECRET)" = "|relaygate-session-defaults/current" ] \
+          || err "$chart: relaygateSessionAccess must render only the set secret"
+        expect_render_failure "$chart" "$v" "writer secret without SESSION_READ_API_URL" "relaygateSessionAccess needs services.sessionReadApiUrl" --set relaygateSessionAccess.recoverySecret.name=gate-recovery
         expect_render_failure "$chart" "$sa" "writer secrets sharing a Secret key" "must be different Secret keys" --set relaygateSessionAccess.defaultsSecret.name=relaygate-session-recovery
         expect_render_failure "$chart" "$sa" "writer secret without a key" "relaygateSessionAccess.recoverySecret.key must be a Kubernetes Secret data key" --set relaygateSessionAccess.recoverySecret.key=
-        expect_render_failure "$chart" "$sa" "Sessions URL with a path" "RELAYGATE_SESSIONS_URL would be" --set relaygateSessionAccess.sessionsUrl=http://gate-sessions:8081/sessions
-        expect_render_failure "$chart" "$v" "Sessions URL without a secret" "relaygateSessionAccess.sessionsUrl needs" --set relaygateSessionAccess.sessionsUrl=http://gate-sessions:8081
-        expect_render_failure "$chart" "$sa" "writer secret also in extraEnv" "RELAYGATE_SESSION_RECOVERY_SECRET is managed by structured chart values" --set-json 'extraEnv=[{"name":"RELAYGATE_SESSION_RECOVERY_SECRET","valueFrom":{"secretKeyRef":{"name":"x","key":"y"}}}]'
+        expect_render_failure "$chart" "$sa" "writer secret equal to SESSION_READ_API_SECRET" "relaygateSessionAccess.defaultsSecret must not be secretKeys.sessionReadApiSecret" --set relaygateSessionAccess.defaultsSecret.name=relay-cloud-api --set relaygateSessionAccess.defaultsSecret.key=session-read-api-secret
+        for n in RELAYGATE_SESSION_RECOVERY_SECRET RELAYGATE_SESSION_DEFAULTS_SECRET_FILE; do
+          expect_render_failure "$chart" "$v" "$n in extraEnv" "$n is managed by structured chart values" --set-json "extraEnv=[{\"name\":\"$n\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"x\",\"key\":\"y\"}}}]"
+        done
         # services.sessionReadMintIncludeRole: unset by default, "true" when on, and then reserved from extraEnv.
         ! grep -q SESSION_READ_MINT_INCLUDE_ROLE <<<"$(render "$chart" "$v")" || err "$chart: SESSION_READ_MINT_INCLUDE_ROLE must be unset by default"
         grep -Fq '{ name: SESSION_READ_MINT_INCLUDE_ROLE, value: "true" }' <<<"$(render "$chart" "$v" --set services.sessionReadMintIncludeRole=true)" || err "$chart: sessionReadMintIncludeRole=true must render SESSION_READ_MINT_INCLUDE_ROLE=true"
@@ -1366,16 +1367,16 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$g" "gate-only without relaygate" "requires components.relaygate" --set components.relaygate=false
         # Session access writers: relaygate holds the writer secrets (and their
         # previous ones), relay-control the current two from the same Secret
-        # keys, calling relaygate's internal Sessions listener. Unset (every
-        # other values case) renders none; a mismatched Secret key, a foreign
-        # listener URL or no gate-only is refused.
+        # keys (or relaygate's previous ones mid-rotation), calling relaygate's
+        # internal Sessions listener at SESSION_READ_API_URL. Unset (every other
+        # values case) renders none; a Secret key relaygate doesn't hold is refused.
         sw=charts/agent-relay/ci/gate-sessions-access-writers-values.yaml
         out=$(render "$chart" "$sw") || err "$chart: session access writers did not render"
         check_control_origins "$chart (session access writers)" "$out"
         sw_env() { yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | (.value // (.valueFrom.secretKeyRef.name + \"/\" + .valueFrom.secretKeyRef.key))" <<<"$out" | sed '/^---$/d;/^ *$/d'; }
-        [ "$(sw_env relay-control RELAYGATE_SESSIONS_URL)" = http://ci-relaygate-sessions.ci.svc.cluster.local:8081 ] \
+        [ "$(sw_env relay-control SESSION_READ_API_URL)" = http://ci-relaygate-sessions.ci.svc.cluster.local:8081 ] \
           && [ "$(yq 'select(.kind == "Service" and .metadata.name == "ci-relaygate-sessions") | .spec.ports[0].port' <<<"$out" | sed '/^---$/d;/^ *$/d')" = 8081 ] \
-          || err "$chart: relay-control's RELAYGATE_SESSIONS_URL must be relaygate's internal Sessions listener Service"
+          || err "$chart: relay-control reaches the writers at SESSION_READ_API_URL, which must be relaygate's internal Sessions listener Service"
         [ "$(sw_env relay-control RELAYGATE_SESSION_RECOVERY_SECRET)" = "$(sw_env ci-relaygate RELAYGATE_SESSION_RECOVERY_SECRET)" ] && [ "$(sw_env relay-control RELAYGATE_SESSION_RECOVERY_SECRET)" = relaygate-session-recovery/current ] \
           || err "$chart: relay-control and relaygate must share the recovery writer's Secret key"
         [ "$(sw_env relay-control RELAYGATE_SESSION_DEFAULTS_SECRET)" = "$(sw_env ci-relaygate RELAYGATE_SESSION_DEFAULTS_SECRET)" ] && [ "$(sw_env relay-control RELAYGATE_SESSION_DEFAULTS_SECRET)" = relaygate-session-defaults/current ] \
@@ -1389,9 +1390,12 @@ for chart in "${charts[@]}"; do
           [ "$f" = "$sw" ] && continue
           ! grep -q 'RELAYGATE_SESSION' <<<"$(render "$chart" "$f")" || err "$chart: $(basename "$f") must render no session access writer env"
         done
-        expect_render_failure "$chart" "$sw" "Control writer secret not relaygate's" "relay-control.relaygateSessionAccess.recoverySecret must be relaygate.secrets.sessionRecoverySecret" --set relay-control.relaygateSessionAccess.recoverySecret.key=previous
-        expect_render_failure "$chart" "$sw" "Control writer secret relaygate lacks" "relay-control.relaygateSessionAccess.defaultsSecret must be relaygate.secrets.sessionDefaultsSecret" --set relaygate.secrets.sessionDefaultsSecret.name= --set relaygate.secrets.sessionDefaultsSecretPrevious.name=
-        expect_render_failure "$chart" "$sw" "Control writer URL not relaygate's listener" "sessionsUrl must be empty or relaygate's internal Sessions listener" --set relay-control.relaygateSessionAccess.sessionsUrl=http://elsewhere:8081
+        # Rotation step 2: relaygate holds the new secret as current and the old
+        # one as previous; relay-control still on the old one must render.
+        render "$chart" "$sw" --set relay-control.relaygateSessionAccess.recoverySecret.key=previous >/dev/null \
+          || err "$chart: relay-control on relaygate's previous writer secret (mid-rotation) must render"
+        expect_render_failure "$chart" "$sw" "Control writer secret not relaygate's" "relay-control.relaygateSessionAccess.recoverySecret (relaygate-session-recovery/other) must be relaygate.secrets.sessionRecoverySecret" --set relay-control.relaygateSessionAccess.recoverySecret.key=other
+        expect_render_failure "$chart" "$sw" "Control writer secret relaygate lacks" "relay-control.relaygateSessionAccess.defaultsSecret (relaygate-session-defaults/current) must be relaygate.secrets.sessionDefaultsSecret" --set relaygate.secrets.sessionDefaultsSecret.name= --set relaygate.secrets.sessionDefaultsSecretPrevious.name=
         # Control-owned policy (global.relaygate.controlPolicy): step 1 gives
         # relay-control relaygate's admin origin and the shared Secrets while
         # relaygate keeps its ConfigMap (to import); step 2 makes relaygate pull

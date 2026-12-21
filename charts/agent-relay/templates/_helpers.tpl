@@ -352,11 +352,12 @@ can't derive for its children: the Control Service relaygate pulls from. */ -}}
 {{- end }}
 
 {{- /* relaygate's session access writers: with relaygate built in, each secret
-relay-control holds (relay-control.relaygateSessionAccess) must be the same
-Secret key relaygate holds as its current one (relaygate.secrets), and
-relay-control calls relaygate's own internal Sessions listener. relaygate may
-hold a secret relay-control doesn't yet (rotation and rollout set relaygate
-first). */ -}}
+relay-control holds (relay-control.relaygateSessionAccess) must be a Secret key
+relaygate accepts for that writer: its current one, or its *Previous during a
+rotation (relaygate first takes the new secret as current and keeps the old
+one as previous, then relay-control switches). relay-control calls them at its
+gate-only SESSION_READ_API_URL, relaygate's internal Sessions listener. relaygate may hold a secret relay-control
+doesn't yet (rollout sets relaygate first). */ -}}
 {{- define "agent-relay.validateRelaygateSessionAccess" -}}
 {{- $control := index .Values "relay-control" | default dict -}}
 {{- $access := dig "relaygateSessionAccess" dict $control | default dict -}}
@@ -367,17 +368,15 @@ first). */ -}}
 {{- $have := index $access (index $pair 0) | default dict -}}
 {{- if and (kindIs "map" $have) (dig "name" "" $have) }}
 {{- $any = true -}}
+{{- $id := printf "%s/%s" (toString (dig "name" "" $have)) (toString (dig "key" "secret" $have)) -}}
 {{- $want := dig "secrets" (index $pair 1) dict $gate | default dict -}}
-{{- if or (ne (toString (dig "name" "" $have)) (toString (dig "name" "" $want))) (ne (toString (dig "key" "secret" $have)) (toString (dig "key" "secret" $want))) }}{{ fail (printf "relay-control.relaygateSessionAccess.%s must be relaygate.secrets.%s {name: %s, key: %s}: relay-control calls relaygate's session access writer with relaygate's own secret" (index $pair 0) (index $pair 1) (toString (dig "name" "" $want)) (toString (dig "key" "secret" $want))) }}{{ end -}}
+{{- $prev := dig "secrets" (printf "%sPrevious" (index $pair 1)) dict $gate | default dict -}}
+{{- $accepted := list -}}
+{{- range $ref := list $want $prev }}{{ if and (kindIs "map" $ref) (dig "name" "" $ref) }}{{ $accepted = append $accepted (printf "%s/%s" (toString (dig "name" "" $ref)) (toString (dig "key" "secret" $ref))) }}{{ end }}{{ end -}}
+{{- if not (has $id $accepted) }}{{ fail (printf "relay-control.relaygateSessionAccess.%s (%s) must be relaygate.secrets.%s, or %sPrevious during a rotation (relaygate accepts %s): relay-control calls relaygate's session access writer with a secret relaygate holds" (index $pair 0) $id (index $pair 1) (index $pair 1) (ternary "none" (join ", " $accepted) (empty $accepted))) }}{{ end -}}
 {{- end }}
 {{- end }}
-{{- if $any }}
-{{- if not (include "agent-relay.gateOnly" .) }}{{ fail "relay-control.relaygateSessionAccess with the built-in relaygate needs global.relaygate.gateOnly.enabled: the writers are served only on relaygate's internal Sessions listener" }}{{ end -}}
-{{- $url := trim (toString (dig "sessionsUrl" "" $access | default "")) -}}
-{{- $g := .Values.global.relaygate.gateOnly -}}
-{{- $listener := printf "http://%s-sessions.%s.svc.cluster.local:%d" (include "agent-relay.gate.serviceName" . | trunc 54 | trimSuffix "-") .Release.Namespace (int (dig "sessionsPort" 0 $g)) -}}
-{{- if and $url (ne (trimSuffix "/" $url) $listener) }}{{ fail (printf "relay-control.relaygateSessionAccess.sessionsUrl must be empty or relaygate's internal Sessions listener %s" $listener) }}{{ end -}}
-{{- end }}
+{{- if and $any (not (include "agent-relay.gateOnly" .)) }}{{ fail "relay-control.relaygateSessionAccess with the built-in relaygate needs global.relaygate.gateOnly.enabled: the writers are served only on relaygate's internal Sessions listener, which relay-control's SESSION_READ_API_URL then reaches" }}{{ end }}
 {{- end -}}
 {{- end }}
 

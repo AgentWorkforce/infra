@@ -223,9 +223,10 @@ secrets:
   # Sessions listener (SESSIONS_PORT), so these need gate-only
   # (global.relaygate.gateOnly.enabled) and proxy.sessionsUrl; unset, the
   # routes answer 404. relay-control reads the current two from the same
-  # Secrets (relay-control.relaygateSessionAccess). Rotation: set the new
-  # secret here with the old one as previous, switch relay-control, then
-  # clear previous.
+  # Secrets (relay-control.relaygateSessionAccess). Rotation, one upgrade
+  # each: the new Secret key here as current with the old one as previous
+  # (relay-control keeps the old one meanwhile), switch relay-control to the
+  # new key, then clear previous.
   sessionRecoverySecret: { name: "", key: secret }
   sessionRecoverySecretPrevious: { name: "", key: secret }
   sessionDefaultsSecret: { name: "", key: secret }
