@@ -903,5 +903,47 @@ class BundleTest(unittest.TestCase):
             self.assertNotEqual(first, run("c.tgz"))
 
 
+class PlanCapacity(unittest.TestCase):
+    def invoke(self, reason="limit", project="agentrelay-staging-deploy-plan", key="plan-bundles/42.tgz"):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "bundle").write_text("bundle")
+            (root / "sleep").write_text('#!/bin/bash\necho "$1" >> waits\n')
+            (root / "aws").write_text("""#!/bin/bash
+case "$1 $2" in
+  "s3 cp") [[ "$*" != *--recursive* ]] || touch report/log.txt ;;
+  "codebuild start-build")
+    echo start >> calls
+    if [[ "$FAIL" == limit && $(wc -l < calls) -gt 1 ]]; then echo accepted; exit 0; fi
+    if [[ "$FAIL" == timeout ]]; then echo "network timeout" >&2; exit 255; fi
+    if [[ "$FAIL" == iam ]]; then echo "AccessDenied" >&2; exit 254; fi
+    if [[ "$FAIL" == ambiguous ]]; then echo accepted; fi
+    echo "aws: [ERROR]: An error occurred (AccountLimitExceededException) when calling the StartBuild operation: Concurrent build limit exceeded. This build project has a limit of 1 concurrent build(s)." >&2
+    exit 254 ;;
+  "codebuild batch-get-builds")
+    if [[ "$*" == *buildStatus* ]]; then echo "SUCCEEDED None"; else echo plan; fi ;;
+  *) exit 9 ;;
+esac
+""")
+            for path in ("aws", "sleep"):
+                (root / path).chmod(0o700)
+            r = subprocess.run(["bash", str(SELFHOST / "ci-deploy-run.sh"), "start",
+                                project, "bucket", key, "bundle", "report"], cwd=root, timeout=10,
+                               env=dict(os.environ, RUN_ID="42", LOG_GROUP="test", FAIL=reason,
+                                        PATH=temp + os.pathsep + os.environ["PATH"]), capture_output=True)
+            waits = (root / "waits").read_text().splitlines() if (root / "waits").exists() else []
+            return r.returncode, len((root / "calls").read_text().splitlines()), waits
+
+    def test_one_slot_plan_capacity(self):
+        self.assertEqual(self.invoke(), (0, 2, ["15"]))
+        self.assertEqual(self.invoke("busy"), (254, 13, ["15"] * 12))
+
+    def test_no_retry_for_other_failures_or_targets(self):
+        self.assertEqual(self.invoke("timeout"), (255, 1, []))
+        for opts in [dict(reason="iam"), dict(reason="ambiguous"),
+                     dict(key="apply-bundles/42.tgz"), dict(project="agentrelay-prod-deploy-plan")]:
+            self.assertEqual(self.invoke(**opts), (254, 1, []))
+
+
 if __name__ == "__main__":
     unittest.main()
