@@ -10,7 +10,8 @@ Ingress are off by default, and the chart creates no Secret.
 | Value | Renders | Notes |
 | --- | --- | --- |
 | `image.digest` | image reference | Required `sha256:<64 hex>`; tags are not accepted |
-| `config.relayfileBaseUrl` | `RELAYFILE_BASE_URL` | Required http(s) URL |
+| `config.relayfileEnabled` | whether `RELAYFILE_BASE_URL` is rendered | On by default. Set `false`, with an empty `config.relayfileBaseUrl`, when there is no Relayfile server: webhooks are acknowledged without writing files. Needs an image with relayfile-control#27 |
+| `config.relayfileBaseUrl` | `RELAYFILE_BASE_URL` | http(s) URL; required unless `config.relayfileEnabled` is `false` |
 | `config.relaycontrolBaseUrl` | `RELAYCONTROL_BASE_URL` | Required bare http(s) origin |
 | `config.publicOrigin` | `RELAYFILE_CONTROL_PUBLIC_ORIGIN` | Required with `flows.enabled`; list it in relay-control's `introspection.audiences` |
 | `flows.enabled` | `FLOWS_ENABLED` | Off by default |
