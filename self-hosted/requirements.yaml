@@ -6359,7 +6359,7 @@ compatibility:
         relayfile-control: { repository: ghcr.io/agentworkforce/relayfile-control, digest_required: true }
       notes: 'Adds config.relayfileEnabled, on by default. false leaves RELAYFILE_BASE_URL unset for an installation without a Relayfile server and needs an image with relayfile-control#27. Otherwise it renders as 0.2.0 apart from the chart labels.'
     - id: relayfile-control-0.2.0
-      status: unreleased
+      status: planned
       charts: { relayfile-control: 0.2.0 }
       app_versions: { relayfile-control: 0.1.0 }
       images:
