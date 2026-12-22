@@ -224,7 +224,10 @@ an out-of-band pager. Reserve recovery time beyond the forward-progress budget. 
 build has that time remaining when the snapshot finishes.
 
 The apply checks revision, predecessor, ready capacity, endpoints, admission and public health
-before snapshot and again just before the drain. It claims the Deployment and sets zero replicas
+before snapshot and again just before the drain. After secret sync a fresh server-side Helm
+render must pass validation and match the planned Control Deployment and migration Job.
+A rejected render leaves replicas untouched. Inspect any synced credentials before retrying.
+It claims the Deployment and sets zero replicas
 in one resource-version-checked patch, waits for all matching pods to disappear, creates the
 rendered Job with Helm ownership, waits for Complete, then lets Helm adopt the Job and deploy
 the API. Rehearse this adoption, replica restoration and interruption paths with the exact
@@ -234,6 +237,12 @@ Inspect the durable marker with
 ```sh
 kubectl -n "$NS" get deployment relay-control -o json | jq '.metadata.annotations["agentrelay.com/control-cutover"] | fromjson?'
 ```
+
+Helm gets the remaining budget less 20 seconds for rendering, status writes and cancellation.
+With ten seconds left the client requests graceful termination, then forces termination at the
+deadline if needed. The report `helm-<release>.txt` contains the wait budget, exit status or
+interruption and a classified reason. Raw chart notes and Helm diagnostics may contain secrets
+and are excluded. Use protected access to inspect Kubernetes events for unclassified failures.
 
 ### Interruption or deadline
 
@@ -248,7 +257,11 @@ zero targets or failed probe requires immediate operator attention. Do not queue
 * **Migrating, upgrading or uncertain** — Keep old writers fenced. Inspect Job status, database
   evidence, Helm history and live image. A failed Job may have committed changes. Use approved
   forward repair or a proven compatible digest. Never automatically roll back, reverse schema
-  changes or restore over newer writes.
+  changes or restore over newer writes. If Helm history shows `pending-upgrade`, first confirm
+  the original client and all competing builds have stopped. Preserve release metadata and
+  reconcile the actual resources, migration result and compatible image with the release owner.
+  Require an approved Helm recovery procedure before retrying. Do not delete release Secrets
+  or roll back to an incompatible image to clear the lock.
 * **Verification** — The workflow clears its marker only after the intended revision, image,
   ready replica, populated endpoints and HTTP 200 on all configured API routes. After manual
   recovery verify those same signals, healthy ALB targets, authenticated reads, messaging,

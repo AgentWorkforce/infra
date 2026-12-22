@@ -1,6 +1,6 @@
 """Exclusive AWS Control cutover. The environment's one-slot apply project owns the run."""
 import json
-import os
+import copy
 import re
 import signal
 import subprocess
@@ -28,6 +28,53 @@ def complete(job):
     return any(c["type"] == "Complete" and c["status"] == "True" for c in job["status"]["conditions"])
 
 
+def helm_upgrade(args, deadline, log):
+    # Helm's timeout applies per operation. Reserve time for rendering, status writes
+    # and graceful cancellation even if the total across operations exceeds the budget.
+    wait = int(deadline - time.monotonic()) - 20
+    require(wait > 0, "insufficient time for Helm and cleanup; inspect the migration before forward repair")
+    log.write_text(f"Helm upgrade started; wait timeout {wait}s\n")
+    with subprocess.Popen([*args, "--timeout", f"{wait}s"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            _, stderr = proc.communicate(timeout=max(0, deadline - time.monotonic() - 10))
+        except (subprocess.TimeoutExpired, SystemExit, KeyboardInterrupt) as error:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=max(0, min(10, deadline - time.monotonic())))
+                status = "sent SIGTERM"
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                status = "forced stop after SIGTERM"
+            reason = f"Helm interrupted ({status}); inspect history for pending-upgrade before repair"
+            with log.open("a") as stream:
+                print(reason, file=stream)
+            raise RuntimeError(reason) from error
+
+    # Classify stderr by known phrases. Neither raw stderr nor chart NOTES are safe to upload.
+    reason = "upgrade complete"
+    if proc.returncode:
+        reason = "unclassified failure; inspect Helm history and Kubernetes events"
+        for phrase in ("context deadline exceeded", "timed out waiting", "another operation",
+                       "pre-upgrade hooks failed", "post-upgrade hooks failed", "cannot patch",
+                       "forbidden", "invalid ownership metadata", "validation failed"):
+            if phrase.encode() in stderr.lower():
+                reason = phrase
+                break
+    result = f"Helm upgrade exit {proc.returncode}: {reason}"
+    with log.open("a") as stream:
+        print(result, file=stream)
+    require(proc.returncode == 0, result)
+
+
+def workloads(manifest, name):
+    objects = [o for o in yaml.safe_load_all(manifest) if o]
+    deploy, = [o for o in objects if o["kind"] == "Deployment" and o["metadata"]["name"] == name]
+    job, = [o for o in objects if o["kind"] == "Job" and o["metadata"]["name"].startswith(name + "-migrate-")]
+    return deploy, job
+
+
 class Cutover:
     def __init__(self, cfg, work, report, run):
         options = cfg["controlCutover"]
@@ -47,10 +94,8 @@ class Cutover:
                 and self.urls and all(re.fullmatch(r"https://[A-Za-z0-9.-]+/cloud/api/health", u)
                                       for u in self.urls), "require RDS, owner, 60–900s and API health URLs")
         manifest = json.loads((work / f"new-{self.release}.json").read_text())["manifest"]
-        objects = [o for o in yaml.safe_load_all(manifest) if o]
-        deploy, = [o for o in objects if o["kind"] == "Deployment" and o["metadata"]["name"] == self.name]
-        self.job, = [o for o in objects if o["kind"] == "Job"
-                     and o["metadata"]["name"].startswith(self.name + "-migrate-")]
+        self.planned = workloads(manifest, self.name)
+        deploy, self.job = copy.deepcopy(self.planned)
         self.job_name = self.job["metadata"]["name"]
         self.new = image(deploy, "api")
         require(deploy["spec"]["replicas"] == 1 and self.previous != self.job_name
@@ -140,6 +185,14 @@ class Cutover:
         self.kube("patch", self.target, "--type=merge", "-p", json.dumps(patch))
 
     def run(self, helm):
+        # Secret sync may invalidate the umbrella chart's live credential checks.
+        # Validate again before touching replicas, using the actual upgrade arguments.
+        try:
+            fresh = json.loads(self.command(*helm, "--dry-run=server", "-o", "json"))
+            require(workloads(fresh["manifest"], self.name) == self.planned,
+                    "Control Deployment or migration changed after secret sync; re-plan")
+        except (subprocess.SubprocessError, ValueError, KeyError, yaml.YAMLError) as error:
+            raise RuntimeError("post-sync Helm validation failed before drain; check credentials and re-plan") from error
         dep = self.baseline()
         self.deadline = time.monotonic() + self.budget
         self.state.update(deadlineUnix=int(time.time()) + self.budget,
@@ -155,6 +208,7 @@ class Cutover:
                 break
             time.sleep(min(2, self.remaining()))
         self.revision_is(self.revision)
+        require(self.remaining() > 21, "insufficient time before migration; inspect drain before recovery")
         self.mark(dep, "migrating")
         created = json.loads(self.kube("create", "-f", "-", "-o", "json", input=json.dumps(self.job)))
         while True:
@@ -171,8 +225,7 @@ class Cutover:
         require(dep["spec"]["replicas"] == 0 and not self.get("pods", "-l", self.selector)["items"],
                 "unexpected writer before upgrade")
         self.mark(dep, "upgrading")
-        seconds = max(1, int(self.remaining()))
-        self.command(*helm, "--timeout", f"{seconds}s")
+        helm_upgrade(helm, self.deadline, self.report / f"helm-{self.release}.txt")
         self.revision_is(self.revision + 1)
         while True:
             dep = self.get(self.target)

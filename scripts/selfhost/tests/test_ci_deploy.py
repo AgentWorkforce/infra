@@ -325,6 +325,69 @@ if [ "$1" = secretsmanager'''))
                 self.assertNotIn("--wait --timeout", self.log())
                 self.assertNotIn("helm rollback", self.log())
 
+    def test_exclusive_post_sync_helm_rejection_and_drift(self):
+        for fault in ("credential", "job", "image"):
+            with self.subTest(fault=fault):
+                self.exclusive()
+                cfg = self.bundle / "env/deploy.json"
+                cfg.write_text(json.dumps(dict(json.loads(cfg.read_text()), secrets=[
+                    dict(source="test", targets=[dict(namespace="ns", name="api", key="pw")])])))
+                (self.fake / "sm-test").write_text("SECRET")
+                (self.fake / "log").write_text("")
+                (self.fake / "applied-secrets").unlink(missing_ok=True)
+                fake = r'''
+    if [ -f "$FAKE/applied-secrets" ] && [[ "$*" == *"--dry-run=server"* ]]; then
+      case "$FAULT" in
+        credential) echo SECRET >&2; exit 1 ;;
+        job) jq '.manifest |= sub("web-migrate-new";"web-migrate-drift")' "$FAKE/render.json" ;;
+        image) jq '.manifest |= sub("sha256:bb";"sha256:aa")' "$FAKE/render.json" ;;
+      esac
+      exit 0
+    fi
+'''
+                (self.bin / "helm").write_text(FAKE_HELM.replace("  upgrade)", "  upgrade)" + fake))
+                p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAULT=fault)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertGreater(self.log().rindex("--dry-run=server -o json"),
+                                   self.log().index("apply --server-side"))
+                self.assertNotIn("patch deployment/web", self.log())
+                self.assertNotIn("SECRET", p.stderr)
+                self.assertIn("validation failed" if fault == "credential" else "changed after secret sync", p.stderr)
+
+    def test_exclusive_helm_timeout_filtered_report(self):
+        self.exclusive()
+        fake = FAKE_HELM.replace('echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"',
+                                 'echo "NOTES SECRET"; echo "context deadline exceeded: SECRET" >&2')
+        (self.bin / "helm").write_text(fake)
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_UPGRADE_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        log = (report / "helm-agent-relay.txt").read_text()
+        self.assertIn("context deadline exceeded", log)
+        self.assertIn("context deadline exceeded", p.stderr)
+        self.assertNotIn("SECRET", log + p.stderr)
+        self.assertLessEqual(int(re.search(r"--wait --timeout (\d+)s", self.log())[1]), 70)
+        self.assertIn("upgrading", (self.fake / "patch").read_text())
+
+    def test_exclusive_helm_cleanup_budget(self):
+        from unittest.mock import patch
+        from ci_control_cutover import helm_upgrade
+        log = self.fake / "helm.txt"
+        with patch("ci_control_cutover.time.monotonic", return_value=100), patch("subprocess.Popen") as start:
+            with self.assertRaisesRegex(RuntimeError, "insufficient"):
+                helm_upgrade(["helm"], 120, log)
+            start.assert_not_called()
+            proc = start.return_value.__enter__.return_value
+            proc.communicate.side_effect = [subprocess.TimeoutExpired("helm", 50), (None, b"")]
+            with self.assertRaisesRegex(RuntimeError, "pending-upgrade"):
+                helm_upgrade(["helm"], 160, log)
+            proc.terminate.assert_called_once()
+            proc.kill.assert_not_called()
+            self.assertEqual([c.kwargs["timeout"] for c in proc.communicate.call_args_list], [50, 10])
+            proc.communicate.side_effect = subprocess.TimeoutExpired("helm", 10)
+            with self.assertRaisesRegex(RuntimeError, "forced stop"):
+                helm_upgrade(["helm"], 160, log)
+            proc.kill.assert_called_once()
+
     def test_plan_no_changes(self):
         p, report = self.run_script("plan")
         self.assertEqual(p.returncode, 0, p.stderr)

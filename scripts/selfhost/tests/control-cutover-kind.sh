@@ -37,6 +37,10 @@ spec:
         - name: api
           image: {{ .Values.image }}
           command: ["sh", "-c", "sleep 900"]
+          {{- if .Values.neverReady }}
+          readinessProbe:
+            exec: {command: ["sh", "-c", "exit 1"]}
+          {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -115,3 +119,26 @@ kubectl -n "$ns" get deploy control -o json |
   jq -e '.spec.replicas == 1 and .status.readyReplicas == 1 and
          .metadata.annotations["agentrelay.com/control-cutover"] == null'
 kubectl -n "$ns" get endpoints control -o json | jq -e '.subsets[0].addresses[0].ip'
+
+# A readiness timeout must finalize as failed and permit a subsequent forward upgrade.
+PYTHONPATH=scripts/selfhost python3 - "$work" "$ns" <<'PY'
+import sys
+import time
+from pathlib import Path
+from ci_control_cutover import helm_upgrade
+
+work = Path(sys.argv[1])
+try:
+    helm_upgrade(["helm", "upgrade", "rehearsal", str(work / "chart"), "-n", sys.argv[2],
+                  "-f", str(work / "env/new.yaml"), "--set", "neverReady=true", "--wait"],
+                 time.monotonic() + 36, work / "timeout.txt")
+except RuntimeError as error:
+    print(error)
+    if "context deadline exceeded" not in str(error) and "timed out waiting" not in str(error):
+        raise
+else:
+    sys.exit("expected readiness timeout")
+PY
+helm -n "$ns" status rehearsal -o json | jq -e '.version == 3 and .info.status == "failed"'
+helm -n "$ns" upgrade rehearsal "$work/chart" -f "$work/env/new.yaml" --wait --timeout 60s
+helm -n "$ns" status rehearsal -o json | jq -e '.version == 4 and .info.status == "deployed"'
