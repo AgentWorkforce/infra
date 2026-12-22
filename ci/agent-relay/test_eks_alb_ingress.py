@@ -834,6 +834,15 @@ class ShepherdHistory(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('distinct gate and ingest Secrets', result.stderr)
 
+    def test_ingest_history_ref_cannot_alias_other_credentials(self):
+        for conflict in ('sessions-pipeline.operatorSessionErase.api.existingSecret',
+                         'sessions-pipeline.ingestEdge.analytics.existingSecret',
+                         'global.relaygate.upstreamAuth.verify.publicKeys.secretName'):
+            with self.subTest(conflict=conflict):
+                result = self.render('--set', ','.join([self.edge + '=true', self.dedicated, conflict + '=history-ingest']))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', result.stderr)
+
     def test_control_and_consumers_agree(self):
         opts = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated,
                 'relay-control.mcpEvents.enabled=true', 'relay-control.mcpEvents.pump.enabled=true',

@@ -216,7 +216,19 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- if or (gt (len $sh.key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" $sh.key)) (eq $sh.key ".") (hasPrefix ".." $sh.key) -}}
 {{- fail "ingestEdge.shepherdSecret.key must be a Kubernetes data key" -}}
 {{- end -}}
-{{- if has $sh.name (list $runtimeSecret $storeSecret (dig "witness" "existingSecret" "" $upload) (dig "jwtSecret" "existingSecret" "" $rth)) }}{{ fail "ingestEdge.shepherdSecret needs a dedicated Secret" }}{{ end -}}
+{{- /* The erase API credential also goes to Control. Upstream verification
+keys can be shared by several readers. Neither may double as redemption. */ -}}
+{{- $erase := .Values.operatorSessionErase | default dict -}}
+{{- $otherSecrets := list $runtimeSecret $storeSecret
+  (dig "witness" "existingSecret" "" $upload)
+  (dig "jwtSecret" "existingSecret" "" $rth)
+  (dig "existingSecret" "" ($c.analytics | default dict))
+  (dig "api" "existingSecret" "" $erase)
+  (dig "bytes" "s3Credentials" "existingSecret" "" $erase)
+  (dig "bytes" "postgresSearch" "existingSecret" "" $erase)
+  (dig "bytes" "opensearch" "existingSecret" "" $erase)
+  (dig "relaygate" "upstreamAuth" "verify" "publicKeys" "secretName" "" (.Values.global | default dict)) -}}
+{{- if has $sh.name $otherSecrets }}{{ fail "ingestEdge.shepherdSecret needs a dedicated Secret" }}{{ end -}}
 {{- end -}}
 {{- $tls := $c.postgres.tlsProfile | default "custom-ca" -}}
 {{- if not (has $tls (list "supabase" "custom-ca")) }}{{ fail "ingestEdge.postgres.tlsProfile must be supabase or custom-ca" }}{{ end -}}

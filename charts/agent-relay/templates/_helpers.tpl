@@ -562,17 +562,28 @@ flood the logs and enforce would refuse them all. */ -}}
 
 {{/* Allow phased deployment. Where both ends are configured their references must agree. */}}
 {{- define "agent-relay.validateShepherdSecrets" -}}
-{{- $gate := .Values.relaygate | default dict -}}
-{{- $edge := (index .Values "sessions-pipeline" | default dict).ingestEdge | default dict -}}
-{{- $history := ((index .Values "relay-control" | default dict).shepherds | default dict).history | default dict -}}
+{{- $components := .Values.components | default dict -}}
+{{- $gate := dict -}}
+{{- $edge := dict -}}
+{{- $history := dict -}}
+{{- if dig "relaygate" false $components -}}
+{{- $gate = .Values.relaygate | default dict -}}
+{{- end -}}
+{{- if dig "sessionsPipeline" true $components -}}
+{{- $edge = (index .Values "sessions-pipeline" | default dict).ingestEdge | default dict -}}
+{{- end -}}
+{{- if dig "control" true $components -}}
+{{- $history = ((index .Values "relay-control" | default dict).shepherds | default dict).history | default dict -}}
+{{- end -}}
+{{- $ingestOn := and $edge.enabled $edge.shepherdBatch -}}
 {{- $gateRef := dig "secrets" "shepherdHistorySecret" dict $gate -}}
-{{- if and $gate.shepherdHistory $edge.shepherdBatch $gateRef $edge.shepherdSecret (eq $gateRef.name $edge.shepherdSecret.name) -}}
+{{- if and $gate.shepherdHistory $ingestOn $gateRef $edge.shepherdSecret (eq $gateRef.name $edge.shepherdSecret.name) -}}
 {{- fail "shepherd history requires distinct gate and ingest Secrets" -}}
 {{- end -}}
 {{- if and $history $gate.shepherdHistory (not (deepEqual $history.gateSecret $gateRef)) -}}
 {{- fail "relay-control.shepherds.history.gateSecret must match relaygate.secrets.shepherdHistorySecret" -}}
 {{- end -}}
-{{- if and $history $edge.shepherdBatch (not (deepEqual $history.ingestSecret $edge.shepherdSecret)) -}}
+{{- if and $history $ingestOn (not (deepEqual $history.ingestSecret $edge.shepherdSecret)) -}}
 {{- fail "relay-control.shepherds.history.ingestSecret must match sessions-pipeline.ingestEdge.shepherdSecret" -}}
 {{- end -}}
 {{- end -}}
