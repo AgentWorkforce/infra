@@ -215,7 +215,7 @@ variable "deletion_protection" {
 }
 
 variable "vpc_cni_enable_network_policy" {
-  description = "vpc-cni NetworkPolicy enforcement (enableNetworkPolicy): true enforces, false explicitly turns it off (the rollback), null (default) leaves the addon's configuration as it is."
+  description = "vpc-cni NetworkPolicy enforcement (enableNetworkPolicy): true enforces, false explicitly turns it off (delete the NetworkPolicies first: see README), null (default) leaves the addon's configuration as it is."
   type        = bool
   default     = null
 }
