@@ -15,6 +15,11 @@ import agent from "../agent.config.ts";
 const read = fileReader(fileURLToPath(new URL("..", import.meta.url)));
 const ACCOUNT = "500268966557";
 
+test("infra-ops requests standard Codex speed and keeps low effort", () => {
+  assert.match(agent.envFile, /^LEAD_SERVICE_TIER=default$/m);
+  assert.match(agent.envFile, /^LEAD_REASONING_EFFORT=low$/m);
+});
+
 test("user data: under EC2's limit, every kit and lane file, no secret values", () => {
   const encoded = userDataBase64(agent, read);
   assert.ok(encoded.length < EC2_USER_DATA_ENCODED_LIMIT - 500, `user data is ${encoded.length} bytes encoded`);
