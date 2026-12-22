@@ -74,11 +74,16 @@ resource "aws_eks_pod_identity_association" "lbc" {
   role_arn        = aws_iam_role.this["lbc"].arn
   tags            = local.tags
 }
+locals {
+  addon_configuration = var.vpc_cni_enable_network_policy ? { vpc-cni = jsonencode({ enableNetworkPolicy = "true" }) } : {}
+}
 resource "aws_eks_addon" "bootstrap" {
-  for_each                    = toset(["vpc-cni", "kube-proxy", "eks-pod-identity-agent"])
-  cluster_name                = aws_eks_cluster.this.name
-  addon_name                  = each.key
-  addon_version               = var.addon_versions[each.key]
+  for_each      = toset(["vpc-cni", "kube-proxy", "eks-pod-identity-agent"])
+  cluster_name  = aws_eks_cluster.this.name
+  addon_name    = each.key
+  addon_version = var.addon_versions[each.key]
+  # NetworkPolicy enforcement is an opt-in setting on vpc-cni only (README).
+  configuration_values        = lookup(local.addon_configuration, each.key, null)
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "PRESERVE"
   tags                        = local.tags
