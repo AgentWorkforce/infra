@@ -481,6 +481,9 @@ mcpEvents:
 # App. Leave empty to disable. See README for the operator-managed objects.
 shepherds: {}
 #  bindings: { name: repo-shepherds-v1, key: bindings.json }
+#  history:
+#    gateSecret: { name: shepherd-history-gate, key: secret }
+#    ingestSecret: { name: shepherd-history-ingest, key: secret }
 #  githubApp:
 #    id: "<decimal app id>"
 #    installationId: "<decimal installation id>"

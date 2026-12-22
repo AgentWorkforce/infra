@@ -270,6 +270,56 @@ class Shepherds(Base):
         self.assertEqual(secret, {"secretName": "read-app", "defaultMode": 0o440,
                                   "items": [{"key": "rsa.pem", "path": "private-key.pem"}]})
 
+    def test_history_secrets_are_api_only(self):
+        gate = {"name": "history-gate", "key": "gate"}
+        ingest = {"name": "history-ingest", "key": "ingest"}
+        v = self.configured()
+        names = {"RELAYGATE_SHEPHERD_HISTORY_SECRET": gate, "RELAYHISTORY_SELFHOST_SHEPHERD_SECRET": ingest}
+        for name in names:
+            self.assertNotIn(name, helm("relay-control", v).stdout)
+            for suffix in ("", "_FILE"):
+                self.refused(self.values(extra_env=[{"name": name+suffix, "value": "x"}]), "must not appear in extraEnv")
+        v["shepherds"]["history"] = {"gateSecret": gate, "ingestSecret": ingest}
+        docs = self.ok(v)
+        pod = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+        api = next(c for c in pod["containers"] if c["name"] == "api")
+        for name, ref in names.items():
+            self.assertIn({"name": name, "valueFrom": {"secretKeyRef": ref}}, api["env"])
+            self.assertEqual(str(docs).count(ref["name"]), 1)
+            self.refused({**v, "extraEnv": [{"name": "ALIAS", "valueFrom": {"secretKeyRef": ref}}]},
+                         "extraEnv must not reference")
+        for ref in [gate, {"name": v["existingSecret"], "key": "secret"},
+                    {"name": "read-app", "key": "x"}, "inline", {}, {**ingest, "optional": True}]:
+            v["shepherds"]["history"]["ingestSecret"] = ref
+            self.refused(v, "shepherds.history")
+        del v["shepherds"]["history"]["ingestSecret"]
+        self.refused(v, "shepherds.history")
+
+    def test_history_secrets_cannot_alias_ca_or_other_control_secrets(self):
+        history = {"gateSecret": {"name": "history-gate", "key": "gate"},
+                   "ingestSecret": {"name": "history-ingest", "key": "ingest"}}
+        v = self.configured()
+        v["shepherds"]["history"] = history
+        for ref in history.values():
+            name = ref["name"]
+            for key in (ref["key"], "another-key"):
+                with self.subTest(secret=name, key=key):
+                    self.refused({**v, "postgresCa": {"enabled": True, "secret": name, "key": key}},
+                                 "distinct from postgresCa.secret")
+                    self.refused({**v, "introspection": {"existingSecret": name, "key": key}},
+                                 "distinct from introspection.existingSecret")
+            self.refused({**v, "analytics": {"existingSecret": name}}, "distinct from analytics")
+            self.refused({**v, "sessionErasureApi": {"enabled": True, "url": "https://erase.example.test",
+                                                      "existingSecret": name}}, "distinct from sessionErasureApi")
+            self.refused({**v, "integrations": {"example": {"existingSecret": name}}},
+                         "distinct from integrations.example")
+            self.refused({**v, "imagePullSecrets": [{"name": name}]}, "distinct from imagePullSecrets")
+        # A ConfigMap with the same name is a separate Kubernetes object.
+        for kind, name in [("configMap", "history-gate"), ("secret", "dedicated-ca")]:
+            docs = self.ok({**v, "postgresCa": {"enabled": True, kind: name, "key": "ca.crt"}})
+            job = next(d for d in docs if d["kind"] == "Job")
+            self.assertNotIn("secretName: history-", yaml.safe_dump(job))
+
     def test_refuse_invalid_settings_and_migration_aliases(self):
         v = self.configured()
         self.refused({**v, "mcpEvents": {}}, "requires mcpEvents.enabled")
@@ -291,6 +341,20 @@ class Shepherds(Base):
                        {"configMapKeyRef": v["shepherds"]["bindings"]},
                        {"configMapKeyRef": v["shepherds"]["githubApp"]["allowlist"]}):
             self.refused({**v, "extraEnv": [{"name": "ALIAS", "valueFrom": source}]}, "extraEnv must not reference")
+
+    def test_disabled_umbrella_components_ignore_saved_history_refs(self):
+        components = {k: False for k in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components["control"] = True
+        sub = self.configured()
+        sub.setdefault("services", {}).setdefault("relayhistoryBackend", "legacy")
+        sub["shepherds"]["history"] = {"gateSecret": {"name": "new-gate", "key": "gate"},
+                                       "ingestSecret": {"name": "new-ingest", "key": "ingest"}}
+        values = {"components": components, "relay-control": sub,
+                  "relaygate": {"shepherdHistory": True, "secrets": {"shepherdHistorySecret": {"name": "old"}}},
+                  "sessions-pipeline": {"ingestEdge": {"enabled": True, "shepherdBatch": True,
+                                                       "shepherdSecret": {"name": "old"}}}}
+        docs = self.ok(values, chart="agent-relay")
+        self.assertIn("RELAYGATE_SHEPHERD_HISTORY_SECRET", control(docs)[0]["api"])
 
     def test_umbrella(self):
         components = {k: False for k in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}

@@ -140,6 +140,14 @@ spec:
             - name: SELFHOST_REPO_SHEPHERDS
               valueFrom:
                 configMapKeyRef:{{ toYaml .bindings | nindent 18 }}
+            {{- with .history }}
+            - name: RELAYGATE_SHEPHERD_HISTORY_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml .gateSecret | nindent 18 }}
+            - name: RELAYHISTORY_SELFHOST_SHEPHERD_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml .ingestSecret | nindent 18 }}
+            {{- end }}
             {{- with .githubApp }}
             - { name: SELFHOST_SHEPHERD_GITHUB_APP_ID, value: {{ .id | quote }} }
             - { name: SELFHOST_SHEPHERD_GITHUB_APP_INSTALLATION_ID, value: {{ .installationId | quote }} }

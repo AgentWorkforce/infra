@@ -916,6 +916,8 @@ ingestEdge:
   sessionSelection: false
   # Requires a compatible ingest-edge image and Control introspection.
   shepherdBatch: false
+  # Required only with shepherdBatch. Use a different Secret from relaygate.
+  shepherdSecret: { name: "", key: secret }
   # Upload accounting ledger (pipeline decision 0005, INGEST_LEDGER). sql (the
   # default) renders nothing and keeps the SQL ledger. s3 renders INGEST_LEDGER=s3:
   # every admission path of this ingest (sync, async consumer, direct-upload

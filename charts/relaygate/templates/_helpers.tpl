@@ -183,6 +183,23 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- if or (gt $port 65535) (eq $port 443) (not (has (urlParse $aud).hostname .Values.proxy.sessionsHosts)) }}
 {{- fail "relaygate: shepherdHistory requires a normalized HTTPS control.sessionIngestAudience matching proxy.sessionsHosts" }}
 {{- end }}
+{{- $sh := .Values.secrets.shepherdHistorySecret -}}
+{{- if or (not (kindIs "map" $sh)) (ne (len $sh) 2) (not (kindIs "string" $sh.name)) (not (kindIs "string" $sh.key)) -}}
+{{- fail "secrets.shepherdHistorySecret requires exactly name and key strings" -}}
+{{- end -}}
+{{- if or (gt (len $sh.name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $sh.name)) -}}
+{{- fail "secrets.shepherdHistorySecret.name must be a Kubernetes Secret name" -}}
+{{- end -}}
+{{- if or (gt (len $sh.key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" $sh.key)) (eq $sh.key ".") (hasPrefix ".." $sh.key) -}}
+{{- fail "secrets.shepherdHistorySecret.key must be a Kubernetes data key" -}}
+{{- end -}}
+{{- range $ref := list .Values.secrets.relaycastWorkspaceKey .Values.secrets.relaygateSecret .Values.secrets.sessionsToken .Values.secrets.claimCheckToken .Values.secrets.adminToken .Values.secrets.relaycontrolIntrospectSecret .Values.secrets.sessionsInternalSecret .Values.secrets.sessionRecoverySecret .Values.secrets.sessionRecoverySecretPrevious .Values.secrets.sessionDefaultsSecret .Values.secrets.sessionDefaultsSecretPrevious .Values.secrets.anthropicApiKey -}}
+{{- if and (kindIs "map" $ref) (eq $ref.name $sh.name) }}{{ fail "secrets.shepherdHistorySecret needs a dedicated Secret" }}{{ end -}}
+{{- end -}}
+{{- $globalGate := (.Values.global | default dict).relaygate | default dict -}}
+{{- range $ref := list (dig "controlPolicy" "adminToken" dict $globalGate) (dig "controlPolicy" "policySecret" dict $globalGate) (dig "upstreamAuth" "privateKey" dict $globalGate) -}}
+{{- if and (kindIs "map" $ref) (eq $ref.name $sh.name) }}{{ fail "secrets.shepherdHistorySecret needs a dedicated Secret" }}{{ end -}}
+{{- end -}}
 {{- end }}
 {{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
 {{- fail "relaygate: privateAdoption must be a boolean" }}

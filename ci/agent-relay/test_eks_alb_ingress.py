@@ -732,6 +732,9 @@ class EksReadinessRoute(unittest.TestCase):
 
 
 class ShepherdHistory(unittest.TestCase):
+    gate_ref = 'relaygate.secrets.shepherdHistorySecret'
+    edge_ref = 'sessions-pipeline.ingestEdge.shepherdSecret'
+    dedicated = gate_ref + '.name=history-gate,' + edge_ref + '.name=history-ingest'
     gate = 'relaygate.shepherdHistory'
     edge = 'sessions-pipeline.ingestEdge.shepherdBatch'
     token = 'relaygate.secrets.claimCheckToken.name=render-only'
@@ -761,7 +764,7 @@ class ShepherdHistory(unittest.TestCase):
                  (False, True, True), (True, False, True), (True, True, True)]
         for gate, edge, pilot in cases:
             with self.subTest(gate=gate, edge=edge, pilot=pilot):
-                options = [self.token]
+                options = [self.token, self.dedicated]
                 if gate is not None:
                     options.extend([self.gate + '=' + str(gate).lower(), self.edge + '=' + str(edge).lower()])
                 result = self.render('--set', ','.join(options), pilot=pilot)
@@ -776,11 +779,16 @@ class ShepherdHistory(unittest.TestCase):
                     ('relaygate', 'RELAYGATE_SHEPHERD_HISTORY', '1', gate),
                     ('ingest-edge', 'RELAYHISTORY_SELFHOST_SHEPHERD_BATCH', 'true', edge),
                 ]:
-                    self.assertEqual(result.stdout.count(key), int(bool(enabled)))
+                    secret = 'RELAYGATE_SHEPHERD_HISTORY_SECRET' if name == 'relaygate' else 'RELAYHISTORY_SELFHOST_SHEPHERD_SECRET'
+                    ref = 'history-gate' if name == 'relaygate' else 'history-ingest'
+                    self.assertEqual(result.stdout.count('name: ' + secret), int(bool(enabled)))
+                    self.assertEqual(result.stdout.count('name: ' + ref), int(bool(enabled)))
                     containers = deployments['agent-relay-' + name]['spec']['template']['spec']['containers']
                     env = next(c['env'] for c in containers if c['name'] == name)
+                    self.assertEqual(sum(e['name'] == key for e in env), int(bool(enabled)))
                     if enabled:
                         self.assertIn({'name': key, 'value': value}, env)
+                        self.assertIn({'name': secret, 'valueFrom': {'secretKeyRef': {'name': ref, 'key': 'secret'}}}, env)
                 paths = [p for d in docs if d['kind'] == 'Ingress' for rule in d['spec']['rules']
                          if rule.get('host') == 'history.gcp-proof.agentrelay.com'
                          for p in rule['http']['paths'] if p['path'] == '/v1/delivery']
@@ -810,10 +818,65 @@ class ShepherdHistory(unittest.TestCase):
                 self.assertIn(marker, result.stdout)
                 self.assertNotIn(flag, result.stdout)
 
+    def test_dedicated_secrets_required(self):
+        for flag, ref in [(self.gate, self.gate_ref), (self.edge, self.edge_ref)]:
+            for setting in ['', '.name=bad/name', '.name=agent-relay-gcp-proof',
+                            '.name=history,.key=../key', '.name=history,.optional=true']:
+                with self.subTest(flag=flag, setting=setting):
+                    options = [self.token, flag + '=true']
+                    if setting:
+                        options.extend(ref + part for part in setting.split(','))
+                    result = self.render('--set', ','.join(options))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(ref.split('.')[-1], result.stderr)
+        both = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated]
+        result = self.render('--set', ','.join([*both, self.edge_ref + '.name=history-gate']))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('distinct gate and ingest Secrets', result.stderr)
+
+    def test_ingest_history_ref_cannot_alias_other_credentials(self):
+        for conflict in ('sessions-pipeline.operatorSessionErase.api.existingSecret',
+                         'sessions-pipeline.ingestEdge.analytics.existingSecret',
+                         'global.relaygate.upstreamAuth.verify.publicKeys.secretName'):
+            with self.subTest(conflict=conflict):
+                result = self.render('--set', ','.join([self.edge + '=true', self.dedicated, conflict + '=history-ingest']))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', result.stderr)
+
+    def test_enabled_analytics_cannot_share_ingest_history_token(self):
+        options = [self.edge + '=true', self.dedicated,
+                   'sessions-pipeline.ingestEdge.analytics.enabled=true',
+                   'sessions-pipeline.ingestEdge.analytics.deploymentId=render-only',
+                   'sessions-pipeline.ingestEdge.analytics.collectorUrl=https://collector.example.test/v1/events',
+                   'sessions-pipeline.ingestEdge.analytics.tokenKey=secret']
+        name = 'sessions-pipeline.ingestEdge.analytics.existingSecret='
+        good = self.render('--set', ','.join([*options, name + 'collector-token']))
+        self.assertEqual(good.returncode, 0, good.stderr)
+        bad = self.render('--set', ','.join([*options, name + 'history-ingest']))
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', bad.stderr)
+
+    def test_control_and_consumers_agree(self):
+        opts = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated,
+                'relay-control.mcpEvents.enabled=true', 'relay-control.mcpEvents.pump.enabled=true',
+                'relay-control.shepherds.bindings.name=pins', 'relay-control.shepherds.bindings.key=bindings.json',
+                'relay-control.shepherds.history.gateSecret.name=history-gate',
+                'relay-control.shepherds.history.gateSecret.key=secret',
+                'relay-control.shepherds.history.ingestSecret.name=history-ingest',
+                'relay-control.shepherds.history.ingestSecret.key=secret']
+        result = self.render('--set', ','.join(opts))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for secret in ['history-gate', 'history-ingest']:
+            self.assertEqual(result.stdout.count('name: ' + secret), 2)
+        for ref in (self.gate_ref, self.edge_ref):
+            result = self.render('--set', ','.join([*opts, ref + '.key=other']))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must match', result.stderr)
+
     def test_history_custom_port(self):
         origin = 'https://history.gcp-proof.agentrelay.com:8443'
         result = self.render('--set', ','.join([
-            self.token, self.gate + '=true', self.edge + '=true',
+            self.token, self.dedicated, self.gate + '=true', self.edge + '=true',
             'relay-control.introspection.audiences[0]=' + origin,
             'relay-control.services.sessionReadApiPublicUrl=' + origin,
             'relaygate.control.sessionIngestAudience=' + origin,

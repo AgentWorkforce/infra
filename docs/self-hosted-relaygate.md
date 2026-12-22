@@ -131,8 +131,39 @@ sessions-pipeline services images. Verify first-claim checks with the existing
 `relaygate.control.introspectUrl` to the Control endpoint ending in
 `/internal/v1/auth/introspect`. The gate uses the sibling
 `/internal/v1/auth/shepherd-history-introspect` endpoint. Keep the ingest
-edge's Control setting as a bare origin. Both services use their existing
-introspection credentials.
+edge's Control setting as a bare origin. Keep the usual introspection
+credential for ordinary requests.
+
+Before enabling History, verify transport protection for the gate credential
+and caller token on the internal gate-to-Control hop. Use HTTPS with
+certificate verification or an authenticated, encrypted transport such as
+a service mesh enforcing mutual TLS. Permit an HTTP introspection URL only
+inside that protected transport. Public Sessions TLS ends at the public edge.
+Protect the ingest-to-Control redemption hop as well.
+
+Provision two dedicated, independently generated credentials through the
+approved Secret provisioning process. Each must be at least 32 printable
+non-space ASCII characters and different from the general introspection
+credential. Never put credential values in Helm or Git. Use distinct,
+versioned Secret names. The gate credential authorizes only the gate check.
+The ingest credential authorizes only redemption. Control needs both on
+its API container. Do not use `extraEnv`, which also reaches migrations.
+
+First follow the [Control shepherd setup](../charts/relay-control/README.md#repository-shepherds-and-github-read-access).
+Configure hosted MCP OAuth with a public HTTPS URL and set
+`relay-control.mcpEvents.enabled=true` and `relay-control.mcpEvents.pump.enabled=true`.
+Merge these references into the existing Control settings, preserving
+approved bindings, GitHub settings and MCP events configuration. Keep
+capture off until all compatible services have rolled.
+
+```yaml
+relay-control:
+  shepherds:
+    bindings: { name: repo-shepherds-v1, key: bindings.json }
+    history:
+      gateSecret: { name: shepherd-history-gate-v1, key: secret }
+      ingestSecret: { name: shepherd-history-ingest-v1, key: secret }
+```
 
 After the compatible images are running, keep both switches off while
 updating the active gate policy. Append the rule below in the source the
@@ -165,19 +196,33 @@ even when the user and workspace match. Verify the rule with Explain using
 ```yaml
 relaygate:
   shepherdHistory: true
+  secrets:
+    shepherdHistorySecret: { name: shepherd-history-gate-v1, key: secret }
 sessions-pipeline:
   ingestEdge:
     shepherdBatch: true
+    shepherdSecret: { name: shepherd-history-ingest-v1, key: secret }
 ```
 
 Only relaygate gets `RELAYGATE_SHEPHERD_HISTORY=1`. Only the ingest-edge
-server gets `RELAYHISTORY_SELFHOST_SHEPHERD_BATCH=true`. The existing public
+server gets `RELAYHISTORY_SELFHOST_SHEPHERD_BATCH=true`. Check that
+`RELAYGATE_SHEPHERD_HISTORY_SECRET` is a required Secret key reference on
+the gate and Control API only. Check `RELAYHISTORY_SELFHOST_SHEPHERD_SECRET`
+on the ingest edge and Control API only. The umbrella checks reference
+agreement when both sides are configured. Standalone installs must check
+this explicitly. Helm cannot inspect the credential bytes.
+
+The existing public
 `POST /v1/delivery/batches` route goes through relaygate. Its HTTPS origin
 must equal both `relaygate.control.sessionIngestAudience` and the ingest
 edge's history origin, and the host must be in `relaygate.proxy.sessionsHosts`.
 Verify a pinned chat receives a durable HTTP 200 receipt for one history
-record. HTTP 202 means queued. To roll back, disable the chat's history sync
-in Control, then set both switches to false. Remove the shepherd rule and
+record. HTTP 202 means queued. A 422 is permanent and must never trigger
+automatic replay. To roll back, disable the chat's history sync in Control,
+then set both switches to false. Remove `relay-control.shepherds.history`
+once capture is off. For rotation, disable capture, roll all three services
+onto fresh versioned references, verify the rollout and re-enable capture.
+On rollback remove the shepherd rule and
 verify the remaining policy loads before downgrading relaygate. Older
 images reject the new kind.
 
