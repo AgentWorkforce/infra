@@ -23,34 +23,8 @@
 {{- if hasKey $s "history" -}}
 {{- $h := $s.history -}}
 {{- if or (not (kindIs "map" $h)) (omit $h "gateSecret" "ingestSecret") }}{{ fail "invalid shepherds.history fields" }}{{ end -}}
-{{- /* Compare Secret objects, never just keys. postgresCa mounts the selected key
-as a public certificate in the migration Job as well as the API. */ -}}
-{{- $ca := include "relay-control.postgresCa" . | fromJson -}}
-{{- $policy := dig "relaygate" "controlPolicy" dict (.Values.global | default dict) -}}
-{{- $other := dict
-  "existingSecret" .Values.existingSecret
-  "postgresCa.secret" $ca.secret
-  "introspection.existingSecret" .Values.introspection.existingSecret
-  "shepherds.githubApp.privateKeySecret" (dig "githubApp" "privateKeySecret" "name" "" $s)
-  "analytics.existingSecret" (.Values.analytics | default dict).existingSecret
-  "sessionErasureApi.existingSecret" (.Values.sessionErasureApi | default dict).existingSecret
-  "desktopFeed.signingKeys.existingSecret" (dig "signingKeys" "existingSecret" "" (.Values.desktopFeed | default dict))
-  "historyUpload.credentials.existingSecret" (dig "credentials" "existingSecret" "" (.Values.historyUpload | default dict))
-  "historyUpload.witness.existingSecret" (dig "witness" "existingSecret" "" (.Values.historyUpload | default dict))
-  "global.relaygate.controlPolicy.adminToken" (dig "adminToken" "name" "" $policy)
-  "global.relaygate.controlPolicy.policySecret" (dig "policySecret" "name" "" $policy) -}}
-{{- range $name, $integration := (.Values.integrations | default dict) -}}
-{{- $_ := set $other (printf "integrations.%s.existingSecret" $name) $integration.existingSecret -}}
-{{- end -}}
-{{- range $name, $writer := include "relay-control.relaygateSessionAccess" . | fromJson -}}
-{{- $_ := set $other (printf "relaygateSessionAccess.%s" $name) $writer.name -}}
-{{- end -}}
-{{- range $i, $pull := (.Values.imagePullSecrets | default list) -}}
-{{- $_ := set $other (printf "imagePullSecrets[%d]" $i) $pull.name -}}
-{{- end -}}
-{{- range $i, $tls := (.Values.ingress.tls | default list) -}}
-{{- $_ := set $other (printf "ingress.tls[%d]" $i) $tls.secretName -}}
-{{- end -}}
+{{- $other := include "relay-control.otherSecretNames" . | fromJson -}}
+{{- $_ := set $other "introspection.tlsSecret" .Values.introspection.tlsSecret -}}
 {{- range $key := list "gateSecret" "ingestSecret" -}}
 {{- $ref := get $h $key -}}
 {{- include "relay-control.shepherdRef" (dict "ref" $ref "path" (printf "shepherds.history.%s" $key)) -}}

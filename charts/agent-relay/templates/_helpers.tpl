@@ -21,6 +21,7 @@
 {{- include "agent-relay.validateOperatorSessionErase" . }}
 {{- include "agent-relay.validateGateOnly" . }}
 {{- include "agent-relay.validateShepherdSecrets" . }}
+{{- include "agent-relay.validateIntrospectionTLS" . }}
 {{- include "agent-relay.validateControlPolicy" . }}
 {{- include "agent-relay.validateRelaygateSessionAccess" . }}
 {{- if and (eq (dig "relaygate" "upstreamAuth" "enabled" false (.Values.global | default dict) | toString) "true") (not (dig "relaygate" false (.Values.components | default dict))) }}{{ fail "global.relaygate.upstreamAuth.enabled requires components.relaygate (relaygate signs the upstream requests)" }}{{ end }}
@@ -585,5 +586,57 @@ flood the logs and enforce would refuse them all. */ -}}
 {{- end -}}
 {{- if and $history $ingestOn (not (deepEqual $history.ingestSecret $edge.shepherdSecret)) -}}
 {{- fail "relay-control.shepherds.history.ingestSecret must match sessions-pipeline.ingestEdge.shepherdSecret" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Allow listener-first rollout. A client selecting internal trust must point at this release's Control API. */}}
+{{- define "agent-relay.validateIntrospectionTLS" -}}
+{{- $components := .Values.components | default dict -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $gate := .Values.relaygate | default dict -}}
+{{- $edge := (index .Values "sessions-pipeline" | default dict).ingestEdge | default dict -}}
+{{- $gateEnabled := dig "relaygate" false $components -}}
+{{- $edgeEnabled := and (dig "sessionsPipeline" true $components) $edge.enabled -}}
+{{- $listener := and (dig "control" true $components) (dig "introspection" "tlsSecret" "" $control) -}}
+{{- if $listener -}}
+{{- if and $gateEnabled (ne (default .Release.Name $control.introspection.gateRelease) .Release.Name) }}{{ fail "relay-control.introspection.gateRelease must match the umbrella release when relaygate is enabled" }}{{ end -}}
+{{- if and $edgeEnabled (ne (default .Release.Name $control.introspection.ingestRelease) .Release.Name) }}{{ fail "relay-control.introspection.ingestRelease must match the umbrella release when the ingest edge is enabled" }}{{ end -}}
+{{- /* The private key must stay on Control even when clients have not switched yet. */ -}}
+{{- range $name, $default := dict "gkeIngress" "" "traefikIngress" "agent-relay-tls" -}}
+{{- $ingress := index $.Values $name | default dict -}}
+{{- if and $ingress.enabled (eq (toString $listener) (dig "tlsSecretName" $default $ingress | toString)) }}{{ fail (printf "relay-control.introspection.tlsSecret must be distinct from %s.tlsSecretName" $name) }}{{ end -}}
+{{- end -}}
+{{- range $client := list (list $gateEnabled $gate) (list $edgeEnabled $edge) -}}
+{{- if index $client 0 -}}
+{{- range (index $client 1).imagePullSecrets -}}
+{{- if eq (toString $listener) (toString .name) }}{{ fail "relay-control.introspection.tlsSecret must be distinct from client imagePullSecrets" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $gateEnabled -}}
+{{- range $key, $ref := $gate.secrets -}}
+{{- if and (kindIs "map" $ref) (eq (toString $listener) (toString $ref.name)) }}{{ fail (printf "relay-control.introspection.tlsSecret must be distinct from relaygate.secrets.%s" $key) }}{{ end -}}
+{{- end -}}
+{{- if eq (toString $listener) (dig "relaygate" "upstreamAuth" "privateKey" "name" "" ($.Values.global | default dict) | toString) }}{{ fail "relay-control.introspection.tlsSecret must be distinct from the upstream assertion key" }}{{ end -}}
+{{- end -}}
+{{- if $edgeEnabled -}}
+{{- $refs := list
+  (dig "config" "existingSecret" "" $edge)
+  (dig "locker" "existingSecret" "" $edge)
+  (dig "analytics" "existingSecret" "" $edge)
+  (dig "uploadDirect" "witness" "existingSecret" "" $edge)
+  (dig "uploadDirect" "rthVerifier" "jwtSecret" "existingSecret" "" $edge)
+  (dig "shepherdSecret" "name" "" $edge) -}}
+{{- if has $listener $refs }}{{ fail "relay-control.introspection.tlsSecret must be distinct from ingestEdge credentials" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $gateTLS := and $gateEnabled (dig "control" "caConfigMap" "" $gate) -}}
+{{- $edgeTLS := and $edgeEnabled (dig "relaycontrol" "caConfigMap" "" $edge) -}}
+{{- if or $gateTLS $edgeTLS -}}
+{{- if not $listener }}{{ fail "internal Control trust requires relay-control.introspection.tlsSecret" }}{{ end -}}
+{{- $service := dig "fullnameOverride" "" $control | default (printf "%s-%s" .Release.Name (dig "nameOverride" "" $control | default "relay-control")) | trunc 63 | trimSuffix "-" -}}
+{{- $origin := printf "https://%s.%s.svc.cluster.local:8443" $service .Release.Namespace -}}
+{{- if and $gateTLS (or (ne (default "relaygate" $gate.nameOverride) "relaygate") (ne $gate.control.introspectUrl (printf "%s/internal/v1/auth/introspect" $origin))) }}{{ fail (printf "internal trust requires relaygate name and relaygate.control.introspectUrl=%s/internal/v1/auth/introspect" $origin) }}{{ end -}}
+{{- if and $edgeTLS (ne $edge.relaycontrol.url $origin) }}{{ fail (printf "internal trust requires sessions-pipeline.ingestEdge.relaycontrol.url=%s" $origin) }}{{ end -}}
 {{- end -}}
 {{- end -}}
