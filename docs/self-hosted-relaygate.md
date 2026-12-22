@@ -122,6 +122,73 @@ claims. Keep them separate from the upload fallback and the admin Secret.
 Verify each workspace before switching traffic. Roll the pod when rotating
 the tokens. The default chart image predates this support.
 
+### Internal HTTPS for Control introspection
+
+The listener and additional trust mounts default to off. The following
+umbrella example assumes the Control Service is named `relay-control`, the
+namespace is `agent-relay` and the cluster domain is `cluster.local`.
+Replace the service and namespace in both URLs to match the release.
+Keep the existing Control credentials, public audience, policy URL and
+public ingress settings. Pin an image that supports Control's internal
+TLS listener before applying the first step.
+
+1. Provision a dedicated, versioned Kubernetes TLS Secret with `tls.crt`
+   (server certificate and intermediate chain) and `tls.key`. Its DNS SAN
+   must cover `relay-control.agent-relay.svc.cluster.local`. Only the
+   Control API mounts these files. Enable the listener first and wait for
+   all API replicas to roll out.
+
+   ```yaml
+   relay-control:
+     introspection:
+       tlsSecret: control-introspection-v1
+     networkPolicy:
+       enabled: true
+   ```
+
+   The ClusterIP Service gains TCP 8443. No new public route is created.
+   The ingress rule selects same-namespace pods with this release's
+   instance label and the standard relaygate or ingest-edge labels. Verify
+   that the cluster enforces NetworkPolicy, no additional policy allows
+   other callers, and caller egress permits this connection. From an
+   authorized pod verify the chain and DNS name on port 8443 before
+   switching clients. The existing HTTP probes do not test TLS.
+
+2. Provision a versioned ConfigMap containing only the public trust bundle
+   in `ca.crt`. Keep the listener values and add each client independently.
+
+   ```yaml
+   relaygate:
+     control:
+       caConfigMap: control-public-ca-v1
+       introspectUrl: https://relay-control.agent-relay.svc.cluster.local:8443/internal/v1/auth/introspect
+   sessions-pipeline:
+     ingestEdge:
+       relaycontrol:
+         caConfigMap: control-public-ca-v1
+         url: https://relay-control.agent-relay.svc.cluster.local:8443
+   ```
+
+   Gate needs the full introspection path. Ingest appends it to the bare
+   origin. Both derive the sibling shepherd endpoint from that path.
+   Gate also derives the membership endpoint. Verify ordinary and shepherd
+   calls on the new URLs without logging credentials or caller tokens.
+   The listener does not disable existing HTTP callers.
+
+   Node and Bun load `NODE_EXTRA_CA_CERTS` at process startup. Trust applies
+   to the entire client process, so restrict write access to these ConfigMaps.
+   When ingest analytics uses a custom CA, combine both public CA chains
+   in one `ca.crt` and point `ingestEdge.analytics.caConfigMap` and
+   `ingestEdge.relaycontrol.caConfigMap` at the same bundle with
+   `ingestEdge.analytics.caKey: ca.crt`. The PostgreSQL CA remains on its
+   separate mount. Keep private keys out of ConfigMaps and Helm values.
+
+For CA rotation, first deploy a versioned bundle trusting both chains,
+then switch the versioned server Secret and verify all replicas before
+removing the old CA from a new bundle. To roll back, restore the clients'
+previous protected transport and trust settings before removing the
+listener. If no protected transport remains, disable History first.
+
 ### Optional shepherd history delivery
 
 Both switches default to false. The chart upgrade keeps the existing images.
@@ -139,7 +206,9 @@ and caller token on the internal gate-to-Control hop. Use HTTPS with
 certificate verification or an authenticated, encrypted transport such as
 a service mesh enforcing mutual TLS. Permit an HTTP introspection URL only
 inside that protected transport. Public Sessions TLS ends at the public edge.
-Protect the ingest-to-Control redemption hop as well.
+Protect the ingest-to-Control redemption hop as well. See
+[internal HTTPS for Control introspection](#internal-https-for-control-introspection)
+for the built-in TLS option.
 
 Provision two dedicated, independently generated credentials through the
 approved Secret provisioning process. Each must be at least 32 printable

@@ -496,6 +496,8 @@ shepherds: {}
 # services.relayhistoryPublicUrl. Add the read API's exact READ_API_ORIGIN when
 # it differs. Requires secretKeys.introspectSecret.
 introspection:
+  # Optional dedicated kubernetes.io/tls Secret for internal TCP 8443 only.
+  tlsSecret: ""
   audiences: []
   # Optional separate Secret for the existing introspection credential. Keep
   # secretKeys.introspectSecret empty when using this reference. Only the API

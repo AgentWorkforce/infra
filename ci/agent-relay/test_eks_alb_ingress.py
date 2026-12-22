@@ -759,6 +759,104 @@ class ShepherdHistory(unittest.TestCase):
             '-f', self.fixture, *args,
         ], cwd=ROOT, capture_output=True, text=True)
 
+    listener = 'relay-control.introspection.tlsSecret=control-internal-v1'
+    origin = 'https://relay-control.ci.svc.cluster.local:8443'
+    gate_tls = ('relaygate.control.caConfigMap=internal-ca-v1,relaygate.control.introspectUrl='
+                + origin + '/internal/v1/auth/introspect')
+    edge_tls = ('sessions-pipeline.ingestEdge.relaycontrol.caConfigMap=internal-ca-v1,'
+                'sessions-pipeline.ingestEdge.relaycontrol.url=' + origin)
+    analytics = ','.join('sessions-pipeline.ingestEdge.analytics.' + v for v in [
+        'enabled=true', 'deploymentId=proof', 'collectorUrl=https://collector.example.test/v1/events',
+        'existingSecret=analytics', 'caConfigMap=internal-ca-v1'])
+
+    def test_internal_tls_listener_first_no_public_routes_or_migration_keys(self):
+        default = self.render()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn('introspect-tls', default.stdout)
+        self.assertNotIn('RELAYCONTROL_INTROSPECTION_TLS_', default.stdout)
+        result = self.render('--set', self.listener)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('control-trust', result.stdout)
+        self.assertEqual(result.stdout.count('control-internal-v1'), 1)
+        docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+        control = {d['kind']: d['spec'] for d in docs if d['metadata']['name'] == 'relay-control' and 'spec' in d}
+        service = control['Service']
+        self.assertEqual(service['type'], 'ClusterIP')
+        self.assertIn({'name': 'introspect-tls', 'port': 8443, 'targetPort': 'introspect-tls',
+                       'protocol': 'TCP'}, service['ports'])
+        for d in docs:
+            if d['kind'] == 'Ingress':
+                self.assertNotIn('8443', str(d['spec']))
+                self.assertNotIn('introspect-tls', str(d['spec']))
+        pod = control['Deployment']['template']['spec']
+        api = next(c for c in pod['containers'] if c['name'] == 'api')
+        vol = next(v for v in pod['volumes'] if v['name'] == 'introspection-tls')
+        self.assertEqual(vol['secret']['secretName'], 'control-internal-v1')
+        self.assertEqual(vol['secret']['defaultMode'], 0o440)
+        self.assertEqual(vol['secret']['items'], [{'key': key, 'path': key} for key in ('tls.crt', 'tls.key')])
+        mount = next(m for m in api['volumeMounts'] if m['name'] == vol['name'])
+        self.assertTrue(mount['readOnly'])
+        for container in pod.get('initContainers', []):
+            self.assertNotIn('introspection-tls', str(container))
+        for name, key in [('CERT', 'tls.crt'), ('KEY', 'tls.key')]:
+            self.assertIn({'name': 'RELAYCONTROL_INTROSPECTION_TLS_' + name + '_FILE',
+                           'value': mount['mountPath'] + '/' + key}, api['env'])
+        rules = control['NetworkPolicy']['ingress']
+        self.assertEqual(len(rules), 2)
+        self.assertEqual(rules[0]['ports'], [{'port': 'http'}])
+        self.assertEqual(rules[1]['ports'], [{'port': 8443, 'protocol': 'TCP'}])
+        self.assertEqual(rules[1]['from'], [{'podSelector': {'matchLabels': {
+            'app.kubernetes.io/name': name, 'app.kubernetes.io/instance': 'agent-relay',
+            **({'app.kubernetes.io/component': 'ingest-edge'} if name == 'session-ingest-edge' else {})
+        }}} for name in ('relaygate', 'session-ingest-edge')])
+
+    def test_internal_tls_clients_share_trust_and_preserve_database_ca(self):
+        for analytics in [False, True]:
+            args = [self.listener, self.gate_tls, self.edge_tls, self.token, self.dedicated,
+                    self.gate + '=true', self.edge + '=true']
+            if analytics:
+                args.append(self.analytics)
+            got = self.render('--set', ','.join(args), pilot=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            docs = [d for d in yaml.safe_load_all(got.stdout) if d]
+            for name, path in [('relaygate', '/internal/v1/auth/introspect'), ('ingest-edge', '')]:
+                pod = next(d['spec']['template']['spec'] for d in docs if d['kind'] == 'Deployment'
+                           and d['metadata']['name'] == 'agent-relay-' + name)
+                c = next(c for c in pod['containers'] if c['name'] == name)
+                self.assertIn({'name': 'RELAYCONTROL_INTROSPECT_URL', 'value': self.origin + path}, c['env'])
+                trust = [e['value'] for e in c['env'] if e['name'] == 'NODE_EXTRA_CA_CERTS']
+                self.assertEqual(len(trust), 1)
+                mount = next(m for m in c['volumeMounts'] if m['mountPath'] + '/ca.crt' == trust[0])
+                self.assertTrue(mount['readOnly'])
+                ca = next(v['configMap'] for v in pod['volumes'] if v['name'] == mount['name'])
+                self.assertEqual(ca['name'], 'internal-ca-v1')
+                self.assertEqual(ca['items'], [{'key': 'ca.crt', 'path': 'ca.crt'}])
+                if name == 'ingest-edge':
+                    self.assertIn({'name': 'SESSION_POSTGRES_CA_FILE', 'value': '/etc/session-ingest-postgres/ca.crt'}, c['env'])
+
+    def test_internal_tls_invalid_inputs_fail_closed(self):
+        for args, reason in [
+            ([self.gate_tls], 'tlsSecret'),
+            ([self.listener, 'relay-control.networkPolicy.enabled=false'], 'networkPolicy.enabled'),
+            ([self.listener, 'relay-control.service.port=8443'], '8443'),
+            (['relay-control.introspection.tlsSecret=bad/name'], 'tlsSecret'),
+            ([self.listener, self.gate_tls.replace('https:', 'http:')], 'caConfigMap'),
+            ([self.listener, self.gate_tls.replace('8443', '8444')], 'caConfigMap'),
+            ([self.listener, self.gate_tls.replace('relay-control.ci', 'wrong.ci')], 'introspectUrl'),
+            ([self.listener, self.edge_tls + '/internal/v1/auth/introspect'], 'bare HTTPS'),
+            ([self.listener, self.edge_tls.replace('internal-ca-v1', 'bad/name')], 'caConfigMap'),
+            ([self.listener, self.edge_tls, self.analytics.replace('internal-ca-v1', 'other')], 'combined'),
+            ([self.listener, 'relay-control.extraEnv[0].name=RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE',
+              'relay-control.extraEnv[0].value=/tmp/key'], 'extraEnv'),
+            ([self.listener, 'relay-control.extraEnv[0].name=ALIAS',
+              'relay-control.extraEnv[0].valueFrom.secretKeyRef.name=control-internal-v1',
+              'relay-control.extraEnv[0].valueFrom.secretKeyRef.key=tls.key'], 'extraEnv'),
+        ]:
+            with self.subTest(args=args):
+                got = self.render('--set', ','.join(args))
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn(reason, got.stderr)
+
     def test_only_selected_api_containers_receive_switches(self):
         cases = [(None, None, False), (False, False, False), (False, False, True),
                  (False, True, True), (True, False, True), (True, True, True)]

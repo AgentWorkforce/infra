@@ -21,6 +21,7 @@
 {{- include "agent-relay.validateOperatorSessionErase" . }}
 {{- include "agent-relay.validateGateOnly" . }}
 {{- include "agent-relay.validateShepherdSecrets" . }}
+{{- include "agent-relay.validateIntrospectionTLS" . }}
 {{- include "agent-relay.validateControlPolicy" . }}
 {{- include "agent-relay.validateRelaygateSessionAccess" . }}
 {{- if and (eq (dig "relaygate" "upstreamAuth" "enabled" false (.Values.global | default dict) | toString) "true") (not (dig "relaygate" false (.Values.components | default dict))) }}{{ fail "global.relaygate.upstreamAuth.enabled requires components.relaygate (relaygate signs the upstream requests)" }}{{ end }}
@@ -585,5 +586,22 @@ flood the logs and enforce would refuse them all. */ -}}
 {{- end -}}
 {{- if and $history $ingestOn (not (deepEqual $history.ingestSecret $edge.shepherdSecret)) -}}
 {{- fail "relay-control.shepherds.history.ingestSecret must match sessions-pipeline.ingestEdge.shepherdSecret" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Allow listener-first rollout. A client selecting internal trust must point at this release's Control API. */}}
+{{- define "agent-relay.validateIntrospectionTLS" -}}
+{{- $components := .Values.components | default dict -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $gate := .Values.relaygate | default dict -}}
+{{- $edge := (index .Values "sessions-pipeline" | default dict).ingestEdge | default dict -}}
+{{- $gateTLS := and (dig "relaygate" false $components) (dig "control" "caConfigMap" "" $gate) -}}
+{{- $edgeTLS := and (dig "sessionsPipeline" true $components) $edge.enabled (dig "relaycontrol" "caConfigMap" "" $edge) -}}
+{{- if or $gateTLS $edgeTLS -}}
+{{- if not (and (dig "control" true $components) (dig "introspection" "tlsSecret" "" $control)) }}{{ fail "internal Control trust requires relay-control.introspection.tlsSecret" }}{{ end -}}
+{{- $service := dig "fullnameOverride" "" $control | default (printf "%s-%s" .Release.Name (dig "nameOverride" "" $control | default "relay-control")) | trunc 63 | trimSuffix "-" -}}
+{{- $origin := printf "https://%s.%s.svc.cluster.local:8443" $service .Release.Namespace -}}
+{{- if and $gateTLS (or (ne (default "relaygate" $gate.nameOverride) "relaygate") (ne $gate.control.introspectUrl (printf "%s/internal/v1/auth/introspect" $origin))) }}{{ fail (printf "internal trust requires relaygate name and relaygate.control.introspectUrl=%s/internal/v1/auth/introspect" $origin) }}{{ end -}}
+{{- if and $edgeTLS (ne $edge.relaycontrol.url $origin) }}{{ fail (printf "internal trust requires sessions-pipeline.ingestEdge.relaycontrol.url=%s" $origin) }}{{ end -}}
 {{- end -}}
 {{- end -}}

@@ -25,6 +25,20 @@ spec:
               app.kubernetes.io/instance: {{ .Release.Name }}
         {{- end }}
       ports: [{ port: http }]
+    {{- if .Values.introspection.tlsSecret }}
+    # Only the two same-release callers in this namespace. Never inherit ingressFrom.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: relaygate
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: session-ingest-edge
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: ingest-edge
+      ports: [{ protocol: TCP, port: 8443 }]
+    {{- end }}
   egress:
     {{- if .Values.networkPolicy.allowAllEgress }}
     - {}

@@ -30,6 +30,7 @@ as a public certificate in the migration Job as well as the API. */ -}}
 {{- $other := dict
   "existingSecret" .Values.existingSecret
   "postgresCa.secret" $ca.secret
+  "introspection.tlsSecret" .Values.introspection.tlsSecret
   "introspection.existingSecret" .Values.introspection.existingSecret
   "shepherds.githubApp.privateKeySecret" (dig "githubApp" "privateKeySecret" "name" "" $s)
   "analytics.existingSecret" (.Values.analytics | default dict).existingSecret

@@ -103,6 +103,17 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- if and $mcpEvents.enabled (has (.Values.image.digest | default "") (list "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9")) }}{{ fail "mcpEvents.enabled needs a relay-control image built from source 35bb2bf (relay-control #420) or later; image.digest is relay-control 0.5.35, which predates it and serves no /cloud/api/v1/mcp/relay-events. Remove the image.digest override to use the chart default (0.5.45), or set a published image that includes it." }}{{ end -}}
 {{- include "relay-control.validateShepherds" . -}}
 {{- $shepherds := .Values.shepherds | default dict -}}
+{{- $tlsSecret := .Values.introspection.tlsSecret -}}
+{{- if and (hasKey .Values.introspection "tlsSecret") (not (kindIs "string" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Secret name" }}{{ end -}}
+{{- if $tlsSecret -}}
+{{- if or (gt (len $tlsSecret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Kubernetes Secret name" }}{{ end -}}
+{{- if not (and (kindIs "bool" .Values.networkPolicy.enabled) .Values.networkPolicy.enabled) }}{{ fail "introspection.tlsSecret requires networkPolicy.enabled=true" }}{{ end -}}
+{{- if or (eq (int .Values.server.port) 8443) (eq (int .Values.service.port) 8443) }}{{ fail "port 8443 is reserved for introspection.tlsSecret" }}{{ end -}}
+{{- if not (or .Values.secretKeys.introspectSecret .Values.introspection.existingSecret) }}{{ fail "introspection.tlsSecret requires the introspection credential" }}{{ end -}}
+{{- $ca := include "relay-control.postgresCa" . | fromJson -}}
+{{- if has $tlsSecret (list .Values.existingSecret $ca.secret .Values.introspection.existingSecret (dig "githubApp" "privateKeySecret" "name" "" $shepherds)) }}{{ fail "introspection.tlsSecret requires a dedicated Secret" }}{{ end -}}
+{{- range .Values.ingress.tls }}{{ if eq .secretName $tlsSecret }}{{ fail "introspection.tlsSecret must not be used for public ingress" }}{{ end }}{{ end -}}
+{{- end -}}
 {{- if and .Values.secretKeys.mcpProviderEventsToken (not $mcpEvents.enabled) }}{{ fail "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled (Control reads the provider events credential only with SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; inline credentials are not supported" }}{{ end -}}
@@ -206,6 +217,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_TELEMETRY_LEVEL" "SELFHOST_TELEMETRY_PROBES" "SELFHOST_TELEMETRY_TRANSPORT" "DATABASE_URL_FILE"
   "RELAYAUTH_API_KEY_FILE" "RELAYCAST_INTERNAL_SECRET_FILE" "SELFHOST_BOOTSTRAP_TOKEN_FILE" "SELFHOST_ENCRYPTION_KEY_FILE"
   "SELFHOST_ENCRYPTION_PREVIOUS_KEY_FILE" "SELFHOST_INTERNAL_TOKEN_FILE" "SELFHOST_OIDC_CLIENT_SECRET_FILE" "SELFHOST_SMTP_PASSWORD_FILE"
+  "RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE" "RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE"
   "SELFHOST_TELEMETRY_INSTALL_KEY_FILE" "RELAYCONTROL_INTROSPECT_SECRET_FILE" "SESSION_READ_API_SECRET_FILE"
   "SELFHOST_PASSWORD_PEPPER_FILE" "SELFHOST_SETUP_KEY_FILE" "SELFHOST_SIGNIN_METHODS" "SELFHOST_TRUSTED_PROXIES"
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"
@@ -262,6 +274,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if and (eq $fromKey "fieldRef") (or (not (kindIs "string" $src.fieldPath)) (not $src.fieldPath)) }}{{ fail "extraEnv valueFrom.fieldRef requires a non-empty string fieldPath" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (or (not (kindIs "string" $src.resource)) (not $src.resource)) }}{{ fail "extraEnv valueFrom.resourceFieldRef requires a non-empty string resource" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (hasKey $src "containerName") }}{{ fail "extraEnv resourceFieldRef.containerName is not supported because api and migrate share these settings" }}{{ end -}}
+{{- if and $tlsSecret (eq $fromKey "secretKeyRef") (eq $src.name $tlsSecret) }}{{ fail "extraEnv must not reference introspection.tlsSecret" }}{{ end -}}
 {{- with $shepherds -}}
 {{- if and (eq $fromKey "secretKeyRef") .history (has $src.name (list .history.gateSecret.name .history.ingestSecret.name)) }}{{ fail "extraEnv must not reference API-only shepherd history Secrets" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") .githubApp (eq $src.name .githubApp.privateKeySecret.name) }}{{ fail "extraEnv must not reference the shepherd GitHub Secret" }}{{ end -}}

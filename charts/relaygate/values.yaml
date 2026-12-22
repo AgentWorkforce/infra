@@ -181,6 +181,8 @@ proxy:
 control:
   # e.g. http://relay-control:8080/internal/v1/auth/introspect
   introspectUrl: ""
+  # Optional public ca.crt bundle for the internal Control HTTPS endpoint.
+  caConfigMap: ""
   # The audience device tokens are introspected for: the Sessions ingest origin
   # relay-control accepts, e.g. https://history.example.com
   sessionIngestAudience: ""
