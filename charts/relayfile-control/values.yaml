@@ -14,7 +14,13 @@ server:
   port: 3100
 
 config:
-  # RELAYFILE_BASE_URL: required absolute http(s) URL of the Relayfile server.
+  # Set to false when there is no Relayfile server, and leave relayfileBaseUrl
+  # empty. RELAYFILE_BASE_URL is then not rendered, and webhooks are acknowledged
+  # without writing files. Needs an image with relayfile-control#27; older images
+  # retry each delivery into the dead-letter archive.
+  relayfileEnabled: true
+  # RELAYFILE_BASE_URL: absolute http(s) URL of the Relayfile server. Required
+  # unless relayfileEnabled is false.
   relayfileBaseUrl: ""
   # RELAYCONTROL_BASE_URL: required bare http(s) origin of relay-control, used
   # for entitlement, token introspection and the Flows credential broker.

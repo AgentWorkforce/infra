@@ -59,7 +59,9 @@ app.kubernetes.io/component: server
 {{- range $name := list "databaseUrl" "relayfileInternalHmacSecret" "adminToken" }}{{ if not (get $.Values.secretKeys $name) }}{{ fail (printf "secretKeys.%s is required" $name) }}{{ end }}{{ end -}}
 {{- $origin := "^https?://[^/?#@[:space:]]+$" -}}
 {{- $url := "^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$" -}}
-{{- if not (regexMatch $url (toString .Values.config.relayfileBaseUrl)) }}{{ fail "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required and must be an http(s) URL without credentials, query or fragment" }}{{ end -}}
+{{- if not (kindIs "bool" .Values.config.relayfileEnabled) }}{{ fail "config.relayfileEnabled must be a boolean" }}{{ end -}}
+{{- if and (not .Values.config.relayfileEnabled) .Values.config.relayfileBaseUrl }}{{ fail "config.relayfileEnabled=false requires an empty config.relayfileBaseUrl" }}{{ end -}}
+{{- if and .Values.config.relayfileEnabled (not (regexMatch $url (toString .Values.config.relayfileBaseUrl))) }}{{ fail "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required and must be an http(s) URL without credentials, query or fragment" }}{{ end -}}
 {{- if not (regexMatch $origin (toString .Values.config.relaycontrolBaseUrl)) }}{{ fail "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required and must be an http(s) origin with no path" }}{{ end -}}
 {{- with .Values.config.publicOrigin }}{{ if not (regexMatch $origin (toString .)) }}{{ fail "config.publicOrigin (RELAYFILE_CONTROL_PUBLIC_ORIGIN) must be an http(s) origin with no path" }}{{ end }}{{ end -}}
 {{- if not (kindIs "bool" .Values.flows.enabled) }}{{ fail "flows.enabled must be a boolean" }}{{ end -}}

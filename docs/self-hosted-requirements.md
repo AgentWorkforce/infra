@@ -489,6 +489,7 @@ Services image (sessions-pipeline-worker, alleyoop and the privileged SQL Jobs):
 | slack-relay-0.3.1 | **planned** | slack-relay 0.3.1 | slack-relay: `ghcr.io/agentworkforce/slack-relay@sha256:<required>` |  |  | Adds ingest.sourceServers (a write client per knowledge-base source), the src/backfill.ts history backfill, and form-encoded Slack Web API calls (read methods ignore JSON, so channel lookups failed). Default-off in the agent-relay umbrella; ships no default digest. |
 | slack-relay-0.3.0 | **planned** | slack-relay 0.3.0 | slack-relay: `ghcr.io/agentworkforce/slack-relay@sha256:<required>` |  |  | Adds opt-in relaygate (relaygate.url, secrets.relaygateEnrollmentKey); without it renders as 0.2.0 apart from the chart labels. Default-off in the agent-relay umbrella; ships no default digest. |
 | slack-relay-0.2.0 | **planned** | slack-relay 0.2.0 | slack-relay: `ghcr.io/agentworkforce/slack-relay@sha256:<required>` |  |  | First registered chart, rendered only; default-off in the agent-relay umbrella (components.slackRelay). The chart ships no default digest and refuses to render without image.digest. |
+| relayfile-control-0.2.1 | unreleased | relayfile-control 0.2.1 | relayfile-control: `ghcr.io/agentworkforce/relayfile-control@sha256:<required>` |  |  | Adds config.relayfileEnabled, on by default. false leaves RELAYFILE_BASE_URL unset for an installation without a Relayfile server and needs an image with relayfile-control#27. Otherwise it renders as 0.2.0 apart from the chart labels. |
 | relayfile-control-0.2.0 | unreleased | relayfile-control 0.2.0 | relayfile-control: `ghcr.io/agentworkforce/relayfile-control@sha256:<required>` |  |  | Default-off ingress.webhooks (Exact provider webhook routes; the Ingress no longer needs Flows) and optional secretKeys.mcpProviderEventsToken (SELFHOST_MCP_PROVIDER_EVENTS_TOKEN), which needs an image with the MCP Events publisher. secretKeys.relaycontrolServiceToken may be empty, which leaves the licence check off. Without them it renders as 0.1.0 apart from the chart labels. |
 | relayfile-control-0.1.0 | shipped | relayfile-control 0.1.0 | relayfile-control: `ghcr.io/agentworkforce/relayfile-control@sha256:<required>` |  |  | First chart, rendered only. The chart ships no default digest; the operator sets image.digest. |
 | relaychief-control-0.1.1 | unreleased | relaychief-control 0.1.1 | relaychief-control: `ghcr.io/agentworkforce/relaychief-control@sha256:ddd4129f062c…` |  |  | Optional secretKeys.relaySecret, encryptionKeyId and encryptionKey (all three or none) for platform-issued chief Relay identities. They need an image built from relaychief-control PR 5 or later; the default digest is unchanged and predates it. Rendered only. |
@@ -1723,7 +1724,7 @@ chart `relayfile-control` · values [`ci/default-values.yaml`](../charts/relayfi
 
 | | requirement | provided by | maps to | verify |
 | --- | --- | --- | --- | --- |
-| shipped | [Relayfile control target URLs](#req-relayfile-control-config) | operator | values `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`; env `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL` | helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset |
+| shipped | [Relayfile control target URLs](#req-relayfile-control-config) | operator | values `config.relayfileEnabled`, `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`; env `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL` | helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset |
 | shipped | [Relayfile control database URL and service secrets](#req-relayfile-control-credentials) | operator | values `existingSecret`, `secretKeys.*`; env `DATABASE_URL`, `RELAYFILE_INTERNAL_HMAC_SECRET`, `RELAYFILE_CONTROL_ADMIN_TOKEN`, `RELAYCONTROL_SERVICE_TOKEN`; Secret `<existingSecret>` keys `DATABASE_URL`, `RELAYFILE_INTERNAL_HMAC_SECRET`, `RELAYFILE_CONTROL_ADMIN_TOKEN`, `RELAYCONTROL_SERVICE_TOKEN` | helm template fails with "existingSecret is required" when it is unset; the pod starts without a CreateContainerConfigError and /readyz answers 200 |
 
 **Options (choose)**
@@ -2799,10 +2800,10 @@ The gate's policy (groups, enrollment keys, stream defaults and overrides, class
 
 **Relayfile control target URLs** · shipped · chart `relayfile-control` · profiles relayfile-control
 
-RELAYFILE_BASE_URL (an http(s) URL) and RELAYCONTROL_BASE_URL (a bare http(s) origin). The chart always renders MIGRATE_ON_START=1.
+RELAYFILE_BASE_URL (an http(s) URL; omitted with config.relayfileEnabled=false when there is no Relayfile server) and RELAYCONTROL_BASE_URL (a bare http(s) origin). The chart always renders MIGRATE_ON_START=1.
 
 - Provided by: operator
-- Values: `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`
+- Values: `config.relayfileEnabled`, `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`
 - Env: `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL`
 - Verify: helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset
 - Sources: [`charts/relayfile-control/values.yaml`](../charts/relayfile-control/values.yaml), [`charts/relayfile-control/templates/configmap.yaml`](../charts/relayfile-control/templates/configmap.yaml)

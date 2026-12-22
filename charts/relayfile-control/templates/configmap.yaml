@@ -9,7 +9,9 @@ data:
   LISTEN: {{ printf "0.0.0.0:%d" (.Values.server.port | int64) | quote }}
   ADMIN_LISTEN: "127.0.0.1:3101"
   MIGRATE_ON_START: "1"
+  {{- if .Values.config.relayfileEnabled }}
   RELAYFILE_BASE_URL: {{ .Values.config.relayfileBaseUrl | quote }}
+  {{- end }}
   RELAYCONTROL_BASE_URL: {{ .Values.config.relaycontrolBaseUrl | quote }}
   {{- with .Values.config.publicOrigin }}
   RELAYFILE_CONTROL_PUBLIC_ORIGIN: {{ . | quote }}

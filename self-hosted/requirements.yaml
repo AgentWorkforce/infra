@@ -6350,9 +6350,16 @@ compatibility:
       images:
         slack-relay: { repository: ghcr.io/agentworkforce/slack-relay, digest_required: true }
       notes: First registered chart, rendered only; default-off in the agent-relay umbrella (components.slackRelay). The chart ships no default digest and refuses to render without image.digest.
-    - id: relayfile-control-0.2.0
+    - id: relayfile-control-0.2.1
       status: unreleased
       current: true
+      charts: { relayfile-control: 0.2.1 }
+      app_versions: { relayfile-control: 0.1.0 }
+      images:
+        relayfile-control: { repository: ghcr.io/agentworkforce/relayfile-control, digest_required: true }
+      notes: 'Adds config.relayfileEnabled, on by default. false leaves RELAYFILE_BASE_URL unset for an installation without a Relayfile server and needs an image with relayfile-control#27. Otherwise it renders as 0.2.0 apart from the chart labels.'
+    - id: relayfile-control-0.2.0
+      status: unreleased
       charts: { relayfile-control: 0.2.0 }
       app_versions: { relayfile-control: 0.1.0 }
       images:
@@ -11667,9 +11674,9 @@ entries:
   - id: req.relayfile-control.config
     kind: requirement
     title: Relayfile control target URLs
-    description: RELAYFILE_BASE_URL (an http(s) URL) and RELAYCONTROL_BASE_URL (a bare http(s) origin). The chart always renders MIGRATE_ON_START=1.
+    description: RELAYFILE_BASE_URL (an http(s) URL; omitted with config.relayfileEnabled=false when there is no Relayfile server) and RELAYCONTROL_BASE_URL (a bare http(s) origin). The chart always renders MIGRATE_ON_START=1.
     chart: relayfile-control
-    values: [config.relayfileBaseUrl, config.relaycontrolBaseUrl]
+    values: [config.relayfileEnabled, config.relayfileBaseUrl, config.relaycontrolBaseUrl]
     env: [RELAYFILE_BASE_URL, RELAYCONTROL_BASE_URL]
     profiles: [relayfile-control]
     status: shipped

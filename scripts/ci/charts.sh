@@ -1014,6 +1014,11 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$v" "malformed digest" "image.digest must be sha256:<64 lowercase hex characters>" --set image.digest=sha256:abc
         expect_render_failure "$chart" "$v" "missing Secret" "existingSecret is required" --set existingSecret=
         expect_render_failure "$chart" "$v" "missing Relayfile URL" "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" --set config.relayfileBaseUrl=
+        expect_render_failure "$chart" "$v" "Relayfile URL with Relayfile off" "config.relayfileEnabled=false requires an empty config.relayfileBaseUrl" --set config.relayfileEnabled=false
+        expect_render_failure "$chart" "$v" "non-boolean relayfileEnabled" "config.relayfileEnabled must be a boolean" --set-string config.relayfileEnabled=false
+        rendered=$(render "$chart" "$v" --set config.relayfileEnabled=false --set config.relayfileBaseUrl=) || err "$chart: must render without a Relayfile server"
+        grep -q "RELAYCONTROL_BASE_URL:" <<<"$rendered" || err "$chart: rendered no ConfigMap without a Relayfile server"
+        ! grep -q "RELAYFILE_BASE_URL:" <<<"$rendered" || err "$chart: relayfileEnabled=false must not render RELAYFILE_BASE_URL"
         expect_render_failure "$chart" "$v" "missing relay-control origin" "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" --set config.relaycontrolBaseUrl=
         expect_render_failure "$chart" "$v" "relay-control URL with a path" "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" --set config.relaycontrolBaseUrl=https://control.example.com/v1
         expect_render_failure "$chart" "$v" "empty required Secret key" "secretKeys.databaseUrl is required" --set secretKeys.databaseUrl=
