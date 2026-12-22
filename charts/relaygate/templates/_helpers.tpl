@@ -164,7 +164,7 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- end }}
 
 {{- define "relaygate.validate" -}}
-{{- if not (kindIs "bool" .Values.shepherdHistory) }}
+{{- if and (hasKey .Values "shepherdHistory") (not (kindIs "bool" .Values.shepherdHistory)) }}
 {{- fail "relaygate: shepherdHistory must be a boolean" }}
 {{- end }}
 {{- if .Values.shepherdHistory }}
@@ -175,8 +175,13 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- if not (hasSuffix "/introspect" (trim .Values.control.introspectUrl)) }}
 {{- fail "relaygate: shepherdHistory requires control.introspectUrl ending in /introspect" }}
 {{- end }}
-{{- if not (and (hasPrefix "https://" $aud) (has (trimPrefix "https://" $aud) .Values.proxy.sessionsHosts)) }}
-{{- fail "relaygate: shepherdHistory requires an HTTPS control.sessionIngestAudience matching proxy.sessionsHosts" }}
+{{- /* Sessions routing uses a hostname, but the token audience binds the entire origin. */ -}}
+{{- if not (regexMatch "^https://[a-z0-9.-]+(:[1-9][0-9]{0,4})?$" $aud) }}
+{{- fail "relaygate: shepherdHistory requires a normalized HTTPS origin for control.sessionIngestAudience" }}
+{{- end }}
+{{- $port := int (trimPrefix ":" (regexFind ":[0-9]+$" $aud)) }}
+{{- if or (gt $port 65535) (eq $port 443) (not (has (urlParse $aud).hostname .Values.proxy.sessionsHosts)) }}
+{{- fail "relaygate: shepherdHistory requires a normalized HTTPS control.sessionIngestAudience matching proxy.sessionsHosts" }}
 {{- end }}
 {{- end }}
 {{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
