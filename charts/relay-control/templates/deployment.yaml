@@ -135,6 +135,22 @@ spec:
             {{- if not (kindIs "invalid" .Values.capturePolicyUploads) }}
             - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: {{ .Values.capturePolicyUploads | quote }} }
             {{- end }}
+            {{- with .Values.shepherds }}
+            - name: SELFHOST_REPO_SHEPHERDS
+              valueFrom:
+                configMapKeyRef:{{ toYaml .bindings | nindent 18 }}
+            {{- with .githubApp }}
+            - { name: SELFHOST_SHEPHERD_GITHUB_APP_ID, value: {{ .id | quote }} }
+            - { name: SELFHOST_SHEPHERD_GITHUB_APP_INSTALLATION_ID, value: {{ .installationId | quote }} }
+            - { name: SELFHOST_SHEPHERD_GITHUB_APP_PRIVATE_KEY_FILE, value: /var/run/agent-relay/shepherd-github/private-key.pem }
+            - name: SELFHOST_SHEPHERD_GITHUB_APP_ALLOWLIST
+              valueFrom:
+                configMapKeyRef:{{ toYaml .allowlist | nindent 18 }}
+            {{- with .optionalReads }}
+            - { name: SELFHOST_SHEPHERD_GITHUB_APP_OPTIONAL_READS, value: {{ join "," . | quote }} }
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with (.Values.mcpEvents | default dict) }}
             {{- if .enabled }}
             - { name: SELFHOST_MCP_EVENTS, value: "on" }
@@ -176,6 +192,9 @@ spec:
             - { name: history-upload-store, mountPath: /var/run/agent-relay/history-upload-store, readOnly: true }
             {{- end }}
             {{- end }}
+            {{- if .Values.shepherds.githubApp }}
+            - { name: shepherd-github, mountPath: /var/run/agent-relay/shepherd-github, readOnly: true }
+            {{- end }}
             - { name: secrets, mountPath: /var/run/agent-relay/secrets, readOnly: true }
             {{- if .Values.introspection.existingSecret }}
             - { name: introspection-secret, mountPath: /var/run/agent-relay/introspection, readOnly: true }
@@ -207,6 +226,13 @@ spec:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           resources: {{ toYaml .Values.resources | nindent 12 }}
       volumes:
+        {{- with (.Values.shepherds.githubApp | default dict).privateKeySecret }}
+        - name: shepherd-github
+          secret:
+            secretName: {{ .name | quote }}
+            defaultMode: 0440
+            items: [{ key: {{ .key | quote }}, path: private-key.pem }]
+        {{- end }}
         {{- if .Values.desktopFeed.signingKeys.existingSecret }}
         {{- if not .Values.desktopFeed.signingKeys.profiles }}
         {{- fail "desktopFeed.signingKeys.profiles must list at least one profile when existingSecret is set" }}

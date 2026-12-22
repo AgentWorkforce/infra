@@ -101,6 +101,7 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
       render and the route would still answer 404. The chart's default (0.5.45) has it; the earlier default 0.5.35,
       still found as an image.digest override, does not. */ -}}
 {{- if and $mcpEvents.enabled (has (.Values.image.digest | default "") (list "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9")) }}{{ fail "mcpEvents.enabled needs a relay-control image built from source 35bb2bf (relay-control #420) or later; image.digest is relay-control 0.5.35, which predates it and serves no /cloud/api/v1/mcp/relay-events. Remove the image.digest override to use the chart default (0.5.45), or set a published image that includes it." }}{{ end -}}
+{{- include "relay-control.validateShepherds" . -}}
 {{- if and .Values.secretKeys.mcpProviderEventsToken (not $mcpEvents.enabled) }}{{ fail "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled (Control reads the provider events credential only with SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; inline credentials are not supported" }}{{ end -}}
@@ -235,6 +236,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- range .Values.extraEnv -}}
 {{- if not (kindIs "map" .) }}{{ fail "every extraEnv entry must be an object" }}{{ end -}}
 {{- if or (not (kindIs "string" .name)) (not .name) }}{{ fail "every extraEnv name must be a non-empty string" }}{{ end -}}
+{{- if or (regexMatch "^SELFHOST_SHEPHERD_GITHUB_APP_" .name) (and $.Values.shepherds (eq .name "SELFHOST_REPO_SHEPHERDS")) }}{{ fail "shepherds API settings must not appear in extraEnv" }}{{ end -}}
 {{- if regexMatch "^SELFHOST_HISTORY_UPLOAD_" .name }}{{ fail "SELFHOST_HISTORY_UPLOAD_* is managed by historyUpload" }}{{ end -}}
 {{- if regexMatch "^SELFHOST_ANALYTICS_" .name }}{{ fail "SELFHOST_ANALYTICS_* is managed by analytics and must not appear in extraEnv" }}{{ end -}}
 {{- if or (not (kindIs "string" .name)) (not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" (toString .name))) }}{{ fail "extraEnv.name must be a valid environment variable string" }}{{ end -}}
@@ -259,6 +261,10 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if and (eq $fromKey "fieldRef") (or (not (kindIs "string" $src.fieldPath)) (not $src.fieldPath)) }}{{ fail "extraEnv valueFrom.fieldRef requires a non-empty string fieldPath" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (or (not (kindIs "string" $src.resource)) (not $src.resource)) }}{{ fail "extraEnv valueFrom.resourceFieldRef requires a non-empty string resource" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (hasKey $src "containerName") }}{{ fail "extraEnv resourceFieldRef.containerName is not supported because api and migrate share these settings" }}{{ end -}}
+{{- with $.Values.shepherds -}}
+{{- if and (eq $fromKey "secretKeyRef") .githubApp (eq $src.name .githubApp.privateKeySecret.name) }}{{ fail "extraEnv must not reference the shepherd GitHub Secret" }}{{ end -}}
+{{- if and (eq $fromKey "configMapKeyRef") (or (and (eq $src.name .bindings.name) (eq $src.key .bindings.key)) (and .githubApp (eq $src.name .githubApp.allowlist.name) (eq $src.key .githubApp.allowlist.key))) }}{{ fail "extraEnv must not reference an API-only shepherd ConfigMap key" }}{{ end -}}
+{{- end -}}
 {{- if and (eq $fromKey "secretKeyRef") $.Values.secretKeys.delegationSigningKey (eq $src.name $.Values.existingSecret) (eq $src.key $.Values.secretKeys.delegationSigningKey) }}{{ fail "extraEnv must not reference the API-only secretKeys.delegationSigningKey" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") $.Values.secretKeys.skipChatKey (eq $src.name $.Values.existingSecret) (eq $src.key $.Values.secretKeys.skipChatKey) }}{{ fail "extraEnv must not reference the API-only secretKeys.skipChatKey" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") (eq (toString $src.name) (toString $.Values.existingSecret)) (eq (toString $src.key) (toString $.Values.secretKeys.databaseMigrationsUrl)) }}{{ fail "extraEnv must not reference the migration credential secretKeys.databaseMigrationsUrl" }}{{ end -}}
