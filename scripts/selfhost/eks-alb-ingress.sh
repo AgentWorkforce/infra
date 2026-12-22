@@ -62,6 +62,15 @@
 # defaults to relayfile-control and EKS_ALB_RELAYFILE_CONTROL_PORT to 3100. The
 # Service needs its own alb.ingress.kubernetes.io/healthcheck-path annotation.
 #
+# EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS (default empty) publishes provider webhook
+# endpoints of the same Service: a comma-separated list, no spaces, of github,
+# slack, linear, nango and hookdeck. Each adds two Exact routes on api.<domain>,
+# /api/v1/webhooks/<provider> and its /cloud alias. It works with or without
+# EKS_ALB_RELAYFILE_CONTROL=true. The providers call these without signing in;
+# relayfile-control checks each request's signature and answers 503 for a
+# provider whose secret is unset. EKS_ALB_INBOUND_CIDRS and
+# EKS_ALB_SCHEME=internal block the providers too.
+#
 # EKS_ALB_CHIEF_SERVICE (default empty) sends the dashboard's Chief calls on
 # <domain> to a separately installed relaychief-control Service, port
 # EKS_ALB_CHIEF_PORT (default 3200), ahead of the control API. Those routes need
@@ -147,6 +156,7 @@ INGEST_PORT="${EKS_ALB_INGEST_PORT:-80}"
 READ_API_SVC="${EKS_ALB_READ_API_SERVICE:-agent-relay-read-api}"
 READ_API_PORT="${EKS_ALB_READ_API_PORT:-80}"
 RELAYFILE_CONTROL="${EKS_ALB_RELAYFILE_CONTROL:-false}"
+RELAYFILE_CONTROL_WEBHOOKS="${EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS:-}"
 RELAYFILE_CONTROL_SVC="${EKS_ALB_RELAYFILE_CONTROL_SERVICE:-relayfile-control}"
 RELAYFILE_CONTROL_PORT="${EKS_ALB_RELAYFILE_CONTROL_PORT:-3100}"
 NAME="${EKS_ALB_INGRESS_NAME:-agent-relay}"
@@ -174,7 +184,16 @@ if [[ "$HISTORY" == true && "$HISTORY_READ_ONLY" != true && "$INGEST" != true ]]
 fi
 [[ "$RELAYFILE_CONTROL" == true || "$RELAYFILE_CONTROL" == false ]] ||
   { printf '%s\n' 'EKS_ALB_RELAYFILE_CONTROL must be true or false' >&2; exit 2; }
-if [[ "$RELAYFILE_CONTROL" == true ]]; then
+WEBHOOK_PROVIDERS=()
+if [[ -n "$RELAYFILE_CONTROL_WEBHOOKS" ]]; then
+  provider='(github|slack|linear|nango|hookdeck)'
+  [[ "$RELAYFILE_CONTROL_WEBHOOKS" =~ ^$provider(,$provider)*$ ]] ||
+    { printf '%s\n' 'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS must be a comma-separated list of github, slack, linear, nango and hookdeck, no spaces' >&2; exit 2; }
+  IFS=, read -r -a WEBHOOK_PROVIDERS <<<"$RELAYFILE_CONTROL_WEBHOOKS"
+  [[ -z "$(printf '%s\n' "${WEBHOOK_PROVIDERS[@]}" | sort | uniq -d)" ]] ||
+    { printf '%s\n' 'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS must not repeat a provider' >&2; exit 2; }
+fi
+if [[ "$RELAYFILE_CONTROL" == true || -n "$RELAYFILE_CONTROL_WEBHOOKS" ]]; then
   [[ ${#RELAYFILE_CONTROL_SVC} -le 63 && "$RELAYFILE_CONTROL_SVC" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
     { printf '%s\n' 'EKS_ALB_RELAYFILE_CONTROL_SERVICE must be a DNS label' >&2; exit 2; }
   [[ "$RELAYFILE_CONTROL_PORT" =~ ^[1-9][0-9]{0,4}$ && "$RELAYFILE_CONTROL_PORT" -le 65535 ]] ||
@@ -226,6 +245,16 @@ flows_routes() { # base path; a no-op unless EKS_ALB_RELAYFILE_CONTROL=true
   local resource
   for resource in flows workers workflows; do
     route "$1/$resource" "$RELAYFILE_CONTROL_SVC" "$RELAYFILE_CONTROL_PORT"
+  done
+}
+
+webhook_routes() { # a no-op unless EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS is set
+  [[ -n "$RELAYFILE_CONTROL_WEBHOOKS" ]] || return 0
+  local base provider
+  for base in /cloud/api/v1 /api/v1; do
+    for provider in "${WEBHOOK_PROVIDERS[@]}"; do
+      route "$base/webhooks/$provider" "$RELAYFILE_CONTROL_SVC" "$RELAYFILE_CONTROL_PORT" Exact
+    done
   done
 }
 
@@ -290,6 +319,7 @@ deny /internal Prefix
 deny '"//internal*"' ImplementationSpecific
 flows_routes /cloud/api/v1
 flows_routes /api/v1
+webhook_routes
 if [[ -n "$CHIEF_SVC" ]]; then
   for prefix in /cloud/api/v1 /api/v1; do
     route "\"$prefix/workspaces/*/chiefs\"" "$CHIEF_SVC" "$CHIEF_PORT" ImplementationSpecific

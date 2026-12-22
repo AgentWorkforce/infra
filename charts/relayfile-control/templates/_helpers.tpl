@@ -25,7 +25,7 @@ app.kubernetes.io/component: server
 {{- $core := list (list "DATABASE_URL" "databaseUrl") (list "RELAYFILE_INTERNAL_HMAC_SECRET" "relayfileInternalHmacSecret") (list "RELAYFILE_CONTROL_ADMIN_TOKEN" "adminToken") (list "RELAYCONTROL_SERVICE_TOKEN" "relaycontrolServiceToken") -}}
 {{- $flows := list (list "RELAYCONTROL_INTROSPECT_SECRET" "introspectSecret") (list "RELAYFILE_CONTROL_BROKER_SECRET" "brokerSecret") (list "RELAYFILE_CONTROL_ENCRYPTION_KEY" "encryptionKey") -}}
 {{- $flowsOptional := list (list "RELAYFILE_CONTROL_ENCRYPTION_PREVIOUS_KEY" "previousEncryptionKey") (list "RELAYFILE_CONTROL_TELEMETRY_SECRET" "telemetrySecret") (list "RELAYFILE_CONTROL_RUNTIME_VERIFY_SECRET" "runtimeVerifySecret") -}}
-{{- $webhooks := list (list "GITHUB_WEBHOOK_SECRET" "githubWebhookSecret") (list "NANGO_WEBHOOK_SECRET" "nangoWebhookSecret") (list "HOOKDECK_WEBHOOK_SECRET" "hookdeckWebhookSecret") (list "DROPBOX_APP_SECRET" "dropboxAppSecret") (list "SLACK_SIGNING_SECRET" "slackSigningSecret") (list "LINEAR_WEBHOOK_SECRET" "linearWebhookSecret") -}}
+{{- $webhooks := list (list "GITHUB_WEBHOOK_SECRET" "githubWebhookSecret") (list "NANGO_WEBHOOK_SECRET" "nangoWebhookSecret") (list "HOOKDECK_WEBHOOK_SECRET" "hookdeckWebhookSecret") (list "DROPBOX_APP_SECRET" "dropboxAppSecret") (list "SLACK_SIGNING_SECRET" "slackSigningSecret") (list "LINEAR_WEBHOOK_SECRET" "linearWebhookSecret") (list "SELFHOST_MCP_PROVIDER_EVENTS_TOKEN" "mcpProviderEventsToken") -}}
 {{- dict "core" $core "flows" $flows "flowsOptional" $flowsOptional "webhooks" $webhooks | toJson -}}
 {{- end -}}
 
@@ -56,7 +56,7 @@ app.kubernetes.io/component: server
 {{- if not (and (or (kindIs "int" $replicas) (kindIs "int64" $replicas) (kindIs "float64" $replicas)) (eq (float64 $replicas) 1.0)) }}{{ fail "replicaCount must be 1: the chart runs one replica and makes no HA claim" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; the chart never creates Secrets" }}{{ end -}}
 {{- range $name, $key := .Values.secretKeys }}{{ if and $key (not (regexMatch "^[A-Za-z0-9._-]+$" (toString $key))) }}{{ fail (printf "secretKeys.%s must be a Kubernetes Secret data key" $name) }}{{ end }}{{ end -}}
-{{- range $name := list "databaseUrl" "relayfileInternalHmacSecret" "adminToken" "relaycontrolServiceToken" }}{{ if not (get $.Values.secretKeys $name) }}{{ fail (printf "secretKeys.%s is required" $name) }}{{ end }}{{ end -}}
+{{- range $name := list "databaseUrl" "relayfileInternalHmacSecret" "adminToken" }}{{ if not (get $.Values.secretKeys $name) }}{{ fail (printf "secretKeys.%s is required" $name) }}{{ end }}{{ end -}}
 {{- $origin := "^https?://[^/?#@[:space:]]+$" -}}
 {{- $url := "^https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?$" -}}
 {{- if not (regexMatch $url (toString .Values.config.relayfileBaseUrl)) }}{{ fail "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required and must be an http(s) URL without credentials, query or fragment" }}{{ end -}}
@@ -73,7 +73,7 @@ app.kubernetes.io/component: server
 {{- $previousKey := .Values.secretKeys.previousEncryptionKey -}}
 {{- if or (and $previousId (not $previousKey)) (and $previousKey (not $previousId)) }}{{ fail "flows.previousEncryptionKeyId and secretKeys.previousEncryptionKey must be set together" }}{{ end -}}
 {{- $seen := dict -}}
-{{- range $name := list "introspectSecret" "brokerSecret" "telemetrySecret" "runtimeVerifySecret" }}
+{{- range $name := list "introspectSecret" "brokerSecret" "telemetrySecret" "runtimeVerifySecret" "mcpProviderEventsToken" }}
 {{- $key := get $.Values.secretKeys $name | toString -}}
 {{- if $key }}{{ if hasKey $seen $key }}{{ fail (printf "secretKeys.%s and secretKeys.%s name the same Secret key; these secrets must differ or the server refuses to start" (get $seen $key) $name) }}{{ end }}{{ $_ := set $seen $key $name }}{{ end -}}
 {{- end -}}
@@ -89,7 +89,15 @@ app.kubernetes.io/component: server
 {{- range $key, $_ := include "relayfile-control.selectorLabels" . | fromYaml }}{{ if hasKey ($.Values.podLabels | default dict) $key }}{{ fail (printf "podLabels must not set selector label %s: the Deployment selector would no longer match its pods" $key) }}{{ end }}{{ end -}}
 {{- if ne .Values.service.type "ClusterIP" }}{{ fail "service.type must be ClusterIP" }}{{ end -}}
 {{- if .Values.ingress.enabled }}
-{{- if not .Values.flows.enabled }}{{ fail "ingress.enabled=true requires flows.enabled=true: the Ingress only routes Flows paths" }}{{ end -}}
+{{- $webhooks := .Values.ingress.webhooks | default list -}}
+{{- if not (kindIs "slice" $webhooks) }}{{ fail "ingress.webhooks must be a list of github, slack, linear, nango and hookdeck" }}{{ end -}}
+{{- if and (not .Values.flows.enabled) (empty $webhooks) }}{{ fail "ingress.enabled=true requires flows.enabled=true or ingress.webhooks: the Ingress only routes Flows paths and provider webhooks" }}{{ end -}}
+{{- range $w := $webhooks }}
+{{- if not (and (kindIs "string" $w) (has $w (list "github" "slack" "linear" "nango" "hookdeck"))) }}{{ fail (printf "ingress.webhooks must be a list of github, slack, linear, nango and hookdeck, not %v" $w) }}{{ end -}}
+{{- $key := ternary "slackSigningSecret" (printf "%sWebhookSecret" $w) (eq $w "slack") -}}
+{{- if not (get $.Values.secretKeys $key) }}{{ fail (printf "ingress.webhooks entry %s requires secretKeys.%s: without it the endpoint answers 503" $w $key) }}{{ end -}}
+{{- end -}}
+{{- if ne (len $webhooks) (len (uniq $webhooks)) }}{{ fail "ingress.webhooks must not repeat a provider" }}{{ end -}}
 {{- if empty .Values.ingress.hosts }}{{ fail "ingress.enabled=true requires at least one host" }}{{ end -}}
 {{- if and (not .Values.ingress.externalTls) (empty .Values.ingress.tls) }}{{ fail "ingress.enabled=true requires ingress.tls unless externalTls=true" }}{{ end -}}
 {{- if and .Values.networkPolicy.enabled (empty .Values.networkPolicy.ingressFrom) }}{{ fail "ingress with networkPolicy requires networkPolicy.ingressFrom" }}{{ end -}}

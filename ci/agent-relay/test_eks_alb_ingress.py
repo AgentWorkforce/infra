@@ -52,6 +52,7 @@ OPTIONS = {
     'EKS_ALB_RELAYFILE_CONTROL': 'flows.enabled',
     'EKS_ALB_RELAYFILE_CONTROL_SERVICE': 'flows.serviceName',
     'EKS_ALB_RELAYFILE_CONTROL_PORT': 'flows.servicePort',
+    'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'flows.webhooks',
     'EKS_ALB_CHIEF_SERVICE': 'chief.serviceName',
     'EKS_ALB_CHIEF_PORT': 'chief.servicePort',
     'EKS_ALB_CONTROL_SERVICE': 'control.serviceName',
@@ -74,6 +75,11 @@ CASES = {
     'ingest off (history off)': {'EKS_ALB_HISTORY': 'false', 'EKS_ALB_INGEST': 'false'},
     'ingest explicitly on': {'EKS_ALB_INGEST': 'true'},
     'flows on': {'EKS_ALB_RELAYFILE_CONTROL': 'true'},
+    'webhooks without flows': {'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github'},
+    'flows, every webhook, chief, own Service': {
+        'EKS_ALB_RELAYFILE_CONTROL': 'true', 'EKS_ALB_RELAYFILE_CONTROL_SERVICE': 'flows-api',
+        'EKS_ALB_RELAYFILE_CONTROL_PORT': '9100', 'EKS_ALB_CHIEF_SERVICE': 'relaychief-control',
+        'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github,slack,linear,nango,hookdeck'},
     'chief on': {'EKS_ALB_CHIEF_SERVICE': 'relaychief-control'},
     'flows + chief + read-only': {'EKS_ALB_RELAYFILE_CONTROL': 'true',
                                   'EKS_ALB_CHIEF_SERVICE': 'relaychief-control',
@@ -115,6 +121,11 @@ REFUSALS = {
     'read-only read API Service not a label': ({'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_READ_API_SERVICE': '-reader'}, {}, 'readApi.serviceName must be a DNS label'),
     'flows Service not a label': ({'EKS_ALB_RELAYFILE_CONTROL': 'true', 'EKS_ALB_RELAYFILE_CONTROL_SERVICE': 'Flows'}, {}, 'flows.serviceName must be a DNS label'),
     'flows port 70000': ({'EKS_ALB_RELAYFILE_CONTROL': 'true', 'EKS_ALB_RELAYFILE_CONTROL_PORT': '70000'}, {}, 'flows.servicePort must be 1-65535'),
+    'webhook provider unknown': ({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github,notion'}, {}, 'eksIngress.flows.webhooks must be a list of'),
+    'webhook provider with a space': ({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github, slack'}, {}, 'eksIngress.flows.webhooks must be a list of'),
+    'webhook providers trailing comma': ({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github,'}, {}, 'eksIngress.flows.webhooks must be a list of'),
+    'webhook provider repeated': ({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'slack,slack'}, {}, 'eksIngress.flows.webhooks must not repeat'),
+    'webhooks, Service not a label': ({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github', 'EKS_ALB_RELAYFILE_CONTROL_SERVICE': 'Flows'}, {}, 'flows.serviceName must be a DNS label'),
     'chief Service not a label': ({'EKS_ALB_CHIEF_SERVICE': 'chief_control'}, {}, 'chief.serviceName must be a DNS label'),
     'chief port 0': ({'EKS_ALB_CHIEF_SERVICE': 'relaychief-control', 'EKS_ALB_CHIEF_PORT': '0'}, {}, 'chief.servicePort must be 1-65535'),
 }
@@ -139,6 +150,8 @@ def chart_values(env):
             value = value == 'true'
         elif leaf == 'servicePort' and value.isdigit():
             value = int(value)
+        elif leaf == 'webhooks':
+            value = value.split(',')
         node[leaf] = value
     return values
 
@@ -232,6 +245,34 @@ class EksAlbIngress(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for doc in [d for d in yaml.safe_load_all(result.stdout) if d]:
             self.assertEqual(doc['metadata']['annotations']['alb.ingress.kubernetes.io/scheme'], 'internal')
+
+    def test_webhooks_add_only_exact_api_host_routes(self):
+        base = ingress(script({}).stdout)
+        got, _ = self.assert_same({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github,slack'})
+        rule = next(r for r in got['spec']['rules'] if r['host'] == 'api.relay.example.com')
+        added = [p for p in rule['http']['paths'] if 'webhooks' in p['path']]
+        self.assertEqual(added, [{'path': f'{base_path}/webhooks/{p}', 'pathType': 'Exact',
+                                  'backend': {'service': {'name': 'relayfile-control', 'port': {'number': 3100}}}}
+                                 for base_path in ('/cloud/api/v1', '/api/v1') for p in ('github', 'slack')])
+        rule['http']['paths'] = [p for p in rule['http']['paths'] if p not in added]
+        self.assertEqual(comparable(got), comparable(base))
+
+    def test_webhooks_null_is_off_and_must_be_a_list(self):
+        want = comparable(ingress(script({}).stdout))
+        self.assertEqual(comparable(ingress(helm({**chart_values({}), 'flows': {'webhooks': None}}).stdout)), want)
+        result = helm({**chart_values({}), 'flows': {'webhooks': 'github'}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('eksIngress.flows.webhooks must be a list of', result.stderr)
+
+    def test_webhooks_apply_to_extra_edges(self):
+        values = {**chart_values({'EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS': 'github'}), 'extraEdges': [{
+            'name': 'agent-relay-public', 'certificateArn': EXTRA_CERT,
+            'hosts': {'dashboard': 'public.example.com', 'api': 'api.public.example.com',
+                      'cast': 'cast.public.example.com', 'history': 'history.public.example.com'}}]}
+        result = helm(values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        extra = next(d for d in yaml.safe_load_all(result.stdout) if d and d['metadata']['name'] == 'agent-relay-public')
+        self.assertIn(('/api/v1/webhooks/github', 'Exact'), paths(extra, 'api.public.example.com'))
 
     def test_chart_only_labels_differ(self):
         got = ingress(helm(chart_values({})).stdout)
