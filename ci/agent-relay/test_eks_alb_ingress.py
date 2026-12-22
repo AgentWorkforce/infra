@@ -539,5 +539,155 @@ class EksPrimaryHosts(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, f'chart accepted {name}')
                 self.assertIn(message, result.stderr)
 
+
+READINESS_CERT = 'arn:aws:acm:us-east-1:111111111111:certificate/22222222-2222-2222-2222-222222222222'
+READINESS_WAF = 'arn:aws:wafv2:us-east-1:111111111111:regional/webacl/readiness/00000000-0000-0000-0000-000000000000'
+READINESS = {'enabled': True, 'host': 'ingest-readiness.example.com', 'certificateArn': READINESS_CERT,
+             'wafv2AclArn': READINESS_WAF}
+READINESS_CONDITIONS = [
+    {'field': 'http-request-method', 'httpRequestMethodConfig': {'Values': ['GET']}},
+    {'field': 'query-string', 'queryStringConfig': {'Values': [{'Key': 'directUpload', 'Value': 'readiness'}]}},
+]
+
+
+class EksReadinessRoute(unittest.TestCase):
+    """eksIngress.readinessRoute: exactly GET /v1/delivery/limits?directUpload=readiness to the ingest edge, on its
+    own Ingress and hostname; nothing when off; every edge byte-identical either way."""
+
+    def render(self, readiness, env=None, **extra):
+        values = chart_values(env or {'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'false'})
+        values.update(extra)
+        if readiness is not None:
+            values['readinessRoute'] = readiness
+        return helm(values)
+
+    def route(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docs = ingresses(result.stdout)
+        return docs, next(d for d in docs if d['metadata']['name'] == 'agent-relay-readiness')
+
+    def test_off_renders_nothing_and_leaves_the_edges_unchanged(self):
+        base = self.render(None)
+        self.assertEqual(base.returncode, 0, base.stderr)
+        for off in ({}, {'enabled': False}, {'enabled': False, 'host': 'ingest-readiness.example.com'}):
+            with self.subTest(off=off):
+                got = self.render(off)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertEqual(got.stdout, base.stdout)
+        # On, the primary edge is exactly the edge rendered with it off.
+        docs, _ = self.route(self.render(READINESS))
+        self.assertEqual(len(docs), 2)
+        self.assertEqual(comparable(docs[0]), comparable(ingress(base.stdout)))
+
+    def test_routes_only_the_readiness_query_to_the_ingest_edge(self):
+        _, doc = self.route(self.render(READINESS))
+        ann = doc['metadata']['annotations']
+        self.assertEqual(doc['spec']['tls'], [{'hosts': ['ingest-readiness.example.com']}])
+        self.assertEqual([r['host'] for r in doc['spec']['rules']], ['ingest-readiness.example.com'])
+        rule = doc['spec']['rules'][0]['http']['paths']
+        self.assertEqual([(p['path'], p['pathType']) for p in rule],
+                         [('/v1/delivery/limits', 'Exact'), ('/*', 'ImplementationSpecific')])
+        self.assertEqual(rule[0]['backend'], {'service': {'name': 'ingest-readiness', 'port': {'name': 'use-annotation'}}})
+        self.assertEqual(rule[1]['backend'], {'service': {'name': 'edge-deny', 'port': {'name': 'use-annotation'}}})
+        self.assertEqual(json.loads(ann['alb.ingress.kubernetes.io/actions.ingest-readiness']),
+                         {'type': 'forward', 'forwardConfig': {'targetGroups': [{'serviceName': 'agent-relay-ingest-edge', 'servicePort': 80}]}})
+        self.assertEqual(json.loads(ann['alb.ingress.kubernetes.io/conditions.ingest-readiness']), READINESS_CONDITIONS)
+        self.assertEqual(json.loads(ann['alb.ingress.kubernetes.io/actions.edge-deny'])['fixedResponseConfig']['statusCode'], '404')
+        self.assertEqual(ann['alb.ingress.kubernetes.io/certificate-arn'], READINESS_CERT)
+        self.assertEqual(ann['alb.ingress.kubernetes.io/listen-ports'], '[{"HTTPS": 443}]')
+        self.assertNotIn('alb.ingress.kubernetes.io/ssl-redirect', ann)
+        self.assertEqual(ann['alb.ingress.kubernetes.io/healthcheck-path'], '/healthz')
+        # No other action or condition can route anywhere else.
+        self.assertEqual(sorted(k for k in ann if '/actions.' in k or '/conditions.' in k),
+                         ['alb.ingress.kubernetes.io/actions.edge-deny', 'alb.ingress.kubernetes.io/actions.ingest-readiness',
+                          'alb.ingress.kubernetes.io/conditions.ingest-readiness'])
+
+    def test_named_ingest_service_scheme_cidrs_and_name(self):
+        env = {'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'false', 'EKS_ALB_SCHEME': 'internal',
+               'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8', 'EKS_ALB_INGEST_SERVICE': 'ingest', 'EKS_ALB_INGEST_PORT': '8081'}
+        result = self.render({**READINESS, 'name': 'relay-readiness', 'wafv2AclArn': ''}, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        doc = next(d for d in ingresses(result.stdout) if d['metadata']['name'] == 'relay-readiness')
+        ann = doc['metadata']['annotations']
+        self.assertEqual(ann['alb.ingress.kubernetes.io/scheme'], 'internal')
+        self.assertEqual(ann['alb.ingress.kubernetes.io/inbound-cidrs'], '10.0.0.0/8')
+        self.assertEqual(json.loads(ann['alb.ingress.kubernetes.io/actions.ingest-readiness'])['forwardConfig']['targetGroups'],
+                         [{'serviceName': 'ingest', 'servicePort': 8081}])
+        self.assertEqual(doc['metadata']['namespace'], NAMESPACE)
+        self.assertNotIn('alb.ingress.kubernetes.io/wafv2-acl-arn', ann)
+
+    def test_refused_with_gate_only(self):
+        # Gate-only's ingest NetworkPolicy admits only relaygate: a direct route would have no target.
+        base = ['helm', 'template', 'ci', CHART, '-n', 'ci', '--no-hooks',
+                '-f', f'{CHART}/values-gcp-proof.yaml', '-f', f'{CHART}/ci/gate-sessions-eks-values.yaml',
+                '--show-only', 'templates/eks-alb-ingress.yaml']
+        off = subprocess.run(base, cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(off.returncode, 0, off.stderr)
+        on = subprocess.run([*base, '--set-json', 'eksIngress.readinessRoute=' + json.dumps(READINESS)],
+                            cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(on.returncode, 0)
+        self.assertIn('eksIngress.readinessRoute cannot be combined with global.relaygate.gateOnly.enabled', on.stderr)
+
+    def test_public_route_needs_a_waf_acl_or_inbound_cidrs(self):
+        read_only = {'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'false'}
+        bare = {**READINESS, 'wafv2AclArn': ''}
+        refused = self.render(bare)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('readinessRoute on an internet-facing ALB needs', refused.stderr)
+        # Source-restricted, or internal: no WAF required.
+        for env in ({**read_only, 'EKS_ALB_INBOUND_CIDRS': '10.0.0.0/8'}, {**read_only, 'EKS_ALB_SCHEME': 'internal'}):
+            with self.subTest(env=env):
+                result = self.render(bare, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_optional_waf_acl(self):
+        acl = READINESS_WAF
+        _, doc = self.route(self.render({**READINESS, 'wafv2AclArn': acl}))
+        self.assertEqual(doc['metadata']['annotations']['alb.ingress.kubernetes.io/wafv2-acl-arn'], acl)
+        # Only on the readiness Ingress: the edges are unchanged.
+        docs, _ = self.route(self.render({**READINESS, 'wafv2AclArn': acl}))
+        self.assertFalse(any('alb.ingress.kubernetes.io/wafv2-acl-arn' in d['metadata']['annotations'] for d in docs[:-1]))
+        for bad in ('arn:aws:wafv2:us-east-1:111111111111:global/webacl/x/1', 'not-an-arn'):
+            result = self.render({**READINESS, 'wafv2AclArn': bad})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('readinessRoute.wafv2AclArn must be a regional WAFv2 web ACL ARN', result.stderr)
+
+    def test_with_extra_edges_and_ingest_on(self):
+        result = self.render(READINESS, env={}, extraEdges=[pattern_edge('public.example.com')])
+        docs, _ = self.route(result)
+        self.assertEqual([d['metadata']['name'] for d in docs], ['agent-relay', 'agent-relay-public', 'agent-relay-readiness'])
+
+    def test_validates_against_the_kubernetes_schema(self):
+        _, doc = self.route(self.render(READINESS))
+        check = subprocess.run(['kubeconform', '-strict', '-summary'], input=yaml.safe_dump(doc), capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_refusals(self):
+        bad = {
+            'enabled as a string': ({**READINESS, 'enabled': 'true'}, {}, 'readinessRoute.enabled must be true or false'),
+            'not a map': ('on', {}, 'readinessRoute must be a map'),
+            'host missing': ({**READINESS, 'host': ''}, {}, 'readinessRoute.host must be a lowercase DNS name'),
+            'host with a scheme': ({**READINESS, 'host': 'https://ingest.example.com'}, {}, 'readinessRoute.host must be a lowercase DNS name'),
+            'host of the primary edge': ({**READINESS, 'host': 'history.relay.example.com'}, {}, 'must be its own hostname'),
+            'host of an extra edge': ({**READINESS, 'host': 'api.public.example.com'},
+                                      {'extraEdges': [pattern_edge('public.example.com')]}, 'must be its own hostname'),
+            'name of the primary edge': ({**READINESS, 'name': 'agent-relay'}, {}, "must differ from every edge's Ingress name"),
+            'name not DNS': ({**READINESS, 'name': 'Relay_Readiness'}, {}, 'readinessRoute.name must be a DNS subdomain name'),
+            'certificate missing': ({**READINESS, 'certificateArn': ''}, {}, 'readinessRoute.certificateArn must be an ACM certificate ARN'),
+        }
+        for name, (readiness, extra, message) in bad.items():
+            with self.subTest(case=name):
+                result = self.render(readiness, **extra)
+                self.assertNotEqual(result.returncode, 0, f'chart accepted {name}')
+                self.assertIn(message, result.stderr)
+        for env, message in (({'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'false', 'EKS_ALB_INGEST_PORT': '0'},
+                              'ingest.servicePort must be 1-65535 (the readiness route'),
+                             ({'EKS_ALB_HISTORY_READ_ONLY': 'true', 'EKS_ALB_INGEST': 'false', 'EKS_ALB_INGEST_SERVICE': 'Ingest'},
+                              'ingest.serviceName must be a DNS label (the readiness route')):
+            with self.subTest(env=env):
+                result = self.render(READINESS, env=env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
 if __name__ == '__main__':
     unittest.main()

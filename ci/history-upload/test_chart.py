@@ -213,5 +213,96 @@ class BundledMinio(unittest.TestCase):
         check=subprocess.run(['kubeconform','-strict','-summary'],input=yaml.safe_dump(ingress),capture_output=True,text=True)
         self.assertEqual(check.returncode,0,check.stdout+check.stderr)
 
+
+RTH = dict(enabled=True, url='https://verifier.example.test/rest/v1', issuer='https://issuer.example.test',
+           audience='relayhistory-edge', jwtSecret=dict(existingSecret='test-rth-verifier', key='jwt'))
+
+
+class UploadReadinessVerifier(unittest.TestCase):
+    """ingestEdge.uploadDirect.rthVerifier: default off renders nothing; on renders the verifier env with the key
+    from a dedicated Secret only (relayhistory-pipeline rth-verifier.ts)."""
+
+    def env(self, docs):
+        pod = next(d for d in docs if d['kind'] == 'Deployment' and d['metadata']['name'] == 'test-ingest-edge')
+        return {e['name']: e for e in pod['spec']['template']['spec']['containers'][0]['env']}
+
+    def render(self, rth=None, mode='allowlist', failure=None, values=None):
+        v = {'ingestEdge': {'createServiceAccount': True, 'ledger': 's3', 'sessionSelection': False, 'admission': {'mode': 'async' if mode != 'off' else 'sync'},
+             'uploadDirect': dict(mode=mode, allowlist=['org:test_org'], scanBatch=16,
+                                  witness=dict(existingSecret='test-upload-witness', key='key'),
+                                  **({'rthVerifier': rth} if rth is not None else {}))}}
+        for k, val in (values or {}).items():
+            v['ingestEdge'][k] = val
+        return self._helm(v, failure)
+
+    def _helm(self, v, failure):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'values.yaml'; path.write_text(yaml.safe_dump(v))
+            p = subprocess.run(['helm', 'template', 'test', str(ROOT / 'charts/sessions-pipeline'), '-n', 'ci',
+                '-f', str(ROOT / 'charts/sessions-pipeline/ci/ingest-edge-pod-identity-values.yaml'), '-f', str(path)],
+                capture_output=True, text=True)
+        if failure:
+            self.assertNotEqual(p.returncode, 0); self.assertIn(failure, p.stderr); return []
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return [d for d in yaml.safe_load_all(p.stdout) if d]
+
+    def test_default_off_renders_no_verifier_env(self):
+        for rth in (None, {}, dict(enabled=False), dict(RTH, enabled=False)):
+            with self.subTest(rth=rth):
+                env = self.env(self.render(rth))
+                self.assertFalse(any(n.startswith('INGEST_EDGE_RTH_VERIFIER') for n in env))
+
+    def test_on_renders_the_verifier_with_the_key_from_its_secret(self):
+        docs = self.render(RTH)
+        env = self.env(docs)
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER']['value'], 'supabase')
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_URL']['value'], RTH['url'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_ISSUER']['value'], RTH['issuer'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_AUDIENCE']['value'], RTH['audience'])
+        self.assertEqual(env['INGEST_EDGE_RTH_VERIFIER_JWT_SECRET'], {'name': 'INGEST_EDGE_RTH_VERIFIER_JWT_SECRET',
+                         'valueFrom': {'secretKeyRef': {'name': 'test-rth-verifier', 'key': 'jwt'}}})
+        self.assertNotIn('INGEST_EDGE_RTH_VERIFIER_POSITIVE_TTL_MS', env)
+        self.assertNotIn('INGEST_EDGE_RTH_VERIFIER_NEGATIVE_TTL_MS', env)
+        # The key never appears as a literal anywhere, and no Job gets it.
+        self.assertFalse(any(e['name'].startswith('INGEST_EDGE_RTH_VERIFIER') for d in docs if d['kind'] == 'Job'
+                             for c in d['spec']['template']['spec']['containers'] for e in c.get('env', [])))
+        tuned = self.env(self.render(dict(RTH, positiveTtlMs=30000, negativeTtlMs=0)))
+        self.assertEqual(tuned['INGEST_EDGE_RTH_VERIFIER_POSITIVE_TTL_MS']['value'], '30000')
+        self.assertEqual(tuned['INGEST_EDGE_RTH_VERIFIER_NEGATIVE_TTL_MS']['value'], '0')
+
+    def test_url_destination_policy(self):
+        # Accepted: https; http to loopback; http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp.
+        for url in ('https://verifier.example.test/rest/v1', 'http://localhost:3000', 'http://127.0.0.1:3000/rest/v1'):
+            with self.subTest(url=url):
+                self.assertEqual(self.env(self.render(dict(RTH, url=url)))['INGEST_EDGE_RTH_VERIFIER_URL']['value'], url)
+        for url in ('http://postgrest.db.svc/rest/v1', 'http://postgrest.db.svc.cluster.local:3000'):
+            with self.subTest(url=url):
+                docs = self.render(dict(RTH, url=url), values={'allowInClusterHttp': True})
+                self.assertEqual(self.env(docs)['INGEST_EDGE_RTH_VERIFIER_URL']['value'], url)
+                # The same Service URL without the in-cluster opt-in is refused.
+                self.render(dict(RTH, url=url), values={'allowInClusterHttp': False},
+                            failure='rthVerifier.url must be the PostgREST base URL over https')
+
+    def test_refusals(self):
+        cases = {
+            'enabled as a string': (dict(RTH, enabled='true'), 'allowlist', 'rthVerifier.enabled must be a boolean'),
+            'upload direct off': (RTH, 'off', 'rthVerifier requires uploadDirect.mode allowlist or on'),
+            'url missing': (dict(RTH, url=''), 'allowlist', 'rthVerifier.url must be the PostgREST base URL over https'),
+            'url without scheme': (dict(RTH, url='verifier.example.test'), 'allowlist', 'rthVerifier.url must be the PostgREST base URL over https'),
+            'url plain http to an external host': (dict(RTH, url='http://verifier.example.test/rest/v1'), 'allowlist', 'rthVerifier.url must be the PostgREST base URL over https'),
+            'url http to a name that only contains .svc': (dict(RTH, url='http://postgrest.svc.example.com/rest/v1'), 'allowlist', 'rthVerifier.url must be the PostgREST base URL over https'),
+            'issuer without scheme': (dict(RTH, issuer='issuer'), 'allowlist', 'rthVerifier.issuer must start with http'),
+            'audience missing': (dict(RTH, audience=''), 'allowlist', 'rthVerifier.audience is required'),
+            'secret missing': (dict(RTH, jwtSecret=dict(existingSecret='', key='jwt')), 'allowlist', 'rthVerifier.jwtSecret needs'),
+            'secret is the witness secret': (dict(RTH, jwtSecret=dict(existingSecret='test-upload-witness', key='jwt')), 'allowlist',
+                                             'rthVerifier.jwtSecret must be a dedicated Secret'),
+            'positive ttl over 60000': (dict(RTH, positiveTtlMs=60001), 'allowlist', 'rthVerifier.positiveTtlMs must be an integer 0..60000'),
+            'negative ttl over 5000': (dict(RTH, negativeTtlMs=5001), 'allowlist', 'rthVerifier.negativeTtlMs must be an integer 0..5000'),
+            'ttl not an integer': (dict(RTH, positiveTtlMs='x'), 'allowlist', 'rthVerifier.positiveTtlMs must be an integer'),
+        }
+        for name, (rth, mode, message) in cases.items():
+            with self.subTest(case=name):
+                self.render(rth, mode=mode, failure=message)
+
 if __name__ == '__main__':
     unittest.main()

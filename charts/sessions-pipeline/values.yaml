@@ -792,6 +792,25 @@ ingestEdge:
     witness:
       existingSecret: ""
       key: upload-witness-key
+    # History bearer (rth_at_) verification for Cloud's direct-upload readiness query
+    # (GET /v1/delivery/limits?directUpload=readiness; relayhistory-pipeline selfhost-server.ts and
+    # rth-verifier.ts), and for nothing else: every other route keeps relay-control introspection.
+    # Default off renders nothing. On renders INGEST_EDGE_RTH_VERIFIER=supabase and needs
+    # uploadDirect.mode allowlist|on, ledger=s3 and a services image with the readiness change.
+    # The edge calls <url>/rpc/auth_session_verify as role session_token_verifier with a JWT it mints
+    # from jwtSecret: use a key dedicated to this verifier, never a project-wide JWT secret, and a
+    # Secret of its own (refused if it is the witness or runtime Secret). The database needs the
+    # sessions.auth_token_verifier_policy row that pins issuer and audience.
+    rthVerifier:
+      enabled: false
+      url: ""          # PostgREST base URL, e.g. https://<project>.supabase.co/rest/v1
+      issuer: ""       # http(s)://... (the policy row's iss)
+      audience: ""     # the policy row's aud
+      jwtSecret:
+        existingSecret: ""
+        key: rth-verifier-jwt-secret
+      positiveTtlMs: null  # 0..60000; null renders nothing (the image defaults to 0, no cache)
+      negativeTtlMs: null  # 0..5000; null renders nothing (the image defaults to 0)
   keyRoot: 96bulls
   # Create the explicitly named native consumer ServiceAccount (Pod Identity).
   createServiceAccount: false
