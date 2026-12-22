@@ -132,10 +132,26 @@ sessions-pipeline services images. Verify first-claim checks with the existing
 `/internal/v1/auth/introspect`. The gate uses the sibling
 `/internal/v1/auth/shepherd-history-introspect` endpoint. Keep the ingest
 edge's Control setting as a bare origin. Both services use their existing
-introspection credentials. If the applicable `relaygate.policy.controlPrincipals`
-rule restricts `kinds`, include `shepherd` for the authorized workspace only.
+introspection credentials.
 
-Use these umbrella values to opt in once the prerequisites are in place.
+After the compatible images are running, keep both switches off while
+updating the active gate policy. Append a rule like this to the existing
+`relaygate.policy.controlPrincipals` list. Helm replaces lists, so retain
+the other entries. Substitute the verified pilot user and workspace IDs
+and their authorized session group for the example values.
+
+```yaml
+- match:
+    kinds: [shepherd]
+    as: [person]
+    userIds: ["11111111-1111-4111-8111-111111111111"]
+    workspaceIds: ["22222222-2222-4222-8222-222222222222"]
+  gid: 11
+```
+
+A rule without an explicit `shepherd` kind never admits a shepherd batch,
+even when the user and workspace match. Verify the rule with Explain using
+`kind: shepherd` before setting these umbrella values.
 
 ```yaml
 relaygate:
@@ -152,7 +168,9 @@ must equal both `relaygate.control.sessionIngestAudience` and the ingest
 edge's history origin, and the host must be in `relaygate.proxy.sessionsHosts`.
 Verify a pinned chat receives a durable HTTP 200 receipt for one history
 record. HTTP 202 means queued. To roll back, disable the chat's history sync
-in Control, then set both switches to false.
+in Control, then set both switches to false. Remove the shepherd rule and
+verify the remaining policy loads before downgrading relaygate. Older
+images reject the new kind.
 
 ## Built in: sessions-only
 

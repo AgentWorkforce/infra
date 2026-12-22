@@ -735,23 +735,42 @@ class ShepherdHistory(unittest.TestCase):
     gate = 'relaygate.shepherdHistory'
     edge = 'sessions-pipeline.ingestEdge.shepherdBatch'
     token = 'relaygate.secrets.claimCheckToken.name=render-only'
+    pilot = {
+        'match': {'kinds': ['shepherd'], 'as': ['person'],
+                  'userIds': ['11111111-1111-4111-8111-111111111111'],
+                  'workspaceIds': ['22222222-2222-4222-8222-222222222222']},
+        'gid': 11,
+    }
+    fixture = CHART + '/ci/gate-sessions-eks-values.yaml'
 
-    def render(self, *args):
+    def setUp(self):
+        self.rules = yaml.safe_load((ROOT / self.fixture).read_text())['relaygate']['policy']['controlPrincipals']
+
+    def render(self, *args, pilot=False):
+        if pilot:
+            # Render-only overlay after the gate image supports the new kind.
+            args = (*args, '--set-json', 'relaygate.policy.controlPrincipals=' + json.dumps([*self.rules, self.pilot]))
         return subprocess.run([
             'helm', 'template', 'agent-relay', CHART, '-n', 'ci', '--no-hooks',
             '-f', CHART + '/values-gcp-proof.yaml',
-            '-f', CHART + '/ci/gate-sessions-eks-values.yaml', *args,
+            '-f', self.fixture, *args,
         ], cwd=ROOT, capture_output=True, text=True)
 
     def test_only_selected_api_containers_receive_switches(self):
-        for gate, edge in [(None, None), (False, False), (False, True), (True, False), (True, True)]:
-            with self.subTest(gate=gate, edge=edge):
+        cases = [(None, None, False), (False, False, False), (False, False, True),
+                 (False, True, True), (True, False, True), (True, True, True)]
+        for gate, edge, pilot in cases:
+            with self.subTest(gate=gate, edge=edge, pilot=pilot):
                 options = [self.token]
                 if gate is not None:
                     options.extend([self.gate + '=' + str(gate).lower(), self.edge + '=' + str(edge).lower()])
-                result = self.render('--set', ','.join(options))
+                result = self.render('--set', ','.join(options), pilot=pilot)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+                config = next(d for d in docs if d['kind'] == 'ConfigMap'
+                              and d['metadata']['name'] == 'agent-relay-relaygate-policy')
+                rules = json.loads(config['data']['policy.json'])['controlPrincipals']
+                self.assertEqual(rules, [*self.rules, self.pilot] if pilot else self.rules)
                 deployments = {d['metadata']['name']: d for d in docs if d['kind'] == 'Deployment'}
                 for name, key, value, enabled in [
                     ('relaygate', 'RELAYGATE_SHEPHERD_HISTORY', '1', gate),
@@ -801,7 +820,7 @@ class ShepherdHistory(unittest.TestCase):
             'relaygate.proxy.sessionsUrl=' + origin,
             'sessions-pipeline.ingestEdge.origin=' + origin,
             'sessions-pipeline.sessionReadApi.origin=' + origin,
-        ]))
+        ]), pilot=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         env = {e['name']: e.get('value') for d in yaml.safe_load_all(result.stdout)
                if d and d['kind'] == 'Deployment' for c in d['spec']['template']['spec']['containers']
