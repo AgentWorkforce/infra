@@ -205,6 +205,19 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- if and (not $podIdentity) (not $socket) (or (not $azure) $keyed) -}}
 {{- $storeSecret = required "ingestEdge.locker.existingSecret is required" $c.locker.existingSecret -}}
 {{- end -}}
+{{- if $c.shepherdBatch -}}
+{{- $sh := $c.shepherdSecret -}}
+{{- if or (not (kindIs "map" $sh)) (ne (len $sh) 2) (not (kindIs "string" $sh.name)) (not (kindIs "string" $sh.key)) -}}
+{{- fail "ingestEdge.shepherdSecret requires exactly name and key strings" -}}
+{{- end -}}
+{{- if or (gt (len $sh.name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $sh.name)) -}}
+{{- fail "ingestEdge.shepherdSecret.name must be a Kubernetes Secret name" -}}
+{{- end -}}
+{{- if or (gt (len $sh.key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" $sh.key)) (eq $sh.key ".") (hasPrefix ".." $sh.key) -}}
+{{- fail "ingestEdge.shepherdSecret.key must be a Kubernetes data key" -}}
+{{- end -}}
+{{- if has $sh.name (list $runtimeSecret $storeSecret (dig "witness" "existingSecret" "" $upload) (dig "jwtSecret" "existingSecret" "" $rth)) }}{{ fail "ingestEdge.shepherdSecret needs a dedicated Secret" }}{{ end -}}
+{{- end -}}
 {{- $tls := $c.postgres.tlsProfile | default "custom-ca" -}}
 {{- if not (has $tls (list "supabase" "custom-ca")) }}{{ fail "ingestEdge.postgres.tlsProfile must be supabase or custom-ca" }}{{ end -}}
 {{- $caMap := "" -}}
@@ -340,6 +353,9 @@ spec:
             - { name: RELAYHISTORY_SELFHOST_INGEST, value: "true" }
             {{- if $c.shepherdBatch }}
             - { name: RELAYHISTORY_SELFHOST_SHEPHERD_BATCH, value: "true" }
+            - name: RELAYHISTORY_SELFHOST_SHEPHERD_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml $c.shepherdSecret | nindent 18 }}
             {{- end }}
             - { name: RELAYHISTORY_INGEST_PORT, value: {{ $c.port | quote }} }
             - { name: RELAYHISTORY_INGEST_ORIGIN, value: {{ $origin | quote }} }

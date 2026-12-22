@@ -270,6 +270,31 @@ class Shepherds(Base):
         self.assertEqual(secret, {"secretName": "read-app", "defaultMode": 0o440,
                                   "items": [{"key": "rsa.pem", "path": "private-key.pem"}]})
 
+    def test_history_secrets_are_api_only(self):
+        gate = {"name": "history-gate", "key": "gate"}
+        ingest = {"name": "history-ingest", "key": "ingest"}
+        v = self.configured()
+        names = {"RELAYGATE_SHEPHERD_HISTORY_SECRET": gate, "RELAYHISTORY_SELFHOST_SHEPHERD_SECRET": ingest}
+        for name in names:
+            self.assertNotIn(name, helm("relay-control", v).stdout)
+            for suffix in ("", "_FILE"):
+                self.refused(self.values(extra_env=[{"name": name+suffix, "value": "x"}]), "must not appear in extraEnv")
+        v["shepherds"]["history"] = {"gateSecret": gate, "ingestSecret": ingest}
+        docs = self.ok(v)
+        pod = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+        api = next(c for c in pod["containers"] if c["name"] == "api")
+        for name, ref in names.items():
+            self.assertIn({"name": name, "valueFrom": {"secretKeyRef": ref}}, api["env"])
+            self.assertEqual(str(docs).count(ref["name"]), 1)
+            self.refused({**v, "extraEnv": [{"name": "ALIAS", "valueFrom": {"secretKeyRef": ref}}]},
+                         "extraEnv must not reference")
+        for ref in [gate, {"name": v["existingSecret"], "key": "secret"},
+                    {"name": "read-app", "key": "x"}, "inline", {}, {**ingest, "optional": True}]:
+            v["shepherds"]["history"]["ingestSecret"] = ref
+            self.refused(v, "shepherds.history")
+        del v["shepherds"]["history"]["ingestSecret"]
+        self.refused(v, "shepherds.history")
+
     def test_refuse_invalid_settings_and_migration_aliases(self):
         v = self.configured()
         self.refused({**v, "mcpEvents": {}}, "requires mcpEvents.enabled")

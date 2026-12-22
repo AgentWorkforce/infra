@@ -20,6 +20,7 @@
 {{- include "agent-relay.validateNativeHistory" . }}
 {{- include "agent-relay.validateOperatorSessionErase" . }}
 {{- include "agent-relay.validateGateOnly" . }}
+{{- include "agent-relay.validateShepherdSecrets" . }}
 {{- include "agent-relay.validateControlPolicy" . }}
 {{- include "agent-relay.validateRelaygateSessionAccess" . }}
 {{- if and (eq (dig "relaygate" "upstreamAuth" "enabled" false (.Values.global | default dict) | toString) "true") (not (dig "relaygate" false (.Values.components | default dict))) }}{{ fail "global.relaygate.upstreamAuth.enabled requires components.relaygate (relaygate signs the upstream requests)" }}{{ end }}
@@ -558,3 +559,20 @@ flood the logs and enforce would refuse them all. */ -}}
 {{- if and $prev (eq $prev $cur) }}{{ fail "global.relaygate.upstreamAuth.verify.publicKeys.previousKid must differ from currentKid" }}{{ end -}}
 {{- end }}
 {{- end }}
+
+{{/* Allow phased deployment. Where both ends are configured their references must agree. */}}
+{{- define "agent-relay.validateShepherdSecrets" -}}
+{{- $gate := .Values.relaygate | default dict -}}
+{{- $edge := (index .Values "sessions-pipeline" | default dict).ingestEdge | default dict -}}
+{{- $history := ((index .Values "relay-control" | default dict).shepherds | default dict).history | default dict -}}
+{{- $gateRef := dig "secrets" "shepherdHistorySecret" dict $gate -}}
+{{- if and $gate.shepherdHistory $edge.shepherdBatch $gateRef $edge.shepherdSecret (eq $gateRef.name $edge.shepherdSecret.name) -}}
+{{- fail "shepherd history requires distinct gate and ingest Secrets" -}}
+{{- end -}}
+{{- if and $history $gate.shepherdHistory (not (deepEqual $history.gateSecret $gateRef)) -}}
+{{- fail "relay-control.shepherds.history.gateSecret must match relaygate.secrets.shepherdHistorySecret" -}}
+{{- end -}}
+{{- if and $history $edge.shepherdBatch (not (deepEqual $history.ingestSecret $edge.shepherdSecret)) -}}
+{{- fail "relay-control.shepherds.history.ingestSecret must match sessions-pipeline.ingestEdge.shepherdSecret" -}}
+{{- end -}}
+{{- end -}}

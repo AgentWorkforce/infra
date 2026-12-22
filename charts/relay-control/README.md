@@ -119,6 +119,12 @@ shepherds:
     optionalReads: []
 ```
 
+For optional History capture add `shepherds.history.gateSecret` and
+`shepherds.history.ingestSecret` together, each with a Secret `name` and
+`key`. These two distinct operator-managed Secrets reach only the API.
+Do not supply them through `extraEnv` or the migration Secret. See the
+[rollout and rollback steps](../../docs/self-hosted-relaygate.md#optional-shepherd-history-delivery).
+
 Provision these versioned objects through your approved operator process in
 the release namespace. Keep the actual data out of Helm values, CI, logs and
 Git. Restrict access to ConfigMaps, Secrets and pod creation. ConfigMaps are

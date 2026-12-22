@@ -16,10 +16,20 @@
 {{- $s := .Values.shepherds -}}
 {{- if and (not (kindIs "invalid" $s)) (not (kindIs "map" $s)) }}{{ fail "shepherds must be a map" }}{{ end -}}
 {{- if $s -}}
-{{- if omit $s "bindings" "githubApp" }}{{ fail "shepherds accepts only bindings and githubApp" }}{{ end -}}
+{{- if omit $s "bindings" "githubApp" "history" }}{{ fail "shepherds accepts only bindings, githubApp and history" }}{{ end -}}
 {{- include "relay-control.shepherdRef" (dict "ref" $s.bindings "path" "shepherds.bindings") -}}
 {{- if not (dig "enabled" false (.Values.mcpEvents | default dict)) }}{{ fail "shepherds requires mcpEvents.enabled" }}{{ end -}}
 {{- if eq .Values.image.digest "sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da" }}{{ fail "shepherds requires a newer Control image with repository shepherd support" }}{{ end -}}
+{{- if hasKey $s "history" -}}
+{{- $h := $s.history -}}
+{{- if or (not (kindIs "map" $h)) (omit $h "gateSecret" "ingestSecret") }}{{ fail "invalid shepherds.history fields" }}{{ end -}}
+{{- range $key := list "gateSecret" "ingestSecret" -}}
+{{- $ref := get $h $key -}}
+{{- include "relay-control.shepherdRef" (dict "ref" $ref "path" (printf "shepherds.history.%s" $key)) -}}
+{{- if or (eq $ref.name $.Values.existingSecret) (eq $ref.name (dig "githubApp" "privateKeySecret" "name" "" $s)) }}{{ fail "shepherds.history needs dedicated Secrets" }}{{ end -}}
+{{- end -}}
+{{- if eq $h.gateSecret.name $h.ingestSecret.name }}{{ fail "shepherds.history needs two distinct Secrets" }}{{ end -}}
+{{- end -}}
 {{- if hasKey $s "githubApp" -}}
 {{- $app := $s.githubApp -}}
 {{- if or (not (kindIs "map" $app)) (omit $app "id" "installationId" "privateKeySecret" "allowlist" "optionalReads") }}{{ fail "invalid shepherds.githubApp fields" }}{{ end -}}
