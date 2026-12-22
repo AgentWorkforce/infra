@@ -769,6 +769,13 @@ class ShepherdHistory(unittest.TestCase):
         'enabled=true', 'deploymentId=proof', 'collectorUrl=https://collector.example.test/v1/events',
         'existingSecret=analytics', 'caConfigMap=internal-ca-v1'])
 
+    def test_disabled_gate_does_not_reserve_client_secret(self):
+        for name in ('control-internal-v1', 'edge.mtls'):
+            result = self.render('--set', ','.join([self.listener, 'components.relaygate=false', 'global.relaygate.gateOnly.enabled=false',
+                'relaygate.control.clientTLSSecret=' + name, 'relay-control.introspection.requireClientCert=true',
+                self.edge_tls, 'sessions-pipeline.ingestEdge.relaycontrol.clientTLSSecret=edge.mtls']))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_mutual_tls_only_on_approved_clients(self):
         mt = 'relay-control.introspection.requireClientCert=true'
         gate = 'relaygate.control.clientTLSSecret=gate.mtls'

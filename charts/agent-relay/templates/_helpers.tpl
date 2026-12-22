@@ -635,11 +635,11 @@ flood the logs and enforce would refuse them all. */ -}}
 {{- $mutual := dig "introspection" "requireClientCert" false $control -}}
 {{- $gateKey := dig "control" "clientTLSSecret" "" $gate -}}
 {{- $edgeKey := dig "relaycontrol" "clientTLSSecret" "" $edge -}}
-{{- if and $gateKey (eq $gateKey $edgeKey) }}{{ fail "clientTLSSecret must be distinct per client" }}{{ end -}}
-{{- range $pair := list (list $gateTLS $gateKey) (list $edgeTLS $edgeKey) -}}
+{{- if and $gateEnabled $edgeEnabled $gateKey (eq $gateKey $edgeKey) }}{{ fail "clientTLSSecret must be distinct per client" }}{{ end -}}
+{{- range $pair := list (list $gateTLS $gateKey $gateEnabled) (list $edgeTLS $edgeKey $edgeEnabled) -}}
 {{- $key := index $pair 1 -}}
 {{- if and (index $pair 0) (ne $mutual (not (empty $key))) }}{{ fail "clientTLSSecret must match Control requireClientCert" }}{{ end -}}
-{{- if and $key (eq (toString $listener) $key) }}{{ fail "clientTLSSecret must be distinct from tlsSecret" }}{{ end -}}
+{{- if and (index $pair 2) $key (eq (toString $listener) $key) }}{{ fail "clientTLSSecret must be distinct from tlsSecret" }}{{ end -}}
 {{- end -}}
 {{- if or $gateTLS $edgeTLS -}}
 {{- if not $listener }}{{ fail "internal Control trust requires relay-control.introspection.tlsSecret" }}{{ end -}}
