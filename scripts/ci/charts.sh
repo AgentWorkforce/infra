@@ -1022,8 +1022,14 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$v" "server port on the admin port" "server.port must not be 3101" --set server.port=3101
         expect_render_failure "$chart" "$v" "public Service" "service.type must be ClusterIP" --set service.type=LoadBalancer
         expect_render_failure "$chart" "$v" "restricted egress with no rules" "requires networkPolicy.additionalEgress" --set-json 'networkPolicy.additionalEgress=[]'
-        expect_render_failure "$chart" "$v" "ingress without Flows" "ingress.enabled=true requires flows.enabled=true" --set ingress.enabled=true
-        for name in LISTEN ADMIN_LISTEN MIGRATE_ON_START DATABASE_URL RELAYFILE_CONTROL_BROKER_SECRET RELAYFILE_CONTROL_BROKER_SECRET_FILE; do
+        expect_render_failure "$chart" "$v" "ingress without Flows" "ingress.enabled=true requires flows.enabled=true or ingress.webhooks" --set ingress.enabled=true
+        webhook_ingress=(--set ingress.enabled=true --set-json 'ingress.hosts=["hooks.example.com"]' --set ingress.externalTls=true --set-json 'networkPolicy.ingressFrom=[{"podSelector":{}}]')
+        webhook_keys=(--set secretKeys.githubWebhookSecret=GH --set secretKeys.slackSigningSecret=SL)
+        expect_render_failure "$chart" "$v" "unknown webhook provider" "ingress.webhooks must be a list of" "${webhook_ingress[@]}" --set-json 'ingress.webhooks=["notion"]'
+        expect_render_failure "$chart" "$v" "webhook route without its secret" "ingress.webhooks entry slack requires secretKeys.slackSigningSecret" "${webhook_ingress[@]}" --set-json 'ingress.webhooks=["slack"]'
+        expect_render_failure "$chart" "$v" "repeated webhook provider" "ingress.webhooks must not repeat" "${webhook_ingress[@]}" "${webhook_keys[@]}" --set-json 'ingress.webhooks=["github","github"]'
+        ! render "$chart" "$v" --set secretKeys.relaycontrolServiceToken= | grep -q RELAYCONTROL_SERVICE_TOKEN || err "$chart: an empty relaycontrolServiceToken key must leave the token unset"
+        for name in LISTEN ADMIN_LISTEN MIGRATE_ON_START DATABASE_URL RELAYFILE_CONTROL_BROKER_SECRET RELAYFILE_CONTROL_BROKER_SECRET_FILE SELFHOST_MCP_PROVIDER_EVENTS_TOKEN; do
           expect_render_failure "$chart" "$v" "$name through extraEnv" "$name is managed by structured chart values and must not appear in extraEnv" --set-json "extraEnv=[{\"name\":\"$name\",\"value\":\"x\"}]"
         done
         rq() { yq "$1" <<<"$2" | { grep -Ev '^(---)?$' || true; }; }
@@ -1041,6 +1047,11 @@ for chart in "${charts[@]}"; do
         ! grep -Eq 'FLOWS_ENABLED|RELAYCONTROL_LICENSE' <<<"$out" || err "$chart: Flows and license env must not render by default"
         [ "$(helm template relayfile-control "charts/$chart" --namespace ci --no-hooks -f "$v" | yq 'select(.kind == "Service") | .metadata.name')" = relayfile-control ] \
           || err "$chart: a release named relayfile-control must create the Service the ALB script targets by default"
+        out=$(render "$chart" "$v" "${webhook_ingress[@]}" "${webhook_keys[@]}" --set-json 'ingress.webhooks=["github","slack"]' --set secretKeys.mcpProviderEventsToken=MCP)
+        [ "$(rq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + "=" + .pathType] | join(",")' "$out")" = "/cloud/api/v1/webhooks/github=Exact,/cloud/api/v1/webhooks/slack=Exact,/api/v1/webhooks/github=Exact,/api/v1/webhooks/slack=Exact" ] \
+          || err "$chart: without Flows the Ingress must route exactly the listed webhook endpoints"
+        [ "$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "SELFHOST_MCP_PROVIDER_EVENTS_TOKEN") | .valueFrom.secretKeyRef.key' <<<"$out")" = MCP ] \
+          || err "$chart: the provider events token must come from the existing Secret"
         v=charts/relayfile-control/ci/flows-values.yaml
         for field in config.publicOrigin flows.encryptionKeyId; do
           expect_render_failure "$chart" "$v" "Flows without $field" "flows.enabled=true requires $field" --set "$field="
@@ -1054,6 +1065,10 @@ for chart in "${charts[@]}"; do
           || err "$chart: the Ingress must route exactly the Flows paths and their /cloud aliases"
         [ "$(rq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' "$out")" = "ELBSecurityPolicy-TLS13-1-2-2021-06" ] \
           || err "$chart: the ALB example must set a TLS 1.2+ ssl-policy (the controller default accepts TLS 1.0)"
+        both=$(render "$chart" "$v" --set-json 'ingress.webhooks=["linear"]' --set secretKeys.linearWebhookSecret=LINEAR)
+        [ "$(rq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[].path] | join(",")' "$both")" = "/cloud/api/v1/flows,/cloud/api/v1/workers,/cloud/api/v1/workflows,/api/v1/flows,/api/v1/workers,/api/v1/workflows,/cloud/api/v1/webhooks/linear,/api/v1/webhooks/linear" ] \
+          || err "$chart: ingress.webhooks must add to the Flows paths"
+        expect_render_failure "$chart" "$v" "provider events token sharing the broker key" "name the same Secret key" --set secretKeys.mcpProviderEventsToken=RELAYFILE_CONTROL_BROKER_SECRET
         for name in RELAYCONTROL_INTROSPECT_SECRET RELAYFILE_CONTROL_BROKER_SECRET RELAYFILE_CONTROL_ENCRYPTION_KEY; do
           [ "$(yq "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"$name\") | .valueFrom.secretKeyRef.key" <<<"$out")" = "$name" ] \
             || err "$chart: $name must come from the existing Secret"

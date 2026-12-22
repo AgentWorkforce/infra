@@ -573,6 +573,12 @@ eksIngress:
     enabled: false            # EKS_ALB_RELAYFILE_CONTROL
     serviceName: relayfile-control        # EKS_ALB_RELAYFILE_CONTROL_SERVICE
     servicePort: 3100         # EKS_ALB_RELAYFILE_CONTROL_PORT
+    # Provider webhook endpoints of the same Service to publish on the api host,
+    # with or without enabled: any of github, slack, linear, nango, hookdeck.
+    # Each is an Exact route, /api/v1/webhooks/<provider>, plus its /cloud alias.
+    # The providers must
+    # be able to reach the ALB (scheme, inboundCidrs).
+    webhooks: []              # EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS
   # Chief on a separately installed relaychief-control; empty serviceName = off.
   chief:
     serviceName: ""           # EKS_ALB_CHIEF_SERVICE
