@@ -265,6 +265,22 @@ class Consumer(unittest.TestCase):
         bad=self.native(config={'existingSecret':'consumer-owner'},bootstrap={'enabled':False,'existingSecret':'consumer-owner','phase':'serve'})
         self.assertIn('owner bootstrap Secret must not be referenced by runtime',self.render(bad,fail=True))
 
+    def test_shepherd_cannot_read_native_owner_secret_after_prepare(self):
+        edge = yaml.safe_load((ROOT / 'charts/sessions-pipeline/ci/ingest-edge-values.yaml').read_text())['ingestEdge']
+        consumer = yaml.safe_load(FIXTURE.read_text())['nativeConsumer']
+        edge.update(image=consumer['image'], locker=consumer['locker'], shepherdBatch=True)
+        for enabled in (True, False):
+            values = self.boot('serve')
+            values['nativeConsumer']['bootstrap']['enabled'] = enabled
+            values['ingestEdge'] = edge
+            with self.subTest(bootstrap=enabled):
+                edge['shepherdSecret'] = {'name': 'history-ingest', 'key': 'RELAYHISTORY_PIPELINE_CONSUMER_SECRET'}
+                self.render(values)
+                edge['shepherdSecret']['name'] = 'consumer-owner'
+                self.assertIn('owner bootstrap Secret must not be referenced by runtime', self.render(values, fail=True))
+                edge['shepherdSecret']['key'] = 'another-key'
+                self.assertIn('owner bootstrap Secret must not be referenced by runtime', self.render(values, fail=True))
+
     def test_native_ingest_must_share_store_and_qualified_image(self):
         base=yaml.safe_load(ROOT.joinpath('charts/sessions-pipeline/ci/ingest-edge-values.yaml').read_text())['ingestEdge']
         c=yaml.safe_load(FIXTURE.read_text())['nativeConsumer'];base['image']=c['image'];base['locker']=c['locker']

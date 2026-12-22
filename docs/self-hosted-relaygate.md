@@ -134,6 +134,13 @@ sessions-pipeline services images. Verify first-claim checks with the existing
 edge's Control setting as a bare origin. Keep the usual introspection
 credential for ordinary requests.
 
+Before enabling History, verify transport protection for the gate credential
+and caller token on the internal gate-to-Control hop. Use HTTPS with
+certificate verification or an authenticated, encrypted transport such as
+a service mesh enforcing mutual TLS. Permit an HTTP introspection URL only
+inside that protected transport. Public Sessions TLS ends at the public edge.
+Protect the ingest-to-Control redemption hop as well.
+
 Provision two dedicated, independently generated credentials through the
 approved Secret provisioning process. Each must be at least 32 printable
 non-space ASCII characters and different from the general introspection
@@ -142,6 +149,9 @@ versioned Secret names. The gate credential authorizes only the gate check.
 The ingest credential authorizes only redemption. Control needs both on
 its API container. Do not use `extraEnv`, which also reaches migrations.
 
+First follow the [Control shepherd setup](../charts/relay-control/README.md#repository-shepherds-and-github-read-access).
+Configure hosted MCP OAuth with a public HTTPS URL and set
+`relay-control.mcpEvents.enabled=true` and `relay-control.mcpEvents.pump.enabled=true`.
 Merge these references into the existing Control settings, preserving
 approved bindings, GitHub settings and MCP events configuration. Keep
 capture off until all compatible services have rolled.

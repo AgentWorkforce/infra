@@ -843,6 +843,19 @@ class ShepherdHistory(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', result.stderr)
 
+    def test_enabled_analytics_cannot_share_ingest_history_token(self):
+        options = [self.edge + '=true', self.dedicated,
+                   'sessions-pipeline.ingestEdge.analytics.enabled=true',
+                   'sessions-pipeline.ingestEdge.analytics.deploymentId=render-only',
+                   'sessions-pipeline.ingestEdge.analytics.collectorUrl=https://collector.example.test/v1/events',
+                   'sessions-pipeline.ingestEdge.analytics.tokenKey=secret']
+        name = 'sessions-pipeline.ingestEdge.analytics.existingSecret='
+        good = self.render('--set', ','.join([*options, name + 'collector-token']))
+        self.assertEqual(good.returncode, 0, good.stderr)
+        bad = self.render('--set', ','.join([*options, name + 'history-ingest']))
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', bad.stderr)
+
     def test_control_and_consumers_agree(self):
         opts = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated,
                 'relay-control.mcpEvents.enabled=true', 'relay-control.mcpEvents.pump.enabled=true',

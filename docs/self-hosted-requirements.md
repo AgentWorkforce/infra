@@ -3746,7 +3746,7 @@ changes the default image nor opens egress to GitHub.
 - Provided by: operator
 - Values: `shepherds`
 - Env: `SELFHOST_REPO_SHEPHERDS`, `SELFHOST_SHEPHERD_GITHUB_APP_ID`, `SELFHOST_SHEPHERD_GITHUB_APP_INSTALLATION_ID`, `SELFHOST_SHEPHERD_GITHUB_APP_PRIVATE_KEY_FILE`, `SELFHOST_SHEPHERD_GITHUB_APP_ALLOWLIST`, `SELFHOST_SHEPHERD_GITHUB_APP_OPTIONAL_READS`, `RELAYGATE_SHEPHERD_HISTORY_SECRET`, `RELAYHISTORY_SELFHOST_SHEPHERD_SECRET`
-- Verify: Confirm no default references. With the option set, check the Control api container for ConfigMap references and a read-only key file. Check the migration Job contains neither. Exercise an allowed and a denied repository with the pinned chat.
+- Verify: Confirm no default references. With bindings, check the Control API for the pinned chat ConfigMap reference. With history, verify RELAYGATE_SHEPHERD_HISTORY_SECRET and RELAYHISTORY_SELFHOST_SHEPHERD_SECRET use distinct Secret key references. Only githubApp adds the allowlist ConfigMap and read-only private key file. Check all these references are absent from migrations. Exercise an allowed and a denied repository with the pinned chat.
 - Sources: [`charts/relay-control/templates/deployment.yaml:1`](../charts/relay-control/templates/deployment.yaml#L1), [`ci/control-mcp-events/test_chart.py:1`](../ci/control-mcp-events/test_chart.py#L1)
 
 #### opt.sessions-pipeline.coordination-advisor
