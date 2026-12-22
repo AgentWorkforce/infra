@@ -214,6 +214,12 @@ variable "deletion_protection" {
   default     = true
 }
 
+variable "vpc_cni_enable_network_policy" {
+  description = "vpc-cni NetworkPolicy enforcement (enableNetworkPolicy): true enforces, false explicitly turns it off (the rollback), null (default) leaves the addon's configuration as it is."
+  type        = bool
+  default     = null
+}
+
 variable "enable_load_balancer_controller" {
   description = "Create the AWS Load Balancer Controller IAM policy, role and Pod Identity association; the Helm release stays external."
   type        = bool
