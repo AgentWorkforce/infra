@@ -83,7 +83,16 @@ published and not read-only. */ -}}
 {{- if not (and (le (len $svc) 63) (regexMatch $label $svc)) }}{{ fail "eksIngress.control.serviceName and eksIngress.webapp.serviceName must be DNS labels" }}{{ end -}}
 {{- end -}}
 {{- if and $history (not $readOnly) (not $ingest) }}{{ fail "eksIngress.ingest.enabled=false needs eksIngress.history.readOnly=true: the history host has no standalone RelayHistory backend" }}{{ end -}}
-{{- if $flows }}
+{{- /* Provider webhook endpoints of the same Service, an Exact route each and
+its /cloud alias on the api host; with or without the Flows routes. */ -}}
+{{- $webhooks := dig "flows" "webhooks" list $e -}}
+{{- if kindIs "invalid" $webhooks }}{{ $webhooks = list }}{{ end -}}
+{{- if not (kindIs "slice" $webhooks) }}{{ fail "eksIngress.flows.webhooks must be a list of github, slack, linear, nango and hookdeck" }}{{ end -}}
+{{- range $w := $webhooks }}
+{{- if not (and (kindIs "string" $w) (has $w (list "github" "slack" "linear" "nango" "hookdeck"))) }}{{ fail (printf "eksIngress.flows.webhooks must be a list of github, slack, linear, nango and hookdeck, not %v" $w) }}{{ end -}}
+{{- end -}}
+{{- if ne (len $webhooks) (len (uniq $webhooks)) }}{{ fail "eksIngress.flows.webhooks must not repeat a provider" }}{{ end -}}
+{{- if or $flows $webhooks }}
 {{- if not (and (le (len $flowsSvc) 63) (regexMatch $label $flowsSvc)) }}{{ fail "eksIngress.flows.serviceName must be a DNS label" }}{{ end -}}
 {{- if not (index $validPort $flowsPort) }}{{ fail "eksIngress.flows.servicePort must be 1-65535" }}{{ end -}}
 {{- end -}}
@@ -331,6 +340,13 @@ spec:
           {{- range $r := $flowsRoutes }}
           - path: {{ $base }}/{{ $r }}
             pathType: Prefix
+            backend: { service: { name: {{ $flowsSvc }}, port: { number: {{ $flowsPort }} } } }
+          {{- end }}
+          {{- end }}
+          {{- range $base := list "/cloud/api/v1" "/api/v1" }}
+          {{- range $w := $webhooks }}
+          - path: {{ $base }}/webhooks/{{ $w }}
+            pathType: Exact
             backend: { service: { name: {{ $flowsSvc }}, port: { number: {{ $flowsPort }} } } }
           {{- end }}
           {{- end }}

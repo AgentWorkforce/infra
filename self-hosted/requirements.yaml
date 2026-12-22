@@ -3330,9 +3330,24 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.154
+    - id: agent-relay-0.7.155
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.155, relay-control: 0.4.39, relay-webapp: 0.2.12 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.19, relayauth: 0.1.5, sessions-pipeline: 0.8.97, relay-control: 0.4.39, relay-webapp: 0.2.12, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.19 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.154 and default-off eksIngress.flows.webhooks (EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS): Exact /api/v1/webhooks/<provider> and /cloud alias routes on the api host per listed provider (github, slack, linear, nango, hookdeck) to the relayfile-control Service, with or without the Flows routes. No default route change.'
+    - id: agent-relay-0.7.154
+      status: planned
+      current: false
       charts: { agent-relay: 0.7.154, relay-control: 0.4.39, relay-webapp: 0.2.12 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -6335,9 +6350,16 @@ compatibility:
       images:
         slack-relay: { repository: ghcr.io/agentworkforce/slack-relay, digest_required: true }
       notes: First registered chart, rendered only; default-off in the agent-relay umbrella (components.slackRelay). The chart ships no default digest and refuses to render without image.digest.
-    - id: relayfile-control-0.1.0
+    - id: relayfile-control-0.2.0
       status: unreleased
       current: true
+      charts: { relayfile-control: 0.2.0 }
+      app_versions: { relayfile-control: 0.1.0 }
+      images:
+        relayfile-control: { repository: ghcr.io/agentworkforce/relayfile-control, digest_required: true }
+      notes: 'Default-off ingress.webhooks (Exact provider webhook routes; the Ingress no longer needs Flows) and optional secretKeys.mcpProviderEventsToken (SELFHOST_MCP_PROVIDER_EVENTS_TOKEN), which needs an image with the MCP Events publisher. secretKeys.relaycontrolServiceToken may be empty, which leaves the licence check off. Without them it renders as 0.1.0 apart from the chart labels.'
+    - id: relayfile-control-0.1.0
+      status: shipped
       charts: { relayfile-control: 0.1.0 }
       app_versions: { relayfile-control: 0.1.0 }
       images:
@@ -11660,7 +11682,7 @@ entries:
   - id: req.relayfile-control.credentials
     kind: requirement
     title: Relayfile control database URL and service secrets
-    description: One existing Secret with DATABASE_URL (its own relayfile_control database), RELAYFILE_INTERNAL_HMAC_SECRET (the same value as the Relayfile server), RELAYFILE_CONTROL_ADMIN_TOKEN and RELAYCONTROL_SERVICE_TOKEN. The chart creates no Secret and takes no Secret values.
+    description: One existing Secret with DATABASE_URL (its own relayfile_control database), RELAYFILE_INTERNAL_HMAC_SECRET (the same value as the Relayfile server), RELAYFILE_CONTROL_ADMIN_TOKEN and, unless secretKeys.relaycontrolServiceToken is empty, RELAYCONTROL_SERVICE_TOKEN. The chart creates no Secret and takes no Secret values.
     chart: relayfile-control
     values: [existingSecret, "secretKeys.*"]
     env: [DATABASE_URL, RELAYFILE_INTERNAL_HMAC_SECRET, RELAYFILE_CONTROL_ADMIN_TOKEN, RELAYCONTROL_SERVICE_TOKEN]
@@ -11702,7 +11724,7 @@ entries:
   - id: opt.relayfile-control.webhooks
     kind: option
     title: Relayfile control provider webhook secrets
-    description: Optional Secret keys for each provider ingress; comma lists allow rotation. An unset secret makes that ingress answer 503 ingress_not_configured.
+    description: Optional Secret keys for each provider ingress; comma lists allow rotation. An unset secret makes that ingress answer 503 ingress_not_configured. Publish an endpoint with ingress.webhooks, or on the shared EKS ALB with eksIngress.flows.webhooks or EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS.
     chart: relayfile-control
     values: ["secretKeys.githubWebhookSecret", "secretKeys.nangoWebhookSecret", "secretKeys.hookdeckWebhookSecret", "secretKeys.dropboxAppSecret", "secretKeys.slackSigningSecret", "secretKeys.linearWebhookSecret"]
     env: [GITHUB_WEBHOOK_SECRET, NANGO_WEBHOOK_SECRET, HOOKDECK_WEBHOOK_SECRET, DROPBOX_APP_SECRET, SLACK_SIGNING_SECRET, LINEAR_WEBHOOK_SECRET]
@@ -11718,10 +11740,29 @@ entries:
       - "charts/relayfile-control/values.yaml"
       - "charts/relayfile-control/templates/_helpers.tpl"
 
+  - id: opt.relayfile-control.mcp-events
+    kind: option
+    title: Relayfile control MCP Events publisher
+    description: Optional Secret key holding the same value (at least 32 bytes) as relay-control secretKeys.mcpProviderEventsToken. Set, verified GitHub and Slack events are published to relay-control's MCP Events endpoint. Needs a relayfile-control image with the publisher and relay-control mcpEvents.enabled.
+    chart: relayfile-control
+    values: ["secretKeys.mcpProviderEventsToken"]
+    env: [SELFHOST_MCP_PROVIDER_EVENTS_TOKEN]
+    profiles: [relayfile-control]
+    status: shipped
+    provided_by: operator
+    choices:
+      - { value: unset }
+      - { value: set }
+    default: unset
+    verify: the startup log line mcp_events_publisher says enabled
+    sources:
+      - "charts/relayfile-control/values.yaml"
+      - "charts/relayfile-control/templates/_helpers.tpl"
+
   - id: opt.relayfile-control.exposure
     kind: option
     title: Relayfile control Ingress and NetworkPolicy
-    description: ingress.enabled routes the Flows paths and their /cloud aliases to this Service and requires flows.enabled. On the shared EKS ALB use EKS_ALB_RELAYFILE_CONTROL=true with scripts/selfhost/eks-alb-ingress.sh instead. NetworkPolicy defaults on with restricted egress, so additionalEgress must admit the database.
+    description: ingress.enabled routes the Flows paths and their /cloud aliases (with flows.enabled) and the provider webhook endpoints in ingress.webhooks to this Service; it requires at least one of the two. On the shared EKS ALB use eksIngress.flows, or EKS_ALB_RELAYFILE_CONTROL=true and EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS with scripts/selfhost/eks-alb-ingress.sh, instead. NetworkPolicy defaults on with restricted egress, so additionalEgress must admit the database.
     chart: relayfile-control
     values: [ingress.enabled, "ingress.*", "networkPolicy.*", "service.annotations"]
     profiles: [relayfile-control]

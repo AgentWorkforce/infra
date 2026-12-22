@@ -21,10 +21,22 @@ spec:
     - host: {{ . | quote }}
       http:
         paths:
+          {{- if $.Values.flows.enabled }}
           {{- range $base := list "/cloud/api/v1" "/api/v1" }}
           {{- range $resource := list "flows" "workers" "workflows" }}
           - path: {{ printf "%s/%s" $base $resource }}
             pathType: Prefix
+            backend:
+              service:
+                name: {{ include "relayfile-control.fullname" $ }}
+                port: { name: http }
+          {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- range $base := list "/cloud/api/v1" "/api/v1" }}
+          {{- range $provider := $.Values.ingress.webhooks }}
+          - path: {{ $base }}/webhooks/{{ $provider }}
+            pathType: Exact
             backend:
               service:
                 name: {{ include "relayfile-control.fullname" $ }}

@@ -52,10 +52,13 @@ flows:
 # takes no Secret values.
 existingSecret: ""
 secretKeys:
-  # Always required.
+  # Always required, except relaycontrolServiceToken.
   databaseUrl: DATABASE_URL
   relayfileInternalHmacSecret: RELAYFILE_INTERNAL_HMAC_SECRET
   adminToken: RELAYFILE_CONTROL_ADMIN_TOKEN
+  # Turns on the licence check. Set it to "" when relay-control does not serve
+  # GET /api/v1/license (self-hosted relay-control does not): with a token and no
+  # licence answer, webhooks get 403 feature_not_licensed and the consumer pauses.
   relaycontrolServiceToken: RELAYCONTROL_SERVICE_TOKEN
   # Required with flows.enabled. The introspect and broker secrets must each
   # be at least 32 bytes and must differ; the server refuses to start
@@ -75,6 +78,11 @@ secretKeys:
   dropboxAppSecret: ""
   slackSigningSecret: ""
   linearWebhookSecret: ""
+  # Optional: SELFHOST_MCP_PROVIDER_EVENTS_TOKEN, the same value (at least 32
+  # bytes) as relay-control's. Set, it publishes verified GitHub and Slack
+  # events to relay-control's MCP Events endpoint. Needs an image with the
+  # publisher (relayfile-control docs/mcp-events-publisher.md).
+  mcpProviderEventsToken: ""
 
 # Added to the Deployment only. Names the chart manages are refused, including
 # ADMIN_LISTEN and every <NAME>_FILE alias of a Secret the chart injects.
@@ -100,10 +108,17 @@ service:
   annotations: {}
 
 ingress:
-  # Routes the Flows paths and their /cloud aliases to this service. Requires
-  # flows.enabled. On the shared EKS ALB use EKS_ALB_RELAYFILE_CONTROL=true with
-  # scripts/selfhost/eks-alb-ingress.sh instead.
+  # Routes this service's public paths: with flows.enabled the Flows paths and
+  # their /cloud aliases, plus the webhook endpoints listed below. Requires at
+  # least one of the two. On the shared EKS ALB use eksIngress.flows
+  # (agent-relay chart) or EKS_ALB_RELAYFILE_CONTROL and
+  # EKS_ALB_RELAYFILE_CONTROL_WEBHOOKS with scripts/selfhost/eks-alb-ingress.sh
+  # instead.
   enabled: false
+  # Provider webhook endpoints to publish, an Exact path each
+  # (/api/v1/webhooks/<provider>) and its /cloud alias: github, slack, linear, nango, hookdeck. Each
+  # needs its secretKeys entry above.
+  webhooks: []
   className: ""
   annotations: {}
   hosts: []
