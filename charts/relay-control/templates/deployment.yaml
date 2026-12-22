@@ -68,6 +68,9 @@ spec:
           env:
             {{- if .Values.introspection.tlsSecret }}
             - { name: RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE, value: /var/run/agent-relay/introspection-tls/tls.crt }
+            {{- if .Values.introspection.requireClientCert }}
+            - { name: RELAYCONTROL_INTROSPECTION_CLIENT_CA_FILE, value: /var/run/agent-relay/introspection-tls/client-ca.crt }
+            {{- end }}
             - { name: RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE, value: /var/run/agent-relay/introspection-tls/tls.key }
             {{- end }}
             {{- if not (kindIs "invalid" .Values.selectedFeatures) }}
@@ -253,6 +256,9 @@ spec:
             items:
               - { key: tls.crt, path: tls.crt }
               - { key: tls.key, path: tls.key }
+              {{- if $.Values.introspection.requireClientCert }}
+              - { key: client-ca.crt, path: client-ca.crt }
+              {{- end }}
         {{- end }}
         {{- with ($shepherds.githubApp | default dict).privateKeySecret }}
         - name: shepherd-github

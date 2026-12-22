@@ -104,6 +104,8 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- include "relay-control.validateShepherds" . -}}
 {{- $shepherds := .Values.shepherds | default dict -}}
 {{- $tlsSecret := .Values.introspection.tlsSecret -}}
+{{- if not (kindIs "bool" .Values.introspection.requireClientCert) }}{{ fail "introspection.requireClientCert must be boolean" }}{{ end -}}
+{{- if and .Values.introspection.requireClientCert (not $tlsSecret) }}{{ fail "introspection.requireClientCert requires tlsSecret" }}{{ end -}}
 {{- if and (hasKey .Values.introspection "tlsSecret") (not (kindIs "string" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Secret name" }}{{ end -}}
 {{- if $tlsSecret -}}
 {{- range $field := list "gateRelease" "ingestRelease" -}}

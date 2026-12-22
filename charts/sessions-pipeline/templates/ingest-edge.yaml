@@ -119,6 +119,9 @@ loopback, or http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp
 {{- end -}}
 {{- $analyticsTrust := and $c.analytics.enabled $c.analytics.caConfigMap -}}
 {{- if and $trust $analyticsTrust (or (ne $c.analytics.caConfigMap $trust) (ne $c.analytics.caKey "ca.crt")) }}{{ fail "ingestEdge.relaycontrol.caConfigMap and analytics must share a combined ca.crt bundle" }}{{ end -}}
+{{- $clientTLS := $c.relaycontrol.clientTLSSecret -}}
+{{- if not (kindIs "string" $clientTLS) }}{{ fail "clientTLSSecret must be a Secret name" }}{{ end -}}
+{{- if and $clientTLS (or (not $trust) (gt (len $clientTLS) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $clientTLS))) }}{{ fail "clientTLSSecret requires a dedicated Secret name and caConfigMap" }}{{ end -}}
 {{- $mountTrust := and $trust (not $analyticsTrust) -}}
 {{- if not (kindIs "bool" $c.sessionSelection) }}{{ fail "ingestEdge.sessionSelection must be a boolean" }}{{ end -}}
 {{- if not (kindIs "bool" $c.heartbeatAccept) }}{{ fail "ingestEdge.heartbeatAccept must be a boolean" }}{{ end -}}
@@ -364,6 +367,10 @@ spec:
           ports:
             - { name: http, containerPort: {{ $c.port }}, protocol: TCP }
           env:
+            {{- if $clientTLS }}
+            - { name: RELAYCONTROL_CLIENT_CERT_FILE, value: /etc/control-client/tls.crt }
+            - { name: RELAYCONTROL_CLIENT_KEY_FILE, value: /etc/control-client/tls.key }
+            {{- end }}
             {{- if $mountTrust }}
             - { name: NODE_EXTRA_CA_CERTS, value: /etc/control-trust/ca.crt }
             {{- end }}
@@ -536,6 +543,9 @@ spec:
           resources:
             {{- toYaml $c.resources | nindent 12 }}
           volumeMounts:
+            {{- if $clientTLS }}
+            - { name: control-client, mountPath: /etc/control-client, readOnly: true }
+            {{- end }}
             {{- if $mountTrust }}
             - { name: control-trust, mountPath: /etc/control-trust, readOnly: true }
             {{- end }}
@@ -545,6 +555,13 @@ spec:
             - { name: postgres-ca, mountPath: /etc/session-ingest-postgres, readOnly: true }
             {{- end }}
       volumes:
+        {{- if $clientTLS }}
+        - name: control-client
+          secret:
+            secretName: {{ $clientTLS | quote }}
+            defaultMode: 0440
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
+        {{- end }}
         {{- if $mountTrust }}
         - name: control-trust
           configMap:

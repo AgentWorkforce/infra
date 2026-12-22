@@ -857,6 +857,8 @@ ingestEdge:
   relaycontrol:
     # Optional public ca.crt bundle. Share this bundle with analytics when configured.
     caConfigMap: ""
+    # Optional dedicated clientAuth pair for private Control requests only.
+    clientTLSSecret: ""
     # Base origin only; the client appends /internal/v1/auth/introspect.
     url: ""
   config:
