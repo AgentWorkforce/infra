@@ -5,6 +5,7 @@ SELFHOST_MCP_EVENTS_PUMP=on, and secretKeys.mcpProviderEventsToken mounts the
 provider publisher credential as SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE on the
 API pod only. The binary refuses the pump without events; the chart refuses it first."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -187,6 +188,121 @@ class McpEvents(Base):
                 with self.subTest(name=name, events=events):
                     self.refused(self.values(events, extra_env=[{"name": name, "value": "on"}]),
                                  f"{name} is managed by structured chart values")
+
+
+
+class Shepherds(Base):
+    prefix = "SELFHOST_SHEPHERD_GITHUB_APP_"
+    pins = "SELFHOST_REPO_SHEPHERDS"
+
+    def configured(self):
+        v = self.values(True, True)
+        v["shepherds"] = {
+            "bindings": {"name": "pins-v1", "key": "bindings.json"},
+            "githubApp": {
+                "id": "42", "installationId": "73",
+                "privateKeySecret": {"name": "read-app", "key": "rsa.pem"},
+                "allowlist": {"name": "pins-v1", "key": "allowlist.json"},
+            },
+        }
+        return v
+
+    def test_upgrade_reusing_defaults_before_shepherds(self):
+        # Model --reuse-values offline. Helm uses the old chart defaults and
+        # may omit even the top-level shepherds key during an upgrade.
+        with tempfile.TemporaryDirectory() as folder:
+            chart = Path(folder) / "relay-control"
+            shutil.copytree(ROOT / "charts/relay-control", chart)
+            values = chart / "values.yaml"
+            values.write_text(values.read_text().replace("shepherds: {}\n", ""))
+            self.assertNotIn("shepherds", yaml.safe_load(values.read_text()))
+            command = ["helm", "template", "ci", str(chart), "-n", "ci", "--no-hooks",
+                       "--is-upgrade", "-f", str(FIXTURE)]
+            upgrade = subprocess.run(command, text=True, capture_output=True)
+            self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+            self.assertEqual(upgrade.stdout, helm("relay-control", self.values()).stdout)
+        for invalid in (False, 0, "", [], "enabled"):
+            with self.subTest(invalid=invalid):
+                self.refused({**self.values(), "shepherds": invalid}, "shepherds must be a map")
+
+    def test_opt_in_and_legacy_extra_env(self):
+        base = self.values(True, True)
+        plain = helm("relay-control", base).stdout
+        self.assertNotIn(self.prefix, plain)
+        self.assertNotIn(self.pins, plain)
+        self.assertNotIn("shepherd-github", plain)
+        self.assertEqual(plain, helm("relay-control", {**base, "shepherds": {}}).stdout)
+        old = {**base, "extraEnv": [{"name": self.pins, "value": "[]"}]}
+        self.assertEqual(control(self.ok(old))[0]["api"][self.pins], "[]")
+        v = self.configured()
+        del v["shepherds"]["githubApp"]
+        env, _ = control(self.ok(v))
+        self.assertIn(self.pins, env["api"])
+        self.assertFalse(any(k.startswith(self.prefix) for k in env["api"]))
+        self.refused({**v, "extraEnv": old["extraEnv"]}, "must not appear in extraEnv")
+
+    def test_secret_and_config_references_are_api_only(self):
+        v = self.configured()
+        v.setdefault("secretKeys", {})["passwordPepper"] = "pepper"
+        app = v["shepherds"]["githubApp"]
+        self.assertNotIn(self.prefix+"OPTIONAL_READS", control(self.ok(v))[0]["api"])
+        app["optionalReads"] = ["actions", "deployments"]
+        rendered = self.ok(v)
+        job = next(d for d in rendered if d["kind"] == "Job")
+        baseline = next(d for d in self.ok(self.values(True, True)) if d["kind"] == "Job")
+        self.assertEqual(job, baseline)
+        pod = next(d for d in rendered if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+        api = next(c for c in pod["containers"] if c["name"] == "api")
+        for container in pod["initContainers"]:
+            self.assertNotIn("shepherd-github", str(container))
+            self.assertNotIn(self.pins, str(container))
+        env = {entry["name"]: entry for entry in api["env"]}
+        self.assertEqual(env[self.pins]["valueFrom"], {"configMapKeyRef": v["shepherds"]["bindings"]})
+        self.assertEqual(env[self.prefix+"ALLOWLIST"]["valueFrom"], {"configMapKeyRef": app["allowlist"]})
+        self.assertEqual(env[self.prefix+"ID"]["value"], "42")
+        self.assertEqual(env[self.prefix+"INSTALLATION_ID"]["value"], "73")
+        self.assertEqual(env[self.prefix+"OPTIONAL_READS"]["value"], "actions,deployments")
+        self.assertNotIn(self.prefix+"PRIVATE_KEY", env)
+        mount = next(m for m in api["volumeMounts"] if m["name"] == "shepherd-github")
+        self.assertTrue(mount["readOnly"])
+        self.assertEqual(env[self.prefix+"PRIVATE_KEY_FILE"]["value"], mount["mountPath"] + "/private-key.pem")
+        secret = next(m for m in pod["volumes"] if m["name"] == "shepherd-github")["secret"]
+        self.assertEqual(secret, {"secretName": "read-app", "defaultMode": 0o440,
+                                  "items": [{"key": "rsa.pem", "path": "private-key.pem"}]})
+
+    def test_refuse_invalid_settings_and_migration_aliases(self):
+        v = self.configured()
+        self.refused({**v, "mcpEvents": {}}, "requires mcpEvents.enabled")
+        self.refused({k: val for k, val in v.items() if k != "image"}, "requires a newer Control image")
+        self.refused({**v, "shepherds": {"githubApp": {}}}, "shepherds.bindings")
+        for field, value in [("id", "0"), ("installationId", 42), ("privateKeySecret", {}),
+                             ("privateKeySecret", {"name": v["existingSecret"], "key": "key"}),
+                             ("privateKeySecret", {"name": "read-app", "key": "../key"}),
+                             ("allowlist", "inline"), ("allowlist", v["shepherds"]["bindings"]),
+                             ("privateKey", "inline"), ("optionalReads", "actions"),
+                             ("optionalReads", ["issues"]), ("optionalReads", ["actions", "actions"])]:
+            with self.subTest(field=field, value=value):
+                bad = self.configured()
+                bad["shepherds"]["githubApp"][field] = value
+                self.refused(bad, "shepherds.githubApp")
+        for suffix in ("ID", "PRIVATE_KEY", "PRIVATE_KEY_FILE", "INSTALLATION_ID", "ALLOWLIST", "OPTIONAL_READS"):
+            self.refused(self.values(extra_env=[{"name": self.prefix+suffix, "value": "x"}]), "must not appear in extraEnv")
+        for source in ({"secretKeyRef": v["shepherds"]["githubApp"]["privateKeySecret"]},
+                       {"configMapKeyRef": v["shepherds"]["bindings"]},
+                       {"configMapKeyRef": v["shepherds"]["githubApp"]["allowlist"]}):
+            self.refused({**v, "extraEnv": [{"name": "ALIAS", "valueFrom": source}]}, "extraEnv must not reference")
+
+    def test_umbrella(self):
+        components = {k: False for k in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components["control"] = True
+        sub = self.configured()
+        sub.setdefault("services", {}).setdefault("relayhistoryBackend", "legacy")
+        env, _ = control(self.ok({"components": components, "relay-control": sub}, chart="agent-relay"))
+        self.assertEqual(env["api"][self.prefix+"ID"], "42")
+        for name, settings in env.items():
+            if name != "api":
+                self.assertNotIn(self.pins, settings)
+                self.assertFalse(any(k.startswith(self.prefix) for k in settings))
 
 
 class Umbrella(Base):

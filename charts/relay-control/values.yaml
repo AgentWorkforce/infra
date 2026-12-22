@@ -477,6 +477,17 @@ mcpEvents:
     # delivery to ChatGPT. Requires mcpEvents.enabled.
     enabled: false
 
+# API-only references for pinned Work chats and an optional read-only GitHub
+# App. Leave empty to disable. See README for the operator-managed objects.
+shepherds: {}
+#  bindings: { name: repo-shepherds-v1, key: bindings.json }
+#  githubApp:
+#    id: "<decimal app id>"
+#    installationId: "<decimal installation id>"
+#    privateKeySecret: { name: shepherd-github-v1, key: private-key.pem }
+#    allowlist: { name: repo-shepherds-v1, key: allowlist.json }
+#    optionalReads: []
+
 # Token introspection audiences (SELFHOST_INTROSPECT_AUDIENCES): http(s)
 # origins a token may be introspected for. Empty uses
 # services.relayhistoryPublicUrl. Add the read API's exact READ_API_ORIGIN when
