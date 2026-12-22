@@ -1,7 +1,7 @@
 dependencies:
 - name: relaycast
   repository: file://../relaycast
-  version: 0.3.19
+  version: 0.3.20
 - name: relayauth
   repository: file://../relayauth
   version: 0.1.5
@@ -35,5 +35,5 @@ dependencies:
 - name: relaygate
   repository: file://../relaygate
   version: 0.1.23
-digest: sha256:e34abecbe1a87d79e7b290cbed603c9389726146c742e550b26417b831f13a42
-generated: "2026-12-22T16:01:37.756525+01:00"
+digest: sha256:6c18d2d110a1e9fdb4b040cb54ff1872795e21deffacce708395fd817b731d1c
+generated: "2026-12-22T21:19:42.774219+01:00"

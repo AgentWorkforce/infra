@@ -66,7 +66,7 @@ records; relaygate answers relaygate_route_not_proxied for any other child. */ -
 {{- $p | toJson -}}
 {{- end }}
 {{- define "agent-relay.gate.castExact" -}}
-{{- list "/v1/register" "/v1/check" "/v1/whoami" "/v1/agent" "/v1/agent/node-token" "/v1/node/ws" "/v1/search" "/v1/inbox" | toJson -}}
+{{- list "/v1/register" "/v1/check" "/v1/whoami" "/v1/agent" "/v1/agent/node-token" "/v1/node/ws" "/v1/search" "/v1/inbox" "/v1/token/refresh" | toJson -}}
 {{- end }}
 {{- define "agent-relay.gate.castPrefix" -}}
 {{- list "/v1/agents" "/v1/channels" "/v1/messages" "/v1/dm" "/v1/streams" "/v1/deliveries" | toJson -}}
