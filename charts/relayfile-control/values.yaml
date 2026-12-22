@@ -56,7 +56,7 @@ secretKeys:
   databaseUrl: DATABASE_URL
   relayfileInternalHmacSecret: RELAYFILE_INTERNAL_HMAC_SECRET
   adminToken: RELAYFILE_CONTROL_ADMIN_TOKEN
-  # Turns on the licence check. Set it to "" when relay-control does not serve
+  # Turns on the licence check; unset disables it. Set it to "" when relay-control does not serve
   # GET /api/v1/license (self-hosted relay-control does not): with a token and no
   # licence answer, webhooks get 403 feature_not_licensed and the consumer pauses.
   relaycontrolServiceToken: RELAYCONTROL_SERVICE_TOKEN

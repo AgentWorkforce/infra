@@ -30,7 +30,7 @@ The chart always renders `MIGRATE_ON_START=1` and keeps the admin listener on
 | `DATABASE_URL` | Required; its own database, for example `relayfile_control` |
 | `RELAYFILE_INTERNAL_HMAC_SECRET` | Required; same value as the Relayfile server |
 | `RELAYFILE_CONTROL_ADMIN_TOKEN` | Required; a comma list allows rotation |
-| `RELAYCONTROL_SERVICE_TOKEN` | Turns on the licence check. Set `secretKeys.relaycontrolServiceToken: ""` when relay-control does not serve `GET /api/v1/license` (self-hosted relay-control does not); otherwise webhooks get `403 feature_not_licensed` |
+| `RELAYCONTROL_SERVICE_TOKEN` | Turns on the licence check; leaving it unset disables the licence check. Set `secretKeys.relaycontrolServiceToken: ""` when relay-control does not serve `GET /api/v1/license` (self-hosted relay-control does not); otherwise webhooks get `403 feature_not_licensed` |
 | `RELAYCONTROL_INTROSPECT_SECRET` | With Flows; at least 32 bytes |
 | `RELAYFILE_CONTROL_BROKER_SECRET` | With Flows; at least 32 bytes, shared with relay-control, different from the introspection secret |
 | `RELAYFILE_CONTROL_ENCRYPTION_KEY` | With Flows; 32 bytes as hex or base64 |
