@@ -5,6 +5,7 @@ SELFHOST_MCP_EVENTS_PUMP=on, and secretKeys.mcpProviderEventsToken mounts the
 provider publisher credential as SELFHOST_MCP_PROVIDER_EVENTS_TOKEN_FILE on the
 API pod only. The binary refuses the pump without events; the chart refuses it first."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -205,6 +206,24 @@ class Shepherds(Base):
             },
         }
         return v
+
+    def test_upgrade_reusing_defaults_before_shepherds(self):
+        # Model --reuse-values offline. Helm uses the old chart defaults and
+        # may omit even the top-level shepherds key during an upgrade.
+        with tempfile.TemporaryDirectory() as folder:
+            chart = Path(folder) / "relay-control"
+            shutil.copytree(ROOT / "charts/relay-control", chart)
+            values = chart / "values.yaml"
+            values.write_text(values.read_text().replace("shepherds: {}\n", ""))
+            self.assertNotIn("shepherds", yaml.safe_load(values.read_text()))
+            command = ["helm", "template", "ci", str(chart), "-n", "ci", "--no-hooks",
+                       "--is-upgrade", "-f", str(FIXTURE)]
+            upgrade = subprocess.run(command, text=True, capture_output=True)
+            self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+            self.assertEqual(upgrade.stdout, helm("relay-control", self.values()).stdout)
+        for invalid in (False, 0, "", [], "enabled"):
+            with self.subTest(invalid=invalid):
+                self.refused({**self.values(), "shepherds": invalid}, "shepherds must be a map")
 
     def test_opt_in_and_legacy_extra_env(self):
         base = self.values(True, True)

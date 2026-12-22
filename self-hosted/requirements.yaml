@@ -8125,6 +8125,7 @@ entries:
       objects outside Helm and restricts namespace access. The chart neither
       changes the default image nor opens egress to GitHub.
     values: [shepherds]
+    values_prefix: { agent-relay: relay-control, agent-relay-aks-native: relay-control }
     env: [SELFHOST_REPO_SHEPHERDS, SELFHOST_SHEPHERD_GITHUB_APP_ID, SELFHOST_SHEPHERD_GITHUB_APP_INSTALLATION_ID, SELFHOST_SHEPHERD_GITHUB_APP_PRIVATE_KEY_FILE, SELFHOST_SHEPHERD_GITHUB_APP_ALLOWLIST, SELFHOST_SHEPHERD_GITHUB_APP_OPTIONAL_READS]
     profiles: [relay-control, agent-relay, agent-relay-aks-native]
     provided_by: operator

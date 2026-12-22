@@ -14,7 +14,7 @@
 
 {{- define "relay-control.validateShepherds" -}}
 {{- $s := .Values.shepherds -}}
-{{- if not (kindIs "map" $s) }}{{ fail "shepherds must be a map" }}{{ end -}}
+{{- if and (not (kindIs "invalid" $s)) (not (kindIs "map" $s)) }}{{ fail "shepherds must be a map" }}{{ end -}}
 {{- if $s -}}
 {{- if omit $s "bindings" "githubApp" }}{{ fail "shepherds accepts only bindings and githubApp" }}{{ end -}}
 {{- include "relay-control.shepherdRef" (dict "ref" $s.bindings "path" "shepherds.bindings") -}}

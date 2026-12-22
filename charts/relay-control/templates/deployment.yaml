@@ -1,4 +1,5 @@
 {{- include "relay-control.validate" . }}
+{{- $shepherds := .Values.shepherds | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -135,7 +136,7 @@ spec:
             {{- if not (kindIs "invalid" .Values.capturePolicyUploads) }}
             - { name: SELFHOST_CAPTURE_POLICY_UPLOADS, value: {{ .Values.capturePolicyUploads | quote }} }
             {{- end }}
-            {{- with .Values.shepherds }}
+            {{- with $shepherds }}
             - name: SELFHOST_REPO_SHEPHERDS
               valueFrom:
                 configMapKeyRef:{{ toYaml .bindings | nindent 18 }}
@@ -192,7 +193,7 @@ spec:
             - { name: history-upload-store, mountPath: /var/run/agent-relay/history-upload-store, readOnly: true }
             {{- end }}
             {{- end }}
-            {{- if .Values.shepherds.githubApp }}
+            {{- if $shepherds.githubApp }}
             - { name: shepherd-github, mountPath: /var/run/agent-relay/shepherd-github, readOnly: true }
             {{- end }}
             - { name: secrets, mountPath: /var/run/agent-relay/secrets, readOnly: true }
@@ -226,7 +227,7 @@ spec:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           resources: {{ toYaml .Values.resources | nindent 12 }}
       volumes:
-        {{- with (.Values.shepherds.githubApp | default dict).privateKeySecret }}
+        {{- with ($shepherds.githubApp | default dict).privateKeySecret }}
         - name: shepherd-github
           secret:
             secretName: {{ .name | quote }}
