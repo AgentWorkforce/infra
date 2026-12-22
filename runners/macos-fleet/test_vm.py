@@ -161,3 +161,70 @@ class OfflineTest(unittest.TestCase):
             ]
             c.clean(c.SLOTS[0], "sf-mini-a-3", True)
             self.assertEqual(api.call_count, 5)
+
+
+class CapacityTest(unittest.TestCase):
+    def setUp(self):
+        self.s = module("sf-ready")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.s.STATE = Path(tmp.name).resolve()
+        self.state = self.s.STATE / "sf-mini.state"
+        self.state.write_text("timestamp minted sf-mini-a-123\n")
+        self.row = dict(status="online", name="sf-mini-a-123", busy=False,
+                        labels=[{"name": self.s.LABEL}])
+
+    def hold(self, path):
+        handle = path.open("wb")
+        self.addCleanup(handle.close)
+        self.s.fcntl.flock(handle, self.s.fcntl.LOCK_EX)
+
+    def test_only_one_idle_registration_owned_by_this_controller(self):
+        lock = self.s.STATE / "sf-mini.lock"
+        lock.touch()
+        pages = [{"runners": [self.row]}]
+        with patch.object(self.s, "host_check", return_value=True) as health:
+            self.assertFalse(self.s.ready(pages))
+            self.hold(lock)
+            for change in (dict(name="sf-mini-a-234"), dict(status="offline"),
+                           dict(busy=True), dict(busy=None), dict(labels=[])):
+                self.assertFalse(self.s.ready([{"runners": [dict(self.row, **change)]}]))
+            self.assertFalse(self.s.ready(pages + pages))
+            health.assert_not_called()
+            self.assertTrue(self.s.ready(pages))
+            health.return_value = False
+            self.assertFalse(self.s.ready(pages))
+            def replaced():
+                self.state.write_text("timestamp minted sf-mini-a-234\n")
+                return True
+            health.side_effect = replaced
+            self.assertFalse(self.s.ready(pages))
+
+    def test_host_pressure_load_disk_and_clone(self):
+        drive = self.s.STATE
+        root = drive / "RelayWork" / self.s.getpass.getuser() / "ci-vm"
+        inputs = root / "job-input"
+        inputs.mkdir(parents=True)
+        (inputs / "runner.tgz").touch()
+        (root / "tart-home/vms/fleet-job").mkdir(parents=True)
+        self.hold(root / "job.lock")
+        with (patch.object(Path, "is_mount", return_value=True),
+              patch("subprocess.check_output") as command,
+              patch("os.getloadavg") as load,
+              patch("shutil.disk_usage") as disk):
+            def probe(pressure="1", pages=196608, cpu_load=15, free=100):
+                command.side_effect = [
+                    "SF-Mac-Mini", pressure, "10",
+                    f"page size of 16384\nPages free: {pages}.\nPages inactive: 0.\nPages speculative: 0.",
+                ]
+                load.return_value = (0, cpu_load, 0)
+                disk.return_value.free = free * 2**30
+                return self.s.host_ready(drive)
+
+            self.assertTrue(probe())
+            self.assertFalse(probe(pressure="2"))
+            self.assertFalse(probe(pages=196607))
+            self.assertFalse(probe(cpu_load=16))
+            self.assertFalse(probe(free=99))
+            (inputs / "source.tgz").touch()
+            self.assertFalse(probe())

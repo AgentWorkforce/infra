@@ -35,6 +35,12 @@ jobs:
           bash -n ./*.sh
           shellcheck ./*.sh
 
+      - name: Test disposable runners and idle reporting
+        working-directory: runners/macos-fleet
+        run: |
+          python3 -m unittest test_vm
+          ./test-report-idle.sh
+
       - name: launchd template renders to a valid plist
         working-directory: runners/macos-fleet
         run: |

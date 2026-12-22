@@ -7,13 +7,15 @@ failed=0
 for repo in AgentWorkforce/relay-app AgentWorkforce/cloud; do
   # Cloud queries the broker directly. Never write Cloud variables here.
   if [[ ${1:-} == --publish && $repo == AgentWorkforce/cloud ]]; then continue; fi
-  case "$repo" in
-    AgentWorkforce/relay-app) label=sf-mini-relay ;;
-    AgentWorkforce/cloud) label=dogpatch-mini-cloud ;;
-  esac
   observed=$(date +%s)
-  if ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --paginate --jq \
-      '[.runners[] | select(.status == "online" and .busy == false and any(.labels[]; .name == "'"$label"'"))] | length' | awk '{n += $1} END {print n+0}'); then
+  if [[ $repo == AgentWorkforce/relay-app ]]; then
+    if ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --paginate --slurp |
+        python3 "$(dirname "$0")/sf-ready.py"); then
+      echo "$repo readiness unavailable, withholding capacity" >&2
+      n=0
+    fi
+  elif ! n=$(gh api "repos/$repo/actions/runners?per_page=100" --paginate --jq \
+      '[.runners[] | select(.status == "online" and .busy == false and any(.labels[]; .name == "dogpatch-mini-cloud"))] | length' | awk '{n += $1} END {print n+0}'); then
     echo "$repo unavailable, letting last observation expire" >&2
     continue
   fi
