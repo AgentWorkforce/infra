@@ -50,6 +50,10 @@ Target application acceptance remains relaycontrol, relay-webapp, sessions-pipel
 
 The policy document matches upstream `docs/install/iam_policy.json` at controller v3.6.2, the app version of chart 3.6.2. Compare it with upstream whenever the chart version moves. See the [example root](../../../examples/aws-foundation#aws-load-balancer-controller) for the Helm command and the imports that accounts with an existing installation must run before their first apply.
 
+## NetworkPolicy enforcement (vpc-cni)
+
+`vpc_cni_enable_network_policy` defaults to `null`, which sends no addon configuration and leaves the live vpc-cni configuration as it is. `true` sets `configuration_values = {"enableNetworkPolicy":"true"}`, so the network policy agent enforces the NetworkPolicies the charts render; without it they are accepted and ignored. `false` sends `{"enableNetworkPolicy":"false"}` explicitly: that is the rollback (setting the variable back to `null` would leave enforcement on, because the attribute is optional and computed). The plan shows an in-place update of `aws_eks_addon.bootstrap["vpc-cni"]` only, and the aws-node DaemonSet rolls. Pods admitted by no policy are unaffected. Before turning it on, check that every policy admits its real callers: ALB IP targets (the VPC or ALB subnet CIDRs), Pod Identity (`169.254.170.23/32:80`) for pods with restricted egress, DNS and database egress. Traffic from a pod's own node, including kubelet probes, is always allowed by the agent. Afterwards check that aws-node's `aws-eks-nodeagent` runs with `--enable-network-policy=true`: `resolve_conflicts_on_update = "PRESERVE"` can leave a hand-edited DaemonSet unchanged.
+
 ## Pippen and cleanup boundaries
 
 `pippen` requires the expected nonempty agent/session lease and exact caller `arn:aws:sts::<account>:assumed-role/agent-session/agent-<session_id>`. Pippen allocation/status/credential delivery remains external; a mock cannot validate an active lease. Prefix must begin `pippen-sbx-`. All Terraform-owned taggable resources carry reserved `pippen:sandbox`, `pippen:agent`, `pippen:session` tags. Every created role uses `/pippen/workload/` and the existing `pippen-agent-session-boundary`; no platform boundary or permissions are widened here.
@@ -164,6 +168,7 @@ After `terraform init -backend=false`, run `python3 tests/check_routing_graph.py
 | search\_az\_count | Number of private AZs exported to OpenSearch: 1, 2 or 3. | `number` | `2` | no |
 | tags | Additional tags; reserved environment/Pippen identity cannot be overridden. | `map(string)` | `{}` | no |
 | vpc\_cidr | Non-overlapping IPv4 VPC range approved by the operator. | `string` | `"10.80.0.0/16"` | no |
+| vpc\_cni\_enable\_network\_policy | vpc-cni NetworkPolicy enforcement (enableNetworkPolicy): true enforces, false explicitly turns it off (the rollback), null (default) leaves the addon's configuration as it is. | `bool` | `null` | no |
 
 ### Outputs
 

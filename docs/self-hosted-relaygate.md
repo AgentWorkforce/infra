@@ -930,7 +930,8 @@ run it without `dryRun`. See relaygate `docs/gate-only.md`.
 ### Routes relaygate serves, and what gate-only therefore cuts off
 
 Cast host, to relaygate: `/v1/register`, `/v1/check`, `/v1/whoami`,
-`/v1/agent`, `/v1/agent/node-token`, `/v1/node/ws`, `/v1/search`, `/v1/inbox`
+`/v1/agent`, `/v1/agent/node-token`, `/v1/node/ws`, `/v1/search`, `/v1/inbox`,
+`/v1/token/refresh`
 (exact) and `/v1/agents`, `/v1/channels`, `/v1/messages`, `/v1/dm`,
 `/v1/streams`, `/v1/deliveries` (prefix; relaygate refuses methods and sub-paths it doesn't
 proxy with `404 relaygate_route_not_proxied`). Every proxied route needs an

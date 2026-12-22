@@ -592,7 +592,7 @@ for chart in "${charts[@]}"; do
         v=charts/relaycast/ci/default-values.yaml
         gate=(--set global.relaygate.gateOnly.enabled=true --set ingress.enabled=true --set 'ingress.hosts={relay.example.com}' --set ingress.externalTls=true --set 'networkPolicy.ingressFrom[0].podSelector.matchLabels.app=ingress')
         out=$(render "$chart" "$v" "${gate[@]}") || err "$chart: gate-only did not render"
-        [ "$(yq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + ">" + .backend.service.name] | join(" ")' <<<"$out" | sed '/^---$/d;/^$/d')" = "/v1/register>ci-relaygate /v1/check>ci-relaygate /v1/whoami>ci-relaygate /v1/agent>ci-relaygate /v1/agent/node-token>ci-relaygate /v1/node/ws>ci-relaygate /v1/search>ci-relaygate /v1/inbox>ci-relaygate /v1/agents>ci-relaygate /v1/channels>ci-relaygate /v1/messages>ci-relaygate /v1/dm>ci-relaygate /v1/streams>ci-relaygate /v1/deliveries>ci-relaygate />ci-relaycast-deny" ] \
+        [ "$(yq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + ">" + .backend.service.name] | join(" ")' <<<"$out" | sed '/^---$/d;/^$/d')" = "/v1/register>ci-relaygate /v1/check>ci-relaygate /v1/whoami>ci-relaygate /v1/agent>ci-relaygate /v1/agent/node-token>ci-relaygate /v1/node/ws>ci-relaygate /v1/search>ci-relaygate /v1/inbox>ci-relaygate /v1/token/refresh>ci-relaygate /v1/agents>ci-relaygate /v1/channels>ci-relaygate /v1/messages>ci-relaygate /v1/dm>ci-relaygate /v1/streams>ci-relaygate /v1/deliveries>ci-relaygate />ci-relaycast-deny" ] \
           || err "$chart: gate-only Ingress must route only relaygate's paths to relaygate"
         [ "$(yq 'select(.kind == "NetworkPolicy") | [.spec.ingress[0].from[].podSelector.matchLabels["app.kubernetes.io/name"]] | join(" ")' <<<"$out" | sed '/^---$/d;/^$/d')" = "relaygate relaycast-migration relay-control relayauth" ] \
           || err "$chart: gate-only policy must admit relaygate, the migration Job and networkPolicy.gateOnlyFrom only"
@@ -1333,7 +1333,7 @@ for chart in "${charts[@]}"; do
         out=$(render "$chart" "$g") || err "$chart: gate-only did not render"
         routes() { yq "select(.kind == \"Ingress\") | .spec.rules[] | select(.host == \"$1\") | .http.paths[] | .path + \" \" + .pathType + \" \" + .backend.service.name" <<<"$out" | sed '/^---$/d;/^$/d' | tr '\n' ';'; }
         gate=agent-relay-gcp-proof-gate deny=agent-relay-gcp-proof-cast-edge-deny
-        want=""; for p in /v1/register /v1/check /v1/whoami /v1/agent /v1/agent/node-token /v1/node/ws /v1/search /v1/inbox; do want+="$p Exact $gate;"; done
+        want=""; for p in /v1/register /v1/check /v1/whoami /v1/agent /v1/agent/node-token /v1/node/ws /v1/search /v1/inbox /v1/token/refresh; do want+="$p Exact $gate;"; done
         for p in /v1/agents /v1/channels /v1/messages /v1/dm /v1/streams /v1/deliveries; do want+="$p Prefix $gate;"; done
         [ "$(routes cast.gcp-proof.agentrelay.com)" = "$want/ Prefix $deny;" ] || err "$chart: gate-only cast routes: $(routes cast.gcp-proof.agentrelay.com)"
         want=""; for p in /v1/sessions /v1/delivery /v1/digest /v1/relayfacts /v1/coordination; do want+="$p Prefix $gate;"; done; for p in /v1/events /v1/ingest /v1/auth/token/refresh /v1/auth/token/revoke /v1/onboarding/heartbeat /v1/upload-consent /v1/session-intel/work-groups; do want+="$p Exact $gate;"; done
