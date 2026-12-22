@@ -38,6 +38,16 @@ while IFS= read -r p; do inside "$p" >/dev/null; done < <(jq -r '.releases[] | .
 [ -z "$(jq -r '.releases[] | select(.chart == null or .namespace == null or .values == null) | .name' "$CFG")" ] ||
   die "deploy.json: every release needs name, namespace, chart and values"
 
+cutover=""
+if jq -e 'has("controlCutover")' "$CFG" >/dev/null; then
+  cutover=$(jq -er '.controlCutover.release | select(type == "string" and length > 0)' "$CFG")
+  [ "$MODE" != rollback ] || die "exclusive Control cutover: rollback needs a separate compatibility review"
+fi
+control_guard(){
+  local phase=$1; shift
+  python3 "$HERE/ci_control_cutover.py" "$phase" "$CFG" "$WORK" "$REPORT_DIR" "$RUN_ID" "$@"
+}
+
 releases(){ jq -r '.releases[].name' "$CFG"; }
 # orphans <release>: the "<namespace>/<name>" Jobs replace-orphans.txt lists for this release. A listed Job exists
 # without Helm ownership (made outside Helm) under a name the release now renders; the apply deletes it, only if
@@ -214,6 +224,12 @@ plan_all(){
   done
   cat "$REPORT_DIR"/plan/*.diff > "$REPORT_DIR/diff.txt" 2>/dev/null || true
   jq -s 'map({(.release): (.no_changes | not)}) | add' "$REPORT_DIR"/plan/*.json > "$REPORT_DIR/changes.json"
+  if [ -n "$cutover" ]; then
+    jq -e --arg r "$cutover" '[to_entries[] | select(.value) | .key] == [$r]' "$REPORT_DIR/changes.json" >/dev/null ||
+      die "exclusive cutover must change only its release"
+    [ -z "$(orphans "$cutover")" ] || die "separate orphan replacement from exclusive cutover"
+    control_guard plan >> "$summary"
+  fi
   [ $refused -eq 0 ] || { log "plan REFUSED: a live value or resource would be dropped (see plan.md)"; exit 3; }
 }
 
@@ -495,6 +511,10 @@ case "$MODE" in
     if [ "$(jq '[.[]] | any' "$REPORT_DIR/changes.json")" != true ] && [ "${FORCE_UPGRADE:-0}" != 1 ] && [ -z "$force_r" ]; then
       log "apply: no changes; nothing to do"; record_state; health; exit 0
     fi
+    if [ -n "$cutover" ]; then
+      [ -z "$force_r" ] && [ "${FORCE_UPGRADE:-0}" != 1 ] || die "cannot force an exclusive cutover"
+      control_guard baseline
+    fi
     snapshot
     sync_secrets
     if [ -f "$B/env/plan-rbac.yaml" ]; then kubectl apply -f "$B/env/plan-rbac.yaml" >/dev/null; log "plan RBAC applied"; fi
@@ -518,7 +538,10 @@ case "$MODE" in
           die "cannot read the Helm history of $r before the upgrade (waitExclude needs it to record a failed rollout); nothing was changed"
       fi
       replace_orphans "$r" "$ns" || die "replacing orphan Jobs of $r failed (nothing upgraded)"
-      if ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
+      if [ -n "$cutover" ]; then
+        control_guard upgrade helm upgrade --install "$r" "${args[@]}" --wait ||
+          die "inspect Control cutover annotation, migration and Helm status before recovery; never blindly restart old writers"
+      elif ! helm upgrade --install "$r" "${args[@]}" "${wait[@]}" --timeout "$timeout" > "$REPORT_DIR/helm-$r.txt" 2>&1; then
         tail -20 "$REPORT_DIR/helm-$r.txt" >&2
         if grep -q "pre-upgrade hooks failed" "$REPORT_DIR/helm-$r.txt"; then
           die "helm upgrade $r failed in a pre-upgrade hook, before Helm changed any resource: the Helm release is unchanged and needs no rollback (orphan Jobs listed for replacement may already have been deleted). Fix the hook's cause and apply again."
@@ -538,8 +561,10 @@ case "$MODE" in
         [ -n "${deployed:-}" ] || die "workloads of $r did not become ready. No revision was deployed before this upgrade, so there is nothing to roll back to: fix the workload and apply again."
         die "workloads of $r did not become ready. Roll back: dispatch mode=rollback release=$r revision=$deployed"
       fi
-      wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" "$([ "$r" = "$force_r" ] && echo existing)" ||
+      if ! wait_release_jobs "$r" "$ns" "$start" "${JOB_TIMEOUT_SECONDS:-1800}" "$([ "$r" = "$force_r" ] && echo existing)"; then
+        [ -z "$cutover" ] || die "jobs failed after Control cutover; assess compatibility before recovery"
         die "jobs of $r did not complete. Roll back: dispatch mode=rollback release=$r revision=<previous>"
+      fi
       record_jobs "$r" "$ns" >> "$REPORT_DIR/state.jsonl"
       log "apply $r: now revision $(live_revision "$r" "$ns")"
     done
