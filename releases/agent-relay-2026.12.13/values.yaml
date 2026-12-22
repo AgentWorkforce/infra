@@ -48,7 +48,7 @@ sessions-pipeline:
 relay-control:
   image:
     repository: ghcr.io/agentworkforce/relay-control
-    digest: sha256:7f3b39556e7c3532a62d7aca068a6544d7c9485d6dceef02b6c34b9821c962d5
+    digest: sha256:9ffb190515c95f1936648d33acdf680287e7eebe9c1e39f16034b17b7489a6b2
 relay-webapp:
   image:
     repository: ghcr.io/agentworkforce/relay-webapp
