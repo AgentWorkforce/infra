@@ -210,6 +210,28 @@ each worker's `eraseFence.enforced`.
    `relay-control.historyUpload.mode=off`. The chart refuses erase fencing
    while either the scanner or Control's grant issuer is enabled because those
    paths have no erase writer-drain protocol.
+
+   **Exception: the direct-to-S3 path.** An install on the S3 upload ledger
+   (`ingestEdge.ledger: s3`, S3 Locker) may keep async admission, the scanner
+   and Control's grants. In one upgrade, set
+   `sessions-pipeline.operatorSessionErase.stages: scoped` and
+   `sessions-pipeline.ingestEdge.s3EraseFence: true` together with
+   `fenceEnforced`, `operatorSessionErase.bytes.enabled`,
+   `workerTransition.enabled`, `unverifiedOutcome.enabled` and
+   `compatibleReceiptReaders` (steps 3 and 4 then happen together; the pipeline
+   refuses scoped stages without byte deletion). Control's `historyUpload`
+   bucket and key root must equal the ingest Locker bucket and key root, and
+   `ingestEdge.uploadDirect` must stay allowlist or on. First apply the inbox
+   lifecycle rule to the Locker bucket and remove every other expiring rule
+   under the key root. The Terraform examples' bucket module replaces the whole
+   lifecycle configuration on apply and drops a hand-added rule, so re-check it
+   after each apply (relayhistory-pipeline
+   `docs/operator-session-erase-runtime.md`, "Direct-to-S3 path"). The
+   sessions-pipeline chart README, "Operator session erase on the direct-to-S3
+   path", lists what the chart checks. A dead-lettered attempt or an upload that
+   was never promoted stays current and is not erased; the receipt stays
+   `erased_unverified`, and the pipeline runbook covers redrive or manual
+   deletion.
 2. Disable `sessionReadApi.search.clickhouse` and scale every legacy
    `alleyoop` ingest Deployment to zero. The initial eraser supports only the
    managed ingest edge, one managed consumer, and PostgreSQL or OpenSearch

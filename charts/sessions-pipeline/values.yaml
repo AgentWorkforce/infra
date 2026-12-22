@@ -661,6 +661,26 @@ searchPreflight:
 # The chart renders only Secret references; create the Secrets separately and
 # keep their values out of values files and command arguments.
 operatorSessionErase:
+  # SESSION_ERASE_STAGES on ingestEdge (the eraser): how the erase worker treats
+  # staged payloads (relayhistory-pipeline docs/operator-session-erase-runtime.md,
+  # "Direct-to-S3 path"). global (default) renders nothing and keeps the original
+  # proof that no staged payload exists anywhere, which holds only with
+  # ingestEdge.admission.mode=sync, ingestEdge.uploadDirect.mode=off and the SQL
+  # ledger, so those stay required. scoped renders SESSION_ERASE_STAGES=scoped:
+  # the eraser proves only the org-scoped staged prefixes and relies on a bucket
+  # lifecycle rule for processed inbox copies. It lifts the sync-admission and
+  # direct-upload refusals here and Control's historyUpload refusal in the
+  # agent-relay umbrella. It requires, together: global fenceEnforced,
+  # workerTransition.enabled and unverifiedOutcome.enabled (a scoped pass
+  # completes erased_unverified), bytes.enabled, ingestEdge.ledger=s3,
+  # ingestEdge.s3EraseFence=true and ingestEdge.locker.provider=s3.
+  # Outside the chart: the inbox lifecycle rule (NoncurrentVersionExpiration,
+  # NoncurrentDays 1, on exactly <keyRoot>/.admission-inbox/ and
+  # <keyRoot>/.upload-inbox/, and no other expiring rule under the key root) on
+  # the Locker bucket; the eraser fails each pass (staged_lifecycle_missing)
+  # until it is in force. Needs a services image from relayhistory-pipeline
+  # ccb0f38f or later.
+  stages: global
   api:
     # SESSION_ERASE_API_ENABLED=1 on ingestEdge. Control needs the matching
     # relay-control.sessionErasureApi URL and Secret reference.
@@ -822,6 +842,14 @@ ingestEdge:
   # 09f6a70b). true renders INGEST_S3_TENANT_LIMIT=on: maxPerUser and maxPerOrg are then
   # enforced against the S3 ledger too. false (default) renders nothing.
   s3TenantLimit: false
+  # INGEST_S3_ERASE_FENCE (relayhistory-pipeline s3-erase-fence.ts). true renders
+  # INGEST_S3_ERASE_FENCE=on on the ingest edge: the erase route writes
+  # create-only S3 tombstones, and every admission path of this process (sync,
+  # async accept before staging, the async consumer and upload promotion) refuses
+  # an erased session 409 operator_session_erased. Requires ledger=s3 and
+  # operatorSessionErase.stages=scoped (this chart enables the fence only for the
+  # direct-to-S3 erase path). false (default) renders nothing.
+  s3EraseFence: false
   # INGEST_LEDGER_PARALLEL: S3 ledger requests in flight per admission, 1..64; requires ledger=s3.
   # Unset (default) renders nothing (the image uses 32). Lower it when admissions x parallel
   # over-subscribes the process's sockets (fetch-level ledger_store_transient).
@@ -929,7 +957,8 @@ ingestEdge:
   # until an operator writes its fence-authority marker (README "S3 upload
   # ledger"). The database stays required: s3 controls still mirror deletions to
   # SQL. s3 refuses (render fails, as the binary does at startup) sessionSelection,
-  # the operator session erase and upload consent. Needs a services image from
+  # the operator session erase (unless operatorSessionErase.stages=scoped with
+  # s3EraseFence=true) and upload consent. Needs a services image from
   # pipeline 8b2430c7 or later.
   ledger: sql
   # Answers the Desktop's POST /v1/onboarding/heartbeat 204 and discards it

@@ -77,6 +77,31 @@ and admit the two providers only as the literal s3 (never valueFrom). */ -}}
 {{- end -}}
 {{- end -}}
 
+{{- /* Scoped erase stages (operatorSessionErase.stages=scoped, SESSION_ERASE_STAGES) with the S3 erase fence
+(ingestEdge.s3EraseFence, INGEST_S3_ERASE_FENCE=on): relayhistory-pipeline docs/operator-session-erase-runtime.md,
+"Direct-to-S3 path". The pair is that path's writer-drain protocol: the ingest accept path refuses an erased session
+409 before staging it, and the eraser scopes its staged-objects proof to the org-scoped prefixes. Either half alone,
+or scoped off the S3 ledger or without the fence, is refused here, as the binary refuses it at startup. The
+remaining requirements are checked in validate. Returns "true" for a scoped install, otherwise nothing. */ -}}
+{{- define "sessions-pipeline.operatorSessionErase.scoped" -}}
+{{- $erase := .Values.operatorSessionErase | default dict -}}
+{{- $stages := "global" -}}
+{{- if and (kindIs "map" $erase) (hasKey $erase "stages") (not (kindIs "invalid" (get $erase "stages"))) }}{{ $stages = get $erase "stages" }}{{ end -}}
+{{- if or (not (kindIs "string" $stages)) (not (has $stages (list "global" "scoped"))) }}{{ fail "operatorSessionErase.stages must be global or scoped" }}{{ end -}}
+{{- $c := .Values.ingestEdge -}}
+{{- $fence := false -}}
+{{- if and (hasKey $c "s3EraseFence") (not (kindIs "invalid" $c.s3EraseFence)) }}{{ $fence = $c.s3EraseFence }}{{ end -}}
+{{- if not (kindIs "bool" $fence) }}{{ fail "ingestEdge.s3EraseFence must be a boolean" }}{{ end -}}
+{{- $scoped := eq $stages "scoped" -}}
+{{- if and $scoped (not $fence) }}{{ fail "operatorSessionErase.stages=scoped requires ingestEdge.s3EraseFence=true (INGEST_S3_ERASE_FENCE=on): without the S3 erase fence the ingest accept path does not refuse an erased session before staging it, so scoped stages have no writer-drain protocol" }}{{ end -}}
+{{- if and $fence (not $scoped) }}{{ fail "ingestEdge.s3EraseFence=true requires operatorSessionErase.stages=scoped: this chart enables the S3 erase fence only together with the scoped erase stages of the direct-to-S3 path" }}{{ end -}}
+{{- if $scoped -}}
+{{- if ne ($c.ledger | default "sql") "s3" }}{{ fail "operatorSessionErase.stages=scoped requires ingestEdge.ledger=s3 (INGEST_LEDGER=s3): the scoped stages and the S3 erase fence exist only on the S3 upload ledger, and the binary refuses them otherwise at startup" }}{{ end -}}
+{{- if not (eq .Values.global.operatorSessionErase.fenceEnforced true) }}{{ fail "operatorSessionErase.stages=scoped requires global.operatorSessionErase.fenceEnforced=true (SESSION_ERASE_FENCE_ENFORCED=1)" }}{{ end -}}
+{{- print "true" -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "sessions-pipeline.operatorSessionErase.validate" -}}
 {{- include "sessions-pipeline.normalizeOpensearchUrls" . -}}
 {{- $global := .Values.global.operatorSessionErase | default dict -}}
@@ -128,11 +153,18 @@ right type, so false, "" or 0 never pass as an empty list, an empty object or fa
 {{- /* The services erase Azure Blob through their own SESSION_ERASE_AZURE_* runtime, which this chart does not wire yet. */ -}}
 {{- if and (or $selected $global.fenceEnforced) (eq .Values.ingestEdge.locker.provider "azure") }}{{ fail "ingestEdge.locker.provider=azure does not support the operator session erase in this chart yet" }}{{ end -}}
 {{- if and $selected (not $global.fenceEnforced) }}{{ fail "operatorSessionErase API or bytes requires global.operatorSessionErase.fenceEnforced=true" }}{{ end -}}
+{{- $scoped := eq (include "sessions-pipeline.operatorSessionErase.scoped" .) "true" -}}
+{{- if $scoped -}}
+{{- if not $erase.bytes.enabled }}{{ fail "operatorSessionErase.stages=scoped requires operatorSessionErase.bytes.enabled=true (SESSION_ERASE_BYTES_ENABLED=1): scoped stages lift the async and direct-upload refusals only for an install that runs the erase worker" }}{{ end -}}
+{{- if not $transitionOn }}{{ fail "operatorSessionErase.stages=scoped requires global.operatorSessionErase.workerTransition.enabled=true (SESSION_ERASE_WORKER_TRANSITION=1): processed staged copies are removed only on a worker-transition install, and a preexisting install refuses the scoped pass (staged_scope_requires_transition)" }}{{ end -}}
+{{- if not $unverifiedOn }}{{ fail "operatorSessionErase.stages=scoped requires global.operatorSessionErase.unverifiedOutcome.enabled=true: a scoped pass completes erased_unverified, and a worker-transition install refuses erase admission without it" }}{{ end -}}
+{{- end -}}
 
 {{- if $global.fenceEnforced -}}
 {{- if not .Values.ingestEdge.enabled }}{{ fail "global.operatorSessionErase.fenceEnforced=true requires ingestEdge.enabled=true" }}{{ end -}}
-{{- if ne .Values.ingestEdge.admission.mode "sync" }}{{ fail "operator session erase requires ingestEdge.admission.mode=sync; async and drain have no writer-drain protocol" }}{{ end -}}
-{{- if ne .Values.ingestEdge.uploadDirect.mode "off" }}{{ fail "operator session erase requires ingestEdge.uploadDirect.mode=off (HISTORY_UPLOAD_DIRECT must remain off)" }}{{ end -}}
+{{- /* Scoped stages with the S3 erase fence are the writer-drain protocol for async admission and direct upload. */ -}}
+{{- if and (ne .Values.ingestEdge.admission.mode "sync") (not $scoped) }}{{ fail "operator session erase requires ingestEdge.admission.mode=sync; async and drain have no writer-drain protocol (unless operatorSessionErase.stages=scoped with ingestEdge.s3EraseFence=true)" }}{{ end -}}
+{{- if and (ne .Values.ingestEdge.uploadDirect.mode "off") (not $scoped) }}{{ fail "operator session erase requires ingestEdge.uploadDirect.mode=off (HISTORY_UPLOAD_DIRECT must remain off unless operatorSessionErase.stages=scoped with ingestEdge.s3EraseFence=true)" }}{{ end -}}
 {{- if not .Values.sessionReadApi.enabled }}{{ fail "operator session erase requires sessionReadApi.enabled=true so every read replica enforces the permanent fence" }}{{ end -}}
 {{- if .Values.sessionReadApi.search.clickhouse.enabled }}{{ fail "operator session erase requires sessionReadApi.search.clickhouse.enabled=false; the eraser supports only PostgreSQL or OpenSearch projections" }}{{ end -}}
 {{- if and .Values.alleyoop.deployment.enabled (gt (int .Values.alleyoop.ingest.replicas) 0) }}{{ fail "operator session erase requires every legacy ingest Deployment scaled to zero; only the fenced ingestEdge may write canonical storage" }}{{ end -}}
@@ -275,6 +307,9 @@ session signs the eraser's S3 (s3Credentials.mode=role) and/or OpenSearch (opens
 - { name: SESSION_ERASE_WORKER_TRANSITION, value: "1" }
 {{- end }}
 {{- $erase := .Values.operatorSessionErase -}}
+{{- if eq (include "sessions-pipeline.operatorSessionErase.scoped" .) "true" }}
+- { name: SESSION_ERASE_STAGES, value: scoped }
+{{- end }}
 {{- if $erase.api.enabled }}
 - { name: SESSION_ERASE_API_ENABLED, value: "1" }
 {{- if eq (dig "ownerEnabled" false $erase.api) true }}
