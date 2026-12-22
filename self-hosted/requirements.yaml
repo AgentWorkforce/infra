@@ -11681,7 +11681,7 @@ entries:
     profiles: [relayfile-control]
     status: shipped
     provided_by: operator
-    verify: helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset
+    verify: helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset; with config.relayfileEnabled=false, only config.relaycontrolBaseUrl is required and config.relayfileBaseUrl must be empty
     sources:
       - "charts/relayfile-control/values.yaml"
       - "charts/relayfile-control/templates/configmap.yaml"

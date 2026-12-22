@@ -1724,7 +1724,7 @@ chart `relayfile-control` · values [`ci/default-values.yaml`](../charts/relayfi
 
 | | requirement | provided by | maps to | verify |
 | --- | --- | --- | --- | --- |
-| shipped | [Relayfile control target URLs](#req-relayfile-control-config) | operator | values `config.relayfileEnabled`, `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`; env `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL` | helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset |
+| shipped | [Relayfile control target URLs](#req-relayfile-control-config) | operator | values `config.relayfileEnabled`, `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`; env `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL` | helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset; with config.relayfileEnabled=false, only config.relaycontrolBaseUrl is required and config.relayfileBaseUrl must be empty |
 | shipped | [Relayfile control database URL and service secrets](#req-relayfile-control-credentials) | operator | values `existingSecret`, `secretKeys.*`; env `DATABASE_URL`, `RELAYFILE_INTERNAL_HMAC_SECRET`, `RELAYFILE_CONTROL_ADMIN_TOKEN`, `RELAYCONTROL_SERVICE_TOKEN`; Secret `<existingSecret>` keys `DATABASE_URL`, `RELAYFILE_INTERNAL_HMAC_SECRET`, `RELAYFILE_CONTROL_ADMIN_TOKEN`, `RELAYCONTROL_SERVICE_TOKEN` | helm template fails with "existingSecret is required" when it is unset; the pod starts without a CreateContainerConfigError and /readyz answers 200 |
 
 **Options (choose)**
@@ -2805,7 +2805,7 @@ RELAYFILE_BASE_URL (an http(s) URL; omitted with config.relayfileEnabled=false w
 - Provided by: operator
 - Values: `config.relayfileEnabled`, `config.relayfileBaseUrl`, `config.relaycontrolBaseUrl`
 - Env: `RELAYFILE_BASE_URL`, `RELAYCONTROL_BASE_URL`
-- Verify: helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset
+- Verify: helm template fails with "config.relayfileBaseUrl (RELAYFILE_BASE_URL) is required" or "config.relaycontrolBaseUrl (RELAYCONTROL_BASE_URL) is required" when one is unset; with config.relayfileEnabled=false, only config.relaycontrolBaseUrl is required and config.relayfileBaseUrl must be empty
 - Sources: [`charts/relayfile-control/values.yaml`](../charts/relayfile-control/values.yaml), [`charts/relayfile-control/templates/configmap.yaml`](../charts/relayfile-control/templates/configmap.yaml)
 
 #### req.relayfile-control.credentials
