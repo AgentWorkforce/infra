@@ -355,7 +355,12 @@ def render() -> str:
     # stage: charts. release.yml publishes only after every lint.yml job passes.
     lint_names = []
     for name, job in lint_src["jobs"].items():
-        fast = fast_job(job, stage="charts", needs=["gate"], env=lint_src.get("env"))
+        # Keep lint's fan-in behind the approved SHA, with the same prerequisites.
+        needs = ["gate", *("lint-" + dep for dep in job.get("needs", []))]
+        fast = fast_job(job, stage="charts", needs=needs, env=lint_src.get("env"))
+        if name == "static":
+            # Run the result check even after a failed shard, but never before approval.
+            fast["if"] = "always() && inputs.stage == 'charts' && needs.gate.result == 'success'"
         fast.setdefault("permissions", copy.deepcopy(lint_src["permissions"]))
         pin_checkouts(fast, replace_ref=set())
         jobs[f"lint-{name}"] = fast

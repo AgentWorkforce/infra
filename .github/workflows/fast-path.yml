@@ -694,6 +694,84 @@ jobs:
     permissions:
       contents: read
   lint-static:
+    if: always() && inputs.stage == 'charts' && needs.gate.result == 'success'
+    needs:
+    - gate
+    - lint-static-core
+    - lint-static-operator
+    - lint-static-okta
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+    - name: Require all static suites
+      shell: bash
+      env:
+        RESULTS: ${{ join(needs.*.result, ',') }}
+      run: |
+        echo "Static prerequisites: $RESULTS"
+        [[ "$RESULTS" =~ ^success(,success)*$ ]]
+    env:
+      HELM_VERSION: v4.3.1
+      KUBECONFORM_VERSION: v0.8.0
+      ESO_VERSION: v2.14.0
+    permissions:
+      contents: read
+  lint-static-operator:
+    if: inputs.stage == 'charts'
+    needs:
+    - gate
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.gate.outputs.sha }}
+    - uses: azure/setup-helm@v4
+      with:
+        version: ${{ env.HELM_VERSION }}
+    - name: Install self-hosted operator test dependencies
+      run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+    - name: Build operator test chart dependencies
+      run: |
+        helm repo add minio https://charts.min.io/ --force-update
+        helm dependency build charts/sessions-pipeline
+        helm dependency build charts/agent-relay
+    - name: Self-hosted operator script tests
+      run: scripts/selfhost/tests/run-tests.sh
+    env:
+      HELM_VERSION: v4.3.1
+      KUBECONFORM_VERSION: v0.8.0
+      ESO_VERSION: v2.14.0
+    permissions:
+      contents: read
+  lint-static-okta:
+    if: inputs.stage == 'charts'
+    needs:
+    - gate
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.gate.outputs.sha }}
+        fetch-depth: 0
+    - uses: azure/setup-helm@v4
+      with:
+        version: ${{ env.HELM_VERSION }}
+    - name: Install self-hosted operator test dependencies
+      run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+    - name: Require pinned Okta kit commit before offline tests
+      run: |
+        kit=scripts/selfhost/recipes/eks-rds-okta/update.sh
+        commit=$(sed -nE 's/^KIT_COMMIT="([0-9a-f]{40})"$/\1/p' "$kit")
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+        git cat-file -e "$commit^{commit}"
+    - name: EKS RDS Okta recipe tests
+      run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
+    env:
+      HELM_VERSION: v4.3.1
+      KUBECONFORM_VERSION: v0.8.0
+      ESO_VERSION: v2.14.0
+    permissions:
+      contents: read
+  lint-static-core:
     if: inputs.stage == 'charts'
     needs:
     - gate
@@ -734,10 +812,6 @@ jobs:
       run: ci/relaycast/render.sh
     - name: Install self-hosted operator test dependencies
       run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
-    - name: Self-hosted operator script tests
-      run: scripts/selfhost/tests/run-tests.sh
-    - name: EKS RDS Okta recipe tests
-      run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
     - name: Agent Relay doctor tests
       run: bash scripts/selfhost/doctor/tests/doctor.sh
     - name: Self-hosted support script tests
@@ -1120,6 +1194,9 @@ jobs:
     - gate
     - lint-azure-postgres-classifier
     - lint-static
+    - lint-static-operator
+    - lint-static-okta
+    - lint-static-core
     - lint-customer-release-gate
     - lint-agent-skill
     - lint-kind
