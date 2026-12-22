@@ -145,6 +145,13 @@ feature selection. */ -}}
 {{- $paths = append $paths $public -}}
 {{- end -}}
 {{- end -}}
+{{- /* Personal assistant pages, off unless the operator opts in. */ -}}
+{{- $assistants := get (.Values.ingress | default dict) "assistantPages" -}}
+{{- if not (or (kindIs "bool" $assistants) (kindIs "invalid" $assistants) (eq (toString $assistants) "")) }}{{ fail "ingress.assistantPages must be a boolean" }}{{ end -}}
+{{- if $assistants -}}
+{{- if include "relay-webapp.appInsidePublicPath" (dict "appPath" .Values.runtime.appPath "path" "/cloud/assistants") }}{{ fail "runtime.appPath overlaps /cloud/assistants; move the dashboard mount or turn off ingress.assistantPages" }}{{ end -}}
+{{- $paths = append $paths "/cloud/assistants" -}}
+{{- end -}}
 {{- if include "relay-webapp.singleHost" . }}{{ $paths = append $paths "/api" }}{{ end -}}
 {{- $paths | uniq | toJson -}}
 {{- end -}}

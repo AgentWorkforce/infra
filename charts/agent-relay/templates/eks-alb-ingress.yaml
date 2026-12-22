@@ -117,6 +117,7 @@ an absent or null key, but preserve an explicitly empty list. */ -}}
 {{- if ne (len $controlPaths) (len (uniq $controlPaths)) }}{{ fail "eksIngress.controlPaths must not repeat a path" }}{{ end -}}
 {{- include "agent-relay.validatePublicControlPaths" (dict "root" . "edge" "eksIngress" "paths" $controlPaths) -}}
 {{- if $computedControlPaths }}{{ $controlPaths = include "agent-relay.mountAwareControlPaths" (dict "root" . "paths" $controlPaths) | fromJsonArray }}{{ end -}}
+{{- $controlPaths = include "agent-relay.withAssistantPath" (dict "root" . "paths" $controlPaths) | fromJsonArray -}}
 {{- $flowsRoutes := list -}}
 {{- if $flows }}{{ range $r := list "flows" "workers" "workflows" }}{{ $flowsRoutes = append $flowsRoutes $r }}{{ end }}{{ end -}}
 {{- $deny := "backend: { service: { name: edge-deny, port: { name: use-annotation } } }" -}}

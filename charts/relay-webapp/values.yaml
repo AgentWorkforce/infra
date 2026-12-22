@@ -84,6 +84,10 @@ ingress:
   host: ""
   tls: []
   externalTls: false
+  # Send /cloud/assistants (the personal assistant pages) to Control. Turn on
+  # together with "assistants" in relay-control.selectedFeatures: this Ingress
+  # cannot read that list. The agent-relay chart's own ingresses follow it.
+  assistantPages: false
 
 serviceAccount:
   create: true

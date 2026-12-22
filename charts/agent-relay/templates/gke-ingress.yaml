@@ -586,7 +586,7 @@ spec:
         paths:
           # Control's MCP streams share the existing api BackendConfig timeout.
           {{- $dashboardContext := dict "Values" (merge (dict "global" .Values.global) (deepCopy $dashboard)) }}
-          {{- range include "relay-webapp.controlPaths" $dashboardContext | fromJsonArray }}
+          {{- range include "agent-relay.withAssistantPath" (dict "root" $ "paths" (include "relay-webapp.controlPaths" $dashboardContext | fromJsonArray)) | fromJsonArray }}
           - path: {{ . }}
             pathType: Prefix
             backend:

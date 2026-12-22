@@ -52,6 +52,7 @@ everything else there is denied, /internal and /admin explicitly. */ -}}
 {{- if not (kindIs "slice" $controlPaths) }}{{ fail "traefikIngress.controlPaths must be a list of paths" }}{{ end -}}
 {{- include "agent-relay.validatePublicControlPaths" (dict "root" . "edge" "traefikIngress" "paths" $controlPaths) -}}
 {{- if $computedControlPaths }}{{ $controlPaths = include "agent-relay.mountAwareControlPaths" (dict "root" . "paths" $controlPaths) | fromJsonArray }}{{ end -}}
+{{- $controlPaths = include "agent-relay.withAssistantPath" (dict "root" . "paths" $controlPaths) | fromJsonArray -}}
 {{- range $p := $controlPaths }}
 {{- if not (and (kindIs "string" $p) (regexMatch "^(/[-A-Za-z0-9._~%!$&'()+,;=:@]+)+$" $p)) }}{{ fail (printf "traefikIngress.controlPaths entry %v must be an absolute path such as /cloud/api: not \"/\", no trailing \"/\", \"//\", \"*\" or spaces" $p) }}{{ end -}}
 {{- end }}
@@ -96,7 +97,7 @@ spec:
       http:
         paths:
           {{- range $p := $controlPaths }}
-          {{- if has $p (list "/cloud/shared" "/connect" "/cloud/connect") }}
+          {{- if has $p (list "/cloud/shared" "/connect" "/cloud/connect" "/cloud/assistants") }}
           - { path: {{ $p | quote }}, pathType: Exact, {{ $svc.control }} }
           - { path: {{ printf "%s/" $p | quote }}, pathType: Prefix, {{ $svc.control }} }
           {{- else }}

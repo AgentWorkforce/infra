@@ -405,6 +405,17 @@ include `/cloud/shared` to serve `/cloud/shared/{token}` links under
 it; an operator-pinned list must include both paths or move the selection to
 `relay-control.selectedFeatures` before upgrading.
 
+The personal assistant API and its pages are opt-in and off by default. Add
+`assistants` to `relay-control.selectedFeatures` in the installs that should
+have them (Control must include migration 0149). That selection also sends
+`/cloud/assistants` to Control on the GKE, EKS and Traefik ingresses, including
+when `controlPaths` is pinned, and adds one path to the counts here. Without it,
+no assistant route is rendered. The dashboard's own Ingress cannot read the
+selection: also set `relay-webapp.ingress.assistantPages=true` there. If
+`SELFHOST_FEATURES` comes from `extraEnv.valueFrom`, the chart cannot see the
+selection and adds no route. Signed webhooks are sent only to the origins in
+Control's `SELFHOST_ASSISTANT_WEBHOOK_ORIGINS` (`relay-control.extraEnv`).
+
 The GKE dashboard rule has 14 Prefix paths in split-host mode and 15 in
 single-host mode. All Control paths reuse the `api` backend and its
 BackendConfig timeout (`gkeIngress.backends.api.timeoutSec`, default 3600).
