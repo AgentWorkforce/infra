@@ -290,7 +290,12 @@ each worker's `eraseFence.enforced`.
    `{"event":"session_erase_aws_role","outcome":"assumed"}` after the rollout.
    To move a store from its Secret to the role on a running install, disable
    the API and handoff, then byte deletion (Roll back), and enable byte
-   deletion again with the new mode. Verify a controlled erase removes the expected Locker
+   deletion again with the new mode. A scoped install (the direct-to-S3 path in step 1)
+   cannot turn byte deletion off while the fence stays on: the pipeline refuses
+   scoped stages without it. Disable the API and handoff, wait until no erase
+   receipt is pending, then change the mode in one upgrade with byte deletion
+   left on, and re-enable the API and handoff after the ingest logs
+   `"outcome":"assumed"` (role mode). Verify a controlled erase removes the expected Locker
    object versions and search rows while retaining an auditable receipt.
 5. Enable the ingest API and Control handoff together. In the umbrella chart,
    set Control's URL to the exact in-cluster ingest Service origin (for example
@@ -315,7 +320,17 @@ each worker's `eraseFence.enforced`.
 ## Roll back
 
 Disable the Control handoff and ingest erase API first, then byte deletion.
-Keep the fence enforced. Once erase jobs exist, removing fences can resurrect
+Keep the fence enforced.
+
+A scoped install (the direct-to-S3 path in Roll out step 1) rolls back only
+the Control handoff and the ingest erase API. Byte deletion, the scoped stages
+and the S3 erase fence stay on with the fence enforced: the chart and the
+pipeline refuse the fence on the S3 ledger without the S3 erase fence, and
+scoped stages without byte deletion. Leaving the direct-to-S3 path means
+turning off Control's grants (`relay-control.historyUpload.mode=off`),
+draining the upload inbox and the async admission inbox, and moving to a
+supported non-scoped composition. That is a separately planned change, not a
+rollback step. Once erase jobs exist, removing fences can resurrect
 stale bytes or projections and is not a supported rollback. Before any erase
 job exists, a failed upgrade may restore the recorded Helm revision and
 database snapshot. After the first erase job or receipt exists, preserve the
