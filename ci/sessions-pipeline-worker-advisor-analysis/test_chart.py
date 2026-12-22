@@ -365,7 +365,7 @@ class AdvisorAnalysis(unittest.TestCase):
                 self.assertEqual(e["LOCKER_AZURE_ACCOUNT_KEY"], {"secretKeyRef": {"name": "sessions-pipeline", "key": "LOCKER_AZURE_ACCOUNT_KEY"}})
                 for k in ("LOCKER_ACCESS_KEY_ID", "LOCKER_SECRET_ACCESS_KEY", "PIPELINE_RAW_PROVIDER"):
                     self.assertNotIn(k, e, c["name"])
-        self.assertEqual(seen, {"coordination-advisor", "hoopdb-migrate"})
+        self.assertEqual(seen, {"coordination-advisor", "work-groups-producer", "hoopdb-migrate"})
         # Analysis off: the Locker on Azure renders on its own.
         self.render(dict(self.AZ_LOCKER))
 

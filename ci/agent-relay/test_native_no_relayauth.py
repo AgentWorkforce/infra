@@ -239,7 +239,8 @@ class NativeNoRelayauth(unittest.TestCase):
             for container in pod.get('containers', []):
                 if container['image'] == services_image:
                     services_pods.append((workload['metadata']['name'], pod, container))
-        self.assertEqual(len(services_pods), 8)
+        # 9 with the default-on work-groups producer (sessions-pipeline 0.8.98).
+        self.assertEqual(len(services_pods), 9)
         for name, _, container in services_pods:
             env = {item['name']: item.get('value') for item in container.get('env', [])}
             self.assertEqual(env.get('READER_MAX_RULESET'), '10', name)

@@ -27,6 +27,8 @@ worker:
       replicas: 0
     bob-costas:
       replicas: 0
+    work-groups-producer:
+      replicas: 0
 runtimeRole:
   bootstrapJob:
     enabled: false

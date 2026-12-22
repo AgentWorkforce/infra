@@ -164,7 +164,7 @@ for chart in "${charts[@]}"; do
           }
           case $chart in
             session-ingest-api) expected_shared=1; component_env=INGEST_RETRY_LIMIT ;;
-            sessions-pipeline-worker) expected_shared=5; component_env=REFEREE_RETRY_LIMIT ;;
+            sessions-pipeline-worker) expected_shared=6; component_env=REFEREE_RETRY_LIMIT ;;
             *) err "$label: numeric env fixture is unsupported for $chart"; expected_shared=0; component_env=UNKNOWN ;;
           esac
           [ "$(count_quoted_env REDIS_PORT 6378)" -eq "$expected_shared" ] \

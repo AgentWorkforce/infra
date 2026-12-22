@@ -215,7 +215,7 @@ echo "services image: source $(cat "$HERE/services-commit"), generation $gen (pi
 prepare_ns flow-existing absent
 [ -z "$(psql_in flow-existing "SELECT 1 FROM pg_roles WHERE rolname IN ('session_directory_search_worker', '$RT')")" ] || { echo "flow-existing: a role is present before bootstrap"; exit 1; }
 full_render flow-existing | yq "$not_boot_job" | k -n flow-existing apply --server-side --force-conflicts --field-manager=role-test -f - >/dev/null
-[ "$(app_count flow-existing)" = 4 ] || { echo "flow-existing: expected 4 app Deployments"; exit 1; }
+[ "$(app_count flow-existing)" = 5 ] || { echo "flow-existing: expected 5 app Deployments (ingest, three stage workers, work-groups producer)"; exit 1; }
 mj=$(job_name flow-existing hoopdb-migrate)
 k -n flow-existing wait --for=condition=complete job -l app.kubernetes.io/component=locker-init --timeout=300s >/dev/null
 for i in $(seq 1 12); do  # 120s

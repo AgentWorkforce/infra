@@ -25,6 +25,10 @@ spec:
   # Never two advisors at once: cooldown and hourly cap are per process.
   strategy:
     type: Recreate
+  {{- else if eq $component "work-groups-producer" }}
+  # Never two producers at once: no leader election, process-local census cursor.
+  strategy:
+    type: Recreate
   {{- end }}
   selector:
     matchLabels:
@@ -108,14 +112,17 @@ spec:
             {{- if eq $component "coordination-advisor" }}
             {{- include "sessions-pipeline-worker.advisorEnv" $ | nindent 12 }}
             {{- end }}
+            {{- if eq $component "work-groups-producer" }}
+            {{- include "sessions-pipeline-worker.workGroupsProducerEnv" $ | nindent 12 }}
+            {{- end }}
             {{- if dig "eraseFence" "enforced" false $c }}
             - { name: SESSION_ERASE_FENCE_ENFORCED, value: "1" }
             {{- end }}
             {{- with $c.env }}
             {{- include "sessions-pipeline-worker.renderEnv" . | nindent 12 }}
             {{- end }}
-          {{- /* A dormant coordination-advisor (run=false) idles without serving the health port, so it gets no port or probes. */}}
-          {{- $probed := not (and (eq $component "coordination-advisor") (not $.Values.coordinationAdvisor.run)) }}
+          {{- /* A dormant coordination-advisor or work-groups-producer (run=false) idles without serving the health port, so it gets no port or probes. */}}
+          {{- $probed := not (or (and (eq $component "coordination-advisor") (not $.Values.coordinationAdvisor.run)) (and (eq $component "work-groups-producer") (not (dig "run" false ($.Values.workGroupsProducer | default dict))))) }}
           {{- with $.Values.workerHealth }}
           {{- if and .enabled $probed }}
           ports:

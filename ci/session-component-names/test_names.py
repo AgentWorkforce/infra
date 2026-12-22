@@ -104,7 +104,7 @@ class Names(unittest.TestCase):
         for release, override in [("first", ""), ("second", ""), ("third", "owned-workers")]:
             documents = render("sessions-pipeline-worker", ["-f", "charts/sessions-pipeline-worker/ci/default-values.yaml", "--set", "fullnameOverride=" + override], release=release)
             current = {item["metadata"]["name"] for item in documents if item["kind"] == "Deployment"}
-            self.assertEqual(len(current), 3)
+            self.assertEqual(len(current), 4)  # three stage workers and the default-on work-groups producer
             for previous in names:
                 self.assertTrue(current.isdisjoint(previous))
             if override:
@@ -169,7 +169,8 @@ class Names(unittest.TestCase):
             names = set(selector.split(","))
             matches = [item for item in documents if item["kind"] == "Deployment"
                        and item["metadata"]["labels"].get("app.kubernetes.io/name") in names]
-            self.assertEqual(len(matches), 4, "native admission/readiness CI must select ingest and all workers")
+            # ingest, the three stage workers and the default-on work-groups producer
+            self.assertEqual(len(matches), 5, "native admission/readiness CI must select ingest and all workers")
 
     def test_old_dependency_key_refused_instead_of_silent_new_storage(self):
         error = render(args=["--set", "locker.enabled=false"], success=False)
@@ -234,7 +235,7 @@ class Names(unittest.TestCase):
         self.assertTrue(render("sessions-pipeline-worker", args=args + ["--set", "legacyResourceNames=true"]))
         documents = render("sessions-pipeline-worker", args=args + ["--set", "acknowledgeWorkloadRename=true"])
         names = {item["metadata"]["name"] for item in documents if item["kind"] == "Deployment"}
-        self.assertTrue(all(any(name.endswith(public) for public in WORKERS) for name in names))
+        self.assertTrue(all(any(name.endswith(public) for public in [*WORKERS, "work-groups-producer"]) for name in names))
 
     def test_foundation_keeps_legacy_identity_output_and_adds_new_identity(self):
         output = (ROOT / "terraform/modules/aws/foundation/outputs.tf").read_text()
