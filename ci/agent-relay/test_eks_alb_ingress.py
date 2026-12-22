@@ -730,5 +730,59 @@ class EksReadinessRoute(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
+
+class ShepherdHistory(unittest.TestCase):
+    gate = 'relaygate.shepherdHistory'
+    edge = 'sessions-pipeline.ingestEdge.shepherdBatch'
+    token = 'relaygate.secrets.claimCheckToken.name=render-only'
+
+    def render(self, *args):
+        return subprocess.run([
+            'helm', 'template', 'agent-relay', CHART, '-n', 'ci', '--no-hooks',
+            '-f', CHART + '/values-gcp-proof.yaml',
+            '-f', CHART + '/ci/gate-sessions-eks-values.yaml', *args,
+        ], cwd=ROOT, capture_output=True, text=True)
+
+    def test_only_selected_api_containers_receive_switches(self):
+        for gate, edge in [(None, None), (False, False), (False, True), (True, False), (True, True)]:
+            with self.subTest(gate=gate, edge=edge):
+                options = [self.token]
+                if gate is not None:
+                    options.extend([self.gate + '=' + str(gate).lower(), self.edge + '=' + str(edge).lower()])
+                result = self.render('--set', ','.join(options))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+                deployments = {d['metadata']['name']: d for d in docs if d['kind'] == 'Deployment'}
+                for name, key, value, enabled in [
+                    ('relaygate', 'RELAYGATE_SHEPHERD_HISTORY', '1', gate),
+                    ('ingest-edge', 'RELAYHISTORY_SELFHOST_SHEPHERD_BATCH', 'true', edge),
+                ]:
+                    self.assertEqual(result.stdout.count(key), int(bool(enabled)))
+                    containers = deployments['agent-relay-' + name]['spec']['template']['spec']['containers']
+                    env = next(c['env'] for c in containers if c['name'] == name)
+                    if enabled:
+                        self.assertIn({'name': key, 'value': value}, env)
+                paths = [p for d in docs if d['kind'] == 'Ingress' for rule in d['spec']['rules']
+                         if rule.get('host') == 'history.gcp-proof.agentrelay.com'
+                         for p in rule['http']['paths'] if p['path'] == '/v1/delivery']
+                self.assertEqual(paths, [{'path': '/v1/delivery', 'pathType': 'Prefix',
+                                          'backend': {'service': {'name': 'agent-relay-relaygate',
+                                                                  'port': {'number': 8080}}}}])
+
+    def test_invalid_settings_refused(self):
+        for key in (self.gate, self.edge):
+            result = self.render('--set-string', key + '=false')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must be a boolean', result.stderr)
+        for option, reason in [
+            ('', 'secrets.claimCheckToken.name'),
+            (self.token + ',relaygate.control.introspectUrl=http://control/wrong', '/introspect'),
+            (self.token + ',relaygate.control.sessionIngestAudience=https://wrong.example', 'proxy.sessionsHosts'),
+        ]:
+            result = self.render('--set', self.gate + '=true' + (',' + option if option else ''))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

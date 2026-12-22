@@ -914,6 +914,8 @@ ingestEdge:
   # Serves the per-session erase on POST /v1/delivery/sessions/selection
   # (RELAYHISTORY_SELFHOST_SESSION_SELECTION). Needs pipeline migration 043910.
   sessionSelection: false
+  # Requires a compatible ingest-edge image and Control introspection.
+  shepherdBatch: false
   # Upload accounting ledger (pipeline decision 0005, INGEST_LEDGER). sql (the
   # default) renders nothing and keeps the SQL ledger. s3 renders INGEST_LEDGER=s3:
   # every admission path of this ingest (sync, async consumer, direct-upload

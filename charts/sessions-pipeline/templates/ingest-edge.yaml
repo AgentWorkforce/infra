@@ -84,6 +84,7 @@ loopback, or http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp
 {{- end -}}
 {{- end -}}
 {{- if not (kindIs "bool" $c.allowInClusterHttp) }}{{ fail "ingestEdge.allowInClusterHttp must be a boolean" }}{{ end -}}
+{{- if not (kindIs "bool" $c.shepherdBatch) }}{{ fail "ingestEdge.shepherdBatch must be a boolean" }}{{ end -}}
 {{- if hasKey $c "extraEnv" }}{{ fail "ingestEdge.extraEnv is not supported; use the managed configuration and Secret references" }}{{ end -}}
 {{- if not (kindIs "bool" $c.networkPolicy.enabled) }}{{ fail "ingestEdge.networkPolicy.enabled must be a boolean" }}{{ end -}}
 {{- $gateOnly := include "sessions-pipeline.gateOnly" . -}}
@@ -337,6 +338,9 @@ spec:
             {{- with include "sessions-pipeline.upstreamAssertion.env" . }}{{ . | nindent 12 }}{{ end }}
             {{- include "sessions-pipeline.scrubEngine" (dict "root" . "localReader" $c.readerMaxRuleset "localName" "ingestEdge.readerMaxRuleset") | nindent 12 }}
             - { name: RELAYHISTORY_SELFHOST_INGEST, value: "true" }
+            {{- if $c.shepherdBatch }}
+            - { name: RELAYHISTORY_SELFHOST_SHEPHERD_BATCH, value: "true" }
+            {{- end }}
             - { name: RELAYHISTORY_INGEST_PORT, value: {{ $c.port | quote }} }
             - { name: RELAYHISTORY_INGEST_ORIGIN, value: {{ $origin | quote }} }
             - { name: RELAYCONTROL_INTROSPECT_URL, value: {{ $introspect | quote }} }

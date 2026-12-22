@@ -95,6 +95,10 @@ spec:
           env:
             - name: PORT
               value: "8080"
+            {{- if .Values.shepherdHistory }}
+            - name: RELAYGATE_SHEPHERD_HISTORY
+              value: "1"
+            {{- end }}
             {{- if $pull }}
             # The policy comes from relay-control (signed, versioned); no file.
             - name: RELAYCONTROL_POLICY_URL

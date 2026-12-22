@@ -164,6 +164,21 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- end }}
 
 {{- define "relaygate.validate" -}}
+{{- if not (kindIs "bool" .Values.shepherdHistory) }}
+{{- fail "relaygate: shepherdHistory must be a boolean" }}
+{{- end }}
+{{- if .Values.shepherdHistory }}
+{{- $aud := trim .Values.control.sessionIngestAudience }}
+{{- if not (trim .Values.secrets.claimCheckToken.name) }}
+{{- fail "relaygate: shepherdHistory requires secrets.claimCheckToken.name" }}
+{{- end }}
+{{- if not (hasSuffix "/introspect" (trim .Values.control.introspectUrl)) }}
+{{- fail "relaygate: shepherdHistory requires control.introspectUrl ending in /introspect" }}
+{{- end }}
+{{- if not (and (hasPrefix "https://" $aud) (has (trimPrefix "https://" $aud) .Values.proxy.sessionsHosts)) }}
+{{- fail "relaygate: shepherdHistory requires an HTTPS control.sessionIngestAudience matching proxy.sessionsHosts" }}
+{{- end }}
+{{- end }}
 {{- if and (hasKey .Values "privateAdoption") (not (kindIs "invalid" .Values.privateAdoption)) (not (kindIs "bool" .Values.privateAdoption)) }}
 {{- fail "relaygate: privateAdoption must be a boolean" }}
 {{- end }}
