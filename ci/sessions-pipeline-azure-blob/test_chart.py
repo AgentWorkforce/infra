@@ -67,7 +67,7 @@ class AzureBlob(unittest.TestCase):
 
     def test_every_locker_reader_and_writer_on_the_container(self):
         services = self.locker_env(self.azure())
-        self.assertEqual(set(services), {"session-ingest", "session-pipeline-consumer", "session-pipeline-consumer-bootstrap", "hoopdb-migrate"})
+        self.assertEqual(set(services), {"session-ingest", "session-pipeline-consumer", "session-pipeline-consumer-bootstrap", "work-groups-producer", "hoopdb-migrate"})
         for name, env in services.items():
             with self.subTest(service=name):
                 self.assertEqual(env["LOCKER_PROVIDER"], "azure")

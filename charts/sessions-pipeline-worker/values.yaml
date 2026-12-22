@@ -465,6 +465,24 @@ components:
     resources:
       requests: { cpu: 25m, memory: 128Mi }
       limits: { memory: 512Mi }
+  # SERVICE=work-groups-producer (relayhistory-pipeline src/work-groups-producer,
+  # docs/session-intel-work-groups.md). On by default: work groups are always on.
+  # Needs a services image that has the service (relayhistory-pipeline 3647b4f3
+  # or later) and migrations 20261206210000 to 20261208012000. It publishes only
+  # for workspaces whose work_groups control rows are on (deny by default), so an
+  # install without those rows publishes nothing. See workGroupsProducer below.
+  # Keep at 1: no leader election, and its census cursor is process-local.
+  # 0 scales it down: required while operator session erase runs (the producer
+  # is not erase-fence aware, so the erase guard refuses it when active) and on
+  # native-consumer installs whose worker image is not the native image.
+  work-groups-producer:
+    fullnameOverride: ""
+    enabled: true
+    replicas: 1
+    env: []
+    resources:
+      requests: { cpu: 25m, memory: 128Mi }
+      limits: { memory: 512Mi }
   bob-costas:
     # Optional explicit Deployment identity; otherwise fullname-scoped.
     fullnameOverride: ""
@@ -529,6 +547,21 @@ coordinationAdvisor:
     to: []
     ports:
       - { protocol: TCP, port: 443 }
+
+# Settings for components.work-groups-producer (rendered only when that
+# component is enabled). Mirrors relayhistory-pipeline docs/selfhost-composition.md
+# (work-groups-producer row).
+workGroupsProducer:
+  # WORK_GROUPS_PRODUCER_ENABLED. true by default. false keeps the Deployment
+  # dormant (no health port or probes, no database) without removing it.
+  run: true
+  # READ_API_DIRECTORY_WORKSPACES for this pod: workspace ids, or ["*"] for every
+  # workspace. Empty publishes for none. The per-workspace work_groups control
+  # rows still gate publishing (docs/session-intel-controls.md).
+  workspaces: ["*"]
+  # WORK_GROUPS_PRODUCER_INTERVAL_SECONDS. Optional; null keeps the image
+  # default (120 s).
+  intervalSeconds: null
 
 # SERVICE=session-analysis: the session-analysis job processor as a pod
 # (relayhistory-pipeline docs/session-analysis-runner.md, "Chart values to

@@ -134,7 +134,8 @@ def compose(base, selected, operator, phase, observed_tenant=None):
             # Retain generic worker names; disabling them is not a drained
             # rename acknowledgement, and native workload names are separate.
             "worker": {"legacyResourceNames": True, "migrations": {"enabled": False}, "lockerInit": {"enabled": False}, "components": {
-                "hoopdb-indexer": {"enabled": False}, "bob-costas": {"enabled": False}, "referee": {"enabled": False}}},
+                "hoopdb-indexer": {"enabled": False}, "bob-costas": {"enabled": False}, "referee": {"enabled": False},
+                "work-groups-producer": {"enabled": False}}},
             "runtimeRole": {"bootstrapJob": {"enabled": False}}, "functionDefaultRevoke": {"bootstrapJob": {"enabled": False}}}})
     # Canonical object store credentials remain Secret references, including
     # the standalone reader's upstream extraEnv interface. Reserve all of

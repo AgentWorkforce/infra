@@ -365,7 +365,7 @@ class AdvisorAnalysis(unittest.TestCase):
                 self.assertEqual(e["LOCKER_AZURE_ACCOUNT_KEY"], {"secretKeyRef": {"name": "sessions-pipeline", "key": "LOCKER_AZURE_ACCOUNT_KEY"}})
                 for k in ("LOCKER_ACCESS_KEY_ID", "LOCKER_SECRET_ACCESS_KEY", "PIPELINE_RAW_PROVIDER"):
                     self.assertNotIn(k, e, c["name"])
-        self.assertEqual(seen, {"coordination-advisor", "hoopdb-migrate"})
+        self.assertEqual(seen, {"coordination-advisor", "work-groups-producer", "hoopdb-migrate"})
         # Analysis off: the Locker on Azure renders on its own.
         self.render(dict(self.AZ_LOCKER))
 
@@ -508,6 +508,77 @@ class AdvisorAnalysis(unittest.TestCase):
         self.render(merge(yaml.safe_load(yaml.safe_dump(self.AZ_LOCKER)), {"locker": {"provider": "blob", "endpoint": "https://x.example.com"}}), fail="locker.provider must be s3, gcs or azure")
         # Without any Secret name there is nowhere to read the key from.
         self.azure(top={"existingSecret": "", "hoopdb": {"existingSecret": "hoopdb"}}, fail="existingSecret is required")
+
+
+
+class WorkGroupsProducer(unittest.TestCase):
+    """work-groups-producer: on by default, dormant, disabled, scaled down, refusals."""
+
+    render = AdvisorAnalysis.render
+    env = staticmethod(AdvisorAnalysis.env)
+
+    def deployment(self, docs):
+        for d in docs:
+            if d["kind"] == "Deployment" and any(c["name"] == "work-groups-producer" for c in d["spec"]["template"]["spec"]["containers"]):
+                return d
+        return None
+
+    def test_on_by_default(self):
+        docs = self.render()
+        d = self.deployment(docs)
+        self.assertIsNotNone(d)
+        self.assertEqual(d["spec"]["replicas"], 1)
+        self.assertEqual(d["spec"]["strategy"], {"type": "Recreate"})
+        e = self.env(docs, "work-groups-producer")
+        self.assertEqual(e["SERVICE"], "work-groups-producer")
+        self.assertEqual(e["WORK_GROUPS_PRODUCER_ENABLED"], "true")
+        self.assertEqual(e["READ_API_DIRECTORY_WORKSPACES"], "*")
+        self.assertNotIn("WORK_GROUPS_PRODUCER_INTERVAL_SECONDS", e)
+        self.assertNotIn("WORK_GROUPS_PRODUCER_RUN_ONCE", e)
+
+    def test_workspaces_and_interval_render(self):
+        docs = self.render({"workGroupsProducer": {"workspaces": ["ws-a", "ws-b"], "intervalSeconds": 300}})
+        e = self.env(docs, "work-groups-producer")
+        self.assertEqual(e["READ_API_DIRECTORY_WORKSPACES"], "ws-a,ws-b")
+        self.assertEqual(e["WORK_GROUPS_PRODUCER_INTERVAL_SECONDS"], "300")
+
+    def test_dormant_has_no_ports_or_probes(self):
+        docs = self.render({"workGroupsProducer": {"run": False}})
+        self.assertEqual(self.env(docs, "work-groups-producer")["WORK_GROUPS_PRODUCER_ENABLED"], "false")
+        c = [c for c in self.deployment(docs)["spec"]["template"]["spec"]["containers"] if c["name"] == "work-groups-producer"][0]
+        for key in ("ports", "readinessProbe", "livenessProbe", "startupProbe"):
+            self.assertNotIn(key, c)
+        live = [c for c in self.deployment(self.render())["spec"]["template"]["spec"]["containers"] if c["name"] == "work-groups-producer"][0]
+        self.assertIn("readinessProbe", live)
+
+    def test_disabled_renders_no_deployment(self):
+        self.assertIsNone(self.deployment(self.render({"components": {"work-groups-producer": {"enabled": False}}})))
+
+    def test_zero_replicas_scale_down(self):
+        self.assertEqual(self.deployment(self.render({"components": {"work-groups-producer": {"replicas": 0}}}))["spec"]["replicas"], 0)
+
+    def test_refusals(self):
+        msg = "components.work-groups-producer.replicas must be 1, or 0"
+        for bad in (2, 1.5, "1", -1):
+            with self.subTest(replicas=bad):
+                self.render({"components": {"work-groups-producer": {"replicas": bad}}}, fail=msg)
+        self.render({"workGroupsProducer": {"run": "true"}}, fail="workGroupsProducer.run must be true or false")
+        self.render({"workGroupsProducer": {"workspaces": "*"}}, fail="workGroupsProducer.workspaces must be a list")
+        for bad in ([""], [7], [None]):
+            with self.subTest(workspaces=bad):
+                self.render({"workGroupsProducer": {"workspaces": bad}}, fail="workGroupsProducer.workspaces entries must be non-empty strings")
+        for bad in (0, -5, 1.5):
+            with self.subTest(interval=bad):
+                self.render({"workGroupsProducer": {"intervalSeconds": bad}}, fail="workGroupsProducer.intervalSeconds must be an integer >= 1")
+
+    def test_reserved_names(self):
+        for name in ("WORK_GROUPS_PRODUCER_ENABLED", "WORK_GROUPS_PRODUCER_INTERVAL_SECONDS", "WORK_GROUPS_PRODUCER_RUN_ONCE"):
+            with self.subTest(extraEnv=name):
+                self.render({"extraEnv": [{"name": name, "value": "x"}]}, fail="extraEnv must not set " + name)
+        for name in ("WORK_GROUPS_PRODUCER_ENABLED", "WORK_GROUPS_PRODUCER_INTERVAL_SECONDS", "WORK_GROUPS_PRODUCER_RUN_ONCE", "READ_API_DIRECTORY_WORKSPACES"):
+            with self.subTest(componentEnv=name):
+                self.render({"components": {"work-groups-producer": {"env": [{"name": name, "value": "x"}]}}},
+                            fail="components.work-groups-producer.env must not set " + name)
 
 
 if __name__ == "__main__":
