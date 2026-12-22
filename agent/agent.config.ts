@@ -76,9 +76,9 @@ export default defineLayeredAgent({
   relayDescription: "infra-ops layered lead: AWS, Cloudflare, GCP, PostHog and Azure operator for AgentWorkforce/infra",
   // Codex until the Anthropic credit is topped up (Khaliq, 2026-11-24). Must match
   // layered-agents infra/agents.ts (#69), which lets the host read this key.
-  // Low effort on the fast tier (kit 0.1.44): its turns are mostly approvals,
-  // routing and webhook triage (Khaliq, 2026-11-27).
-  lead: { harness: "codex", model: "gpt-6.3-astra", openaiKeyParam: `/relaycast-agent-host/${stage}/openai-api-key-infra-ops`, reasoningEffort: "low", serviceTier: "fast" },
+  // Request standard speed explicitly while this kit still defaults to fast.
+  // Keep low effort for approvals, routing and webhook triage.
+  lead: { harness: "codex", model: "gpt-6.3-astra", openaiKeyParam: `/relaycast-agent-host/${stage}/openai-api-key-infra-ops`, reasoningEffort: "low", serviceTier: "default" },
   names: { platformPrefix: `/relaycast-agent-host/${stage}` },
   // The A2A card the lead publishes on the relay (set_relay_agent_card), so a
   // peer can see what to hand it before delegating. Delivered by hot update.
