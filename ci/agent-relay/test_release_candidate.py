@@ -797,7 +797,8 @@ class ChartPushTest(unittest.TestCase):
             return mock.Mock(returncode=int(bool(error)), stdout=error)
 
         with mock.patch.object(self.push, "helm", helm), mock.patch.object(self.push.time, "sleep"), \
-                mock.patch("builtins.print"):
+                mock.patch("builtins.print") as output:
+            self.output = output
             self.push.publish(self.registry, "relay-control", "0.4.43", directory=self.package.parent)
 
     def test_retry_only_missing_destination_tag_and_verify_bytes(self):
@@ -841,6 +842,20 @@ class ChartPushTest(unittest.TestCase):
             with self.subTest(result=result), self.assertRaisesRegex(SystemExit, "push failed"):
                 self.publish([self.missing], [result])
         self.assertEqual(len(self.writes), 3)
+
+    def test_pull_and_push_diagnostics_use_only_safe_categories(self):
+        marker = "https://registry.invalid/?token=private-marker\n::warning::untrusted"
+        for message, cause in (("403 Forbidden", "access denied"), ("dial tcp", "connection error"),
+                               ("429", "rate limited"), ("x509", "TLS error"), ("i/o timeout", "timeout"),
+                               ("503", "registry unavailable"), ("404", "not found"), ("opaque", "unclassified Helm error")):
+            error = message + " " + marker
+            for operation, pulls, pushes in (("pull", [error], []), ("push", [self.missing], [error])):
+                with self.subTest(operation=operation, cause=cause):
+                    with self.assertRaises(SystemExit) as exc:
+                        self.publish(pulls, pushes)
+                    self.assertIn("Helm " + operation + " failed", str(exc.exception))
+                    self.assertIn(cause, str(exc.exception))
+                    self.assertNotRegex(str(exc.exception) + str(self.output.mock_calls), r"private-marker|::warning::|registry\.invalid")
 
     def test_bound_and_excluded_charts(self):
         with self.assertRaisesRegex(SystemExit, "unavailable"):

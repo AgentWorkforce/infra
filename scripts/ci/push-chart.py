@@ -14,8 +14,29 @@ TAG_MISSING = re.compile(r'Error: failed to perform "Tag" on destination: sha256
 BACKOFF = (5, 15, 30)
 
 
+def failure_category(output):
+    # A remote response can contain credentials, signed URLs or runner commands.
+    # Report only fixed labels. Classification never controls retries.
+    for category, pattern in (
+        ("access denied", r"\b(?:401|403|denied|forbidden|unauthorized|insufficient_scope)\b"),
+        ("rate limited", r"\b429\b|too many requests|toomanyrequests"),
+        ("TLS error", r"\btls\b|x509|certificate"),
+        ("timeout", r"timeout|timed out|deadline exceeded"),
+        ("connection error", r"connection|dial tcp|no such host|network is unreachable|\beof\b"),
+        ("registry unavailable", r"\b5[0-9]{2}\b|service unavailable"),
+        ("not found", r"\b404\b|not found|manifest_unknown"),
+    ):
+        if re.search(pattern, output, re.IGNORECASE):
+            return category
+    return "unclassified Helm error"
+
+
 def helm(*args):
-    return subprocess.run(["helm", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+    try:
+        return subprocess.run(["helm", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", timeout=180)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"Helm {args[0]} failed (timeout)") from None
 
 
 def digest(path):
@@ -41,7 +62,7 @@ def publish(registry, chart, version, *, directory=Path('.oci-packages')):
             if pull.returncode:
                 if pull.stdout.strip() == f'Error: failed to perform "FetchReference" on source: {ref}: not found':
                     return False
-                raise SystemExit(f"{ref}: cannot verify tag, refusing to push")
+                raise SystemExit(f"{ref}: cannot verify tag (Helm pull failed: {failure_category(pull.stdout)}), refusing to push")
             if digest(Path(folder) / package.name) != expected:
                 raise SystemExit(f"{ref}: package mismatch, refusing to overwrite")
             print(f"Verified {ref} chart sha256:{expected.hex()}")
@@ -56,7 +77,6 @@ def publish(registry, chart, version, *, directory=Path('.oci-packages')):
             raise SystemExit(f"{ref}: local package changed")
         print(f"Publishing {ref} (attempt {attempt})", flush=True)
         result = helm("push", str(package), registry)
-        print(result.stdout, end="")
         if not result.returncode:
             # Success: allow delayed visibility but never write again.
             for wait in (0, *BACKOFF):
@@ -65,7 +85,8 @@ def publish(registry, chart, version, *, directory=Path('.oci-packages')):
                     return
             break
         if not TAG_MISSING.fullmatch(result.stdout.strip()):
-            raise SystemExit(f"{ref}: Helm push failed")
+            raise SystemExit(f"{ref}: Helm push failed ({failure_category(result.stdout)})")
+        print(f"{ref}: destination tag not visible, rechecking in {delay}s", flush=True)
         time.sleep(delay)
         if verified():
             return
