@@ -172,9 +172,13 @@ jobs:
           tools/scripts/selfhost/ci-deploy-run.sh start "$PROJECT" "$BUCKET" "apply-bundles/$RUN_ID.tgz" \
             "$RUNNER_TEMP/bundle.tgz" "$RUNNER_TEMP/report" MODE=apply "EXPECT_REVISIONS=$REVISIONS" "${force[@]}" || rc=$?
           r="$RUNNER_TEMP/report"
-          { echo "## Apply (run $RUN_ID)"; echo; echo "Snapshot: \`$(tr '\n' ' ' < "$r/snapshot" 2>/dev/null)\`"; echo;
-            echo '```'; cat "$r/state.jsonl" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          [ $rc = 0 ] || echo "::error::apply failed. Roll back with mode=rollback, the release and its previous revision (in plan.md)."
+          { echo "## Apply (run $RUN_ID)"; echo; echo "Snapshot: \`$(tr '\n' ' ' 2>/dev/null < "$r/snapshot" || echo unavailable)\`"; echo;
+            echo '```'; cat "$r/state.jsonl" 2>/dev/null || echo "State report unavailable"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            # An incomplete report may follow a successful deployment.
+            echo "::error::Apply did not finish cleanly. Check CodeBuild, Helm history and live health before retrying or rolling back."
+            echo "For a Control cutover, have the recovery operator check the Deployment marker and migration Job. Keep old writers offline until schema compatibility is verified." >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit $rc
       - *upload
 
