@@ -295,6 +295,33 @@ class Shepherds(Base):
         del v["shepherds"]["history"]["ingestSecret"]
         self.refused(v, "shepherds.history")
 
+    def test_listener_key_is_never_projected_as_another_control_credential(self):
+        name = "internal-server"
+        v = self.values()
+        v["introspection"] = {"tlsSecret": name}
+        v["secretKeys"] = {"introspectSecret": "introspect-secret"}
+        for setting, overlay in [
+            ("integrations.github", {"integrations": {"github": {"existingSecret": name,
+             "clientIdKey": "tls.crt", "clientSecretKey": "tls.key"}}}),
+            ("analytics", {"analytics": {"existingSecret": name}}),
+            ("sessionErasureApi", {"sessionErasureApi": {"enabled": True, "url": "https://erase.example.test",
+                                                          "existingSecret": name}}),
+            ("postgresCa", {"postgresCa": {"enabled": True, "secret": name, "key": "tls.key"}}),
+            ("desktopFeed", {"desktopFeed": {"signingKeys": {"existingSecret": name}}}),
+            ("historyUpload", {"historyUpload": {"credentials": {"existingSecret": name}}}),
+            ("imagePullSecrets", {"imagePullSecrets": [{"name": name}]}),
+            ("ingress.tls", {"ingress": {"tls": [{"secretName": name}]}}),
+        ]:
+            with self.subTest(setting=setting):
+                self.refused({**v, **overlay}, "distinct from " + setting)
+        # A public CA ConfigMap remains a different Kubernetes object.
+        self.ok({**v, "postgresCa": {"enabled": True, "configMap": name, "key": "ca.crt"}})
+        v["mcpEvents"] = {"enabled": True}
+        v["shepherds"] = {"bindings": {"name": "pins-v1", "key": "bindings.json"},
+                          "history": {"gateSecret": {"name": name, "key": "another-key"},
+                                      "ingestSecret": {"name": "history-ingest", "key": "secret"}}}
+        self.refused(v, "distinct from introspection.tlsSecret")
+
     def test_history_secrets_cannot_alias_ca_or_other_control_secrets(self):
         history = {"gateSecret": {"name": "history-gate", "key": "gate"},
                    "ingestSecret": {"name": "history-ingest", "key": "ingest"}}

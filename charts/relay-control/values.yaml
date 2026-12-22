@@ -498,6 +498,9 @@ shepherds: {}
 introspection:
   # Optional dedicated kubernetes.io/tls Secret for internal TCP 8443 only.
   tlsSecret: ""
+  # Standalone same-namespace client Helm releases. Empty selects this release.
+  gateRelease: ""
+  ingestRelease: ""
   audiences: []
   # Optional separate Secret for the existing introspection credential. Keep
   # secretKeys.introspectSecret empty when using this reference. Only the API

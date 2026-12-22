@@ -106,13 +106,17 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- $tlsSecret := .Values.introspection.tlsSecret -}}
 {{- if and (hasKey .Values.introspection "tlsSecret") (not (kindIs "string" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Secret name" }}{{ end -}}
 {{- if $tlsSecret -}}
+{{- range $field := list "gateRelease" "ingestRelease" -}}
+{{- $name := get $.Values.introspection $field -}}
+{{- if or (not (kindIs "string" $name)) (and $name (or (gt (len $name) 53) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)))) }}{{ fail (printf "introspection.%s must be a Helm release name" $field) }}{{ end -}}
+{{- end -}}
 {{- if or (gt (len $tlsSecret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Kubernetes Secret name" }}{{ end -}}
 {{- if not (and (kindIs "bool" .Values.networkPolicy.enabled) .Values.networkPolicy.enabled) }}{{ fail "introspection.tlsSecret requires networkPolicy.enabled=true" }}{{ end -}}
 {{- if or (eq (int .Values.server.port) 8443) (eq (int .Values.service.port) 8443) }}{{ fail "port 8443 is reserved for introspection.tlsSecret" }}{{ end -}}
 {{- if not (or .Values.secretKeys.introspectSecret .Values.introspection.existingSecret) }}{{ fail "introspection.tlsSecret requires the introspection credential" }}{{ end -}}
-{{- $ca := include "relay-control.postgresCa" . | fromJson -}}
-{{- if has $tlsSecret (list .Values.existingSecret $ca.secret .Values.introspection.existingSecret (dig "githubApp" "privateKeySecret" "name" "" $shepherds)) }}{{ fail "introspection.tlsSecret requires a dedicated Secret" }}{{ end -}}
-{{- range .Values.ingress.tls }}{{ if eq .secretName $tlsSecret }}{{ fail "introspection.tlsSecret must not be used for public ingress" }}{{ end }}{{ end -}}
+{{- range $path, $name := include "relay-control.otherSecretNames" . | fromJson -}}
+{{- if and $name (eq $tlsSecret (toString $name)) }}{{ fail (printf "introspection.tlsSecret needs a dedicated Secret distinct from %s" $path) }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.secretKeys.mcpProviderEventsToken (not $mcpEvents.enabled) }}{{ fail "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled (Control reads the provider events credential only with SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
@@ -872,4 +876,38 @@ listener (relay-control.sessionReadApiUrl). */ -}}
 (/internal/v1/mcp/events/provider): mcpEvents.enabled with the provider key. */ -}}
 {{- define "relay-control.mcpProviderEventsMounted" -}}
 {{- if and (dig "enabled" false (.Values.mcpEvents | default dict)) .Values.secretKeys.mcpProviderEventsToken }}true{{ end -}}
+{{- end -}}
+
+{{/* Shared by introspection TLS and shepherd history. The latter also checks
+its own pair of credentials against each other and the TLS Secret. */}}
+{{- define "relay-control.otherSecretNames" -}}
+{{- /* Compare Secret objects, never just keys. postgresCa mounts the selected key
+as a public certificate in the migration Job as well as the API. */ -}}
+{{- $ca := include "relay-control.postgresCa" . | fromJson -}}
+{{- $policy := dig "relaygate" "controlPolicy" dict (.Values.global | default dict) -}}
+{{- $other := dict
+  "existingSecret" .Values.existingSecret
+  "postgresCa.secret" $ca.secret
+  "introspection.existingSecret" .Values.introspection.existingSecret
+  "shepherds.githubApp.privateKeySecret" (dig "githubApp" "privateKeySecret" "name" "" (.Values.shepherds | default dict))
+  "analytics.existingSecret" (.Values.analytics | default dict).existingSecret
+  "sessionErasureApi.existingSecret" (.Values.sessionErasureApi | default dict).existingSecret
+  "desktopFeed.signingKeys.existingSecret" (dig "signingKeys" "existingSecret" "" (.Values.desktopFeed | default dict))
+  "historyUpload.credentials.existingSecret" (dig "credentials" "existingSecret" "" (.Values.historyUpload | default dict))
+  "historyUpload.witness.existingSecret" (dig "witness" "existingSecret" "" (.Values.historyUpload | default dict))
+  "global.relaygate.controlPolicy.adminToken" (dig "adminToken" "name" "" $policy)
+  "global.relaygate.controlPolicy.policySecret" (dig "policySecret" "name" "" $policy) -}}
+{{- range $name, $integration := (.Values.integrations | default dict) -}}
+{{- $_ := set $other (printf "integrations.%s.existingSecret" $name) $integration.existingSecret -}}
+{{- end -}}
+{{- range $name, $writer := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- $_ := set $other (printf "relaygateSessionAccess.%s" $name) $writer.name -}}
+{{- end -}}
+{{- range $i, $pull := (.Values.imagePullSecrets | default list) -}}
+{{- $_ := set $other (printf "imagePullSecrets[%d]" $i) $pull.name -}}
+{{- end -}}
+{{- range $i, $tls := (.Values.ingress.tls | default list) -}}
+{{- $_ := set $other (printf "ingress.tls[%d]" $i) $tls.secretName -}}
+{{- end -}}
+{{- $other | toJson -}}
 {{- end -}}

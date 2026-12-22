@@ -3431,7 +3431,7 @@ compatibility:
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
       images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
-      notes: "Adds opt-in internal Control TLS on TCP 8443 restricted to same-release relaygate and ingest. Requires a compatible Control image and dedicated TLS Secret. Images unchanged."
+      notes: "Adds opt-in internal Control TLS on TCP 8443 restricted to selected same-namespace relaygate and ingest releases. Requires a compatible Control image and dedicated TLS Secret. Images unchanged."
     - id: agent-relay-0.7.158
       status: planned
       current: false
@@ -11758,12 +11758,26 @@ entries:
       - charts/relaygate/templates/relaygate.yaml
       - charts/relaygate/templates/_helpers.tpl
 
+  - id: opt.agent-relay.introspection-tls
+    kind: option
+    title: Dedicated Control TLS identity across the release
+    description: 'When the internal Control listener is enabled, reserve its TLS Secret for the API. Do not share it with GKE or Traefik ingress, relaygate or ingest credentials. Built-in clients use the umbrella release label and must point their trust settings to its Control Service.'
+    chart: agent-relay
+    values: [gkeIngress.tlsSecretName, traefikIngress.tlsSecretName, relaygate.secrets]
+    profiles: [agent-relay, agent-relay-aks-native]
+    status: shipped
+    provided_by: operator
+    default: off
+    choices: [{ value: off }, { value: on }]
+    verify: ci/agent-relay/test_eks_alb_ingress.py rejects listener key reuse before either client switches.
+    sources: [charts/agent-relay/templates/_helpers.tpl, ci/agent-relay/test_eks_alb_ingress.py]
+
   - id: opt.relay-control.introspection-tls
     kind: option
     title: Internal Control introspection TLS for relay-control
-    description: 'Requires a compatible Control image, dedicated TLS Secret, enforcing NetworkPolicy and internal DNS certificate. Restricted to same-release relaygate and ingest pods. See docs/self-hosted-relaygate.md.'
+    description: 'Requires a compatible Control image, dedicated TLS Secret, enforcing NetworkPolicy and internal DNS certificate. Restricted to same-namespace relaygate and ingest pods. Set gateRelease and ingestRelease for separate Helm releases. See docs/self-hosted-relaygate.md.'
     chart: relay-control
-    values: [introspection.tlsSecret]
+    values: [introspection.tlsSecret, introspection.gateRelease, introspection.ingestRelease]
     env: [RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE, RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE]
     secrets:
       - name: "<introspection.tlsSecret>"

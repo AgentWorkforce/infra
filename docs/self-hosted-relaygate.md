@@ -147,8 +147,13 @@ TLS listener before applying the first step.
    ```
 
    The ClusterIP Service gains TCP 8443. No new public route is created.
-   The ingress rule selects same-namespace pods with this release's
-   instance label and the standard relaygate or ingest-edge labels. Verify
+   The ingress rule selects same-namespace pods with the standard
+   relaygate or ingest-edge labels and defaults to the current Helm
+   release. For separate installs, set `introspection.gateRelease` and
+   `introspection.ingestRelease` on Control to the client Helm release
+   names (for example `relaygate` and `sessions-pipeline`). Keep the
+   relaygate workload name unchanged. Never share the server Secret
+   with ingress, OAuth integrations or client credentials. Verify
    that the cluster enforces NetworkPolicy, no additional policy allows
    other callers, and caller egress permits this connection. From an
    authorized pod verify the chain and DNS name on port 8443 before

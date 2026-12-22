@@ -749,14 +749,14 @@ class ShepherdHistory(unittest.TestCase):
     def setUp(self):
         self.rules = yaml.safe_load((ROOT / self.fixture).read_text())['relaygate']['policy']['controlPrincipals']
 
-    def render(self, *args, pilot=False):
+    def render(self, *args, pilot=False, fixture=None):
         if pilot:
             # Render-only overlay after the gate image supports the new kind.
             args = (*args, '--set-json', 'relaygate.policy.controlPrincipals=' + json.dumps([*self.rules, self.pilot]))
         return subprocess.run([
             'helm', 'template', 'agent-relay', CHART, '-n', 'ci', '--no-hooks',
             '-f', CHART + '/values-gcp-proof.yaml',
-            '-f', self.fixture, *args,
+            '-f', fixture or self.fixture, *args,
         ], cwd=ROOT, capture_output=True, text=True)
 
     listener = 'relay-control.introspection.tlsSecret=control-internal-v1'
@@ -834,9 +834,72 @@ class ShepherdHistory(unittest.TestCase):
                 if name == 'ingest-edge':
                     self.assertIn({'name': 'SESSION_POSTGRES_CA_FILE', 'value': '/etc/session-ingest-postgres/ca.crt'}, c['env'])
 
+    def test_listener_first_rejects_public_ingress_and_client_aliases(self):
+        for fixture, ingress, name in [('gcp-proof-values.yaml', 'gkeIngress', 'internal-server'),
+                                        ('traefik-ingress-values.yaml', 'traefikIngress', 'agent-relay-tls')]:
+            with self.subTest(ingress=ingress):
+                options = ['relay-control.networkPolicy.enabled=true']
+                if ingress == 'gkeIngress':
+                    options.append(ingress + '.tlsSecretName=' + name)
+                path = CHART + '/ci/' + fixture
+                valid = self.render('--set', ','.join([self.listener, *options]), fixture=path)
+                self.assertEqual(valid.returncode, 0, valid.stderr)
+                options.append('relay-control.introspection.tlsSecret=' + name)
+                got = self.render('--set', ','.join(options), fixture=path)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn('distinct from ' + ingress + '.tlsSecretName', got.stderr)
+        for alias, reason in [
+            ('relaygate.imagePullSecrets[0].name=control-internal-v1', 'client imagePullSecrets'),
+            ('sessions-pipeline.ingestEdge.imagePullSecrets[0].name=control-internal-v1', 'client imagePullSecrets'),
+            ('relaygate.secrets.relaycontrolIntrospectSecret.name=control-internal-v1,'
+             'relaygate.secrets.relaycontrolIntrospectSecret.key=tls.key,'
+             'sessions-pipeline.ingestEdge.config.existingSecret=control-internal-v1,'
+             'sessions-pipeline.ingestEdge.config.introspectSecretKey=tls.key', 'relaygate.secrets'),
+            (self.gate_ref + '.name=control-internal-v1,' + self.gate + '=true,' + self.token, 'relaygate.secrets'),
+            (self.edge_ref + '.name=control-internal-v1,' + self.edge + '=true', 'ingestEdge credentials'),
+        ]:
+            with self.subTest(alias=alias):
+                got = self.render('--set', self.listener + ',' + alias, pilot=True)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn('distinct from ' + reason, got.stderr)
+
+    def test_standalone_tls_policy_matches_actual_client_release_labels(self):
+        origin = 'https://ci-relay-control.ci.svc.cluster.local:8443'
+        with_tls = [
+            ('ci', 'relay-control', 'default', 'introspection.tlsSecret=control-internal-v1,'
+             'secretKeys.introspectSecret=introspect-secret,introspection.gateRelease=gate-ci,'
+             'introspection.ingestRelease=history-ci'),
+            ('gate-ci', 'relaygate', 'control', 'control.caConfigMap=public-ca,control.introspectUrl='
+             + origin + '/internal/v1/auth/introspect'),
+            ('history-ci', 'sessions-pipeline', 'ingest-edge', 'ingestEdge.relaycontrol.caConfigMap=public-ca,'
+             'ingestEdge.relaycontrol.url=' + origin),
+        ]
+        pods = []
+        for release, chart, fixture, options in with_tls:
+            got = subprocess.run([
+                'helm', 'template', release, 'charts/' + chart, '-n', 'ci', '--no-hooks',
+                '-f', f'charts/{chart}/ci/{fixture}-values.yaml', '--set', options,
+            ], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            docs = [d for d in yaml.safe_load_all(got.stdout) if d]
+            if chart == 'relay-control':
+                policy = next(d for d in docs if d['kind'] == 'NetworkPolicy' and d['metadata']['name'] == 'ci-relay-control')
+                peers = policy['spec']['ingress'][1]['from']
+            else:
+                pods.extend(d['spec']['template']['metadata']['labels'] for d in docs if d['kind'] == 'Deployment')
+        self.assertEqual(len(peers), 2)
+        for peer, release in zip(peers, ['gate-ci', 'history-ci']):
+            self.assertEqual(set(peer), {'podSelector'})
+            labels = peer['podSelector']['matchLabels']
+            self.assertEqual(labels['app.kubernetes.io/instance'], release)
+            self.assertEqual(sum(labels.items() <= pod.items() for pod in pods), 1)
+
     def test_internal_tls_invalid_inputs_fail_closed(self):
         for args, reason in [
             ([self.gate_tls], 'tlsSecret'),
+            ([self.listener, 'relay-control.introspection.gateRelease=other'], 'gateRelease'),
+            ([self.listener, 'relay-control.introspection.ingestRelease=other'], 'ingestRelease'),
+            ([self.listener, 'relay-control.introspection.ingestRelease=*'], 'Helm release name'),
             ([self.listener, 'relay-control.networkPolicy.enabled=false'], 'networkPolicy.enabled'),
             ([self.listener, 'relay-control.service.port=8443'], '8443'),
             (['relay-control.introspection.tlsSecret=bad/name'], 'tlsSecret'),
