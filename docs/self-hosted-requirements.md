@@ -3785,6 +3785,8 @@ where that workspace's work_groups control rows are on. Needs a services image
 with the producer (relayhistory-pipeline 3647b4f3 or later) and migrations
 20261206210000 to 20261208012000; disable the component on an older image.
 WORK_GROUPS_PRODUCER_RUN_ONCE (the one-shot mode) is reserved and never rendered.
+Not erase-fence aware: set worker.components.work-groups-producer.replicas=0
+while operator session erase runs (the erase guard refuses it when active).
 
 - Default: `true`
 - Choices: `true`: Needs a services image with SERVICE=work-groups-producer (relayhistory-pipeline 3647b4f3 or later) and the work-groups migrations.; `false`

@@ -4,7 +4,8 @@
 {{- $comp := index .Values.components "work-groups-producer" | default dict -}}
 {{- $w := .Values.workGroupsProducer | default dict -}}
 {{- if $comp.enabled -}}
-{{- if not (has (int $comp.replicas) (list 0 1)) }}{{ fail "sessions-pipeline-worker: components.work-groups-producer.replicas must be 1, or 0 to scale it down (the producer has no leader election and its census cursor is process-local)" }}{{ end -}}
+{{- $r := $comp.replicas -}}
+{{- if not (and (or (kindIs "int" $r) (kindIs "int64" $r) (and (kindIs "float64" $r) (eq (floor $r) $r))) (has (int $r) (list 0 1))) }}{{ fail "sessions-pipeline-worker: components.work-groups-producer.replicas must be 1, or 0 to scale it down (the producer has no leader election and its census cursor is process-local)" }}{{ end -}}
 {{- if not (kindIs "bool" $w.run) }}{{ fail "sessions-pipeline-worker: workGroupsProducer.run must be true or false" }}{{ end -}}
 {{- if not (kindIs "slice" $w.workspaces) }}{{ fail "sessions-pipeline-worker: workGroupsProducer.workspaces must be a list" }}{{ end -}}
 {{- range $w.workspaces }}{{ if not (and (kindIs "string" .) (ne . "")) }}{{ fail "sessions-pipeline-worker: workGroupsProducer.workspaces entries must be non-empty strings (workspace ids or \"*\")" }}{{ end }}{{ end -}}

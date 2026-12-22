@@ -244,6 +244,10 @@ each worker's `eraseFence.enforced`.
    Note: Helm cannot see S3 bucket versioning, so the chart does not assert
    it; the operator preflight checks Locker bucket versioning at runtime.
 3. Enable the fence. Keep both API and byte deletion off.
+   - On both paths, scale the work-groups producer to zero first
+     (`worker.components.work-groups-producer.replicas: 0`; it is on by default
+     from sessions-pipeline 0.8.98). It is not erase-fence aware, so the erase
+     guard refuses it while active.
    - Path A: enable only `global.operatorSessionErase.fenceEnforced`.
    - Path B: in the same upgrade, enable all of these together:
      `global.operatorSessionErase.fenceEnforced`,

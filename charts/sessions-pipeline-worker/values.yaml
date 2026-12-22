@@ -472,6 +472,9 @@ components:
   # for workspaces whose work_groups control rows are on (deny by default), so an
   # install without those rows publishes nothing. See workGroupsProducer below.
   # Keep at 1: no leader election, and its census cursor is process-local.
+  # 0 scales it down: required while operator session erase runs (the producer
+  # is not erase-fence aware, so the erase guard refuses it when active) and on
+  # native-consumer installs whose worker image is not the native image.
   work-groups-producer:
     fullnameOverride: ""
     enabled: true
