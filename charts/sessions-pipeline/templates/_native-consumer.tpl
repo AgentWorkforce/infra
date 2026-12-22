@@ -18,7 +18,7 @@
 {{- if kindIs "map" $value -}}
 {{- range $key, $entry := $value -}}
 {{- if and (has $key (list "existingSecret" "secretName" "secret")) (kindIs "string" $entry) (eq $entry $owner) }}{{ fail "nativeConsumer owner bootstrap Secret must not be referenced by runtime workloads" }}{{ end -}}
-{{- if and (has $key (list "secretKeyRef" "secretRef" "nodePublishSecretRef" "secret")) (kindIs "map" $entry) -}}
+{{- if and (kindIs "map" $entry) (or (has $key (list "secretKeyRef" "secretRef" "nodePublishSecretRef" "secret")) (and (eq $key "shepherdSecret") $value.shepherdBatch)) -}}
 {{- if and (kindIs "string" $entry.name) (eq $entry.name $owner) }}{{ fail "nativeConsumer owner bootstrap Secret must not be referenced by runtime workloads" }}{{ end -}}
 {{- end -}}
 {{- if and (eq $key "imagePullSecrets") (kindIs "slice" $entry) -}}

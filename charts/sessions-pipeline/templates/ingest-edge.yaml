@@ -111,6 +111,15 @@ loopback, or http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp
 {{- if and $originPort (or (eq (int (trimPrefix ":" $originPort)) 443) (ne $originPort (printf ":%d" (int (trimPrefix ":" $originPort))))) }}{{ fail "ingestEdge.origin port must be normalized without leading zeros or the default HTTPS port" }}{{ end -}}
 {{- if and .Values.sessionReadApi.enabled (ne $origin .Values.sessionReadApi.origin) }}{{ fail "ingestEdge.origin must exactly equal sessionReadApi.origin when both services are enabled" }}{{ end -}}
 {{- $introspect := include "sessions-pipeline.ingestEdge.endpoint" (dict "name" "ingestEdge.relaycontrol.url" "url" $c.relaycontrol.url "allowHttp" $c.allowInClusterHttp) -}}
+{{- $trust := $c.relaycontrol.caConfigMap -}}
+{{- if and (hasKey $c.relaycontrol "caConfigMap") (not (kindIs "string" $trust)) }}{{ fail "ingestEdge.relaycontrol.caConfigMap must be a ConfigMap name" }}{{ end -}}
+{{- if $trust -}}
+{{- if or (gt (len $trust) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $trust)) }}{{ fail "ingestEdge.relaycontrol.caConfigMap must be a Kubernetes ConfigMap name" }}{{ end -}}
+{{- if not (regexMatch (printf "^https://[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]%s[.]svc[.]cluster[.]local:8443$" .Release.Namespace) $introspect) }}{{ fail "ingestEdge.relaycontrol.caConfigMap requires https://<service>.<namespace>.svc.cluster.local:8443" }}{{ end -}}
+{{- end -}}
+{{- $analyticsTrust := and $c.analytics.enabled $c.analytics.caConfigMap -}}
+{{- if and $trust $analyticsTrust (or (ne $c.analytics.caConfigMap $trust) (ne $c.analytics.caKey "ca.crt")) }}{{ fail "ingestEdge.relaycontrol.caConfigMap and analytics must share a combined ca.crt bundle" }}{{ end -}}
+{{- $mountTrust := and $trust (not $analyticsTrust) -}}
 {{- if not (kindIs "bool" $c.sessionSelection) }}{{ fail "ingestEdge.sessionSelection must be a boolean" }}{{ end -}}
 {{- if not (kindIs "bool" $c.heartbeatAccept) }}{{ fail "ingestEdge.heartbeatAccept must be a boolean" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $c.capturePolicyUploads)) (not (and (kindIs "string" $c.capturePolicyUploads) (has $c.capturePolicyUploads (list "report" "enforce")))) }}{{ fail (printf "ingestEdge.capturePolicyUploads must be null (unset), report or enforce, not %v (RELAYHISTORY_SELFHOST_CAPTURE_POLICY_UPLOADS)" $c.capturePolicyUploads) }}{{ end -}}
@@ -204,6 +213,31 @@ LOCKER_PROVIDER=azure at startup (vendorBindings without ownLocker, fefbc87c), s
 {{- $storeSecret := "" -}}
 {{- if and (not $podIdentity) (not $socket) (or (not $azure) $keyed) -}}
 {{- $storeSecret = required "ingestEdge.locker.existingSecret is required" $c.locker.existingSecret -}}
+{{- end -}}
+{{- if $c.shepherdBatch -}}
+{{- $sh := $c.shepherdSecret -}}
+{{- if or (not (kindIs "map" $sh)) (ne (len $sh) 2) (not (kindIs "string" $sh.name)) (not (kindIs "string" $sh.key)) -}}
+{{- fail "ingestEdge.shepherdSecret requires exactly name and key strings" -}}
+{{- end -}}
+{{- if or (gt (len $sh.name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $sh.name)) -}}
+{{- fail "ingestEdge.shepherdSecret.name must be a Kubernetes Secret name" -}}
+{{- end -}}
+{{- if or (gt (len $sh.key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" $sh.key)) (eq $sh.key ".") (hasPrefix ".." $sh.key) -}}
+{{- fail "ingestEdge.shepherdSecret.key must be a Kubernetes data key" -}}
+{{- end -}}
+{{- /* The erase API credential also goes to Control. Upstream verification
+keys can be shared by several readers. Neither may double as redemption. */ -}}
+{{- $erase := .Values.operatorSessionErase | default dict -}}
+{{- $otherSecrets := list $runtimeSecret $storeSecret
+  (dig "witness" "existingSecret" "" $upload)
+  (dig "jwtSecret" "existingSecret" "" $rth)
+  (dig "existingSecret" "" ($c.analytics | default dict))
+  (dig "api" "existingSecret" "" $erase)
+  (dig "bytes" "s3Credentials" "existingSecret" "" $erase)
+  (dig "bytes" "postgresSearch" "existingSecret" "" $erase)
+  (dig "bytes" "opensearch" "existingSecret" "" $erase)
+  (dig "relaygate" "upstreamAuth" "verify" "publicKeys" "secretName" "" (.Values.global | default dict)) -}}
+{{- if has $sh.name $otherSecrets }}{{ fail "ingestEdge.shepherdSecret needs a dedicated Secret" }}{{ end -}}
 {{- end -}}
 {{- $tls := $c.postgres.tlsProfile | default "custom-ca" -}}
 {{- if not (has $tls (list "supabase" "custom-ca")) }}{{ fail "ingestEdge.postgres.tlsProfile must be supabase or custom-ca" }}{{ end -}}
@@ -330,6 +364,9 @@ spec:
           ports:
             - { name: http, containerPort: {{ $c.port }}, protocol: TCP }
           env:
+            {{- if $mountTrust }}
+            - { name: NODE_EXTRA_CA_CERTS, value: /etc/control-trust/ca.crt }
+            {{- end }}
             {{- include "sessions-pipeline.analytics.env" $c.analytics | nindent 12 }}
             {{- if or .Values.global.operatorSessionErase.fenceEnforced .Values.operatorSessionErase.api.enabled .Values.operatorSessionErase.bytes.enabled }}
             {{- include "sessions-pipeline.operatorSessionErase.ingestEnv" . | nindent 12 }}
@@ -340,6 +377,9 @@ spec:
             - { name: RELAYHISTORY_SELFHOST_INGEST, value: "true" }
             {{- if $c.shepherdBatch }}
             - { name: RELAYHISTORY_SELFHOST_SHEPHERD_BATCH, value: "true" }
+            - name: RELAYHISTORY_SELFHOST_SHEPHERD_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml $c.shepherdSecret | nindent 18 }}
             {{- end }}
             - { name: RELAYHISTORY_INGEST_PORT, value: {{ $c.port | quote }} }
             - { name: RELAYHISTORY_INGEST_ORIGIN, value: {{ $origin | quote }} }
@@ -496,12 +536,21 @@ spec:
           resources:
             {{- toYaml $c.resources | nindent 12 }}
           volumeMounts:
+            {{- if $mountTrust }}
+            - { name: control-trust, mountPath: /etc/control-trust, readOnly: true }
+            {{- end }}
             {{- include "sessions-pipeline.analytics.mount" $c.analytics | nindent 12 }}
             - { name: tmp, mountPath: /tmp }
             {{- if eq $tls "custom-ca" }}
             - { name: postgres-ca, mountPath: /etc/session-ingest-postgres, readOnly: true }
             {{- end }}
       volumes:
+        {{- if $mountTrust }}
+        - name: control-trust
+          configMap:
+            name: {{ $trust | quote }}
+            items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
         {{- include "sessions-pipeline.analytics.volume" $c.analytics | nindent 8 }}
         - name: tmp
           emptyDir: { sizeLimit: 64Mi }

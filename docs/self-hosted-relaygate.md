@@ -122,6 +122,78 @@ claims. Keep them separate from the upload fallback and the admin Secret.
 Verify each workspace before switching traffic. Roll the pod when rotating
 the tokens. The default chart image predates this support.
 
+### Internal HTTPS for Control introspection
+
+The listener and additional trust mounts default to off. The following
+umbrella example assumes the Control Service is named `relay-control`, the
+namespace is `agent-relay` and the cluster domain is `cluster.local`.
+Replace the service and namespace in both URLs to match the release.
+Keep the existing Control credentials, public audience, policy URL and
+public ingress settings. Pin an image that supports Control's internal
+TLS listener before applying the first step.
+
+1. Provision a dedicated, versioned Kubernetes TLS Secret with `tls.crt`
+   (server certificate and intermediate chain) and `tls.key`. Its DNS SAN
+   must cover `relay-control.agent-relay.svc.cluster.local`. Only the
+   Control API mounts these files. Enable the listener first and wait for
+   all API replicas to roll out.
+
+   ```yaml
+   relay-control:
+     introspection:
+       tlsSecret: control-introspection-v1
+     networkPolicy:
+       enabled: true
+   ```
+
+   The ClusterIP Service gains TCP 8443. No new public route is created.
+   The ingress rule selects same-namespace pods with the standard
+   relaygate or ingest-edge labels and defaults to the current Helm
+   release. For separate installs, set `introspection.gateRelease` and
+   `introspection.ingestRelease` on Control to the client Helm release
+   names (for example `relaygate` and `sessions-pipeline`). Keep the
+   relaygate workload name unchanged. Never share the server Secret
+   with ingress, OAuth integrations or client credentials. Verify
+   that the cluster enforces NetworkPolicy, no additional policy allows
+   other callers, and caller egress permits this connection. From an
+   authorized pod verify the chain and DNS name on port 8443 before
+   switching clients. The existing HTTP probes do not test TLS.
+
+2. Provision a versioned ConfigMap containing only the public trust bundle
+   in `ca.crt`. Keep the listener values and add each client independently.
+
+   ```yaml
+   relaygate:
+     control:
+       caConfigMap: control-public-ca-v1
+       introspectUrl: https://relay-control.agent-relay.svc.cluster.local:8443/internal/v1/auth/introspect
+   sessions-pipeline:
+     ingestEdge:
+       relaycontrol:
+         caConfigMap: control-public-ca-v1
+         url: https://relay-control.agent-relay.svc.cluster.local:8443
+   ```
+
+   Gate needs the full introspection path. Ingest appends it to the bare
+   origin. Both derive the sibling shepherd endpoint from that path.
+   Gate also derives the membership endpoint. Verify ordinary and shepherd
+   calls on the new URLs without logging credentials or caller tokens.
+   The listener does not disable existing HTTP callers.
+
+   Node and Bun load `NODE_EXTRA_CA_CERTS` at process startup. Trust applies
+   to the entire client process, so restrict write access to these ConfigMaps.
+   When ingest analytics uses a custom CA, combine both public CA chains
+   in one `ca.crt` and point `ingestEdge.analytics.caConfigMap` and
+   `ingestEdge.relaycontrol.caConfigMap` at the same bundle with
+   `ingestEdge.analytics.caKey: ca.crt`. The PostgreSQL CA remains on its
+   separate mount. Keep private keys out of ConfigMaps and Helm values.
+
+For CA rotation, first deploy a versioned bundle trusting both chains,
+then switch the versioned server Secret and verify all replicas before
+removing the old CA from a new bundle. To roll back, restore the clients'
+previous protected transport and trust settings before removing the
+listener. If no protected transport remains, disable History first.
+
 ### Optional shepherd history delivery
 
 Both switches default to false. The chart upgrade keeps the existing images.
@@ -131,8 +203,41 @@ sessions-pipeline services images. Verify first-claim checks with the existing
 `relaygate.control.introspectUrl` to the Control endpoint ending in
 `/internal/v1/auth/introspect`. The gate uses the sibling
 `/internal/v1/auth/shepherd-history-introspect` endpoint. Keep the ingest
-edge's Control setting as a bare origin. Both services use their existing
-introspection credentials.
+edge's Control setting as a bare origin. Keep the usual introspection
+credential for ordinary requests.
+
+Before enabling History, verify transport protection for the gate credential
+and caller token on the internal gate-to-Control hop. Use HTTPS with
+certificate verification or an authenticated, encrypted transport such as
+a service mesh enforcing mutual TLS. Permit an HTTP introspection URL only
+inside that protected transport. Public Sessions TLS ends at the public edge.
+Protect the ingest-to-Control redemption hop as well. See
+[internal HTTPS for Control introspection](#internal-https-for-control-introspection)
+for the built-in TLS option.
+
+Provision two dedicated, independently generated credentials through the
+approved Secret provisioning process. Each must be at least 32 printable
+non-space ASCII characters and different from the general introspection
+credential. Never put credential values in Helm or Git. Use distinct,
+versioned Secret names. The gate credential authorizes only the gate check.
+The ingest credential authorizes only redemption. Control needs both on
+its API container. Do not use `extraEnv`, which also reaches migrations.
+
+First follow the [Control shepherd setup](../charts/relay-control/README.md#repository-shepherds-and-github-read-access).
+Configure hosted MCP OAuth with a public HTTPS URL and set
+`relay-control.mcpEvents.enabled=true` and `relay-control.mcpEvents.pump.enabled=true`.
+Merge these references into the existing Control settings, preserving
+approved bindings, GitHub settings and MCP events configuration. Keep
+capture off until all compatible services have rolled.
+
+```yaml
+relay-control:
+  shepherds:
+    bindings: { name: repo-shepherds-v1, key: bindings.json }
+    history:
+      gateSecret: { name: shepherd-history-gate-v1, key: secret }
+      ingestSecret: { name: shepherd-history-ingest-v1, key: secret }
+```
 
 After the compatible images are running, keep both switches off while
 updating the active gate policy. Append the rule below in the source the
@@ -165,19 +270,33 @@ even when the user and workspace match. Verify the rule with Explain using
 ```yaml
 relaygate:
   shepherdHistory: true
+  secrets:
+    shepherdHistorySecret: { name: shepherd-history-gate-v1, key: secret }
 sessions-pipeline:
   ingestEdge:
     shepherdBatch: true
+    shepherdSecret: { name: shepherd-history-ingest-v1, key: secret }
 ```
 
 Only relaygate gets `RELAYGATE_SHEPHERD_HISTORY=1`. Only the ingest-edge
-server gets `RELAYHISTORY_SELFHOST_SHEPHERD_BATCH=true`. The existing public
+server gets `RELAYHISTORY_SELFHOST_SHEPHERD_BATCH=true`. Check that
+`RELAYGATE_SHEPHERD_HISTORY_SECRET` is a required Secret key reference on
+the gate and Control API only. Check `RELAYHISTORY_SELFHOST_SHEPHERD_SECRET`
+on the ingest edge and Control API only. The umbrella checks reference
+agreement when both sides are configured. Standalone installs must check
+this explicitly. Helm cannot inspect the credential bytes.
+
+The existing public
 `POST /v1/delivery/batches` route goes through relaygate. Its HTTPS origin
 must equal both `relaygate.control.sessionIngestAudience` and the ingest
 edge's history origin, and the host must be in `relaygate.proxy.sessionsHosts`.
 Verify a pinned chat receives a durable HTTP 200 receipt for one history
-record. HTTP 202 means queued. To roll back, disable the chat's history sync
-in Control, then set both switches to false. Remove the shepherd rule and
+record. HTTP 202 means queued. A 422 is permanent and must never trigger
+automatic replay. To roll back, disable the chat's history sync in Control,
+then set both switches to false. Remove `relay-control.shepherds.history`
+once capture is off. For rotation, disable capture, roll all three services
+onto fresh versioned references, verify the rollout and re-enable capture.
+On rollback remove the shepherd rule and
 verify the remaining policy loads before downgrading relaygate. Older
 images reject the new kind.
 

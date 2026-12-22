@@ -103,6 +103,21 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- if and $mcpEvents.enabled (has (.Values.image.digest | default "") (list "sha256:1cb5bd714e7c9f326cfe107544b8b7125207c80a7e556ab8debf78a8b2167ad9")) }}{{ fail "mcpEvents.enabled needs a relay-control image built from source 35bb2bf (relay-control #420) or later; image.digest is relay-control 0.5.35, which predates it and serves no /cloud/api/v1/mcp/relay-events. Remove the image.digest override to use the chart default (0.5.45), or set a published image that includes it." }}{{ end -}}
 {{- include "relay-control.validateShepherds" . -}}
 {{- $shepherds := .Values.shepherds | default dict -}}
+{{- $tlsSecret := .Values.introspection.tlsSecret -}}
+{{- if and (hasKey .Values.introspection "tlsSecret") (not (kindIs "string" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Secret name" }}{{ end -}}
+{{- if $tlsSecret -}}
+{{- range $field := list "gateRelease" "ingestRelease" -}}
+{{- $name := get $.Values.introspection $field -}}
+{{- if or (not (kindIs "string" $name)) (and $name (or (gt (len $name) 53) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)))) }}{{ fail (printf "introspection.%s must be a Helm release name" $field) }}{{ end -}}
+{{- end -}}
+{{- if or (gt (len $tlsSecret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Kubernetes Secret name" }}{{ end -}}
+{{- if not (and (kindIs "bool" .Values.networkPolicy.enabled) .Values.networkPolicy.enabled) }}{{ fail "introspection.tlsSecret requires networkPolicy.enabled=true" }}{{ end -}}
+{{- if or (eq (int .Values.server.port) 8443) (eq (int .Values.service.port) 8443) }}{{ fail "port 8443 is reserved for introspection.tlsSecret" }}{{ end -}}
+{{- if not (or .Values.secretKeys.introspectSecret .Values.introspection.existingSecret) }}{{ fail "introspection.tlsSecret requires the introspection credential" }}{{ end -}}
+{{- range $path, $name := include "relay-control.otherSecretNames" . | fromJson -}}
+{{- if and $name (eq $tlsSecret (toString $name)) }}{{ fail (printf "introspection.tlsSecret needs a dedicated Secret distinct from %s" $path) }}{{ end -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.secretKeys.mcpProviderEventsToken (not $mcpEvents.enabled) }}{{ fail "secretKeys.mcpProviderEventsToken requires mcpEvents.enabled (Control reads the provider events credential only with SELFHOST_MCP_EVENTS=on)" }}{{ end -}}
 {{- if ne (int .Values.replicaCount) 1 }}{{ fail "replicaCount must be 1: the self-host API pilot has process-local login/device rate limits and is not HA" }}{{ end -}}
 {{- if not .Values.existingSecret }}{{ fail "existingSecret is required; inline credentials are not supported" }}{{ end -}}
@@ -206,6 +221,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_TELEMETRY_LEVEL" "SELFHOST_TELEMETRY_PROBES" "SELFHOST_TELEMETRY_TRANSPORT" "DATABASE_URL_FILE"
   "RELAYAUTH_API_KEY_FILE" "RELAYCAST_INTERNAL_SECRET_FILE" "SELFHOST_BOOTSTRAP_TOKEN_FILE" "SELFHOST_ENCRYPTION_KEY_FILE"
   "SELFHOST_ENCRYPTION_PREVIOUS_KEY_FILE" "SELFHOST_INTERNAL_TOKEN_FILE" "SELFHOST_OIDC_CLIENT_SECRET_FILE" "SELFHOST_SMTP_PASSWORD_FILE"
+  "RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE" "RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE"
   "SELFHOST_TELEMETRY_INSTALL_KEY_FILE" "RELAYCONTROL_INTROSPECT_SECRET_FILE" "SESSION_READ_API_SECRET_FILE"
   "SELFHOST_PASSWORD_PEPPER_FILE" "SELFHOST_SETUP_KEY_FILE" "SELFHOST_SIGNIN_METHODS" "SELFHOST_TRUSTED_PROXIES"
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"
@@ -237,7 +253,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- range .Values.extraEnv -}}
 {{- if not (kindIs "map" .) }}{{ fail "every extraEnv entry must be an object" }}{{ end -}}
 {{- if or (not (kindIs "string" .name)) (not .name) }}{{ fail "every extraEnv name must be a non-empty string" }}{{ end -}}
-{{- if or (regexMatch "^SELFHOST_SHEPHERD_GITHUB_APP_" .name) (and $shepherds (eq .name "SELFHOST_REPO_SHEPHERDS")) }}{{ fail "shepherds API settings must not appear in extraEnv" }}{{ end -}}
+{{- if or (regexMatch "^(RELAYGATE_SHEPHERD_HISTORY_SECRET|RELAYHISTORY_SELFHOST_SHEPHERD_SECRET)(_FILE)?$" .name) (regexMatch "^SELFHOST_SHEPHERD_GITHUB_APP_" .name) (and $shepherds (eq .name "SELFHOST_REPO_SHEPHERDS")) }}{{ fail "shepherds API settings must not appear in extraEnv" }}{{ end -}}
 {{- if regexMatch "^SELFHOST_HISTORY_UPLOAD_" .name }}{{ fail "SELFHOST_HISTORY_UPLOAD_* is managed by historyUpload" }}{{ end -}}
 {{- if regexMatch "^SELFHOST_ANALYTICS_" .name }}{{ fail "SELFHOST_ANALYTICS_* is managed by analytics and must not appear in extraEnv" }}{{ end -}}
 {{- if or (not (kindIs "string" .name)) (not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" (toString .name))) }}{{ fail "extraEnv.name must be a valid environment variable string" }}{{ end -}}
@@ -262,7 +278,9 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
 {{- if and (eq $fromKey "fieldRef") (or (not (kindIs "string" $src.fieldPath)) (not $src.fieldPath)) }}{{ fail "extraEnv valueFrom.fieldRef requires a non-empty string fieldPath" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (or (not (kindIs "string" $src.resource)) (not $src.resource)) }}{{ fail "extraEnv valueFrom.resourceFieldRef requires a non-empty string resource" }}{{ end -}}
 {{- if and (eq $fromKey "resourceFieldRef") (hasKey $src "containerName") }}{{ fail "extraEnv resourceFieldRef.containerName is not supported because api and migrate share these settings" }}{{ end -}}
+{{- if and $tlsSecret (eq $fromKey "secretKeyRef") (eq $src.name $tlsSecret) }}{{ fail "extraEnv must not reference introspection.tlsSecret" }}{{ end -}}
 {{- with $shepherds -}}
+{{- if and (eq $fromKey "secretKeyRef") .history (has $src.name (list .history.gateSecret.name .history.ingestSecret.name)) }}{{ fail "extraEnv must not reference API-only shepherd history Secrets" }}{{ end -}}
 {{- if and (eq $fromKey "secretKeyRef") .githubApp (eq $src.name .githubApp.privateKeySecret.name) }}{{ fail "extraEnv must not reference the shepherd GitHub Secret" }}{{ end -}}
 {{- if and (eq $fromKey "configMapKeyRef") (or (and (eq $src.name .bindings.name) (eq $src.key .bindings.key)) (and .githubApp (eq $src.name .githubApp.allowlist.name) (eq $src.key .githubApp.allowlist.key))) }}{{ fail "extraEnv must not reference an API-only shepherd ConfigMap key" }}{{ end -}}
 {{- end -}}
@@ -858,4 +876,38 @@ listener (relay-control.sessionReadApiUrl). */ -}}
 (/internal/v1/mcp/events/provider): mcpEvents.enabled with the provider key. */ -}}
 {{- define "relay-control.mcpProviderEventsMounted" -}}
 {{- if and (dig "enabled" false (.Values.mcpEvents | default dict)) .Values.secretKeys.mcpProviderEventsToken }}true{{ end -}}
+{{- end -}}
+
+{{/* Shared by introspection TLS and shepherd history. The latter also checks
+its own pair of credentials against each other and the TLS Secret. */}}
+{{- define "relay-control.otherSecretNames" -}}
+{{- /* Compare Secret objects, never just keys. postgresCa mounts the selected key
+as a public certificate in the migration Job as well as the API. */ -}}
+{{- $ca := include "relay-control.postgresCa" . | fromJson -}}
+{{- $policy := dig "relaygate" "controlPolicy" dict (.Values.global | default dict) -}}
+{{- $other := dict
+  "existingSecret" .Values.existingSecret
+  "postgresCa.secret" $ca.secret
+  "introspection.existingSecret" .Values.introspection.existingSecret
+  "shepherds.githubApp.privateKeySecret" (dig "githubApp" "privateKeySecret" "name" "" (.Values.shepherds | default dict))
+  "analytics.existingSecret" (.Values.analytics | default dict).existingSecret
+  "sessionErasureApi.existingSecret" (.Values.sessionErasureApi | default dict).existingSecret
+  "desktopFeed.signingKeys.existingSecret" (dig "signingKeys" "existingSecret" "" (.Values.desktopFeed | default dict))
+  "historyUpload.credentials.existingSecret" (dig "credentials" "existingSecret" "" (.Values.historyUpload | default dict))
+  "historyUpload.witness.existingSecret" (dig "witness" "existingSecret" "" (.Values.historyUpload | default dict))
+  "global.relaygate.controlPolicy.adminToken" (dig "adminToken" "name" "" $policy)
+  "global.relaygate.controlPolicy.policySecret" (dig "policySecret" "name" "" $policy) -}}
+{{- range $name, $integration := (.Values.integrations | default dict) -}}
+{{- $_ := set $other (printf "integrations.%s.existingSecret" $name) $integration.existingSecret -}}
+{{- end -}}
+{{- range $name, $writer := include "relay-control.relaygateSessionAccess" . | fromJson -}}
+{{- $_ := set $other (printf "relaygateSessionAccess.%s" $name) $writer.name -}}
+{{- end -}}
+{{- range $i, $pull := (.Values.imagePullSecrets | default list) -}}
+{{- $_ := set $other (printf "imagePullSecrets[%d]" $i) $pull.name -}}
+{{- end -}}
+{{- range $i, $tls := (.Values.ingress.tls | default list) -}}
+{{- $_ := set $other (printf "ingress.tls[%d]" $i) $tls.secretName -}}
+{{- end -}}
+{{- $other | toJson -}}
 {{- end -}}

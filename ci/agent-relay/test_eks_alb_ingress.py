@@ -732,6 +732,9 @@ class EksReadinessRoute(unittest.TestCase):
 
 
 class ShepherdHistory(unittest.TestCase):
+    gate_ref = 'relaygate.secrets.shepherdHistorySecret'
+    edge_ref = 'sessions-pipeline.ingestEdge.shepherdSecret'
+    dedicated = gate_ref + '.name=history-gate,' + edge_ref + '.name=history-ingest'
     gate = 'relaygate.shepherdHistory'
     edge = 'sessions-pipeline.ingestEdge.shepherdBatch'
     token = 'relaygate.secrets.claimCheckToken.name=render-only'
@@ -746,22 +749,183 @@ class ShepherdHistory(unittest.TestCase):
     def setUp(self):
         self.rules = yaml.safe_load((ROOT / self.fixture).read_text())['relaygate']['policy']['controlPrincipals']
 
-    def render(self, *args, pilot=False):
+    def render(self, *args, pilot=False, fixture=None):
         if pilot:
             # Render-only overlay after the gate image supports the new kind.
             args = (*args, '--set-json', 'relaygate.policy.controlPrincipals=' + json.dumps([*self.rules, self.pilot]))
         return subprocess.run([
             'helm', 'template', 'agent-relay', CHART, '-n', 'ci', '--no-hooks',
             '-f', CHART + '/values-gcp-proof.yaml',
-            '-f', self.fixture, *args,
+            '-f', fixture or self.fixture, *args,
         ], cwd=ROOT, capture_output=True, text=True)
+
+    listener = 'relay-control.introspection.tlsSecret=control-internal-v1'
+    origin = 'https://relay-control.ci.svc.cluster.local:8443'
+    gate_tls = ('relaygate.control.caConfigMap=internal-ca-v1,relaygate.control.introspectUrl='
+                + origin + '/internal/v1/auth/introspect')
+    edge_tls = ('sessions-pipeline.ingestEdge.relaycontrol.caConfigMap=internal-ca-v1,'
+                'sessions-pipeline.ingestEdge.relaycontrol.url=' + origin)
+    analytics = ','.join('sessions-pipeline.ingestEdge.analytics.' + v for v in [
+        'enabled=true', 'deploymentId=proof', 'collectorUrl=https://collector.example.test/v1/events',
+        'existingSecret=analytics', 'caConfigMap=internal-ca-v1'])
+
+    def test_internal_tls_listener_first_no_public_routes_or_migration_keys(self):
+        default = self.render()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertNotIn('introspect-tls', default.stdout)
+        self.assertNotIn('RELAYCONTROL_INTROSPECTION_TLS_', default.stdout)
+        result = self.render('--set', self.listener)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('control-trust', result.stdout)
+        self.assertEqual(result.stdout.count('control-internal-v1'), 1)
+        docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+        control = {d['kind']: d['spec'] for d in docs if d['metadata']['name'] == 'relay-control' and 'spec' in d}
+        service = control['Service']
+        self.assertEqual(service['type'], 'ClusterIP')
+        self.assertIn({'name': 'introspect-tls', 'port': 8443, 'targetPort': 'introspect-tls',
+                       'protocol': 'TCP'}, service['ports'])
+        for d in docs:
+            if d['kind'] == 'Ingress':
+                self.assertNotIn('8443', str(d['spec']))
+                self.assertNotIn('introspect-tls', str(d['spec']))
+        pod = control['Deployment']['template']['spec']
+        api = next(c for c in pod['containers'] if c['name'] == 'api')
+        vol = next(v for v in pod['volumes'] if v['name'] == 'introspection-tls')
+        self.assertEqual(vol['secret']['secretName'], 'control-internal-v1')
+        self.assertEqual(vol['secret']['defaultMode'], 0o440)
+        self.assertEqual(vol['secret']['items'], [{'key': key, 'path': key} for key in ('tls.crt', 'tls.key')])
+        mount = next(m for m in api['volumeMounts'] if m['name'] == vol['name'])
+        self.assertTrue(mount['readOnly'])
+        for container in pod.get('initContainers', []):
+            self.assertNotIn('introspection-tls', str(container))
+        for name, key in [('CERT', 'tls.crt'), ('KEY', 'tls.key')]:
+            self.assertIn({'name': 'RELAYCONTROL_INTROSPECTION_TLS_' + name + '_FILE',
+                           'value': mount['mountPath'] + '/' + key}, api['env'])
+        rules = control['NetworkPolicy']['ingress']
+        self.assertEqual(len(rules), 2)
+        self.assertEqual(rules[0]['ports'], [{'port': 'http'}])
+        self.assertEqual(rules[1]['ports'], [{'port': 8443, 'protocol': 'TCP'}])
+        self.assertEqual(rules[1]['from'], [{'podSelector': {'matchLabels': {
+            'app.kubernetes.io/name': name, 'app.kubernetes.io/instance': 'agent-relay',
+            **({'app.kubernetes.io/component': 'ingest-edge'} if name == 'session-ingest-edge' else {})
+        }}} for name in ('relaygate', 'session-ingest-edge')])
+
+    def test_internal_tls_clients_share_trust_and_preserve_database_ca(self):
+        for analytics in [False, True]:
+            args = [self.listener, self.gate_tls, self.edge_tls, self.token, self.dedicated,
+                    self.gate + '=true', self.edge + '=true']
+            if analytics:
+                args.append(self.analytics)
+            got = self.render('--set', ','.join(args), pilot=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            docs = [d for d in yaml.safe_load_all(got.stdout) if d]
+            for name, path in [('relaygate', '/internal/v1/auth/introspect'), ('ingest-edge', '')]:
+                pod = next(d['spec']['template']['spec'] for d in docs if d['kind'] == 'Deployment'
+                           and d['metadata']['name'] == 'agent-relay-' + name)
+                c = next(c for c in pod['containers'] if c['name'] == name)
+                self.assertIn({'name': 'RELAYCONTROL_INTROSPECT_URL', 'value': self.origin + path}, c['env'])
+                trust = [e['value'] for e in c['env'] if e['name'] == 'NODE_EXTRA_CA_CERTS']
+                self.assertEqual(len(trust), 1)
+                mount = next(m for m in c['volumeMounts'] if m['mountPath'] + '/ca.crt' == trust[0])
+                self.assertTrue(mount['readOnly'])
+                ca = next(v['configMap'] for v in pod['volumes'] if v['name'] == mount['name'])
+                self.assertEqual(ca['name'], 'internal-ca-v1')
+                self.assertEqual(ca['items'], [{'key': 'ca.crt', 'path': 'ca.crt'}])
+                if name == 'ingest-edge':
+                    self.assertIn({'name': 'SESSION_POSTGRES_CA_FILE', 'value': '/etc/session-ingest-postgres/ca.crt'}, c['env'])
+
+    def test_listener_first_rejects_public_ingress_and_client_aliases(self):
+        for fixture, ingress, name in [('gcp-proof-values.yaml', 'gkeIngress', 'internal-server'),
+                                        ('traefik-ingress-values.yaml', 'traefikIngress', 'agent-relay-tls')]:
+            with self.subTest(ingress=ingress):
+                options = ['relay-control.networkPolicy.enabled=true']
+                if ingress == 'gkeIngress':
+                    options.append(ingress + '.tlsSecretName=' + name)
+                path = CHART + '/ci/' + fixture
+                valid = self.render('--set', ','.join([self.listener, *options]), fixture=path)
+                self.assertEqual(valid.returncode, 0, valid.stderr)
+                options.append('relay-control.introspection.tlsSecret=' + name)
+                got = self.render('--set', ','.join(options), fixture=path)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn('distinct from ' + ingress + '.tlsSecretName', got.stderr)
+        for alias, reason in [
+            ('relaygate.imagePullSecrets[0].name=control-internal-v1', 'client imagePullSecrets'),
+            ('sessions-pipeline.ingestEdge.imagePullSecrets[0].name=control-internal-v1', 'client imagePullSecrets'),
+            ('relaygate.secrets.relaycontrolIntrospectSecret.name=control-internal-v1,'
+             'relaygate.secrets.relaycontrolIntrospectSecret.key=tls.key,'
+             'sessions-pipeline.ingestEdge.config.existingSecret=control-internal-v1,'
+             'sessions-pipeline.ingestEdge.config.introspectSecretKey=tls.key', 'relaygate.secrets'),
+            (self.gate_ref + '.name=control-internal-v1,' + self.gate + '=true,' + self.token, 'relaygate.secrets'),
+            (self.edge_ref + '.name=control-internal-v1,' + self.edge + '=true', 'ingestEdge credentials'),
+        ]:
+            with self.subTest(alias=alias):
+                got = self.render('--set', self.listener + ',' + alias, pilot=True)
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn('distinct from ' + reason, got.stderr)
+
+    def test_standalone_tls_policy_matches_actual_client_release_labels(self):
+        origin = 'https://ci-relay-control.ci.svc.cluster.local:8443'
+        with_tls = [
+            ('ci', 'relay-control', 'default', 'introspection.tlsSecret=control-internal-v1,'
+             'secretKeys.introspectSecret=introspect-secret,introspection.gateRelease=gate-ci,'
+             'introspection.ingestRelease=history-ci'),
+            ('gate-ci', 'relaygate', 'control', 'control.caConfigMap=public-ca,control.introspectUrl='
+             + origin + '/internal/v1/auth/introspect'),
+            ('history-ci', 'sessions-pipeline', 'ingest-edge', 'ingestEdge.relaycontrol.caConfigMap=public-ca,'
+             'ingestEdge.relaycontrol.url=' + origin),
+        ]
+        pods = []
+        for release, chart, fixture, options in with_tls:
+            got = subprocess.run([
+                'helm', 'template', release, 'charts/' + chart, '-n', 'ci', '--no-hooks',
+                '-f', f'charts/{chart}/ci/{fixture}-values.yaml', '--set', options,
+            ], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            docs = [d for d in yaml.safe_load_all(got.stdout) if d]
+            if chart == 'relay-control':
+                policy = next(d for d in docs if d['kind'] == 'NetworkPolicy' and d['metadata']['name'] == 'ci-relay-control')
+                peers = policy['spec']['ingress'][1]['from']
+            else:
+                pods.extend(d['spec']['template']['metadata']['labels'] for d in docs if d['kind'] == 'Deployment')
+        self.assertEqual(len(peers), 2)
+        for peer, release in zip(peers, ['gate-ci', 'history-ci']):
+            self.assertEqual(set(peer), {'podSelector'})
+            labels = peer['podSelector']['matchLabels']
+            self.assertEqual(labels['app.kubernetes.io/instance'], release)
+            self.assertEqual(sum(labels.items() <= pod.items() for pod in pods), 1)
+
+    def test_internal_tls_invalid_inputs_fail_closed(self):
+        for args, reason in [
+            ([self.gate_tls], 'tlsSecret'),
+            ([self.listener, 'relay-control.introspection.gateRelease=other'], 'gateRelease'),
+            ([self.listener, 'relay-control.introspection.ingestRelease=other'], 'ingestRelease'),
+            ([self.listener, 'relay-control.introspection.ingestRelease=*'], 'Helm release name'),
+            ([self.listener, 'relay-control.networkPolicy.enabled=false'], 'networkPolicy.enabled'),
+            ([self.listener, 'relay-control.service.port=8443'], '8443'),
+            (['relay-control.introspection.tlsSecret=bad/name'], 'tlsSecret'),
+            ([self.listener, self.gate_tls.replace('https:', 'http:')], 'caConfigMap'),
+            ([self.listener, self.gate_tls.replace('8443', '8444')], 'caConfigMap'),
+            ([self.listener, self.gate_tls.replace('relay-control.ci', 'wrong.ci')], 'introspectUrl'),
+            ([self.listener, self.edge_tls + '/internal/v1/auth/introspect'], 'bare HTTPS'),
+            ([self.listener, self.edge_tls.replace('internal-ca-v1', 'bad/name')], 'caConfigMap'),
+            ([self.listener, self.edge_tls, self.analytics.replace('internal-ca-v1', 'other')], 'combined'),
+            ([self.listener, 'relay-control.extraEnv[0].name=RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE',
+              'relay-control.extraEnv[0].value=/tmp/key'], 'extraEnv'),
+            ([self.listener, 'relay-control.extraEnv[0].name=ALIAS',
+              'relay-control.extraEnv[0].valueFrom.secretKeyRef.name=control-internal-v1',
+              'relay-control.extraEnv[0].valueFrom.secretKeyRef.key=tls.key'], 'extraEnv'),
+        ]:
+            with self.subTest(args=args):
+                got = self.render('--set', ','.join(args))
+                self.assertNotEqual(got.returncode, 0)
+                self.assertIn(reason, got.stderr)
 
     def test_only_selected_api_containers_receive_switches(self):
         cases = [(None, None, False), (False, False, False), (False, False, True),
                  (False, True, True), (True, False, True), (True, True, True)]
         for gate, edge, pilot in cases:
             with self.subTest(gate=gate, edge=edge, pilot=pilot):
-                options = [self.token]
+                options = [self.token, self.dedicated]
                 if gate is not None:
                     options.extend([self.gate + '=' + str(gate).lower(), self.edge + '=' + str(edge).lower()])
                 result = self.render('--set', ','.join(options), pilot=pilot)
@@ -776,11 +940,16 @@ class ShepherdHistory(unittest.TestCase):
                     ('relaygate', 'RELAYGATE_SHEPHERD_HISTORY', '1', gate),
                     ('ingest-edge', 'RELAYHISTORY_SELFHOST_SHEPHERD_BATCH', 'true', edge),
                 ]:
-                    self.assertEqual(result.stdout.count(key), int(bool(enabled)))
+                    secret = 'RELAYGATE_SHEPHERD_HISTORY_SECRET' if name == 'relaygate' else 'RELAYHISTORY_SELFHOST_SHEPHERD_SECRET'
+                    ref = 'history-gate' if name == 'relaygate' else 'history-ingest'
+                    self.assertEqual(result.stdout.count('name: ' + secret), int(bool(enabled)))
+                    self.assertEqual(result.stdout.count('name: ' + ref), int(bool(enabled)))
                     containers = deployments['agent-relay-' + name]['spec']['template']['spec']['containers']
                     env = next(c['env'] for c in containers if c['name'] == name)
+                    self.assertEqual(sum(e['name'] == key for e in env), int(bool(enabled)))
                     if enabled:
                         self.assertIn({'name': key, 'value': value}, env)
+                        self.assertIn({'name': secret, 'valueFrom': {'secretKeyRef': {'name': ref, 'key': 'secret'}}}, env)
                 paths = [p for d in docs if d['kind'] == 'Ingress' for rule in d['spec']['rules']
                          if rule.get('host') == 'history.gcp-proof.agentrelay.com'
                          for p in rule['http']['paths'] if p['path'] == '/v1/delivery']
@@ -810,10 +979,65 @@ class ShepherdHistory(unittest.TestCase):
                 self.assertIn(marker, result.stdout)
                 self.assertNotIn(flag, result.stdout)
 
+    def test_dedicated_secrets_required(self):
+        for flag, ref in [(self.gate, self.gate_ref), (self.edge, self.edge_ref)]:
+            for setting in ['', '.name=bad/name', '.name=agent-relay-gcp-proof',
+                            '.name=history,.key=../key', '.name=history,.optional=true']:
+                with self.subTest(flag=flag, setting=setting):
+                    options = [self.token, flag + '=true']
+                    if setting:
+                        options.extend(ref + part for part in setting.split(','))
+                    result = self.render('--set', ','.join(options))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(ref.split('.')[-1], result.stderr)
+        both = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated]
+        result = self.render('--set', ','.join([*both, self.edge_ref + '.name=history-gate']))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('distinct gate and ingest Secrets', result.stderr)
+
+    def test_ingest_history_ref_cannot_alias_other_credentials(self):
+        for conflict in ('sessions-pipeline.operatorSessionErase.api.existingSecret',
+                         'sessions-pipeline.ingestEdge.analytics.existingSecret',
+                         'global.relaygate.upstreamAuth.verify.publicKeys.secretName'):
+            with self.subTest(conflict=conflict):
+                result = self.render('--set', ','.join([self.edge + '=true', self.dedicated, conflict + '=history-ingest']))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', result.stderr)
+
+    def test_enabled_analytics_cannot_share_ingest_history_token(self):
+        options = [self.edge + '=true', self.dedicated,
+                   'sessions-pipeline.ingestEdge.analytics.enabled=true',
+                   'sessions-pipeline.ingestEdge.analytics.deploymentId=render-only',
+                   'sessions-pipeline.ingestEdge.analytics.collectorUrl=https://collector.example.test/v1/events',
+                   'sessions-pipeline.ingestEdge.analytics.tokenKey=secret']
+        name = 'sessions-pipeline.ingestEdge.analytics.existingSecret='
+        good = self.render('--set', ','.join([*options, name + 'collector-token']))
+        self.assertEqual(good.returncode, 0, good.stderr)
+        bad = self.render('--set', ','.join([*options, name + 'history-ingest']))
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('ingestEdge.shepherdSecret needs a dedicated Secret', bad.stderr)
+
+    def test_control_and_consumers_agree(self):
+        opts = [self.token, self.gate + '=true', self.edge + '=true', self.dedicated,
+                'relay-control.mcpEvents.enabled=true', 'relay-control.mcpEvents.pump.enabled=true',
+                'relay-control.shepherds.bindings.name=pins', 'relay-control.shepherds.bindings.key=bindings.json',
+                'relay-control.shepherds.history.gateSecret.name=history-gate',
+                'relay-control.shepherds.history.gateSecret.key=secret',
+                'relay-control.shepherds.history.ingestSecret.name=history-ingest',
+                'relay-control.shepherds.history.ingestSecret.key=secret']
+        result = self.render('--set', ','.join(opts))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for secret in ['history-gate', 'history-ingest']:
+            self.assertEqual(result.stdout.count('name: ' + secret), 2)
+        for ref in (self.gate_ref, self.edge_ref):
+            result = self.render('--set', ','.join([*opts, ref + '.key=other']))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must match', result.stderr)
+
     def test_history_custom_port(self):
         origin = 'https://history.gcp-proof.agentrelay.com:8443'
         result = self.render('--set', ','.join([
-            self.token, self.gate + '=true', self.edge + '=true',
+            self.token, self.dedicated, self.gate + '=true', self.edge + '=true',
             'relay-control.introspection.audiences[0]=' + origin,
             'relay-control.services.sessionReadApiPublicUrl=' + origin,
             'relaygate.control.sessionIngestAudience=' + origin,

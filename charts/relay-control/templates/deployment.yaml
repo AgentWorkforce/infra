@@ -62,7 +62,14 @@ spec:
           securityContext: {{ toYaml .Values.containerSecurityContext | nindent 12 }}
           ports:
             - { name: http, containerPort: {{ .Values.server.port }}, protocol: TCP }
+            {{- if .Values.introspection.tlsSecret }}
+            - { name: introspect-tls, containerPort: 8443, protocol: TCP }
+            {{- end }}
           env:
+            {{- if .Values.introspection.tlsSecret }}
+            - { name: RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE, value: /var/run/agent-relay/introspection-tls/tls.crt }
+            - { name: RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE, value: /var/run/agent-relay/introspection-tls/tls.key }
+            {{- end }}
             {{- if not (kindIs "invalid" .Values.selectedFeatures) }}
             - { name: SELFHOST_FEATURES, value: {{ join "," .Values.selectedFeatures | quote }} }
             {{- end }}
@@ -140,6 +147,14 @@ spec:
             - name: SELFHOST_REPO_SHEPHERDS
               valueFrom:
                 configMapKeyRef:{{ toYaml .bindings | nindent 18 }}
+            {{- with .history }}
+            - name: RELAYGATE_SHEPHERD_HISTORY_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml .gateSecret | nindent 18 }}
+            - name: RELAYHISTORY_SELFHOST_SHEPHERD_SECRET
+              valueFrom:
+                secretKeyRef:{{ toYaml .ingestSecret | nindent 18 }}
+            {{- end }}
             {{- with .githubApp }}
             - { name: SELFHOST_SHEPHERD_GITHUB_APP_ID, value: {{ .id | quote }} }
             - { name: SELFHOST_SHEPHERD_GITHUB_APP_INSTALLATION_ID, value: {{ .installationId | quote }} }
@@ -193,6 +208,9 @@ spec:
             - { name: history-upload-store, mountPath: /var/run/agent-relay/history-upload-store, readOnly: true }
             {{- end }}
             {{- end }}
+            {{- if .Values.introspection.tlsSecret }}
+            - { name: introspection-tls, mountPath: /var/run/agent-relay/introspection-tls, readOnly: true }
+            {{- end }}
             {{- if $shepherds.githubApp }}
             - { name: shepherd-github, mountPath: /var/run/agent-relay/shepherd-github, readOnly: true }
             {{- end }}
@@ -227,6 +245,15 @@ spec:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           resources: {{ toYaml .Values.resources | nindent 12 }}
       volumes:
+        {{- with .Values.introspection.tlsSecret }}
+        - name: introspection-tls
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0440
+            items:
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        {{- end }}
         {{- with ($shepherds.githubApp | default dict).privateKeySecret }}
         - name: shepherd-github
           secret:
