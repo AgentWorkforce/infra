@@ -764,6 +764,93 @@ class SessionsSigstoreReceiptTest(unittest.TestCase):
                     VERIFY.verify(root, digest, source_sha, str(RUN_ID))
 
 
+class ChartPushTest(unittest.TestCase):
+    """No registry access: simulate Helm and compare actual downloaded fixture bytes."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("push_chart", ROOT / "scripts/ci/push-chart.py")
+        self.push = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.push)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.package = pathlib.Path(self.temp.name) / "relay-control-0.4.43.tgz"
+        self.package.write_bytes(b"package")
+        self.registry = "oci://ghcr.io/agentworkforce/charts"
+        self.missing = 'Error: failed to perform "FetchReference" on source: ghcr.io/agentworkforce/charts/relay-control:0.4.43: not found'
+        self.tag = 'Error: failed to perform "Tag" on destination: sha256:' + "a" * 64 + ": not found"
+        self.writes = []
+
+    def publish(self, pulls, pushes):
+        def helm(*args):
+            if args[0] == "push":
+                self.assertEqual(args, ("push", str(self.package), self.registry))
+                self.writes.append(self.package.read_bytes())
+                error = pushes.pop(0)
+            else:
+                self.assertEqual(args[:4], ("pull", self.registry + "/relay-control", "--version", "0.4.43"))
+                error = pulls.pop(0)
+                if isinstance(error, bytes):
+                    path = pathlib.Path(args[args.index("--destination") + 1]) / self.package.name
+                    self.assertFalse(path.exists())
+                    path.write_bytes(error)
+                    error = ""
+            return mock.Mock(returncode=int(bool(error)), stdout=error)
+
+        with mock.patch.object(self.push, "helm", helm), mock.patch.object(self.push.time, "sleep"), \
+                mock.patch("builtins.print"):
+            self.push.publish(self.registry, "relay-control", "0.4.43", directory=self.package.parent)
+
+    def test_retry_only_missing_destination_tag_and_verify_bytes(self):
+        self.publish([self.missing, self.missing, b"package"], [self.tag, ""])
+        self.assertEqual(self.writes, [b"package", b"package"])
+
+    def test_ambiguous_push_accepted_only_with_exact_tagged_package(self):
+        self.publish([self.missing, b"package"], [self.tag])
+        self.assertEqual(len(self.writes), 1)
+        with self.assertRaisesRegex(SystemExit, "mismatch"):
+            self.publish([self.missing, b"different"], [self.tag])
+        self.assertEqual(len(self.writes), 2)
+
+    def test_success_only_retries_reads_and_requires_exact_bytes(self):
+        self.publish([self.missing, self.missing, b"package"], [""])
+        self.assertEqual(len(self.writes), 1)
+        with self.assertRaisesRegex(SystemExit, "mismatch"):
+            self.publish([self.missing, b"different"], [""])
+        self.assertEqual(len(self.writes), 2)
+        with self.assertRaisesRegex(SystemExit, "unavailable"):
+            self.publish([self.missing] * 5, [""])
+        self.assertEqual(len(self.writes), 3)
+
+    def test_never_retry_changed_archive_or_ambiguous_read(self):
+        with self.assertRaisesRegex(SystemExit, "cannot verify"):
+            self.publish([self.missing, "temporary registry error"], [self.tag])
+        self.assertEqual(len(self.writes), 1)
+        original = self.push.digest
+        with mock.patch.object(self.push, "digest", side_effect=[original(self.package), original(self.package), b"changed"]):
+            with self.assertRaisesRegex(SystemExit, "local package changed"):
+                self.publish([self.missing, self.missing], [self.tag])
+        self.assertEqual(len(self.writes), 2)
+
+    def test_no_blind_overwrite_or_retry_on_other_errors(self):
+        self.publish([b"package"], [])
+        for result in ["denied", self.missing.replace("0.4.43", "0.4.42"), b"different"]:
+            with self.subTest(result=result), self.assertRaises(SystemExit):
+                self.publish([result], [])
+        self.assertFalse(self.writes)
+        for result in ["denied", self.tag.replace("Tag", "Put"), self.tag + "\nnetwork error"]:
+            with self.subTest(result=result), self.assertRaisesRegex(SystemExit, "push failed"):
+                self.publish([self.missing], [result])
+        self.assertEqual(len(self.writes), 3)
+
+    def test_bound_and_excluded_charts(self):
+        with self.assertRaisesRegex(SystemExit, "unavailable"):
+            self.publish([self.missing] * 5, [self.tag] * 4)
+        self.assertEqual(len(self.writes), 4)
+        for name in ("agent-relay", "durable-actors"):
+            with self.assertRaisesRegex(SystemExit, "Invalid leaf"):
+                self.push.publish(self.registry, name, "0.4.43")
+
+
 try:
     import yaml  # noqa: F401  (render-fast-path.py needs PyYAML)
 except ImportError:  # release-candidate.yml runs this file without PyYAML
