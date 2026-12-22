@@ -41,7 +41,56 @@ jobs:
           # Each case emits its numbered receipt only after its assertion and rollback.
           diff -u <(seq 1 24) <(sed -nE 's/^ok ([0-9]+) - .+$/\1/p' "$RUNNER_TEMP/classifier-results")
 
+  # One stable required check for both PRs and the reusable release workflow.
+  # A skipped dependent job would otherwise satisfy a required status check.
   static:
+    needs: [static-core, static-operator, static-okta]
+    if: always()
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: Require all static suites
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          echo "Static prerequisites: $RESULTS"
+          [[ "$RESULTS" =~ ^success(,success)*$ ]]
+
+  static-operator:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install self-hosted operator test dependencies
+        run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+
+      # Offline scripts/selfhost tests use fake cloud/cluster calls, real local
+      # Helm rendering/packaging, Ubuntu GNU date and the PyYAML setup above.
+      - name: Self-hosted operator script tests
+        run: scripts/selfhost/tests/run-tests.sh
+
+  static-okta:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install self-hosted operator test dependencies
+        run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+
+      # The EKS + RDS + Okta recipe: stubbed kubectl/aws/helm/Okta, no cluster.
+      # Its Okta render tests pull the pinned chart and skip if that fails.
+      - name: EKS RDS Okta recipe tests
+        run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
+
+  static-core:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
@@ -94,15 +143,6 @@ jobs:
       - name: Install self-hosted operator test dependencies
         run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
 
-      # Offline scripts/selfhost tests use fake cloud/cluster calls, real local
-      # Helm rendering/packaging, Ubuntu GNU date and the PyYAML setup above.
-      - name: Self-hosted operator script tests
-        run: scripts/selfhost/tests/run-tests.sh
-
-      # The EKS + RDS + Okta recipe: stubbed kubectl/aws/helm/Okta, no cluster.
-      # Its Okta render tests pull the pinned chart and skip if that fails.
-      - name: EKS RDS Okta recipe tests
-        run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
       # agent-relay-doctor.sh (read-only install diagnostic): stubbed kubectl/helm/aws/curl.
       - name: Agent Relay doctor tests
         run: bash scripts/selfhost/doctor/tests/doctor.sh

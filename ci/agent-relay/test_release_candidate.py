@@ -816,7 +816,30 @@ class FastPathWorkflowTest(unittest.TestCase):
             for job_name, job in workflow.get("jobs", {}).items():
                 if self.assert_operator_dependency_order(job.get("steps", [])):
                     callers.add((path.name, job_name))
-        self.assertEqual(callers, {("lint.yml", "static"), ("fast-path.yml", "lint-static")})
+        self.assertEqual(callers, {("lint.yml", "static-operator"), ("fast-path.yml", "lint-static-operator")})
+
+    def test_required_static_gate_covers_all_parallel_checks(self):
+        import subprocess
+        renderer = self.load_renderer()
+        lint = renderer.load("lint.yml")["jobs"]
+        fast = yaml.safe_load(renderer.render())["jobs"]
+        shards = {"static-core", "static-operator", "static-okta"}
+        self.assertEqual({key for key in lint if key.startswith("static-")}, shards)
+        self.assertEqual(set(lint["static"]["needs"]), shards)
+        self.assertEqual(lint["static"]["if"], "always()")
+        self.assertEqual(set(fast["lint-static"]["needs"]), {"gate", *("lint-" + s for s in shards)})
+        self.assertTrue({"lint-static", *("lint-" + s for s in shards)} <= set(fast["charts"]["needs"]))
+        for name in shards:
+            self.assertEqual(lint[name]["runs-on"], lint["static"]["runs-on"])
+            self.assertNotIn("needs", lint[name])
+            self.assertNotIn("secrets.", str(lint[name]))
+        gate, = lint["static"]["steps"]
+        self.assertEqual(gate["env"]["RESULTS"], "${{ join(needs.*.result, ',') }}")
+        for status in ("success", "failure", "cancelled", "skipped"):
+            with self.subTest(status=status):
+                check = subprocess.run(["bash", "-ec", gate["run"]], capture_output=True,
+                                       env={"RESULTS": f"success,{status},success"})
+                self.assertEqual(check.returncode == 0, status == "success")
 
     def test_operator_dependency_order_rejects_missing_late_or_reset_setup(self):
         install = {"run": "python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt"}
