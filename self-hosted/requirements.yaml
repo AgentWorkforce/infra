@@ -11054,9 +11054,15 @@ entries:
       Scoped also requires global fenceEnforced, workerTransition.enabled,
       unverifiedOutcome.enabled (a scoped pass completes erased_unverified),
       operatorSessionErase.bytes.enabled, ingestEdge.ledger s3 and an S3 Locker;
-      with Control's grants on, the umbrella also requires
-      ingestEdge.uploadDirect allowlist or on and historyUpload.bucket and
-      keyRoot equal to the ingest Locker bucket and key root. The Locker bucket
+      with Control's grants on, the umbrella also requires historyUpload.bucket
+      and keyRoot equal to the ingest Locker bucket and key root, refuses
+      ingestEdge.uploadDirect off, and refuses historyUpload.mode on unless
+      ingestEdge.uploadDirect.mode is on. With allowlist on both sides (not
+      comparable: Control lists user IDs, the edge org:/ws:), every
+      Control-allowlisted user's workspace must be on the edge allowlist; the
+      edge leaves an excluded upload current in <keyRoot>/.upload-inbox/, which
+      scoped erase does not cover. Known limit: fenceEnforced still refuses a
+      ClickHouse reader, so scoped erase is not available with one. The Locker bucket
       needs the inbox lifecycle rule (NoncurrentVersionExpiration NoncurrentDays 1
       on exactly <keyRoot>/.admission-inbox/ and <keyRoot>/.upload-inbox/, no
       other expiring rule under the key root); Helm cannot check it, and the

@@ -220,8 +220,14 @@ each worker's `eraseFence.enforced`.
    `workerTransition.enabled`, `unverifiedOutcome.enabled` and
    `compatibleReceiptReaders` (steps 3 and 4 then happen together; the pipeline
    refuses scoped stages without byte deletion). Control's `historyUpload`
-   bucket and key root must equal the ingest Locker bucket and key root, and
-   `ingestEdge.uploadDirect` must stay allowlist or on. First apply the inbox
+   bucket and key root must equal the ingest Locker bucket and key root.
+   `historyUpload.mode=on` needs `ingestEdge.uploadDirect.mode=on` (the chart
+   refuses `allowlist`). With `allowlist` on both sides, every
+   Control-allowlisted user's workspace must be on the edge allowlist: the
+   chart cannot compare user IDs with `org:`/`ws:` entries, and the edge leaves
+   an excluded upload current in `<keyRoot>/.upload-inbox/`, which scoped erase
+   does not cover. Scoped erase is not available with a ClickHouse reader
+   (step 2 still applies). First apply the inbox
    lifecycle rule to the Locker bucket and remove every other expiring rule
    under the key root. The Terraform examples' bucket module replaces the whole
    lifecycle configuration on apply and drops a hand-added rule, so re-check it

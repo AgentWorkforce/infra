@@ -947,17 +947,33 @@ class OperatorSessionErase(unittest.TestCase):
         return {"components": components, "global": {"operatorSessionErase": erase}, "sessions-pipeline": pipeline, "relay-control": control}
 
     def test_umbrella_scoped_admits_control_direct_upload(self):
+        # Control on with the edge on: every granted upload is promoted.
         values = self.scoped_umbrella_values()
+        values["sessions-pipeline"]["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[])
         docs = self.render("agent-relay", values)
         env = self.ingest_env(docs)
         self.assertEqual(env["SESSION_ERASE_STAGES"]["value"], "scoped")
         self.assertEqual(env["INGEST_S3_ERASE_FENCE"]["value"], "on")
-        self.assertEqual(env["HISTORY_UPLOAD_DIRECT"]["value"], "allowlist")
+        self.assertEqual(env["HISTORY_UPLOAD_DIRECT"]["value"], "on")
         control = next(d for d in self.deployments(docs) if d["metadata"]["name"].endswith("relay-control"))
         self.assertIn("SESSION_ERASE_API_URL", self.env(control["spec"]["template"]["spec"]["containers"][0]))
-        # allowlist mode is admitted the same way.
+        # allowlist on both sides is admitted: the lists cannot be compared (user IDs vs org:/ws:), so the operator
+        # keeps every Control-allowlisted user's workspace on the edge allowlist (documented).
+        values = self.scoped_umbrella_values()
         values["relay-control"]["historyUpload"].update(mode="allowlist", allowlist=["user_ci"])
+        self.assertEqual(self.ingest_env(self.render("agent-relay", values))["HISTORY_UPLOAD_DIRECT"]["value"], "allowlist")
+        # Control allowlist with the edge on is admitted too.
+        values["sessions-pipeline"]["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[])
         self.render("agent-relay", values)
+
+    def test_umbrella_scoped_refuses_control_on_with_edge_allowlist(self):
+        # Control on grants uploads from workspaces the edge allowlist excludes; the edge leaves them current in the
+        # upload inbox (history_upload_direct_excluded), which a scoped pass does not cover.
+        values = self.scoped_umbrella_values()
+        self.assertEqual(values["relay-control"]["historyUpload"]["mode"], "on")
+        self.assertEqual(values["sessions-pipeline"]["ingestEdge"]["uploadDirect"]["mode"], "allowlist")
+        self.render("agent-relay", values, fail="relay-control.historyUpload.mode=on with scoped operator session erase requires sessions-pipeline.ingestEdge.uploadDirect.mode=on")
+        self.render("agent-relay", values, fail="scoped erase does not cover the upload inbox")
 
     def test_umbrella_scoped_fail_closed(self):
         old = "operator session erase fencing requires relay-control.historyUpload.mode=off; Control must not issue direct-upload grants without a supported writer-drain protocol"
@@ -965,8 +981,8 @@ class OperatorSessionErase(unittest.TestCase):
         cases = [
             # Grants must be promoted by the fenced ingest edge, in the bucket and key root the eraser covers.
             (lambda v: pipe(v)["ingestEdge"].update(uploadDirect={"mode": "off"}), "requires sessions-pipeline.ingestEdge.uploadDirect.mode allowlist or on"),
-            (lambda v: v["relay-control"]["historyUpload"].update(bucket="other-upload-bucket"), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
-            (lambda v: v["relay-control"]["historyUpload"].update(keyRoot="other-root"), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
+            (lambda v: (pipe(v)["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[]), v["relay-control"]["historyUpload"].update(bucket="other-upload-bucket")), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
+            (lambda v: (pipe(v)["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[]), v["relay-control"]["historyUpload"].update(keyRoot="other-root")), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
             # A half-configured subchart fails with the subchart's own message.
             (lambda v: pipe(v)["ingestEdge"].update(s3EraseFence=False), "operatorSessionErase.stages=scoped requires ingestEdge.s3EraseFence=true"),
             (lambda v: pipe(v)["operatorSessionErase"].update(stages="global"), "ingestEdge.s3EraseFence=true requires operatorSessionErase.stages=scoped"),

@@ -678,8 +678,16 @@ operatorSessionErase:
   # NoncurrentDays 1, on exactly <keyRoot>/.admission-inbox/ and
   # <keyRoot>/.upload-inbox/, and no other expiring rule under the key root) on
   # the Locker bucket; the eraser fails each pass (staged_lifecycle_missing)
-  # until it is in force. Needs a services image from relayhistory-pipeline
-  # ccb0f38f or later.
+  # until it is in force. With Control's direct-upload grants on
+  # (relay-control.historyUpload), the agent-relay umbrella refuses
+  # historyUpload.mode=on unless ingestEdge.uploadDirect.mode=on. With
+  # allowlist on both sides (not comparable: Control lists user IDs, the edge
+  # org:/ws:), every Control-allowlisted user's workspace must be on the edge
+  # allowlist: the edge leaves an excluded upload current in
+  # <keyRoot>/.upload-inbox/, which scoped erase does not cover. Not available
+  # with a ClickHouse reader (fenceEnforced refuses
+  # sessionReadApi.search.clickhouse). Needs a services image from
+  # relayhistory-pipeline ccb0f38f or later.
   stages: global
   api:
     # SESSION_ERASE_API_ENABLED=1 on ingestEdge. Control needs the matching

@@ -451,8 +451,28 @@ and `ingestEdge.locker.provider: s3`. A scoped pass completes
 `erased_unverified`, so `global.operatorSessionErase.unverifiedOutcome.enabled`
 (with `compatibleReceiptReaders`) is required too. Either value alone fails the
 render with its own message. With Control's grants on, the umbrella also
-requires `ingestEdge.uploadDirect.mode` allowlist or on and
-`relay-control.historyUpload.bucket`/`keyRoot` equal to `ingestEdge.locker.bucket`/`keyRoot`.
+requires `relay-control.historyUpload.bucket`/`keyRoot` equal to
+`ingestEdge.locker.bucket`/`keyRoot`, and an edge that promotes every upload
+Control grants:
+
+| `relay-control.historyUpload.mode` | `ingestEdge.uploadDirect.mode` | Render |
+| --- | --- | --- |
+| `on` | `on` | allowed |
+| `on` | `allowlist` or `off` | refused |
+| `allowlist` | `on` | allowed |
+| `allowlist` | `allowlist` | allowed, but the chart cannot compare the lists |
+| `allowlist` | `off` | refused |
+
+The edge leaves an upload from an excluded workspace current in
+`<keyRoot>/.upload-inbox/` (`history_upload_direct_excluded`). Scoped erase does
+not cover the upload inbox and the lifecycle rule expires only noncurrent
+versions, so an erased session's bytes would stay there. With `allowlist` on
+both sides (Control lists user IDs, the edge `org:`/`ws:` entries), **every
+Control-allowlisted user's workspace must be on the edge allowlist**.
+
+Known limit: `fenceEnforced` still refuses a ClickHouse reader
+(`sessionReadApi.search.clickhouse.enabled`), so scoped erase is not available
+on an install whose reader is ClickHouse.
 
 Outside the chart, the Locker bucket needs the inbox lifecycle rule:
 NoncurrentVersionExpiration with NoncurrentDays 1 on exactly
