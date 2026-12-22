@@ -94,6 +94,71 @@ the effective level is not `off` (a registered install), and the transport is `h
 disabled, or with `allowAllEgress=true`, egress is not restricted and no rule
 is rendered. The migration Job's NetworkPolicy never gets this rule.
 
+## Repository shepherds and GitHub read access
+
+The default `shepherds: {}` projects nothing. For the umbrella chart, place
+these settings under `relay-control`. Use a signed image with repository
+shepherd support and its required migrations. The current chart default
+predates these capabilities and is refused when bindings are configured.
+Verify any other override against the release before deployment. Enable
+hosted MCP OAuth and `mcpEvents.enabled` with a public HTTPS URL. Set
+`mcpEvents.pump.enabled` for automatic reconciliation and webhook delivery.
+
+```yaml
+mcpEvents:
+  enabled: true
+  pump:
+    enabled: true
+shepherds:
+  bindings: { name: repo-shepherds-v1, key: bindings.json }
+  githubApp:
+    id: "<decimal app id>"
+    installationId: "<decimal installation id>"
+    privateKeySecret: { name: shepherd-github-v1, key: private-key.pem }
+    allowlist: { name: repo-shepherds-v1, key: allowlist.json }
+    optionalReads: []
+```
+
+Provision these versioned objects through your approved operator process in
+the release namespace. Keep the actual data out of Helm values, CI, logs and
+Git. Restrict access to ConfigMaps, Secrets and pod creation. ConfigMaps are
+readable by namespace readers. Use an environment with suitable access
+controls for this metadata. See [Secret access](https://github.com/AgentWorkforce/infra/blob/main/docs/selfhost-secret-access.md).
+
+- The bindings ConfigMap key supplies `SELFHOST_REPO_SHEPHERDS`. Validate the
+  JSON array with the pinned Control release. Begin with verified primary chat
+  and automation identities in observation mode, empty execution targets and
+  no Slack subscriptions. Do not infer approval or authority from enrollment.
+- Omit the entire `githubApp` block for bindings alone. To isolate GitHub
+  reads, supply the App ID, installation ID and a dedicated, separate Secret
+  containing the RSA private key (PEM, at least 2048 bits). Only the API
+  container gets the selected file, mounted read-only at
+  `/var/run/agent-relay/shepherd-github/private-key.pem`. The environment
+  contains its path. Only allow read permissions for contents, issues,
+  pull requests, checks and commit statuses on the intended repositories.
+  Add `actions` or `deployments` to `optionalReads` only when the corresponding
+  read permission is needed. Allow outbound HTTPS to GitHub and the approved
+  callback destination under your network policy. The chart opens no egress.
+- The separate allowlist ConfigMap key supplies a nonempty JSON array of
+  unique objects with exactly `workspaceId`, `repoId` and `repo`. Use strings
+  for all three, including the numeric repository ID. Every tuple must match
+  an approved binding exactly. Validate object contents before rollout.
+  Helm checks references and setting types offline. Control validates the
+  files, JSON and authorization when running.
+
+The chart projects the structured references into the API only. The migration
+Job's template stays unchanged when only these settings change. Replace
+versioned references through a reviewed rollout, then confirm API readiness,
+one allowed read and one refused read outside the allowlist. A reference to
+a missing object blocks startup. Rotate references through the same process.
+For rollback, restore the prior verified references and check the old objects
+are still available before applying.
+
+The legacy `extraEnv` entry for `SELFHOST_REPO_SHEPHERDS` still works without
+structured bindings. It also reaches the migration Job. Remove that entry
+when switching to `shepherds.bindings`. Do not alias these references through
+`extraEnv`. The chart reserves the GitHub App environment prefix throughout.
+
 ## Sign-in, bootstrap and invites
 
 This needs a selfhost-api image built from relaycontrol #13 or later. With
