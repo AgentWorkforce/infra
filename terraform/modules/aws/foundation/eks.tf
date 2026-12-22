@@ -75,7 +75,10 @@ resource "aws_eks_pod_identity_association" "lbc" {
   tags            = local.tags
 }
 locals {
-  addon_configuration = var.vpc_cni_enable_network_policy ? { vpc-cni = jsonencode({ enableNetworkPolicy = "true" }) } : {}
+  # Null leaves the addon's live configuration alone (configuration_values is
+  # optional and computed, so null is "no opinion", not "off"); false is sent
+  # explicitly so that turning enforcement off really turns it off.
+  addon_configuration = var.vpc_cni_enable_network_policy == null ? {} : { vpc-cni = jsonencode({ enableNetworkPolicy = tostring(var.vpc_cni_enable_network_policy) }) }
 }
 resource "aws_eks_addon" "bootstrap" {
   for_each      = toset(["vpc-cni", "kube-proxy", "eks-pod-identity-agent"])

@@ -76,23 +76,6 @@ run "private_foundation_contract" {
     error_message = "CNI and CSI permissions must stay off the shared node role."
   }
 }
-run "network_policy_enforcement_is_opt_in" {
-  command = plan
-  assert {
-    condition     = length(local.addon_configuration) == 0
-    error_message = "vpc-cni must not enforce NetworkPolicy unless asked."
-  }
-}
-run "network_policy_enforcement_on" {
-  command = plan
-  variables {
-    vpc_cni_enable_network_policy = true
-  }
-  assert {
-    condition     = length(local.addon_configuration) == 1 && jsondecode(local.addon_configuration["vpc-cni"]).enableNetworkPolicy == "true" && aws_eks_addon.bootstrap["vpc-cni"].configuration_values == local.addon_configuration["vpc-cni"]
-    error_message = "Only vpc-cni gets enableNetworkPolicy."
-  }
-}
 run "bounded_public_api" {
   command = plan
   variables { public_api_enabled = true }

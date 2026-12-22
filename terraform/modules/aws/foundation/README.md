@@ -46,11 +46,13 @@ Target application acceptance remains relaycontrol, relay-webapp, sessions-pipel
 
 ## AWS Load Balancer Controller
 
-`vpc_cni_enable_network_policy` defaults to `false`. When set, the vpc-cni addon gets `configuration_values = {"enableNetworkPolicy":"true"}`, so its network policy agent enforces the NetworkPolicies the charts render; without it they are accepted and ignored. The plan shows an in-place update of `aws_eks_addon.bootstrap["vpc-cni"]` only, and the aws-node DaemonSet rolls. Pods admitted by no policy are unaffected. Before turning it on, check that every policy admits its real callers, including kubelet probes, and verify enforcement afterwards; set it back to `false` to roll back.
-
 `enable_load_balancer_controller` defaults to `false`. When set, the module creates a `<cluster>-lbc` customer-managed policy from [`policies/load-balancer-controller.json`](policies/load-balancer-controller.json), a `<cluster>-lbc` role in the existing role map (path, permissions boundary, tags and Pod Identity trust scoped to this cluster, `kube-system` and `aws-load-balancer-controller`), their attachment, and the Pod Identity association. The Helm release stays outside Terraform, like every other chart here; the `load_balancer_controller` output carries the values it needs. Public and private subnets already have the `kubernetes.io/role/elb` and `kubernetes.io/role/internal-elb` tags that controller auto-discovery uses.
 
 The policy document matches upstream `docs/install/iam_policy.json` at controller v3.6.2, the app version of chart 3.6.2. Compare it with upstream whenever the chart version moves. See the [example root](../../../examples/aws-foundation#aws-load-balancer-controller) for the Helm command and the imports that accounts with an existing installation must run before their first apply.
+
+## NetworkPolicy enforcement (vpc-cni)
+
+`vpc_cni_enable_network_policy` defaults to `null`, which sends no addon configuration and leaves the live vpc-cni configuration as it is. `true` sets `configuration_values = {"enableNetworkPolicy":"true"}`, so the network policy agent enforces the NetworkPolicies the charts render; without it they are accepted and ignored. `false` sends `{"enableNetworkPolicy":"false"}` explicitly: that is the rollback (setting the variable back to `null` would leave enforcement on, because the attribute is optional and computed). The plan shows an in-place update of `aws_eks_addon.bootstrap["vpc-cni"]` only, and the aws-node DaemonSet rolls. Pods admitted by no policy are unaffected. Before turning it on, check that every policy admits its real callers: ALB IP targets (the VPC or ALB subnet CIDRs), Pod Identity (`169.254.170.23/32:80`) for pods with restricted egress, DNS and database egress. Traffic from a pod's own node, including kubelet probes, is always allowed by the agent. Afterwards check that aws-node's `aws-eks-nodeagent` runs with `--enable-network-policy=true`: `resolve_conflicts_on_update = "PRESERVE"` can leave a hand-edited DaemonSet unchanged.
 
 ## Pippen and cleanup boundaries
 
