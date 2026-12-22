@@ -25,6 +25,9 @@ are derived from the parent of `runtime.apiBasePath` (default `/cloud`);
 the Share and Connect public routes keep their fixed paths.
 With `/api` at the root, only named root discovery prefixes are routed;
 the broad `/.well-known` route is omitted.
+`ingress.assistantPages` (default `false`) also sends `/cloud/assistants` to
+Control. Set it together with `assistants` in Control's `selectedFeatures`.
+
 When `runtime.appPath` equals `/connect`, `/cloud/connect`, `/cloud/shared`
 or lies beneath one of them, this Ingress leaves the matching path with the
 dashboard. This standalone chart cannot inspect Control's Share or Connect

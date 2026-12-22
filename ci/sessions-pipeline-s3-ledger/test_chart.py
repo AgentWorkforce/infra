@@ -409,6 +409,16 @@ class S3Ledger(unittest.TestCase):
         self.assertEqual(env["INGEST_REARM_MAX_MARKERS"], "50")
         self.assertNotIn("serviceAccountName", pod)
         self.assertFalse([d for d in docs if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "rearm-sweeper"])
+        self.assertNotIn("INGEST_REARM_ORG_RECEIPTS", env)
+
+    def test_sweeper_org_receipts(self):
+        base = load(S3_FIXTURE)
+        for value, expected in ((True, "on"), (False, None)):
+            with self.subTest(orgReceipts=value):
+                docs = self.render(merge(base, {"rearmSweeper": {"orgReceipts": value}}))
+                pod = self.cronjob(docs)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+                env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+                self.assertEqual(env.get("INGEST_REARM_ORG_RECEIPTS"), expected)
 
     def test_s3_refusals_mirror_the_binary(self):
         base = load(S3_FIXTURE)
@@ -445,6 +455,7 @@ class S3Ledger(unittest.TestCase):
             ({"rearmSweeper": {"concurrency": 17}}, "rearmSweeper.concurrency must be null or an integer from 1 to 16"),
             ({"rearmSweeper": {"schedule": "often"}}, "rearmSweeper.schedule must be a five-field cron expression"),
             ({"rearmSweeper": {"dryRun": "yes"}}, "rearmSweeper.dryRun must be a boolean"),
+            ({"rearmSweeper": {"orgReceipts": "on"}}, "rearmSweeper.orgReceipts must be a boolean"),
             ({"rearmSweeper": {"enabled": "true"}}, "rearmSweeper.enabled must be a boolean"),
         ]
         for extra, message in cases:

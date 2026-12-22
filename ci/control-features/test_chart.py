@@ -42,6 +42,11 @@ class ControlFeatures(unittest.TestCase):
         self.assertEqual(self.render(["events_shim"]), "events_shim")
         self.assertEqual(self.render(["usage", "usage_people", "events_shim"]), "usage,usage_people,events_shim")
 
+    def test_assistants_is_opt_in(self):
+        self.assertEqual(self.render(["assistants"]), "assistants")
+        self.assertEqual(self.render(["connect", "assistants"]), "connect,assistants")
+        self.assertNotIn("assistants", self.render(["usage", "connect"]))
+
     def test_share_and_connect_default_off(self):
         default_env = self.render(None, return_env=True)
         self.assertNotIn("SESSION_SHARES_ENABLED", default_env)

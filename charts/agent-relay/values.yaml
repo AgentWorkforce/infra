@@ -581,6 +581,35 @@ eksIngress:
     serviceName: relay-control            # EKS_ALB_CONTROL_SERVICE
   webapp:
     serviceName: relay-webapp             # EKS_ALB_WEBAPP_SERVICE
+  # Chart only, default off: a separate Ingress (its own ALB, hostname and
+  # certificate) that forwards GET /v1/delivery/limits with the query pair
+  # directUpload=readiness to the ingest edge (ingest.serviceName/servicePort),
+  # Cloud's direct-upload readiness check. ALB matches the pair
+  # case-insensitively and passes extra parameters; the edge does the exact
+  # match and authenticates every request. Any other path or method, or a query
+  # without the pair, is a fixed 404, so it can be on while history.readOnly
+  # keeps ingest off. Refused with global.relaygate.gateOnly (the ingest
+  # NetworkPolicy admits only relaygate). scheme and inboundCidrs apply as for
+  # the edges. The edge must have
+  # uploadDirect.rthVerifier on (sessions-pipeline) or every readiness ask is
+  # 401. With ingestEdge.networkPolicy.enabled, admit the ALB's subnets in
+  # ingestEdge.networkPolicy.ingressFrom. Every request with an rth_at_ bearer
+  # costs the edge one verifier call to the History database, so on an
+  # internet-facing ALB the chart requires a WAFv2 web ACL with a rate-based
+  # rule (wafv2AclArn) or inboundCidrs. Example:
+  #   readinessRoute:
+  #     enabled: true
+  #     host: ingest-readiness.example.com
+  #     certificateArn: arn:aws:acm:...
+  #     wafv2AclArn: arn:aws:wafv2:...:regional/webacl/...
+  readinessRoute:
+    enabled: false
+    name: agent-relay-readiness
+    host: ""
+    certificateArn: ""
+    # Regional WAFv2 web ACL (alb.ingress.kubernetes.io/wafv2-acl-arn); required
+    # on an internet-facing ALB unless inboundCidrs is set.
+    wafv2AclArn: ""
   # Dashboard-host (<domain>) paths sent to the control API, in order, ahead
   # of the dashboard catch-all. The script has no option for this; the default
   # is the list it emits. Pin the list your live ALB has before an upgrade

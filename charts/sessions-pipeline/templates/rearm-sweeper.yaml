@@ -195,6 +195,10 @@ spec:
                 {{- if not (kindIs "invalid" $s.maxMarkers) }}
                 - { name: INGEST_REARM_MAX_MARKERS, value: {{ $s.maxMarkers | toString | quote }} }
                 {{- end }}
+                {{- if not (or (kindIs "invalid" $s.orgReceipts) (kindIs "bool" $s.orgReceipts)) }}{{ fail "rearmSweeper.orgReceipts must be a boolean" }}{{ end }}
+                {{- if $s.orgReceipts }}
+                - { name: INGEST_REARM_ORG_RECEIPTS, value: "on" }
+                {{- end }}
                 {{- if $podIdentity }}
                 - { name: INGEST_REARM_CREDENTIALS, value: podIdentity }
                 {{- else }}
