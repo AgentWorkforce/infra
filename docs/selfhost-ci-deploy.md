@@ -271,3 +271,9 @@ zero targets or failed probe requires immediate operator attention. Do not queue
 This change enables no environment by default. Independent watchdogs, write fencing within
 Control, customer notifications and authenticated external canaries remain operator and
 application integration work.
+
+When preparing a forward repair, compare the live Deployment with both the last
+deployed revision and the failed revision. Helm 3 can preserve a field added by
+a failed upgrade if neither the last deployed manifest nor the repair names it.
+Explicitly set the intended readiness probe and verify the live pod template
+and ready endpoints after recovery.

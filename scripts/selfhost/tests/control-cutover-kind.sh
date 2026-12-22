@@ -37,10 +37,12 @@ spec:
         - name: api
           image: {{ .Values.image }}
           command: ["sh", "-c", "sleep 900"]
-          {{- if .Values.neverReady }}
+          # Helm 3 diffs a forward repair against the last deployed revision.
+          # Own the probe in that revision too, so a failed upgrade cannot
+          # leave an untracked, always-failing probe on the live Deployment.
           readinessProbe:
-            exec: {command: ["sh", "-c", "exit 1"]}
-          {{- end }}
+            periodSeconds: 2
+            exec: {command: ["sh", "-c", {{ ternary "exit 1" "exit 0" (.Values.neverReady | default false) | quote }}]}
 ---
 apiVersion: v1
 kind: Service
@@ -140,5 +142,9 @@ else:
     sys.exit("expected readiness timeout")
 PY
 helm -n "$ns" status rehearsal -o json | jq -e '.version == 3 and .info.status == "failed"'
-helm -n "$ns" upgrade rehearsal "$work/chart" -f "$work/env/new.yaml" --wait --timeout 60s
+kubectl -n "$ns" get deploy control -o json |
+  jq -e '.spec.template.spec.containers[0].readinessProbe.exec.command[-1] == "exit 1"'
+helm -n "$ns" upgrade rehearsal "$work/chart" -f "$work/env/new.yaml" --set neverReady=false --wait --timeout 60s
+kubectl -n "$ns" get deploy control -o json |
+  jq -e '.status.readyReplicas == 1 and .spec.template.spec.containers[0].readinessProbe.exec.command[-1] == "exit 0"'
 helm -n "$ns" status rehearsal -o json | jq -e '.version == 4 and .info.status == "deployed"'
