@@ -39,8 +39,25 @@ case "${1:-}" in
       [[ "$kv" =~ ^[A-Z_][A-Z0-9_]*= ]] || { echo "bad variable $kv" >&2; exit 2; }
       vars=$(jq --arg n "${kv%%=*}" --arg v "${kv#*=}" '. + [{name: $n, value: $v}]' <<<"$vars")
     done
-    build=$(aws codebuild start-build --project-name "$project" --environment-variables-override "$vars" \
-      --query build.id --output text)
+    # Two staging plan jobs can reach the one-slot project together. Retry
+    # only an explicit pre-admission refusal, never an ambiguous start or apply.
+    errors=$(mktemp)
+    trap 'rm -f "$errors"' EXIT
+    retries=0
+    until build=$(aws codebuild start-build --project-name "$project" --environment-variables-override "$vars" \
+      --query build.id --output text 2>"$errors"); do
+      rc=$?
+      cat "$errors" >&2
+      if [[ "$project" != agentrelay-staging-deploy-plan || "$key" != "plan-bundles/$RUN_ID.tgz" ||
+            $rc != 254 || -n "$build" || $retries -ge 12 ]] ||
+          ! grep -Fq '(AccountLimitExceededException) when calling the StartBuild operation: Concurrent build limit exceeded.' "$errors"; then
+        exit "$rc"
+      fi
+      retries=$((retries + 1))
+      echo "Staging plan capacity busy. Waiting 15s ($retries/12)." >&2
+      sleep 15
+    done
+    cat "$errors" >&2
     echo "build $build"
     # A cancelled GitHub job must not leave the deploy running unseen.
     trap 'echo "cancelled: stopping $build" >&2; aws codebuild stop-build --id "$build" >/dev/null; exit 130' INT TERM

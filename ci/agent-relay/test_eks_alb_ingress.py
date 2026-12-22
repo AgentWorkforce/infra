@@ -730,5 +730,123 @@ class EksReadinessRoute(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
+
+class ShepherdHistory(unittest.TestCase):
+    gate = 'relaygate.shepherdHistory'
+    edge = 'sessions-pipeline.ingestEdge.shepherdBatch'
+    token = 'relaygate.secrets.claimCheckToken.name=render-only'
+    pilot = {
+        'match': {'kinds': ['shepherd'], 'as': ['person'],
+                  'userIds': ['11111111-1111-4111-8111-111111111111'],
+                  'workspaceIds': ['22222222-2222-4222-8222-222222222222']},
+        'gid': 11,
+    }
+    fixture = CHART + '/ci/gate-sessions-eks-values.yaml'
+
+    def setUp(self):
+        self.rules = yaml.safe_load((ROOT / self.fixture).read_text())['relaygate']['policy']['controlPrincipals']
+
+    def render(self, *args, pilot=False):
+        if pilot:
+            # Render-only overlay after the gate image supports the new kind.
+            args = (*args, '--set-json', 'relaygate.policy.controlPrincipals=' + json.dumps([*self.rules, self.pilot]))
+        return subprocess.run([
+            'helm', 'template', 'agent-relay', CHART, '-n', 'ci', '--no-hooks',
+            '-f', CHART + '/values-gcp-proof.yaml',
+            '-f', self.fixture, *args,
+        ], cwd=ROOT, capture_output=True, text=True)
+
+    def test_only_selected_api_containers_receive_switches(self):
+        cases = [(None, None, False), (False, False, False), (False, False, True),
+                 (False, True, True), (True, False, True), (True, True, True)]
+        for gate, edge, pilot in cases:
+            with self.subTest(gate=gate, edge=edge, pilot=pilot):
+                options = [self.token]
+                if gate is not None:
+                    options.extend([self.gate + '=' + str(gate).lower(), self.edge + '=' + str(edge).lower()])
+                result = self.render('--set', ','.join(options), pilot=pilot)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+                config = next(d for d in docs if d['kind'] == 'ConfigMap'
+                              and d['metadata']['name'] == 'agent-relay-relaygate-policy')
+                rules = json.loads(config['data']['policy.json'])['controlPrincipals']
+                self.assertEqual(rules, [*self.rules, self.pilot] if pilot else self.rules)
+                deployments = {d['metadata']['name']: d for d in docs if d['kind'] == 'Deployment'}
+                for name, key, value, enabled in [
+                    ('relaygate', 'RELAYGATE_SHEPHERD_HISTORY', '1', gate),
+                    ('ingest-edge', 'RELAYHISTORY_SELFHOST_SHEPHERD_BATCH', 'true', edge),
+                ]:
+                    self.assertEqual(result.stdout.count(key), int(bool(enabled)))
+                    containers = deployments['agent-relay-' + name]['spec']['template']['spec']['containers']
+                    env = next(c['env'] for c in containers if c['name'] == name)
+                    if enabled:
+                        self.assertIn({'name': key, 'value': value}, env)
+                paths = [p for d in docs if d['kind'] == 'Ingress' for rule in d['spec']['rules']
+                         if rule.get('host') == 'history.gcp-proof.agentrelay.com'
+                         for p in rule['http']['paths'] if p['path'] == '/v1/delivery']
+                self.assertEqual(paths, [{'path': '/v1/delivery', 'pathType': 'Prefix',
+                                          'backend': {'service': {'name': 'agent-relay-relaygate',
+                                                                  'port': {'number': 8080}}}}])
+
+    def test_standalone_upgrade_without_new_keys(self):
+        # Helm removes null overrides from defaults, reproducing pre-switch
+        # standalone --reuse-values maps in which the key is absent entirely.
+        for chart, fixture, key, marker, flag in [
+            ('relaygate', 'control', 'shepherdHistory', 'RELAYCONTROL_INTROSPECT_URL',
+             'RELAYGATE_SHEPHERD_HISTORY'),
+            ('sessions-pipeline', 'ingest-edge', 'ingestEdge.shepherdBatch', 'RELAYHISTORY_SELFHOST_INGEST',
+             'RELAYHISTORY_SELFHOST_SHEPHERD_BATCH'),
+        ]:
+            with self.subTest(chart=chart):
+                settings = [key + '=null']
+                if chart == 'sessions-pipeline':
+                    settings.extend(['worker.legacyResourceNames=true', 'session-object-storage.fullnameOverride=locker',
+                                     'session-object-storage.nameOverride=locker'])
+                result = subprocess.run([
+                    'helm', 'template', 'proof', 'charts/' + chart, '-n', 'ci', '--is-upgrade',
+                    '-f', f'charts/{chart}/ci/{fixture}-values.yaml', '--set', ','.join(settings),
+                ], cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(marker, result.stdout)
+                self.assertNotIn(flag, result.stdout)
+
+    def test_history_custom_port(self):
+        origin = 'https://history.gcp-proof.agentrelay.com:8443'
+        result = self.render('--set', ','.join([
+            self.token, self.gate + '=true', self.edge + '=true',
+            'relay-control.introspection.audiences[0]=' + origin,
+            'relay-control.services.sessionReadApiPublicUrl=' + origin,
+            'relaygate.control.sessionIngestAudience=' + origin,
+            'relaygate.proxy.sessionsUrl=' + origin,
+            'sessions-pipeline.ingestEdge.origin=' + origin,
+            'sessions-pipeline.sessionReadApi.origin=' + origin,
+        ]), pilot=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = {e['name']: e.get('value') for d in yaml.safe_load_all(result.stdout)
+               if d and d['kind'] == 'Deployment' for c in d['spec']['template']['spec']['containers']
+               if c['name'] in ('relaygate', 'ingest-edge') for e in c['env']}
+        self.assertEqual(env['SESSIONS_HOSTS'], 'history.gcp-proof.agentrelay.com')
+        self.assertEqual(env['SESSION_INGEST_AUDIENCE'], origin)
+        self.assertEqual(env['RELAYHISTORY_INGEST_ORIGIN'], origin)
+
+    def test_invalid_settings_refused(self):
+        for key in (self.gate, self.edge):
+            result = self.render('--set-string', key + '=false')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('must be a boolean', result.stderr)
+        for option, reason in [
+            ('', 'secrets.claimCheckToken.name'),
+            (self.token + ',relaygate.control.introspectUrl=http://control/wrong', '/introspect'),
+            (self.token + ',relaygate.control.sessionIngestAudience=https://wrong.example', 'proxy.sessionsHosts'),
+            (self.token + ',relaygate.control.sessionIngestAudience=https://history.gcp-proof.agentrelay.com/path',
+             'normalized HTTPS'),
+            (self.token + ',relaygate.control.sessionIngestAudience=https://history.gcp-proof.agentrelay.com:65536',
+             'normalized HTTPS'),
+        ]:
+            result = self.render('--set', self.gate + '=true' + (',' + option if option else ''))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
