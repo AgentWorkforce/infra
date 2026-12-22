@@ -122,6 +122,65 @@ claims. Keep them separate from the upload fallback and the admin Secret.
 Verify each workspace before switching traffic. Roll the pod when rotating
 the tokens. The default chart image predates this support.
 
+### Optional shepherd history delivery
+
+Both switches default to false. The chart upgrade keeps the existing images.
+Before enabling either switch, pin compatible Control, relaygate and
+sessions-pipeline services images. Verify first-claim checks with the existing
+`relaygate.secrets.claimCheckToken` Secret reference. Set
+`relaygate.control.introspectUrl` to the Control endpoint ending in
+`/internal/v1/auth/introspect`. The gate uses the sibling
+`/internal/v1/auth/shepherd-history-introspect` endpoint. Keep the ingest
+edge's Control setting as a bare origin. Both services use their existing
+introspection credentials.
+
+After the compatible images are running, keep both switches off while
+updating the active gate policy. Append the rule below in the source the
+gate actually uses. Preserve the other entries and substitute the verified
+pilot user, workspace and authorized session group.
+
+- For an inline policy, edit `relaygate.policy.controlPrincipals`. Helm
+  replaces the entire list.
+- With `relaygate.existingConfigMap`, update the policy in the referenced
+  ConfigMap through its owning deployment process and verify the reload.
+- With `global.relaygate.controlPolicy.pull=true`, publish the policy through
+  Control and verify that the gate applies the signed version. Keep capture
+  disabled if that version of Control cannot represent the new kind.
+
+Use the same source when removing the rule during rollback.
+
+```yaml
+- match:
+    kinds: [shepherd]
+    as: [person]
+    userIds: ["11111111-1111-4111-8111-111111111111"]
+    workspaceIds: ["22222222-2222-4222-8222-222222222222"]
+  gid: 11
+```
+
+A rule without an explicit `shepherd` kind never admits a shepherd batch,
+even when the user and workspace match. Verify the rule with Explain using
+`kind: shepherd` before setting these umbrella values.
+
+```yaml
+relaygate:
+  shepherdHistory: true
+sessions-pipeline:
+  ingestEdge:
+    shepherdBatch: true
+```
+
+Only relaygate gets `RELAYGATE_SHEPHERD_HISTORY=1`. Only the ingest-edge
+server gets `RELAYHISTORY_SELFHOST_SHEPHERD_BATCH=true`. The existing public
+`POST /v1/delivery/batches` route goes through relaygate. Its HTTPS origin
+must equal both `relaygate.control.sessionIngestAudience` and the ingest
+edge's history origin, and the host must be in `relaygate.proxy.sessionsHosts`.
+Verify a pinned chat receives a durable HTTP 200 receipt for one history
+record. HTTP 202 means queued. To roll back, disable the chat's history sync
+in Control, then set both switches to false. Remove the shepherd rule and
+verify the remaining policy loads before downgrading relaygate. Older
+images reject the new kind.
+
 ## Built in: sessions-only
 
 The umbrella deploys relaygate and routes `history.*` through it on every

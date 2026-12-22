@@ -12,6 +12,11 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# After upgrading to compatible images and configuring Control and claim checks,
+# add a pilot user/workspace controlPrincipals rule with match.kinds: [shepherd].
+# Disable history and remove that rule before downgrading the gate.
+shepherdHistory: false
+
 # Temporary direct-read preparation only. Deny all pod ingress to this gate.
 # Verify enforcement from an unrelated pod BEFORE supplying secrets.adminToken.
 # Use an authorized pod port-forward. Other NetworkPolicies can still grant access.
@@ -83,7 +88,7 @@ policy:
   # With control.introspectUrl (relaygate sha256:c66696c5 or later): relay-control
   # users with no rg_ token (the desktop app's device token, dashboard read
   # tokens) mapped to groups; first matching rule wins, no match is refused.
-  # match takes kinds (device, read, hosted), orgIds, workspaceIds, roles, userIds,
+  # match takes kinds (device, read, hosted, shepherd), orgIds, workspaceIds, roles, userIds,
   # emails, and clients (chatgpt, grok-bot, muse, cursor-cloud, mcp; only with
   # kinds [hosted]). A hosted MCP participant (relay-control 0.5.36 or later on a
   # gate-only install) matches only a rule whose kinds lists hosted, so the usual
