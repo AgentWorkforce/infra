@@ -135,10 +135,19 @@ edge's Control setting as a bare origin. Both services use their existing
 introspection credentials.
 
 After the compatible images are running, keep both switches off while
-updating the active gate policy. Append a rule like this to the existing
-`relaygate.policy.controlPrincipals` list. Helm replaces lists, so retain
-the other entries. Substitute the verified pilot user and workspace IDs
-and their authorized session group for the example values.
+updating the active gate policy. Append the rule below in the source the
+gate actually uses. Preserve the other entries and substitute the verified
+pilot user, workspace and authorized session group.
+
+- For an inline policy, edit `relaygate.policy.controlPrincipals`. Helm
+  replaces the entire list.
+- With `relaygate.existingConfigMap`, update the policy in the referenced
+  ConfigMap through its owning deployment process and verify the reload.
+- With `global.relaygate.controlPolicy.pull=true`, publish the policy through
+  Control and verify that the gate applies the signed version. Keep capture
+  disabled if that version of Control cannot represent the new kind.
+
+Use the same source when removing the rule during rollback.
 
 ```yaml
 - match:
