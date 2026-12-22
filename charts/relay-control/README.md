@@ -123,7 +123,7 @@ Provision these versioned objects through your approved operator process in
 the release namespace. Keep the actual data out of Helm values, CI, logs and
 Git. Restrict access to ConfigMaps, Secrets and pod creation. ConfigMaps are
 readable by namespace readers. Use an environment with suitable access
-controls for this metadata. See [Secret access](../../docs/selfhost-secret-access.md).
+controls for this metadata. See [Secret access](https://github.com/AgentWorkforce/infra/blob/main/docs/selfhost-secret-access.md).
 
 - The bindings ConfigMap key supplies `SELFHOST_REPO_SHEPHERDS`. Validate the
   JSON array with the pinned Control release. Begin with verified primary chat
