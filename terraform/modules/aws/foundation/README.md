@@ -168,6 +168,7 @@ After `terraform init -backend=false`, run `python3 tests/check_routing_graph.py
 | search\_az\_count | Number of private AZs exported to OpenSearch: 1, 2 or 3. | `number` | `2` | no |
 | tags | Additional tags; reserved environment/Pippen identity cannot be overridden. | `map(string)` | `{}` | no |
 | vpc\_cidr | Non-overlapping IPv4 VPC range approved by the operator. | `string` | `"10.80.0.0/16"` | no |
+| vpc\_cni\_enable\_network\_policy | vpc-cni NetworkPolicy enforcement (enableNetworkPolicy): true enforces, false explicitly turns it off (the rollback), null (default) leaves the addon's configuration as it is. | `bool` | `null` | no |
 
 ### Outputs
 

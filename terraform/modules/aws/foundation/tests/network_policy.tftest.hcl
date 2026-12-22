@@ -1,5 +1,6 @@
 # vpc-cni NetworkPolicy enforcement (README "NetworkPolicy enforcement"), in its
-# own file so each run plans against empty state.
+# own file. The runs apply in order against shared state: unset (the
+# override stands in for the live value), then true, then false (the rollback).
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111111111111", arn = "arn:aws:iam::111111111111:role/example-operator" }
@@ -36,47 +37,34 @@ variables {
   kms_key_arn             = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 }
 run "network_policy_enforcement_is_opt_in" {
-  command = plan
-  # Stands in for "whatever the live addon has" when the module sends no configuration.
+  command = apply
+  # A sentinel for "whatever the live addon has": the module sends no configuration.
   override_resource {
-    target          = aws_eks_addon.bootstrap
-    override_during = plan
-    values          = { configuration_values = "{}" }
+    target = aws_eks_addon.bootstrap
+    values = { configuration_values = "LIVE" }
   }
   assert {
-    condition     = alltrue([for addon in aws_eks_addon.bootstrap : addon.configuration_values == "{}"])
+    condition     = alltrue([for addon in aws_eks_addon.bootstrap : addon.configuration_values == "LIVE"])
     error_message = "With the variable unset no addon configuration is sent."
   }
 }
 run "network_policy_enforcement_on" {
-  command = plan
-  # Stands in for "whatever the live addon has" when the module sends no configuration.
-  override_resource {
-    target          = aws_eks_addon.bootstrap
-    override_during = plan
-    values          = { configuration_values = "{}" }
-  }
+  command = apply
   variables {
     vpc_cni_enable_network_policy = true
   }
   assert {
-    condition     = jsondecode(aws_eks_addon.bootstrap["vpc-cni"].configuration_values) == jsondecode("{\"enableNetworkPolicy\":\"true\"}") && aws_eks_addon.bootstrap["kube-proxy"].configuration_values == "{}" && aws_eks_addon.bootstrap["eks-pod-identity-agent"].configuration_values == "{}"
+    condition     = jsondecode(aws_eks_addon.bootstrap["vpc-cni"].configuration_values) == jsondecode("{\"enableNetworkPolicy\":\"true\"}") && !can(jsondecode(aws_eks_addon.bootstrap["kube-proxy"].configuration_values).enableNetworkPolicy) && !can(jsondecode(aws_eks_addon.bootstrap["eks-pod-identity-agent"].configuration_values).enableNetworkPolicy)
     error_message = "Only vpc-cni gets enableNetworkPolicy true."
   }
 }
 run "network_policy_enforcement_rollback" {
-  command = plan
-  # Stands in for "whatever the live addon has" when the module sends no configuration.
-  override_resource {
-    target          = aws_eks_addon.bootstrap
-    override_during = plan
-    values          = { configuration_values = "{}" }
-  }
+  command = apply
   variables {
     vpc_cni_enable_network_policy = false
   }
   assert {
-    condition     = jsondecode(aws_eks_addon.bootstrap["vpc-cni"].configuration_values) == jsondecode("{\"enableNetworkPolicy\":\"false\"}") && aws_eks_addon.bootstrap["kube-proxy"].configuration_values == "{}" && aws_eks_addon.bootstrap["eks-pod-identity-agent"].configuration_values == "{}"
+    condition     = jsondecode(aws_eks_addon.bootstrap["vpc-cni"].configuration_values) == jsondecode("{\"enableNetworkPolicy\":\"false\"}") && !can(jsondecode(aws_eks_addon.bootstrap["kube-proxy"].configuration_values).enableNetworkPolicy) && !can(jsondecode(aws_eks_addon.bootstrap["eks-pod-identity-agent"].configuration_values).enableNetworkPolicy)
     error_message = "false must be sent explicitly to vpc-cni so a rollback turns enforcement off."
   }
 }
