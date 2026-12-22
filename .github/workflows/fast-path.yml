@@ -1261,7 +1261,7 @@ jobs:
           fi
           helm dependency build "$dir" >/dev/null 2>&1 || true
           helm package "$dir" --destination .oci-packages >/dev/null
-          helm push ".oci-packages/$chart-$version.tgz" "$registry"
+          python3 scripts/ci/push-chart.py "$registry" "$chart" "$version"
         done
     - name: Summary
       if: always()
