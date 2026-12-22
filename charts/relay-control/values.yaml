@@ -498,6 +498,8 @@ shepherds: {}
 introspection:
   # Optional dedicated kubernetes.io/tls Secret for internal TCP 8443 only.
   tlsSecret: ""
+  # Require named mutual TLS peers. Include client-ca.crt in tlsSecret.
+  requireClientCert: false
   # Standalone same-namespace client Helm releases. Empty selects this release.
   gateRelease: ""
   ingestRelease: ""

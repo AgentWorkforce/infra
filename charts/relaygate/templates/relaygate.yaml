@@ -6,6 +6,9 @@
 {{- if or (gt (len $trust) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $trust)) }}{{ fail "control.caConfigMap must be a Kubernetes ConfigMap name" }}{{ end -}}
 {{- if not (regexMatch (printf "^https://[a-z]([-a-z0-9]{0,61}[a-z0-9])?[.]%s[.]svc[.]cluster[.]local:8443/internal/v1/auth/introspect$" .Release.Namespace) .Values.control.introspectUrl) }}{{ fail "control.caConfigMap requires https://<service>.<namespace>.svc.cluster.local:8443/internal/v1/auth/introspect" }}{{ end -}}
 {{- end -}}
+{{- $clientTLS := .Values.control.clientTLSSecret -}}
+{{- if and (hasKey .Values.control "clientTLSSecret") (not (kindIs "string" $clientTLS)) }}{{ fail "clientTLSSecret must be a Secret name" }}{{ end -}}
+{{- if and $clientTLS (or (not $trust) (gt (len $clientTLS) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $clientTLS))) }}{{ fail "clientTLSSecret requires a dedicated Secret name and caConfigMap" }}{{ end -}}
 {{- $mountTrust := $trust -}}
 {{- $full := include "relaygate.fullname" . }}
 {{- $pull := include "relaygate.controlPolicy.pull" . }}
@@ -166,6 +169,10 @@ spec:
             {{- end }}
             {{- /* Control principals: desktop enrolment (POST /v1/register with a device
             token) and Control callers on Sessions. Independent of the proxies. */}}
+            {{- if $clientTLS }}
+            - { name: RELAYCONTROL_CLIENT_CERT_FILE, value: /etc/control-client/tls.crt }
+            - { name: RELAYCONTROL_CLIENT_KEY_FILE, value: /etc/control-client/tls.key }
+            {{- end }}
             {{- if $mountTrust }}
             - { name: NODE_EXTRA_CA_CERTS, value: /etc/control-trust/ca.crt }
             {{- end }}
@@ -225,6 +232,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if $clientTLS }}
+            - { name: control-client, mountPath: /etc/control-client, readOnly: true }
+            {{- end }}
             {{- if $mountTrust }}
             - { name: control-trust, mountPath: /etc/control-trust, readOnly: true }
             {{- end }}
@@ -234,6 +244,13 @@ spec:
             - { name: data, mountPath: /data }
             - { name: tmp, mountPath: /tmp }
       volumes:
+        {{- if $clientTLS }}
+        - name: control-client
+          secret:
+            secretName: {{ $clientTLS | quote }}
+            defaultMode: 0440
+            items: [{ key: tls.crt, path: tls.crt }, { key: tls.key, path: tls.key }]
+        {{- end }}
         {{- if $mountTrust }}
         - name: control-trust
           configMap:

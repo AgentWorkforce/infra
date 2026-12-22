@@ -1005,3 +1005,19 @@ existing read allowlists: work-groups remains denied. The standalone
 denial; use the chart's gated EKS edge for this feature. Ungated nativeRouting
 retains its existing `/v1` Reader prefix and delegates route/method/auth checks
 to the Reader. Neither behavior changes the gated boundary.
+
+### Mutual TLS on the private Control listener
+
+Use compatible images for all three services. Set
+`relay-control.introspection.requireClientCert=true` and add the dedicated
+client issuer certificate as `client-ca.crt` in the existing server TLS Secret.
+Only the issuer's public certificate belongs in this Secret. Issue two short-lived
+clientAuth leaves, one with subject CN=relaygate and one with CN=ingest-edge.
+Use separate, versioned Secrets containing tls.crt and tls.key, mounted only
+on the intended client. Set `relaygate.control.clientTLSSecret` and
+`sessions-pipeline.ingestEdge.relaycontrol.clientTLSSecret` when switching
+each URL to HTTPS with the public server CA. Keep existing service
+authentication in place. Confirm negative handshakes and both authorized
+clients before enabling History. Roll back clients before the listener and
+rotate all credentials before expiration. Client authentication does not
+prevent TCP connections when cluster policy enforcement is off.

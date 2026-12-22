@@ -183,6 +183,8 @@ control:
   introspectUrl: ""
   # Optional public ca.crt bundle for the internal Control HTTPS endpoint.
   caConfigMap: ""
+  # Optional dedicated clientAuth pair for private Control requests only.
+  clientTLSSecret: ""
   # The audience device tokens are introspected for: the Sessions ingest origin
   # relay-control accepts, e.g. https://history.example.com
   sessionIngestAudience: ""
