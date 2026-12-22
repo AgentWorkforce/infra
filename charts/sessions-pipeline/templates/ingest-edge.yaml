@@ -120,8 +120,8 @@ loopback, or http to <svc>.<ns>.svc[.cluster.local] only with allowInClusterHttp
 {{- $analyticsTrust := and $c.analytics.enabled $c.analytics.caConfigMap -}}
 {{- if and $trust $analyticsTrust (or (ne $c.analytics.caConfigMap $trust) (ne $c.analytics.caKey "ca.crt")) }}{{ fail "ingestEdge.relaycontrol.caConfigMap and analytics must share a combined ca.crt bundle" }}{{ end -}}
 {{- $clientTLS := $c.relaycontrol.clientTLSSecret -}}
-{{- if not (kindIs "string" $clientTLS) }}{{ fail "clientTLSSecret must be a Secret name" }}{{ end -}}
-{{- if and $clientTLS (or (not $trust) (gt (len $clientTLS) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $clientTLS))) }}{{ fail "clientTLSSecret requires a dedicated Secret name and caConfigMap" }}{{ end -}}
+{{- if and (hasKey $c.relaycontrol "clientTLSSecret") (not (kindIs "string" $clientTLS)) }}{{ fail "clientTLSSecret must be a Secret name" }}{{ end -}}
+{{- if and $clientTLS (or (not $trust) (gt (len $clientTLS) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $clientTLS))) }}{{ fail "clientTLSSecret requires a dedicated Secret name and caConfigMap" }}{{ end -}}
 {{- $mountTrust := and $trust (not $analyticsTrust) -}}
 {{- if not (kindIs "bool" $c.sessionSelection) }}{{ fail "ingestEdge.sessionSelection must be a boolean" }}{{ end -}}
 {{- if not (kindIs "bool" $c.heartbeatAccept) }}{{ fail "ingestEdge.heartbeatAccept must be a boolean" }}{{ end -}}

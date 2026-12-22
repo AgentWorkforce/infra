@@ -104,7 +104,7 @@ check what is rendered, including the gate-only SESSION_READ_API_URL. */ -}}
 {{- include "relay-control.validateShepherds" . -}}
 {{- $shepherds := .Values.shepherds | default dict -}}
 {{- $tlsSecret := .Values.introspection.tlsSecret -}}
-{{- if not (kindIs "bool" .Values.introspection.requireClientCert) }}{{ fail "introspection.requireClientCert must be boolean" }}{{ end -}}
+{{- if and (hasKey .Values.introspection "requireClientCert") (not (kindIs "bool" .Values.introspection.requireClientCert)) }}{{ fail "introspection.requireClientCert must be boolean" }}{{ end -}}
 {{- if and .Values.introspection.requireClientCert (not $tlsSecret) }}{{ fail "introspection.requireClientCert requires tlsSecret" }}{{ end -}}
 {{- if and (hasKey .Values.introspection "tlsSecret") (not (kindIs "string" $tlsSecret)) }}{{ fail "introspection.tlsSecret must be a Secret name" }}{{ end -}}
 {{- if $tlsSecret -}}
@@ -223,7 +223,7 @@ the chart already sets, including duplicates inside extraEnv. */ -}}
   "SELFHOST_TELEMETRY_LEVEL" "SELFHOST_TELEMETRY_PROBES" "SELFHOST_TELEMETRY_TRANSPORT" "DATABASE_URL_FILE"
   "RELAYAUTH_API_KEY_FILE" "RELAYCAST_INTERNAL_SECRET_FILE" "SELFHOST_BOOTSTRAP_TOKEN_FILE" "SELFHOST_ENCRYPTION_KEY_FILE"
   "SELFHOST_ENCRYPTION_PREVIOUS_KEY_FILE" "SELFHOST_INTERNAL_TOKEN_FILE" "SELFHOST_OIDC_CLIENT_SECRET_FILE" "SELFHOST_SMTP_PASSWORD_FILE"
-  "RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE" "RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE"
+  "RELAYCONTROL_INTROSPECTION_TLS_CERT_FILE" "RELAYCONTROL_INTROSPECTION_TLS_KEY_FILE" "RELAYCONTROL_INTROSPECTION_CLIENT_CA_FILE"
   "SELFHOST_TELEMETRY_INSTALL_KEY_FILE" "RELAYCONTROL_INTROSPECT_SECRET_FILE" "SESSION_READ_API_SECRET_FILE"
   "SELFHOST_PASSWORD_PEPPER_FILE" "SELFHOST_SETUP_KEY_FILE" "SELFHOST_SIGNIN_METHODS" "SELFHOST_TRUSTED_PROXIES"
   "SELFHOST_MICROSOFT_CLIENT_ID" "SELFHOST_MICROSOFT_TENANT" "SELFHOST_MICROSOFT_REDIRECT_URL" "SELFHOST_MICROSOFT_CLIENT_SECRET_FILE"

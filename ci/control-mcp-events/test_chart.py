@@ -314,6 +314,9 @@ class Shepherds(Base):
         ]:
             with self.subTest(setting=setting):
                 self.refused({**v, **overlay}, "distinct from " + setting)
+        self.refused({**v, "introspection": {"tlsSecret": name, "requireClientCert": True},
+                      "extraEnv": [{"name": "RELAYCONTROL_INTROSPECTION_CLIENT_CA_FILE", "value": "duplicate"}]},
+                     "must not appear in extraEnv")
         # A public CA ConfigMap remains a different Kubernetes object.
         self.ok({**v, "postgresCa": {"enabled": True, "configMap": name, "key": "ca.crt"}})
         v["mcpEvents"] = {"enabled": True}

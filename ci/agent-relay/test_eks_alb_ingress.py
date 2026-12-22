@@ -771,21 +771,21 @@ class ShepherdHistory(unittest.TestCase):
 
     def test_mutual_tls_only_on_approved_clients(self):
         mt = 'relay-control.introspection.requireClientCert=true'
-        gate = 'relaygate.control.clientTLSSecret=gate-mtls'
-        edge = 'sessions-pipeline.ingestEdge.relaycontrol.clientTLSSecret=edge-mtls'
+        gate = 'relaygate.control.clientTLSSecret=gate.mtls'
+        edge = 'sessions-pipeline.ingestEdge.relaycontrol.clientTLSSecret=edge.mtls'
         base = [self.listener, mt, self.gate_tls, self.edge_tls]
         result = self.render('--set', ','.join([*base, gate, edge]))
         self.assertEqual(result.returncode, 0, result.stderr)
         docs = [d for d in yaml.safe_load_all(result.stdout) if d]
-        for secret, env, name in [('gate-mtls', 'RELAYCONTROL_CLIENT_CERT_FILE', 'agent-relay-relaygate'),
-                                  ('edge-mtls', 'RELAYCONTROL_CLIENT_KEY_FILE', 'agent-relay-ingest-edge'),
+        for secret, env, name in [('gate.mtls', 'RELAYCONTROL_CLIENT_CERT_FILE', 'agent-relay-relaygate'),
+                                  ('edge.mtls', 'RELAYCONTROL_CLIENT_KEY_FILE', 'agent-relay-ingest-edge'),
                                   ('client-ca.crt', 'RELAYCONTROL_INTROSPECTION_CLIENT_CA_FILE', 'relay-control')]:
             selected = [d for d in docs if secret in str(d)]
             self.assertEqual([d['metadata']['name'] for d in selected], [name])
             self.assertIn(env, str(selected[0]))
         for args in [[mt], [*base, gate], [*base, edge], [self.listener, gate],
-                     [*base, gate, edge.replace('edge-mtls', 'gate-mtls')],
-                     [*base, gate.replace('gate-mtls', 'control-internal-v1'), edge]]:
+                     [*base, gate, edge.replace('edge.mtls', 'gate.mtls')],
+                     [*base, gate.replace('gate.mtls', 'control-internal-v1'), edge]]:
             with self.subTest(args=args):
                 self.assertNotEqual(self.render('--set', ','.join(args)).returncode, 0)
 
