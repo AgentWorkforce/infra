@@ -94,13 +94,24 @@ state="$HOME/.local/share/relay-ci"
 units="$HOME/.config/systemd/user"
 install -d -m 700 "$state"
 mkdir -p "$units"
-install -m 700 vm-controller.py report-idle.sh clean-offline.py "$state/"
+install -m 700 vm-controller.py report-idle.sh sf-ready.py clean-offline.py "$state/"
 install -m 644 systemd/relay-ci-* "$units/"
 systemctl --user daemon-reload
 systemctl --user enable --now relay-ci-vm@dogpatch-mini.service
 systemctl --user enable --now relay-ci-vm@sf-mini.service
 systemctl --user enable --now relay-ci-idle.timer
 ```
+
+For SF, run `./report-idle.sh` without arguments first. This only reads
+status. The reporter requires exactly one online SF registration, idle
+and matching the controller's minted name and active lock. It uses the
+controller's existing SSH path to check the host lock, disposable clone,
+runner-only input directory, normal memory pressure, at least 3 GiB
+reclaimable while warm, 100 GiB free on T7, and a five-minute load no
+higher than 1.5 times the CPU count. These warm checks do not replace the
+launcher's cold-start checks. Missing information withholds capacity.
+If the reporter itself stops, allow 120 seconds for its last signal to
+expire. Keep the app's mini routing disabled during controller handoff.
 
 Verify the name in each HOST.state file against the online GitHub runner.
 Check the timer with `systemctl --user list-timers relay-ci-idle.timer`.

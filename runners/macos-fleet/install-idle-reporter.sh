@@ -17,7 +17,7 @@ esac
 [ "$(id -u)" != 0 ]
 gh auth status --hostname github.com >/dev/null
 mkdir -p "$dir" "$HOME/Library/LaunchAgents"
-install -m 700 report-idle.sh clean-offline.py "$dir/"
+install -m 700 report-idle.sh sf-ready.py clean-offline.py "$dir/"
 python3 - "$label" "$dir" "$(dirname "$(command -v gh)")" "$plist" <<'PY'
 import plistlib,sys
 label,d,bin_dir,plist=sys.argv[1:]
