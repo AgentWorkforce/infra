@@ -185,3 +185,76 @@ jobs:
 ```
 
 5. Dispatch `plan`. The first plan must show no changes: that proves the committed values are what is live.
+
+## Exclusive AWS Control migration (opt-in, staging rehearsal required)
+
+Use this only for an existing single-replica Control where the new API must wait for a new,
+hash-named migration Job. Ordinary installations omit this field. Never scale down before dispatch.
+The caller in enterprise-onboarding must pin the reusable workflow and tools-ref to the reviewed
+infra commit, keep both HTTPS public `/cloud/api/health` URLs in `health`, use an RDS snapshot,
+and add a one-use top-level entry to deploy.json for the approved revision. For example,
+
+```json
+{
+  "controlCutover": {
+    "release": "agent-relay",
+    "deployment": "relay-control",
+    "fromRevision": 79,
+    "previousJob": "relay-control-migrate-85aef14f",
+    "owner": "named-recovery-operator",
+    "seconds": 300
+  }
+}
+```
+
+Before approval, review the plan, Job replacement allowlist, old and new digests, and recovery
+procedure with the named operator and a backup. Stage all required service accounts, secrets,
+network access and image pulls first. The migration must run against the existing environment
+after secret sync and before any other Helm resource changes. Isolate this release and avoid
+unrelated changes in the umbrella chart. Require tested recovery for writes since the snapshot.
+If consistency requires a final write freeze or additional writers, this procedure is insufficient.
+Control owners must confirm callback and sender safety, pause external ingress as needed and
+verify no workers outside the Deployment can process moved callbacks. API downtime is expected.
+
+Keep all changes on the same one-slot CodeBuild apply project. GitHub serializes apply and
+rollback by project. Freeze manual scaling, autoscaling, alternative pipelines and rollback
+until the operator closes the window. The annotation protects cooperating cutovers only.
+Keep independent monitoring of ALB targets, 5xx and authenticated probes on both hosts and
+an out-of-band pager. Reserve recovery time beyond the forward-progress budget. Ensure the
+build has that time remaining when the snapshot finishes.
+
+The apply checks revision, predecessor, ready capacity, endpoints, admission and public health
+before snapshot and again just before the drain. It claims the Deployment and sets zero replicas
+in one resource-version-checked patch, waits for all matching pods to disappear, creates the
+rendered Job with Helm ownership, waits for Complete, then lets Helm adopt the Job and deploy
+the API. Rehearse this adoption, replica restoration and interruption paths with the exact
+chart and Helm version on a disposable cluster before use. CodeBuild records the phases.
+Inspect the durable marker with
+
+```sh
+kubectl -n "$NS" get deployment relay-control -o json | jq '.metadata.annotations["agentrelay.com/control-cutover"] | fromjson?'
+```
+
+### Interruption or deadline
+
+Check CodeBuild directly even when GitHub is cancelled. A client timeout bounds forward work,
+but Kubernetes Jobs and submitted changes may continue. A missing or stale heartbeat, deadline,
+zero targets or failed probe requires immediate operator attention. Do not queue another run.
+
+* **Draining** — Establish the build has stopped, check the marker UID and owner, unchanged
+  revision and image, absence of the target Job and schema activity, and compatibility of synced
+  secrets. Only after proving no migration can start may the approved operator restore the
+  recorded replica count with a resource-version precondition.
+* **Migrating, upgrading or uncertain** — Keep old writers fenced. Inspect Job status, database
+  evidence, Helm history and live image. A failed Job may have committed changes. Use approved
+  forward repair or a proven compatible digest. Never automatically roll back, reverse schema
+  changes or restore over newer writes.
+* **Verification** — The workflow clears its marker only after the intended revision, image,
+  ready replica, populated endpoints and HTTP 200 on all configured API routes. After manual
+  recovery verify those same signals, healthy ALB targets, authenticated reads, messaging,
+  agent join and callback correctness. Only then clear a residual marker with an ownership
+  and resource-version check. Remove the one-use configuration in a reviewed follow-up.
+
+This change enables no environment by default. Independent watchdogs, write fencing within
+Control, customer notifications and authenticated external canaries remain operator and
+application integration work.
