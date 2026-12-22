@@ -28,7 +28,7 @@ spec:
       http:
         paths:
           {{- if include "relaycast.gateOnly" $ }}
-          # Gate-only: only the routes relaygate proxies (Relaycast REST
+          # Gate-only: only the routes relaygate proxies (Relaycast REST, token renewal
           # allowlist, registration and the node WebSocket) go to relaygate;
           # everything else is denied at the edge.
           {{- range $path := list "/v1/register" "/v1/check" "/v1/whoami" "/v1/agent" "/v1/agent/node-token" "/v1/node/ws" "/v1/search" "/v1/inbox" "/v1/token/refresh" }}
