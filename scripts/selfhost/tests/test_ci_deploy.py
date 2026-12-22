@@ -229,6 +229,165 @@ class ScriptTest(unittest.TestCase):
     def log(self):
         return (self.fake / "log").read_text()
 
+    def exclusive(self, *, ready=True, locked=False):
+        self.config({"type": "rds", "instance": "test"})
+        path = self.bundle / "env/deploy.json"
+        cfg = json.loads(path.read_text())
+        cfg.update(controlCutover=dict(release="agent-relay", fromRevision=7, owner="operator", seconds=90,
+                                       deployment="web", previousJob="web-migrate-old"),
+                   health=["https://api.test/cloud/api/health", "https://app.test/cloud/api/health"])
+        path.write_text(json.dumps(cfg))
+
+        def workload(kind, name, container, digest):
+            annotations = {"meta.helm.sh/release-name": "agent-relay"}
+            spec = dict(template=dict(spec=dict(containers=[dict(name=container, image="repo@sha256:" + digest*64)])))
+            return dict(apiVersion="apps/v1" if kind == "Deployment" else "batch/v1", kind=kind, spec=spec,
+                        metadata=dict(name=name, namespace="ns", annotations=annotations))
+
+        target = workload("Deployment", "web", "api", "b")
+        target["spec"].update(replicas=1, selector={"matchLabels": {"component": "api"}})
+        job = workload("Job", "web-migrate-new", "migrate", "b")
+        self.render({"a": 2}, json.dumps(target) + "\n---\n" + json.dumps(job))
+        previous = workload("Job", "web-migrate-old", "migrate", "a")
+        previous.update(status=dict(conditions=[dict(type="Complete", status="True")]))
+        (self.fake / "previous").write_text(json.dumps(previous))
+        target["metadata"].update(generation=1, uid="uid", resourceVersion="5")
+        if locked:
+            target["metadata"]["annotations"]["agentrelay.com/control-cutover"] = "other"
+        target.update(status=dict(observedGeneration=1, replicas=1, updatedReplicas=1, readyReplicas=1))
+        (self.fake / "after").write_text(json.dumps(target))
+        target["spec"]["replicas"] = int(ready)
+        (self.fake / "before").write_text(json.dumps(target).replace("b"*64, "a"*64))
+        fake = r'''
+  *"get deployment/web"*)
+    file=before
+    [ "$(jq .revision "$FAKE/state.json")" = 8 ] && file=after
+    jq -s '.[0] * (.[1] // {}) | if .metadata.annotations["agentrelay.com/control-cutover"] and
+        .spec.template.spec.containers[0].image == ("repo@sha256:" + "a"*64) then .spec.replicas=0 else . end' \
+        "$FAKE/$file" "$FAKE/patch" ;;
+  *"patch deployment/web"*)
+    [ "$FAULT" = conflict ] && exit 1
+    printf %s "${!#}" > "$FAKE/patch" ;;
+  *"get endpoints/web"*)
+    [ "$FAULT" = empty ] && { echo '{}'; exit; }
+    echo '{"subsets":[{"addresses":[{"ip":"1.2.3.4"}]}]}' ;;
+  *"get pods -l component=api"*) echo '{"items":[]}' ;;
+  *"get job/web-migrate-old"*) cat "$FAKE/previous" ;;
+  *"create -f -"*) jq '.metadata.uid="job-id"' | tee "$FAKE/created" ;;
+  *"get job/web-migrate-new"*)
+    [ "$FAULT" = cancel ] && { kill -TERM "$PPID"; exit 1; }
+    state=Complete; [ "$FAULT" = failed ] && state=Failed
+    jq --arg s "$state" '.status={conditions:[{type:$s,status:"True"}]}' "$FAKE/created" ;;
+'''
+        (self.fake / "patch").write_text("{}")
+        (self.bin / "kubectl").write_text(FAKE_KUBECTL.replace('case "$*" in', 'case "$*" in' + fake))
+        (self.bin / "aws").write_text(FAKE_AWS.replace('if [ "$1" = secretsmanager', '''
+if [ "$2" = wait ]; then
+  sleep 0.1
+  [ "$FAULT" = backup ] && exit 1
+  echo snapshot-ready >> "$FAKE/log"
+fi
+if [ "$1" = secretsmanager'''))
+
+    def test_exclusive_waits_for_snapshot_then_migration_then_api(self):
+        self.exclusive()
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.log()
+        indexes = [log.index(s) for s in ("snapshot-ready", "patch deployment/web", "get pods -l component=api",
+                                          "create -f -", "get job/web-migrate-new", "--wait --timeout")]
+        self.assertEqual(indexes, sorted(indexes))
+        self.assertGreater(log.rindex("get endpoints/web"), indexes[-1])
+        self.assertGreater(log.rindex("https://app.test/cloud/api/health"), indexes[-1])
+        self.assertIn('"phase": "verified"', p.stderr)
+        self.assertIn("Exclusive Control", (report / "plan.md").read_text())
+
+    def test_exclusive_refuses_early_drain_backup_failure_and_conflict(self):
+        for fault in ("down", "locked", "empty", "backup", "conflict", "503"):
+            with self.subTest(fault=fault):
+                self.exclusive(ready=fault != "down", locked=fault == "locked")
+                (self.fake / "log").write_text("")
+                p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAULT=fault,
+                                       FAKE_HTTP="503" if fault == "503" else "200")
+                self.assertNotEqual(p.returncode, 0)
+                if fault != "conflict":
+                    self.assertNotIn("patch deployment/web", self.log())
+                self.assertNotIn("create -f -", self.log())
+                self.assertNotIn("--wait --timeout", self.log())
+
+    def test_exclusive_failed_or_cancelled_migration_fences_old_writers(self):
+        for fault in ("failed", "cancel"):
+            with self.subTest(fault=fault):
+                self.exclusive()
+                p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAULT=fault)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("migrating", (self.fake / "patch").read_text())
+                self.assertNotIn("--wait --timeout", self.log())
+                self.assertNotIn("helm rollback", self.log())
+
+    def test_exclusive_post_sync_helm_rejection_and_drift(self):
+        for fault in ("credential", "job", "image"):
+            with self.subTest(fault=fault):
+                self.exclusive()
+                cfg = self.bundle / "env/deploy.json"
+                cfg.write_text(json.dumps(dict(json.loads(cfg.read_text()), secrets=[
+                    dict(source="test", targets=[dict(namespace="ns", name="api", key="pw")])])))
+                (self.fake / "sm-test").write_text("SECRET")
+                (self.fake / "log").write_text("")
+                (self.fake / "applied-secrets").unlink(missing_ok=True)
+                fake = r'''
+    if [ -f "$FAKE/applied-secrets" ] && [[ "$*" == *"--dry-run=server"* ]]; then
+      case "$FAULT" in
+        credential) echo SECRET >&2; exit 1 ;;
+        job) jq '.manifest |= sub("web-migrate-new";"web-migrate-drift")' "$FAKE/render.json" ;;
+        image) jq '.manifest |= sub("sha256:bb";"sha256:aa")' "$FAKE/render.json" ;;
+      esac
+      exit 0
+    fi
+'''
+                (self.bin / "helm").write_text(FAKE_HELM.replace("  upgrade)", "  upgrade)" + fake))
+                p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAULT=fault)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertGreater(self.log().rindex("--dry-run=server -o json"),
+                                   self.log().index("apply --server-side"))
+                self.assertNotIn("patch deployment/web", self.log())
+                self.assertNotIn("SECRET", p.stderr)
+                self.assertIn("validation failed" if fault == "credential" else "changed after secret sync", p.stderr)
+
+    def test_exclusive_helm_timeout_filtered_report(self):
+        self.exclusive()
+        fake = FAKE_HELM.replace('echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"',
+                                 'echo "NOTES SECRET"; echo "context deadline exceeded: SECRET" >&2')
+        (self.bin / "helm").write_text(fake)
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_UPGRADE_FAIL="1")
+        self.assertNotEqual(p.returncode, 0)
+        log = (report / "helm-agent-relay.txt").read_text()
+        self.assertIn("context deadline exceeded", log)
+        self.assertIn("context deadline exceeded", p.stderr)
+        self.assertNotIn("SECRET", log + p.stderr)
+        self.assertLessEqual(int(re.search(r"--wait --timeout (\d+)s", self.log())[1]), 70)
+        self.assertIn("upgrading", (self.fake / "patch").read_text())
+
+    def test_exclusive_helm_cleanup_budget(self):
+        from unittest.mock import patch
+        from ci_control_cutover import helm_upgrade
+        log = self.fake / "helm.txt"
+        with patch("ci_control_cutover.time.monotonic", return_value=100), patch("subprocess.Popen") as start:
+            with self.assertRaisesRegex(RuntimeError, "insufficient"):
+                helm_upgrade(["helm"], 120, log)
+            start.assert_not_called()
+            proc = start.return_value.__enter__.return_value
+            proc.communicate.side_effect = [subprocess.TimeoutExpired("helm", 50), (None, b"")]
+            with self.assertRaisesRegex(RuntimeError, "pending-upgrade"):
+                helm_upgrade(["helm"], 160, log)
+            proc.terminate.assert_called_once()
+            proc.kill.assert_not_called()
+            self.assertEqual([c.kwargs["timeout"] for c in proc.communicate.call_args_list], [50, 10])
+            proc.communicate.side_effect = subprocess.TimeoutExpired("helm", 10)
+            with self.assertRaisesRegex(RuntimeError, "forced stop"):
+                helm_upgrade(["helm"], 160, log)
+            proc.kill.assert_called_once()
+
     def test_plan_no_changes(self):
         p, report = self.run_script("plan")
         self.assertEqual(p.returncode, 0, p.stderr)

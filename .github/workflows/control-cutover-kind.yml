@@ -1,0 +1,33 @@
+name: Control cutover rehearsal
+on:
+  pull_request:
+    paths:
+      - .github/workflows/control-cutover-kind.yml
+      - scripts/selfhost/ci-deploy.sh
+      - scripts/selfhost/ci_control_cutover.py
+      - scripts/selfhost/tests/control-cutover-kind.sh
+      - terraform/modules/aws/ci-deploy/codebuild.tf
+permissions:
+  contents: read
+jobs:
+  control-cutover-kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: helm/kind-action@v1.15.1
+        with:
+          cluster_name: control-rehearsal
+      - name: Install CodeBuild versions and exercise a synthetic exclusive migration
+        run: |
+          set -euo pipefail
+          pins=terraform/modules/aws/ci-deploy/codebuild.tf
+          version=$(awk '$1=="HELM_VERSION" && $2=="=" {gsub(/"/,"",$3); print $3}' "$pins")
+          digest=$(awk '$1=="HELM_SHA256" && $2=="=" {gsub(/"/,"",$3); print $3}' "$pins")
+          curl -fsSL "https://get.helm.sh/helm-$version-linux-amd64.tar.gz" -o "$RUNNER_TEMP/helm.tgz"
+          echo "$digest  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/helm.tgz" linux-amd64/helm
+          python3 -m pip install pyyaml==6.0.2
+          PATH="$RUNNER_TEMP/linux-amd64:$PATH" bash scripts/selfhost/tests/control-cutover-kind.sh
