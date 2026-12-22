@@ -83,6 +83,42 @@ class Routes(unittest.TestCase):
                 config = json.loads(service["metadata"]["annotations"]["cloud.google.com/backend-config"])["default"]
                 self.assertEqual(next(d for d in docs if d["kind"] == "BackendConfig" and d["metadata"]["name"] == config)["spec"]["timeoutSec"], 3600)
 
+    def test_assistant_pages_are_opt_in_on_every_edge(self):
+        eks = ("-f", "charts/agent-relay/values-eks.yaml", "-f", "charts/agent-relay/values-eks-rds-native.yaml",
+               "--set", "eksIngress.enabled=true", "--set", "eksIngress.domain=relay.example.com",
+               "--set", "eksIngress.certificateArn=arn:render-only")
+        edges = (
+            ("GKE", None, ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/gcp-proof-values.yaml")),
+            ("EKS", "eksIngress", eks),
+            ("EKS Chief", "eksIngress", (*eks, "--set", "eksIngress.chief.serviceName=relaychief-control")),
+            ("Traefik", "traefikIngress", ("-f", "charts/agent-relay/values-gcp-proof.yaml", "-f", "charts/agent-relay/ci/traefik-ingress-values.yaml")),
+        )
+        page = "/cloud/assistants"
+        select = ("--set", "relay-control.selectedFeatures[0]=assistants")
+        inherited = ("--set", "relay-control.selectedFeatures=null", "--set", "relay-control.extraEnv[0].name=SELFHOST_FEATURES",
+                     "--set", "relay-control.extraEnv[0].value=usage\\, assistants")
+        def routes(values, *extra):
+            paths = dashboard(documents(run("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay", *values, *extra)))
+            return [p["path"] for p in paths if p["path"].startswith(page)
+                    and p["backend"]["service"]["name"].endswith("relay-control")]
+        for name, key, values in edges:
+            want = {"EKS Chief": [page, page + "/*"], "Traefik": [page, page + "/"]}.get(name, [page])
+            with self.subTest(edge=name):
+                self.assertEqual(routes(values), [])
+                self.assertEqual(routes(values, "--set", "relay-control.selectedFeatures[0]=connect"), [])
+                self.assertEqual(routes(values, *select), want)
+                self.assertEqual(routes(values, *inherited), want)
+                if key:  # a pinned list gets the page too, once
+                    for pinned in (CONTROL_PATHS, (*CONTROL_PATHS, page)):
+                        self.assertEqual(routes(values, *select, "--set-json", f"{key}.controlPaths={json.dumps(pinned)}"), want)
+                refused = subprocess.run(("helm", "template", "ci", "charts/agent-relay", "-n", "agent-relay", *values, *select,
+                                          "--set", f"relay-webapp.runtime.appPath={page}/x"), cwd=ROOT, text=True, capture_output=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("overlaps /cloud/assistants", refused.stderr)
+        leaf = ("helm", "template", "ci", "charts/relay-webapp", "-f", "charts/relay-webapp/ci/default-values.yaml")
+        self.assert_routes(dashboard(documents(run(*leaf))))
+        self.assert_routes(dashboard(documents(run(*leaf, "--set", "ingress.assistantPages=true"))), (*CONTROL_PATHS, page))
+
     def test_custom_dashboard_mount_keeps_public_path_when_features_off(self):
         edges = (
             ("leaf split", "charts/relay-webapp", ("-f", "charts/relay-webapp/ci/default-values.yaml"), "runtime.appPath"),

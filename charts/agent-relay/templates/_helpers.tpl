@@ -423,7 +423,37 @@ The webapp dependency can be disabled in an umbrella render. */ -}}
 {{- $paths | toJson -}}
 {{- end -}}
 
+{{- /* The personal assistant pages are opt-in: "true" only when Control selects
+the assistants feature, so every other install renders the same routes as
+before. A selection from valueFrom cannot be read here and adds nothing. */ -}}
+{{- define "agent-relay.assistantsSelected" -}}
+{{- $control := index .Values "relay-control" | default dict -}}
+{{- $features := dig "selectedFeatures" list $control | default list -}}
+{{- $on := and (kindIs "slice" $features) (has "assistants" $features) -}}
+{{- range $e := ($control.extraEnv | default list) -}}
+{{- if and (kindIs "map" $e) (eq (toString (get $e "name")) "SELFHOST_FEATURES") (hasKey $e "value") -}}
+{{- range $feature := splitList "," (toString $e.value) -}}
+{{- if eq (lower (trim $feature)) "assistants" }}{{ $on = true }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $on }}true{{ end -}}
+{{- end -}}
+
+{{- /* Dashboard-host paths plus the assistant pages when selected. A pinned
+list gets the path too; an explicitly empty list stays empty. */ -}}
+{{- define "agent-relay.withAssistantPath" -}}
+{{- $paths := .paths -}}
+{{- if and $paths (include "agent-relay.assistantsSelected" .root) (not (has "/cloud/assistants" $paths)) -}}
+{{- $paths = append $paths "/cloud/assistants" -}}
+{{- end -}}
+{{- $paths | toJson -}}
+{{- end -}}
+
 {{- define "agent-relay.validatePublicMountOverlap" -}}
+{{- if and (include "agent-relay.assistantsSelected" .) (include "agent-relay.appInsidePublicPath" (dict "appPath" (dig "runtime" "appPath" "/" (index .Values "relay-webapp" | default dict)) "path" "/cloud/assistants")) -}}
+{{- fail "relay-webapp.runtime.appPath overlaps /cloud/assistants; remove assistants from relay-control.selectedFeatures or move the dashboard mount" -}}
+{{- end -}}
 {{- $control := index .Values "relay-control" | default dict -}}
 {{- $app := dig "runtime" "appPath" "/" (index .Values "relay-webapp" | default dict) -}}
 {{- if and (get ($control.sessionShares | default dict) "enabled") (include "agent-relay.appInsidePublicPath" (dict "appPath" $app "path" "/cloud/shared")) -}}
