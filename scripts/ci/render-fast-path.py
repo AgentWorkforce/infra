@@ -358,6 +358,9 @@ def render() -> str:
         # Keep lint's fan-in behind the approved SHA, with the same prerequisites.
         needs = ["gate", *("lint-" + dep for dep in job.get("needs", []))]
         fast = fast_job(job, stage="charts", needs=needs, env=lint_src.get("env"))
+        if name == "static":
+            # Run the result check even after a failed shard, but never before approval.
+            fast["if"] = "always() && inputs.stage == 'charts' && needs.gate.result == 'success'"
         fast.setdefault("permissions", copy.deepcopy(lint_src["permissions"]))
         pin_checkouts(fast, replace_ref=set())
         jobs[f"lint-{name}"] = fast

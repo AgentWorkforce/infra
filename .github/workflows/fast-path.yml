@@ -694,7 +694,7 @@ jobs:
     permissions:
       contents: read
   lint-static:
-    if: inputs.stage == 'charts'
+    if: always() && inputs.stage == 'charts' && needs.gate.result == 'success'
     needs:
     - gate
     - lint-static-core
@@ -729,6 +729,11 @@ jobs:
         version: ${{ env.HELM_VERSION }}
     - name: Install self-hosted operator test dependencies
       run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+    - name: Build operator test chart dependencies
+      run: |
+        helm repo add minio https://charts.min.io/ --force-update
+        helm dependency build charts/sessions-pipeline
+        helm dependency build charts/agent-relay
     - name: Self-hosted operator script tests
       run: scripts/selfhost/tests/run-tests.sh
     env:
@@ -746,11 +751,18 @@ jobs:
     - uses: actions/checkout@v4
       with:
         ref: ${{ needs.gate.outputs.sha }}
+        fetch-depth: 0
     - uses: azure/setup-helm@v4
       with:
         version: ${{ env.HELM_VERSION }}
     - name: Install self-hosted operator test dependencies
       run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+    - name: Require pinned Okta kit commit before offline tests
+      run: |
+        kit=scripts/selfhost/recipes/eks-rds-okta/update.sh
+        commit=$(sed -nE 's/^KIT_COMMIT="([0-9a-f]{40})"$/\1/p' "$kit")
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+        git cat-file -e "$commit^{commit}"
     - name: EKS RDS Okta recipe tests
       run: bash scripts/selfhost/recipes/eks-rds-okta/tests/offline.sh
     env:

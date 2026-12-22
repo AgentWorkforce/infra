@@ -68,6 +68,14 @@ jobs:
       - name: Install self-hosted operator test dependencies
         run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
 
+      # This fresh checkout needs the same nested charts as ci/agent-relay/render.sh.
+      # eks-alb-ingress-test.sh renders Traefik with the full agent-relay chart.
+      - name: Build operator test chart dependencies
+        run: |
+          helm repo add minio https://charts.min.io/ --force-update
+          helm dependency build charts/sessions-pipeline
+          helm dependency build charts/agent-relay
+
       # Offline scripts/selfhost tests use fake cloud/cluster calls, real local
       # Helm rendering/packaging, Ubuntu GNU date and the PyYAML setup above.
       - name: Self-hosted operator script tests
@@ -77,6 +85,8 @@ jobs:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # update.sh verifies its kit pins against a historical commit
 
       - uses: azure/setup-helm@v4
         with:
@@ -84,6 +94,13 @@ jobs:
 
       - name: Install self-hosted operator test dependencies
         run: python3 -m pip install --quiet --break-system-packages -r scripts/selfhost/tests/requirements.txt
+
+      - name: Require pinned Okta kit commit before offline tests
+        run: |
+          kit=scripts/selfhost/recipes/eks-rds-okta/update.sh
+          commit=$(sed -nE 's/^KIT_COMMIT="([0-9a-f]{40})"$/\1/p' "$kit")
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$commit^{commit}"
 
       # The EKS + RDS + Okta recipe: stubbed kubectl/aws/helm/Okta, no cluster.
       # Its Okta render tests pull the pinned chart and skip if that fails.
