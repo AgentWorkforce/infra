@@ -424,9 +424,11 @@ from this block.
   empty, as in the shipped profiles). If you narrow that list, admit the ingest
   edge pods (`app.kubernetes.io/name: session-ingest-edge`) on Control's `http`
   port too.
-- The producer mints only on the SQL ledger. With `ingestEdge.ledger: s3` it
-  stays a no-op and logs a warning. It needs a services image that contains the
-  producer and its migration; an older image ignores the variables.
+- The producer mints and sends on either ledger (`ingestEdge.ledger: sql` or
+  `s3`). While it is on, the same ingest edge also serves
+  `POST /v1/sessions/live-start`, which needs no chart setting. It needs a
+  services image that contains the producer and its migration; an older image
+  ignores the variables.
 
 ## S3 upload ledger (decision 0005, default off)
 

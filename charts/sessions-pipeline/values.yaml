@@ -967,7 +967,8 @@ ingestEdge:
   # http://<svc>.<ns>.svc[.cluster.local][:port] only with allowInClusterHttp=true (ALLOW_IN_CLUSTER_HTTP,
   # which the producer also reads). secret is the bearer, by Secret reference only: the same value as
   # relay-control's SESSION_CREATED_INTAKE_SECRET (32+ bytes), in a Secret dedicated to this credential.
-  # Mints only on the SQL ledger (ledger: s3 keeps it a no-op). Needs a services image with the producer and
+  # Mints and sends on either ledger (sql or s3); while on, the edge also serves POST /v1/sessions/live-start
+  # (no chart setting). Needs a services image with the producer and
   # its migration; extraEnv stays refused, so these three names come only from here.
   sessionCreated:
     enabled: false
