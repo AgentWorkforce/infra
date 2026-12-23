@@ -76,7 +76,9 @@ snapshot, the apply prunes the deploy's own old ones:
   - one made by other tooling or another deploy.
 
   A snapshot that fails the tag check is logged and left alone, and it is not counted.
-- A snapshot tagged `agent-relay/keep=true` is protected: never deleted, and not counted.
+- A snapshot tagged `agent-relay/keep=true` is protected: never deleted, and not counted. The script matches the
+  key and the value ignoring case (and spaces around the value); IAM matches the exact key and the value ignoring case.
+- A snapshot the listing returns twice is counted once.
 - With `keep` or more unprotected candidates, the oldest (by `SnapshotCreateTime`) are deleted until `keep - 1`
   remain, so `keep` remain once this run's snapshot exists. Each deletion is logged by id, and the apply waits (up
   to 5 minutes in all) for the deletions to finish before the create.
@@ -92,12 +94,19 @@ reusable workflow input `keep-snapshot: true` (the caller workflow has to pass i
 (`aws rds add-tags-to-resource` / `remove-tags-from-resource`). Protected snapshots still count against the
 account quota: delete them by hand once they are no longer needed.
 
-The `terraform/modules/aws/ci-deploy` module enforces the same rules in IAM:
+The rules above are enforced by `ci-deploy.sh`. The `terraform/modules/aws/ci-deploy` module adds a coarser IAM
+backstop, not the same rules:
 - `RdsSnapshotTags` allows `rds:ListTagsForResource` on `<module name>-*` snapshots.
 - `RdsSnapshotPrune` allows `rds:DeleteDBSnapshot` on `<module name>-*` snapshots, only when they carry an
-  `agent-relay/run` tag.
+  `agent-relay/run` tag (any value).
 - `RdsSnapshotKeepDeny` denies `rds:DeleteDBSnapshot` on any snapshot tagged `agent-relay/keep=true`, using the
   `rds:snapshot-tag/<key>` condition key, which `DeleteDBSnapshot` supports.
+
+IAM does not check the exact id shape or that the run tag matches the id: only the script keeps a sibling deploy's
+`<module name>-2-<run>` snapshots (which match `<module name>-*` and carry a run tag) and other mistagged snapshots
+safe. The apply role also keeps `rds:AddTagsToResource` on `<module name>-*` snapshots (it tags the snapshot it
+creates), so the role itself could retag a snapshot, for example overwrite `agent-relay/keep` or add an
+`agent-relay/run` tag, and then delete it; `ci-deploy.sh` never does.
 
 None of these statements covers the database. Until the module is applied with them, tag reads fail with
 `AccessDenied`: the apply logs that, deletes nothing and creates its snapshot as before.

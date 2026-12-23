@@ -244,7 +244,8 @@ plan_all(){
 # exactly <prefix><run id>-<run attempt> (<prefix> is this deploy's "<name>-"; the workflow's RUN_ID is
 # <run id>-<run attempt>), and tagged agent-relay/run=<that run>. Anything else (a hand-made "<name>-before-x", a
 # sibling deploy's "<name>-2-<run>", an untagged copy) is never deleted. A snapshot tagged agent-relay/keep=true is
-# protected: never deleted, not counted. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
+# protected (key and value matched ignoring case and surrounding spaces): never deleted, not counted. A snapshot
+# listed twice counts once. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
 # are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best effort: a failure is
 # logged and never fails the run (the create that follows reports the real error); a listing or tag read that fails
 # or cannot be parsed stops the pruning, so nothing unchecked is deleted.
@@ -263,8 +264,9 @@ prune_rds_snapshots(){
       { log "snapshot prune: listing the manual snapshots of $db failed, nothing deleted: $(head -c 300 "$err")"; return 0; }
     [ "$(jq -r '.DBSnapshots | type' <<<"$page" 2>/dev/null)" = array ] ||
       { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
-    jq -c '.DBSnapshots[]' <<<"$page" >> "$all"
-    marker=$(jq -r '.Marker // empty' <<<"$page")
+    jq -c '.DBSnapshots[]' <<<"$page" >> "$all" 2>/dev/null &&
+      marker=$(jq -r '.Marker // empty' <<<"$page" 2>/dev/null) ||
+      { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
     [ -n "$marker" ] || break
   done
   while IFS=$'\t' read -r id arn run; do
@@ -274,7 +276,8 @@ prune_rds_snapshots(){
     fi
     # keep / ci / other; anything but a TagList array of tags (invalid JSON, {}, no output) is a failed read.
     if ! verdict=$(jq -er --arg run "$run" 'if (.TagList | type) != "array" then error("no TagList array")
-        elif any(.TagList[]; .Key == "agent-relay/keep" and ((.Value // "") | ascii_downcase) == "true") then "keep"
+        elif any(.TagList[]; (.Key | ascii_downcase) == "agent-relay/keep" and
+          ((.Value // "") | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "true") then "keep"
         elif any(.TagList[]; .Key == "agent-relay/run" and .Value == $run) then "ci"
         else "other" end' <<<"$tags" 2>/dev/null); then
       log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0
@@ -287,7 +290,7 @@ prune_rds_snapshots(){
   done < <(jq -rs --arg p "${prefix,,}" '[.[] | select(.Status == "available"
         and ((.SnapshotCreateTime // "") | type == "string" and length > 0)
         and ((.DBSnapshotIdentifier // "") | ascii_downcase | test("^" + $p + "[0-9]+-[0-9]+$")))]
-      | sort_by(.SnapshotCreateTime) | .[]
+      | unique_by(.DBSnapshotIdentifier) | sort_by(.SnapshotCreateTime) | .[]
       | [.DBSnapshotIdentifier, .DBSnapshotArn, (.DBSnapshotIdentifier | ascii_downcase | ltrimstr($p))] | @tsv' "$all")
   n=${#cands[@]}
   if [ "$n" -lt "$keep" ]; then log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: nothing to delete"; return 0; fi

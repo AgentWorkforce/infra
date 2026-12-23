@@ -185,10 +185,11 @@ data "aws_iam_policy_document" "build" {
       )
     }
   }
-  # Retention (deploy.json snapshot.keep): read the tags of, and delete, this deploy's own old manual snapshots.
-  # Only snapshots named "<name>-*", never the database itself. A delete also needs the agent-relay/run tag every CI
-  # snapshot gets, and is denied outright for a snapshot tagged agent-relay/keep=true (DeleteDBSnapshot supports the
-  # rds:snapshot-tag/<key> condition key on its snapshot resource), whatever ci-deploy.sh decides.
+  # Retention (deploy.json snapshot.keep): read the tags of, and delete, old manual snapshots. A coarse backstop for
+  # ci-deploy.sh, which alone checks the exact "<name>-<run id>-<attempt>" id and the matching run tag: IAM allows only
+  # snapshots named "<name>-*" (never the database), a delete also needs an agent-relay/run tag (any value), and a
+  # snapshot tagged agent-relay/keep=true is denied (DeleteDBSnapshot supports rds:snapshot-tag/<key> on its snapshot
+  # resource). RdsSnapshot above still allows rds:AddTagsToResource on "<name>-*", so the role could retag first.
   dynamic "statement" {
     for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
     content {

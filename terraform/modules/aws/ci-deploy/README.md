@@ -18,7 +18,8 @@ workflow, the bundle and the first run.
 - **RDS snapshots** (with `rds_instance_identifiers`). The apply role creates, tags and describes snapshots of
   those instances. It may also read the tags of `<name>-*` snapshots (`RdsSnapshotTags`), and delete `<name>-*`
   snapshots that carry an `agent-relay/run` tag (`RdsSnapshotPrune`); neither covers the database. Deleting any
-  snapshot tagged `agent-relay/keep=true` is denied (`RdsSnapshotKeepDeny`). Each apply prunes the deploy's own
+  snapshot tagged `agent-relay/keep=true` is denied (`RdsSnapshotKeepDeny`). IAM is a coarse backstop: only the
+  script checks the exact id and the matching run tag, and the role can still tag `<name>-*` snapshots. Each apply prunes the deploy's own
   old CI snapshots down to `snapshot.keep`. See "RDS snapshot retention" in the doc above.
 
 A plan reads Helm release state, which contains Secrets: never trust `pull_request` for the plan role (the

@@ -177,15 +177,20 @@ exit 0
 
 # RDS for the snapshot pruning: describe-db-snapshots pages are $FAKE/rds-page-<marker>.json (the first page is
 # rds-page-0.json), tags are $FAKE/rds-tags-<id>.json; FAKE_TAGS_FAIL, FAKE_LIST_FAIL, FAKE_CREATE_FAIL and
-# FAKE_DELETE_FAIL (snapshot ids) make those calls fail.
+# FAKE_DELETE_FAIL (snapshot ids) make those calls fail; FAKE_LIST_FAIL_MARKER fails the listing of that page only,
+# FAKE_TAGS_FAIL_ID the tag read of that snapshot only.
 FAKE_AWS_RDS = FAKE_AWS.replace('if [ "$1" = secretsmanager', r'''if [ "$1" = rds ]; then
   case "$2" in
     describe-db-snapshots)
       [ -n "${FAKE_LIST_FAIL:-}" ] && { echo "An error occurred (AccessDenied) when calling DescribeDBSnapshots" >&2; exit 254; }
       m=0; prev=""; for a in "$@"; do [ "$prev" = --marker ] && m=$a; prev=$a; done
+      [ -n "${FAKE_LIST_FAIL_MARKER:-}" ] && [ "$m" = "$FAKE_LIST_FAIL_MARKER" ] &&
+        { echo "An error occurred (Throttling) when calling DescribeDBSnapshots" >&2; exit 254; }
       f="$FAKE/rds-page-$m.json"; if [ -f "$f" ]; then cat "$f"; else echo '{"DBSnapshots": []}'; fi ;;
     list-tags-for-resource)
       [ -n "${FAKE_TAGS_FAIL:-}" ] && { echo "An error occurred (AccessDenied) when calling ListTagsForResource" >&2; exit 254; }
+      [ -n "${FAKE_TAGS_FAIL_ID:-}" ] && [ "${4##*:}" = "$FAKE_TAGS_FAIL_ID" ] &&
+        { echo "An error occurred (Throttling) when calling ListTagsForResource" >&2; exit 254; }
       f="$FAKE/rds-tags-${4##*:}.json"; if [ -f "$f" ]; then cat "$f"; else echo '{"TagList": []}'; fi ;;
     delete-db-snapshot)
       for x in ${FAKE_DELETE_FAIL:-}; do
@@ -957,6 +962,56 @@ if [ "$1" = secretsmanager'''))
                 self.assertEqual(deleted, [])
                 self.assertIn("unreadable tags of env-deploy-1000-1, nothing deleted", (report / "log.txt").read_text())
                 self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_partial_failures_delete_nothing(self):
+        # A failure after some pages or tags were read never prunes from what was read so far: the snapshots on an
+        # unread page could be newer than the ones already listed (pages are not in creation order).
+        minutes = [50, 10, 70, 20, 80, 40, 30, 60]
+        for name, env, said in (
+                ("later page fails", {"FAKE_LIST_FAIL_MARKER": "m2"}, "listing the manual snapshots of pg failed, nothing deleted"),
+                ("one tag read fails", {"FAKE_TAGS_FAIL_ID": "env-deploy-1070-1"}, "cannot read the tags of env-deploy-1070-1, nothing deleted")):
+            with self.subTest(name):
+                self.rds_snapshots([self.ci(m) for m in minutes])
+                (self.fake / "log").unlink(missing_ok=True)
+                p, report, deleted = self.apply_rds(**env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(deleted, [])
+                self.assertIn(said, (report / "log.txt").read_text())
+                self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_unreadable_later_page_deletes_nothing(self):
+        for body in ('{"Snapshots": []}', '{"DBSnapshots": []} trailing garbage {'):
+            with self.subTest(body=body):
+                self.rds_snapshots([self.ci(n) for n in range(8)])
+                (self.fake / "rds-page-m2.json").write_text(body)
+                (self.fake / "log").unlink(missing_ok=True)
+                p, report, deleted = self.apply_rds()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(deleted, [])
+                self.assertIn("unreadable listing of pg, nothing deleted", (report / "log.txt").read_text())
+                self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_counts_a_snapshot_listed_twice_once(self):
+        # Five snapshots, the oldest listed on two pages: five under keep 5 is one too many, so exactly one goes.
+        self.rds_snapshots([self.ci(n) for n in range(5)], page_size=3)
+        last = json.loads((self.fake / "rds-page-m1.json").read_text())
+        first = json.loads((self.fake / "rds-page-0.json").read_text())["DBSnapshots"][0]
+        (self.fake / "rds-page-m1.json").write_text(json.dumps({**last, "DBSnapshots": last["DBSnapshots"] + [first]}))
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1000-1"])
+        self.assertIn("5 unprotected env-deploy-* snapshot(s), keep 5: deleting the oldest 1", (report / "log.txt").read_text())
+
+    def test_rds_prune_keep_tag_ignores_case_and_spaces(self):
+        for tag in ({"Key": "Agent-Relay/Keep", "Value": "true"}, {"Key": "agent-relay/keep", "Value": " TRUE "}):
+            with self.subTest(tag=tag):
+                body = json.dumps({"TagList": [{"Key": "agent-relay/run", "Value": "1000-1"}, tag]})
+                self.rds_snapshots([self.ci(0, tags=body)] + [self.ci(n) for n in range(1, 7)])
+                p, report, deleted = self.apply_rds()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertNotIn("env-deploy-1000-1", deleted)
+                self.assertEqual(deleted, ["env-deploy-1001-1", "env-deploy-1002-1"])
+                self.assertIn("env-deploy-1000-1 is tagged agent-relay/keep=true", (report / "log.txt").read_text())
 
     def test_rds_prune_unreadable_listing_deletes_nothing(self):
         self.rds_snapshots([self.ci(n) for n in range(7)])

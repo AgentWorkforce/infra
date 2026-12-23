@@ -133,7 +133,7 @@ run "rds_snapshot_retention" {
   }
   assert {
     condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotTags"]).actions == toset(["rds:ListTagsForResource"]) && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotTags"]).resources == toset(["arn:aws:rds:us-west-2:111111111111:snapshot:env-deploy-*"])
-    error_message = "apply reads the tags of this deploy's own snapshots only."
+    error_message = "apply reads the tags of <name>-* snapshots only."
   }
   assert {
     condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).effect == "Allow" && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).actions == toset(["rds:DeleteDBSnapshot"])
@@ -158,6 +158,10 @@ run "rds_snapshot_retention" {
   assert {
     condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : !contains(tolist(s.actions), "rds:DeleteDBSnapshot") || contains(["RdsSnapshotPrune", "RdsSnapshotKeepDeny"], s.sid)])
     error_message = "No other statement mentions rds:DeleteDBSnapshot."
+  }
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : contains(["RdsSnapshotPrune", "RdsSnapshotKeepDeny"], coalesce(s.sid, "-")) || alltrue([for a in s.actions : !can(regex("^(\\*|rds:.*\\*|rds:Delete|rds:RemoveTagsFromResource)", a))])])
+    error_message = "No other apply statement grants an RDS delete, a wildcard that could include one, or rds:RemoveTagsFromResource (which could strip agent-relay/keep)."
   }
   assert {
     condition     = length([for s in data.aws_iam_policy_document.build["plan"].statement : s if contains(tolist(s.actions), "rds:DeleteDBSnapshot")]) == 0
