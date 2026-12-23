@@ -185,6 +185,16 @@ data "aws_iam_policy_document" "build" {
       )
     }
   }
+  # Retention (deploy.json snapshot.keep): read the agent-relay/keep tag and delete this deploy's own old manual
+  # snapshots. Only snapshots named "<name>-*", never the database itself.
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotPrune"
+      actions   = ["rds:DeleteDBSnapshot", "rds:ListTagsForResource"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:${var.name}-*"]
+    }
+  }
   dynamic "statement" {
     for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
     content {

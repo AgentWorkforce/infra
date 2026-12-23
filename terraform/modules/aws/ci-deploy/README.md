@@ -15,6 +15,10 @@ workflow, the bundle and the first run.
   authentication mode to be `API` or `API_AND_CONFIG_MAP` (the foundation module uses `API`).
 - **Artifacts.** A private SSE-KMS bucket: `plan-bundles/`, `apply-bundles/`, `runs/<run>/<mode>/` reports,
   `snapshots/` (pg_dump). RDS snapshots are named `<name>-<run>`.
+- **RDS snapshots** (with `rds_instance_identifiers`). The apply role creates, tags and describes snapshots of
+  those instances, and may delete and read the tags of `<name>-*` snapshots only (statement `RdsSnapshotPrune`,
+  never the database): each apply prunes the deploy's own old snapshots down to `snapshot.keep`, skipping any
+  tagged `agent-relay/keep=true`. See "RDS snapshot retention" in the doc above.
 
 A plan reads Helm release state, which contains Secrets: never trust `pull_request` for the plan role (the
 module refuses it). Pull requests can render offline instead.

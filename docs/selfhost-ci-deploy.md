@@ -48,13 +48,44 @@ Paths are relative to the bundle: `infra/charts` is this repository's charts at 
 the environment runs), `infra/scripts/selfhost` the deploy scripts at `tools-ref` (the workflow's own pin, so an
 environment on an older chart still gets the current tooling), and `env/` is the environment directory. `snapshot` is one of:
 
-- `{"type": "rds", "instance": "<id>"}`: `CreateDBSnapshot` named `<module name>-<run>`, waited on.
+- `{"type": "rds", "instance": "<id>", "keep": 30}`: `CreateDBSnapshot` named `<module name>-<run>`, waited on.
+  Old snapshots are pruned first (`keep`, below).
 - `{"type": "pg_dump", "databases": [{"label": "control", "namespace": "<ns>", "secret": "<Secret>", "key": "<key>"}]}`:
   a custom-format `pg_dump` per database, streamed to `s3://<bucket>/snapshots/<run>/<label>.dump`. The URL is
   read from the Secret inside the job and never printed. Use a session-mode (not transaction-mode) pooler URL.
   For `sslmode=verify-full`, add `"ca": {"configMap": "<name>", "key": "ca.crt"}` (same namespace): the
   CA the application trusts becomes `PGSSLROOTCERT` for the dump.
 - `{"type": "none"}`.
+
+### RDS snapshot retention
+
+Every apply creates a manual RDS snapshot, and an AWS account holds at most 100 manual snapshots per region
+(`SnapshotQuotaExceeded` after that, which fails the apply before Helm runs). So before it creates this run's
+snapshot, the apply prunes the deploy's own old ones:
+
+- It lists the instance's manual snapshots (`DescribeDBSnapshots --db-instance-identifier <id> --snapshot-type
+  manual`, every page). Candidates are only `available` snapshots whose id starts with `<module name>-`, the
+  prefix this deploy names its snapshots with. Snapshots made by hand, by other tooling or by another deploy are
+  never touched (the apply role can only delete `<module name>-*` snapshots anyway).
+- A snapshot tagged `agent-relay/keep=true` is protected: never deleted, and not counted.
+- With `keep` or more unprotected candidates, the oldest (by `SnapshotCreateTime`) are deleted until `keep - 1`
+  remain, so `keep` remain once this run's snapshot exists. Each deletion is logged by id, and the apply waits (up
+  to 5 minutes in all) for the deletions to finish before the create.
+- `keep` is an integer, at least 5; default 30.
+- Pruning is best effort. A failed deletion is logged and the next one is tried; a listing or tag read that fails
+  is logged and nothing is deleted (a snapshot whose tags cannot be read is never deleted). Only a failed
+  `CreateDBSnapshot` fails the apply, with its own error.
+
+To keep a deploy's restore point for good, for example before a one-way migration, dispatch the apply with the
+reusable workflow input `keep-snapshot: true` (the caller workflow has to pass it through, like
+`force-upgrade-release`); it reaches `ci-deploy.sh` as `CI_DEPLOY_KEEP_SNAPSHOT=1`, which tags this run's snapshot
+`agent-relay/keep=true`. To protect or release an existing snapshot, add or remove that tag in RDS
+(`aws rds add-tags-to-resource` / `remove-tags-from-resource`). Protected snapshots still count against the
+account quota: delete them by hand once they are no longer needed.
+
+The apply role needs `rds:DeleteDBSnapshot` and `rds:ListTagsForResource` on `<module name>-*` snapshots
+(statement `RdsSnapshotPrune` of `terraform/modules/aws/ci-deploy`). Until the module is applied with it, the
+tag reads fail with `AccessDenied`: the apply logs that, deletes nothing and creates its snapshot as before.
 
 ## Secrets
 
@@ -182,6 +213,7 @@ jobs:
       rollback-release: ${{ inputs.rollback_release }}
       rollback-revision: ${{ inputs.rollback_revision }}
       force-upgrade-release: ${{ inputs.force_upgrade_release }}   # optional; see "Forcing one release"
+      keep-snapshot: ${{ inputs.keep_snapshot }}   # optional boolean; see "RDS snapshot retention"
 ```
 
 5. Dispatch `plan`. The first plan must show no changes: that proves the committed values are what is live.
