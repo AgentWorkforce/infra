@@ -542,6 +542,53 @@ class ReadApi(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertIn(message, self.render(overlay=self.self_issued(**changes), fail=True))
 
+    def test_gate_only_network_policy_admits_relaygate_alone(self):
+        """Locks the gate-only reader policy: relaygate is its only real caller, so a
+        wider rule would let a pod read sessions without going through relaygate."""
+        relaygate = [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "relaygate",
+                                                      "app.kubernetes.io/instance": "test"}}}]
+        control = [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "relay-control"}},
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "control"}}}]
+        public = [{"ipBlock": {"cidr": "10.0.1.0/24"}},
+                  {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}}}]
+        gate = ("--set", "global.relaygate.gateOnly.enabled=true")
+
+        def policy(network_policy):
+            docs = self.render(*gate, overlay={"networkPolicy": network_policy})
+            policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
+            self.assertEqual(len(policies), 1)
+            return policies[0]["spec"]
+
+        def peers(spec):
+            return [peer for rule in spec["ingress"] for peer in rule["from"]]
+
+        # (a) Exactly one rule: the release's relaygate pods, on the http port,
+        # Ingress only. controlFrom and publicFrom are configured here and must
+        # still be ignored, so setting them can never widen the policy.
+        for network_policy in ({"enabled": True},
+                               {"enabled": True, "controlFrom": control, "publicFrom": public},
+                               {"enabled": True, "controlFrom": control, "publicFrom": public,
+                                "gateOnlyControlDirect": False}):
+            with self.subTest(networkPolicy=network_policy):
+                spec = policy(network_policy)
+                self.assertEqual(spec["policyTypes"], ["Ingress"])
+                self.assertNotIn("egress", spec)
+                self.assertEqual(spec["podSelector"]["matchLabels"]["app.kubernetes.io/component"], "read-api")
+                self.assertEqual(spec["ingress"], [{"from": relaygate, "ports": [{"port": "http"}]}])
+                # (c) No ipBlock or namespaceSelector source, and no empty (allow-all) peer.
+                for peer in peers(spec):
+                    self.assertEqual(set(peer), {"podSelector"})
+                    self.assertTrue(peer["podSelector"].get("matchLabels"))
+
+        # (b) The escape hatch appends controlFrom verbatim as a second rule on
+        # http; publicFrom stays ignored. This is the only way to widen it.
+        spec = policy({"enabled": True, "controlFrom": control, "publicFrom": public,
+                       "gateOnlyControlDirect": True})
+        self.assertEqual(spec["policyTypes"], ["Ingress"])
+        self.assertEqual(spec["ingress"], [{"from": relaygate, "ports": [{"port": "http"}]},
+                                           {"from": control, "ports": [{"port": "http"}]}])
+        self.assertNotIn({"ipBlock": {"cidr": "10.0.1.0/24"}}, peers(spec))
+
     def test_standalone_self_issued_fixture_passes_schema(self):
         fixture = ROOT / "charts/session-read-api/ci/self-issued-values.yaml"
         result = subprocess.run(["helm", "template", "solo", str(ROOT / "charts/session-read-api"), "-n", "ci", "-f", str(fixture)],
