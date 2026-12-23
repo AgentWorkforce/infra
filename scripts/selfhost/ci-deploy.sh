@@ -12,7 +12,8 @@
 # Environment: REPORT_DIR (reports, uploaded by the job), RUN_ID. apply: EXPECT_REVISIONS
 # ("release=revision ..." from the reviewed plan; the apply refuses if anything was upgraded since).
 # apply with no changes does nothing unless FORCE_UPGRADE=1 (every release) or FORCE_UPGRADE_RELEASE=<name>
-# (that release only, which must be in deploy.json). Secret values are never printed.
+# (that release only, which must be in deploy.json). CI_DEPLOY_KEEP_SNAPSHOT=1 tags the apply's RDS snapshot
+# agent-relay/keep=true, so the pruning of old snapshots (snapshot.keep) never deletes it. Secret values are never printed.
 set -euo pipefail
 
 MODE=${1:?usage: ci-deploy.sh plan|apply|rollback <bundle>}
@@ -37,6 +38,11 @@ inside(){ local p; p=$(realpath -m "$B/$1"); [[ "$p" == "$B/"* ]] || die "path e
 while IFS= read -r p; do inside "$p" >/dev/null; done < <(jq -r '.releases[] | .chart, .values[]' "$CFG")
 [ -z "$(jq -r '.releases[] | select(.chart == null or .namespace == null or .values == null) | .name' "$CFG")" ] ||
   die "deploy.json: every release needs name, namespace, chart and values"
+# snapshot.keep (RDS): how many of this deploy's unprotected manual snapshots remain after an apply's snapshot.
+# Unset or null means 30; anything else (false included, which // would turn into the default) must be valid.
+# At most 1000 (the default RDS quota is 100): a huge number would overflow the bash arithmetic below.
+jq -e '.snapshot.keep? | . == null or (type == "number" and . == floor and . >= 5 and . <= 1000)' "$CFG" >/dev/null ||
+  die "deploy.json: snapshot.keep must be an integer from 5 to 1000"
 
 cutover=""
 if jq -e 'has("controlCutover")' "$CFG" >/dev/null; then
@@ -233,6 +239,80 @@ plan_all(){
   [ $refused -eq 0 ] || { log "plan REFUSED: a live value or resource would be dropped (see plan.md)"; exit 3; }
 }
 
+# prune_rds_snapshots <instance> <prefix> <keep>: make room for this run's snapshot. Lists the instance's manual
+# snapshots (every page). A candidate is a snapshot this CI deploy made: "available", with a creation time, its id
+# exactly <prefix><run id>-<run attempt> (<prefix> is this deploy's "<name>-"; the workflow's RUN_ID is
+# <run id>-<run attempt>), and tagged agent-relay/run=<that run>. Anything else (a hand-made "<name>-before-x", a
+# sibling deploy's "<name>-2-<run>", an untagged copy) is never deleted. A snapshot tagged agent-relay/keep=true is
+# protected (key and value matched ignoring case and surrounding spaces): never deleted, not counted. A snapshot
+# listed twice counts once. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
+# are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best effort: a failure is
+# logged and never fails the run (the create that follows reports the real error); a listing or tag read that fails
+# or cannot be parsed stops the pruning, so nothing unchecked is deleted.
+prune_rds_snapshots(){
+  local db=$1 prefix=$2 keep=$3 page marker="" all="$WORK/rds-snapshots.jsonl" err="$WORK/rds-prune.err"
+  local id arn run tags verdict n i pages=0 cands=() deleted=()
+  # Checked again here: a keep that is not a small integer must never reach the arithmetic (it could wrap around).
+  [[ "$keep" =~ ^[0-9]{1,4}$ ]] && [ "$keep" -ge 5 ] && [ "$keep" -le 1000 ] ||
+    { log "snapshot prune: keep '$keep' is not an integer from 5 to 1000, nothing deleted"; return 0; }
+  : > "$all"
+  while :; do
+    pages=$((pages + 1))
+    [ "$pages" -le 100 ] || { log "snapshot prune: more than 100 pages of snapshots of $db, nothing deleted"; return 0; }
+    page=$(aws rds describe-db-snapshots --db-instance-identifier "$db" --snapshot-type manual --max-records 100 \
+      --no-paginate ${marker:+--marker "$marker"} --output json 2>"$err") ||
+      { log "snapshot prune: listing the manual snapshots of $db failed, nothing deleted: $(head -c 300 "$err")"; return 0; }
+    [ "$(jq -r '.DBSnapshots | type' <<<"$page" 2>/dev/null)" = array ] ||
+      { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
+    jq -c '.DBSnapshots[]' <<<"$page" >> "$all" 2>/dev/null &&
+      marker=$(jq -r '.Marker // empty' <<<"$page" 2>/dev/null) ||
+      { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
+    [ -n "$marker" ] || break
+  done
+  while IFS=$'\t' read -r id arn run; do
+    [ -n "$id" ] || continue
+    if ! tags=$(aws rds list-tags-for-resource --resource-name "$arn" --output json 2>"$err"); then
+      log "snapshot prune: cannot read the tags of $id, nothing deleted: $(head -c 300 "$err")"; return 0
+    fi
+    # keep / ci / other; anything but a TagList array of tags (invalid JSON, {}, no output) is a failed read.
+    if ! verdict=$(jq -er --arg run "$run" 'if (.TagList | type) != "array" then error("no TagList array")
+        elif any(.TagList[]; (.Key | ascii_downcase) == "agent-relay/keep" and
+          ((.Value // "") | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "true") then "keep"
+        elif any(.TagList[]; .Key == "agent-relay/run" and .Value == $run) then "ci"
+        else "other" end' <<<"$tags" 2>/dev/null); then
+      log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0
+    fi
+    case "$verdict" in
+      keep) log "snapshot prune: $id is tagged agent-relay/keep=true (protected, not counted)" ;;
+      ci) cands+=("$id") ;;
+      other) log "snapshot prune: $id has no agent-relay/run=$run tag: not a CI deploy snapshot, left alone" ;;
+      *) log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0 ;;  # e.g. empty output on jq 1.6
+    esac
+  done < <(jq -rs --arg p "${prefix,,}" '[.[] | select(.Status == "available"
+        and ((.SnapshotCreateTime // "") | type == "string" and length > 0)
+        and ((.DBSnapshotIdentifier // "") | ascii_downcase | test("^" + $p + "[0-9]+-[0-9]+$")))]
+      | unique_by(.DBSnapshotIdentifier) | sort_by(.SnapshotCreateTime) | .[]
+      | [.DBSnapshotIdentifier, .DBSnapshotArn, (.DBSnapshotIdentifier | ascii_downcase | ltrimstr($p))] | @tsv' "$all")
+  n=${#cands[@]}
+  if [ "$n" -lt "$keep" ]; then log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: nothing to delete"; return 0; fi
+  log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: deleting the oldest $((n - keep + 1))"
+  for ((i = 0; i <= n - keep; i++)); do
+    id=${cands[$i]}
+    if aws rds delete-db-snapshot --db-snapshot-identifier "$id" >/dev/null 2>"$err"; then
+      log "snapshot prune: deleted $id"; deleted+=("$id")
+    else
+      log "snapshot prune: deleting $id failed (continuing): $(head -c 300 "$err")"
+    fi
+  done
+  # Deletion is asynchronous: give it a bounded time (one deadline for all) to free the quota before the create.
+  local deadline=$((SECONDS + ${SNAPSHOT_PRUNE_WAIT_SECONDS:-300}))
+  for id in ${deleted[@]+"${deleted[@]}"}; do
+    [ $((deadline - SECONDS)) -gt 0 ] &&
+      timeout "$((deadline - SECONDS))" aws rds wait db-snapshot-deleted --db-snapshot-identifier "$id" 2>/dev/null ||
+      log "snapshot prune: $id not confirmed deleted yet (continuing)"
+  done
+}
+
 snapshot(){
   local type id
   type=$(jq -r '.snapshot.type // "none"' "$CFG")
@@ -240,10 +320,18 @@ snapshot(){
   case "$type" in
     none) log "snapshot: none configured"; echo "none" > "$REPORT_DIR/snapshot" ;;
     rds)
-      local db; db=$(jq -r '.snapshot.instance' "$CFG")
+      local db keep prefix tags=("Key=agent-relay/run,Value=$RUN_ID")
+      db=$(jq -r '.snapshot.instance' "$CFG"); keep=$(jq -r '(.snapshot.keep // 30) | floor' "$CFG")  # 5.0 -> 5 for the arithmetic
+      # The same name as the id above ("<name>-<run>"), up to and including the dash before the run.
+      prefix="$(printf '%s' "${CI_DEPLOY_NAME:-deploy}" | tr -c 'A-Za-z0-9-' '-' | tr -s '-' | sed 's/-*$//')-"
+      prune_rds_snapshots "$db" "$prefix" "$keep"
+      if [ "${CI_DEPLOY_KEEP_SNAPSHOT:-0}" = 1 ]; then
+        tags+=("Key=agent-relay/keep,Value=true")
+        log "snapshot: $id is tagged agent-relay/keep=true (CI_DEPLOY_KEEP_SNAPSHOT): never pruned"
+      fi
       log "snapshot: RDS $db -> $id"
       aws rds create-db-snapshot --db-instance-identifier "$db" --db-snapshot-identifier "$id" \
-        --tags "Key=agent-relay/run,Value=$RUN_ID" >/dev/null
+        --tags "${tags[@]}" >/dev/null || die "snapshot: create-db-snapshot $id failed"
       aws rds wait db-snapshot-available --db-snapshot-identifier "$id"
       echo "rds:$id" > "$REPORT_DIR/snapshot"; log "snapshot: $id available" ;;
     pg_dump)
