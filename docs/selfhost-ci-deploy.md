@@ -80,9 +80,9 @@ snapshot, the apply prunes the deploy's own old ones:
 - With `keep` or more unprotected candidates, the oldest (by `SnapshotCreateTime`) are deleted until `keep - 1`
   remain, so `keep` remain once this run's snapshot exists. Each deletion is logged by id, and the apply waits (up
   to 5 minutes in all) for the deletions to finish before the create.
-- `keep` is an integer, at least 5; default 30.
+- `keep` is an integer from 5 to 1000; default 30.
 - Pruning is best effort. A failed deletion is logged and the next one is tried. A listing or tag read that fails or
-  cannot be parsed (no `DBSnapshots` or `TagList` array) is logged and nothing is deleted, so a snapshot whose tags
+  cannot be parsed (no `DBSnapshots` or `TagList` array), or a listing of more than 100 pages, is logged and nothing is deleted, so a snapshot whose tags
   cannot be read is never deleted. Only a failed `CreateDBSnapshot` fails the apply, with its own error.
 
 To keep a deploy's restore point for good, for example before a one-way migration, dispatch the apply with the

@@ -40,8 +40,9 @@ while IFS= read -r p; do inside "$p" >/dev/null; done < <(jq -r '.releases[] | .
   die "deploy.json: every release needs name, namespace, chart and values"
 # snapshot.keep (RDS): how many of this deploy's unprotected manual snapshots remain after an apply's snapshot.
 # Unset or null means 30; anything else (false included, which // would turn into the default) must be valid.
-jq -e '.snapshot.keep? | . == null or (type == "number" and . == floor and . >= 5)' "$CFG" >/dev/null ||
-  die "deploy.json: snapshot.keep must be an integer of at least 5"
+# At most 1000 (the default RDS quota is 100): a huge number would overflow the bash arithmetic below.
+jq -e '.snapshot.keep? | . == null or (type == "number" and . == floor and . >= 5 and . <= 1000)' "$CFG" >/dev/null ||
+  die "deploy.json: snapshot.keep must be an integer from 5 to 1000"
 
 cutover=""
 if jq -e 'has("controlCutover")' "$CFG" >/dev/null; then
@@ -249,9 +250,14 @@ plan_all(){
 # or cannot be parsed stops the pruning, so nothing unchecked is deleted.
 prune_rds_snapshots(){
   local db=$1 prefix=$2 keep=$3 page marker="" all="$WORK/rds-snapshots.jsonl" err="$WORK/rds-prune.err"
-  local id arn run tags verdict n i cands=() deleted=()
+  local id arn run tags verdict n i pages=0 cands=() deleted=()
+  # Checked again here: a keep that is not a small integer must never reach the arithmetic (it could wrap around).
+  [[ "$keep" =~ ^[0-9]{1,4}$ ]] && [ "$keep" -ge 5 ] && [ "$keep" -le 1000 ] ||
+    { log "snapshot prune: keep '$keep' is not an integer from 5 to 1000, nothing deleted"; return 0; }
   : > "$all"
   while :; do
+    pages=$((pages + 1))
+    [ "$pages" -le 100 ] || { log "snapshot prune: more than 100 pages of snapshots of $db, nothing deleted"; return 0; }
     page=$(aws rds describe-db-snapshots --db-instance-identifier "$db" --snapshot-type manual --max-records 100 \
       --no-paginate ${marker:+--marker "$marker"} --output json 2>"$err") ||
       { log "snapshot prune: listing the manual snapshots of $db failed, nothing deleted: $(head -c 300 "$err")"; return 0; }

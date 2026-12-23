@@ -986,12 +986,40 @@ if [ "$1" = secretsmanager'''))
         self.assertNotIn("agent-relay/keep", self.log().split("create-db-snapshot")[-1])
 
     def test_snapshot_keep_is_validated(self):
-        for keep in (4, 5.5, "30", 0, False, True, [30]):
+        # 2**65 prints as 36893488147419103000, which bash arithmetic wraps to -232: it would delete every candidate.
+        for keep in (4, 5.5, "30", 0, False, True, [30], 1001, 2 ** 65, 1e308):
             with self.subTest(keep=keep):
                 self.config({"type": "rds", "instance": "pg", "keep": keep})
                 p, _ = self.run_script("plan")
                 self.assertNotEqual(p.returncode, 0)
-                self.assertIn("snapshot.keep must be an integer of at least 5", p.stderr)
+                self.assertIn("snapshot.keep must be an integer from 5 to 1000", p.stderr)
+
+    def test_snapshot_keep_huge_is_refused_before_any_deletion(self):
+        self.rds_snapshots([self.ci(n) for n in range(7)], keep=2 ** 65)
+        p, _, deleted = self.apply_rds()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(deleted, [])
+        self.assertIn("snapshot.keep must be an integer from 5 to 1000", p.stderr)
+        self.assertFalse((self.fake / "log").exists() and "delete-db-snapshot" in self.log())
+
+    def test_snapshot_keep_at_the_maximum(self):
+        self.rds_snapshots([self.ci(n) for n in range(7)], keep=1000)
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, [])
+        self.assertIn("7 unprotected env-deploy-* snapshot(s), keep 1000: nothing to delete", (report / "log.txt").read_text())
+
+    def test_rds_prune_endless_listing_deletes_nothing(self):
+        # A listing whose Marker never ends stops after 100 pages, and nothing is deleted.
+        self.rds_snapshots([self.ci(n) for n in range(7)])
+        page = json.loads((self.fake / "rds-page-0.json").read_text())
+        (self.fake / "rds-page-0.json").write_text(json.dumps({**page, "Marker": "loop"}))
+        (self.fake / "rds-page-loop.json").write_text(json.dumps({"DBSnapshots": [], "Marker": "loop"}))
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, [])
+        self.assertIn("more than 100 pages of snapshots of pg, nothing deleted", (report / "log.txt").read_text())
+        self.assertIn("create-db-snapshot", self.log())
 
     def test_snapshot_keep_written_as_a_float(self):
         # 5.0 is an integer value; jq 1.7+ prints it as 5.0, which bash arithmetic would reject.
