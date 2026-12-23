@@ -160,7 +160,7 @@ run "rds_snapshot_retention" {
     error_message = "No other statement mentions rds:DeleteDBSnapshot."
   }
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : contains(["RdsSnapshotPrune", "RdsSnapshotKeepDeny"], coalesce(s.sid, "-")) || alltrue([for a in s.actions : !can(regex("^(\\*|rds:.*\\*|rds:Delete|rds:RemoveTagsFromResource)", a))])])
+    condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : contains(["RdsSnapshotPrune", "RdsSnapshotKeepDeny"], coalesce(s.sid, "-")) || alltrue([for a in s.actions : !can(regex("(?i)^(\\*|rds:.*[*?]|rds:delete|rds:removetagsfromresource)", a))])])
     error_message = "No other apply statement grants an RDS delete, a wildcard that could include one, or rds:RemoveTagsFromResource (which could strip agent-relay/keep)."
   }
   assert {

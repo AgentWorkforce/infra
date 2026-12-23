@@ -4,6 +4,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -827,6 +828,7 @@ if [ "$1" = secretsmanager'''))
         raw string written as the ListTagsForResource response."""
         for f in self.fake.glob("rds-*"):
             f.unlink()
+        shutil.rmtree(Path(self.tmp.name) / "report-apply", ignore_errors=True)  # a subtest never sees an older log
         self.state({"a": 1}, DEPLOY)
         self.render({"a": 2}, DEPLOY)
         self.config({"type": "rds", "instance": "pg", "keep": keep})
@@ -887,6 +889,16 @@ if [ "$1" = secretsmanager'''))
         text = (report / "log.txt").read_text()
         for i in deleted:
             self.assertIn(f"snapshot prune: deleted {i}", text)
+
+    def test_rds_prune_orders_by_creation_time_not_id(self):
+        # A re-run (attempt 2) of an old run id is newer than later run ids: the oldest by SnapshotCreateTime go.
+        snaps = [("env-deploy-1000-2", 60, "available", "ci"), ("env-deploy-1005-1", 5, "available", "ci"),
+                 ("env-deploy-1001-1", 50, "available", "ci"), ("env-deploy-1009-1", 1, "available", "ci"),
+                 ("env-deploy-1003-1", 30, "available", "ci"), ("env-deploy-1002-1", 40, "available", "ci")]
+        self.rds_snapshots(snaps)
+        p, _, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1009-1", "env-deploy-1005-1"])
 
     def test_rds_prune_never_deletes_or_counts_a_keep_tagged_snapshot(self):
         # The two oldest are protected: four unprotected stay under keep 5, so nothing is deleted.

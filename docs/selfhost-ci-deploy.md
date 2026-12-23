@@ -77,7 +77,8 @@ snapshot, the apply prunes the deploy's own old ones:
 
   A snapshot that fails the tag check is logged and left alone, and it is not counted.
 - A snapshot tagged `agent-relay/keep=true` is protected: never deleted, and not counted. The script matches the
-  key and the value ignoring case (and spaces around the value); IAM matches the exact key and the value ignoring case.
+  key and the value ignoring case (and spaces around the value); IAM matches the value ignoring case, and the key
+  as AWS matches tag keys in conditions.
 - A snapshot the listing returns twice is counted once.
 - With `keep` or more unprotected candidates, the oldest (by `SnapshotCreateTime`) are deleted until `keep - 1`
   remain, so `keep` remain once this run's snapshot exists. Each deletion is logged by id, and the apply waits (up

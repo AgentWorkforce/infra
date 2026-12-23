@@ -285,7 +285,8 @@ prune_rds_snapshots(){
     case "$verdict" in
       keep) log "snapshot prune: $id is tagged agent-relay/keep=true (protected, not counted)" ;;
       ci) cands+=("$id") ;;
-      *) log "snapshot prune: $id has no agent-relay/run=$run tag: not a CI deploy snapshot, left alone" ;;
+      other) log "snapshot prune: $id has no agent-relay/run=$run tag: not a CI deploy snapshot, left alone" ;;
+      *) log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0 ;;  # e.g. empty output on jq 1.6
     esac
   done < <(jq -rs --arg p "${prefix,,}" '[.[] | select(.Status == "available"
         and ((.SnapshotCreateTime // "") | type == "string" and length > 0)
