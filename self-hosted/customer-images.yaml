@@ -308,82 +308,75 @@ images:
       - Job/*-worker-migrate-*:migrate
     current:
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
       chartStatus: shipped
       note: >-
         Rendered by the GCP, EKS and EKS RDS-native profiles for read, ingest,
-        search, worker and migration workloads. relayhistory-pipeline 36d1e3d4,
-        the owner-selected cut-1 session-delete source (Khaliq, Agent Relay
-        approval apv_Z8GwsHqE62N72HpV11nvU, 2026-12-08). Over abd4e8a8 it
-        carries the fence-aware bob-costas and referee workers, so operator
-        session delete works with summaries on (design A: worker transition
-        and the erased_unverified outcome), and adds 22 migrations
-        (20261105062300-20261208030000 and HoopDb 0007_summary_erase_cutover),
-        applied by the migrate Job. The migration-roles bootstraps are
-        unchanged since abd4e8a8; session_consumer_role.sql and
-        hoopdb_sessions_function_boundary_supabase.sql gained grants for the
-        new Azure and search-vector functions. The upgrade requirements
-        recorded for abd4e8a8 (bulls96_legacy_export_privacy role, 058000
-        indexes) still apply to a database that last ran an image older than
-        efdd4bb2.
+        search, worker and migration workloads. relayhistory-pipeline main
+        ccb0f38f. It carries the cut-1 session-delete source 36d1e3d4 (the
+        fence-aware bob-costas and referee workers, so operator session
+        delete works with summaries on: design A, worker transition and the
+        erased_unverified outcome) as merged into main by ea866c35, plus the
+        owner-only session erase, the share check, scoped S3 erase stages
+        with the S3 erase fence, the self-host indexer search lanes and
+        lag-safe certification (all default off). Over 36d1e3d4 it adds five
+        migrations (20261208011000, 20261208012000, 20261211001000,
+        20261216060000, 20261222010000), applied by the migrate Job. The
+        migration-roles and role bootstraps are unchanged since 36d1e3d4;
+        the upgrade requirements recorded for abd4e8a8
+        (bulls96_legacy_export_privacy role, 058000 indexes) still apply to
+        a database that last ran an image older than efdd4bb2.
     source:
       repository: https://github.com/AgentWorkforce/relayhistory-pipeline
-      revision: 36d1e3d43c3be41a3074b5738122fc7cebcd72b9
+      revision: ccb0f38fa374f760fd150cdc5c7acad9083eec36
       path: docker/services.Dockerfile
       reproducibleReference: true
       note: >-
-        Branch refs/heads/release/schema-cut1-36d1e3d4, cut exactly at
-        36d1e3d4 (372 commits after abd4e8a8). Exact-head push CI green: ci
-        48096269605 (attempt 2; attempt 1 failed only the
-        session-input-liveness wall-clock test, unrelated to the delta),
-        pg-proof 48096269583. Qualification: Dogpatch 27/27 and Claim CI
-        PG15/16/17 plus MinIO, as the sessions-pipeline lead accepted.
+        Main ccb0f38f (69 commits over 36d1e3d4; 36d1e3d4's 17 release-branch
+        commits reached main through ea866c35). Exact-head push CI on main
+        green: ci 51177121617.
     license:
       status: approved
       spdx: FSL-1.1-ALv2
-      evidence: https://github.com/AgentWorkforce/relayhistory-pipeline/blob/36d1e3d43c3be41a3074b5738122fc7cebcd72b9/LICENSE
+      evidence: https://github.com/AgentWorkforce/relayhistory-pipeline/blob/ccb0f38fa374f760fd150cdc5c7acad9083eec36/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relayhistory-pipeline/blob/b55656d16d06c3954015af6770aefb3232f249b9/.github/workflows/publish-image.yml
-      run: https://github.com/AgentWorkforce/relayhistory-pipeline/actions/runs/48105886094
+      workflow: https://github.com/AgentWorkforce/relayhistory-pipeline/blob/ccb0f38fa374f760fd150cdc5c7acad9083eec36/.github/workflows/publish-image.yml
+      run: https://github.com/AgentWorkforce/relayhistory-pipeline/actions/runs/51182286600
       trigger: workflow_dispatch-with-approval-phrase
       buildsCommittedRevision: true
-      publishedTags: [selfhost-36d1e3d43c3be41a3074b5738122fc7cebcd72b9]
+      publishedTags: [sha-ccb0f38fa374f760fd150cdc5c7acad9083eec36]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-sigstore-signed-receipt
       note: >-
-        The successful release run (workflow_dispatch on main b55656d1 by
-        khaliqgant, source_ref refs/heads/release/schema-cut1-36d1e3d4)
-        published the exact-source OCI index under both repository names
-        (sessions-pipeline and 96bulls-services) and uploaded a release
-        receipt that names both references at this digest, with sigstore
-        bundles for the SLSA provenance and the reviewed-source predicate
-        whose subject is this index; the signer is
-        publish-image.yml@refs/heads/main. The index has two attestation
-        manifests beside amd64 and arm64; OCI revision 36d1e3d4 on both
-        platforms under both names; pulled anonymously on 2026-12-08. The
-        receipt is re-verified by release-candidate and at tag time.
+        The release run (workflow_dispatch on main ccb0f38f by khaliqgant,
+        source_ref refs/heads/main) published the exact-source OCI index and
+        uploaded a release receipt naming this digest, with sigstore bundles
+        for the SLSA provenance and the reviewed-source predicate; the signer
+        is publish-image.yml@refs/heads/main. The index has two attestation
+        manifests beside amd64 and arm64, pulled anonymously on 2026-12-23.
+        infra release-candidate run 51311235894 re-verified the receipt for
+        agent-relay-2026.12.13; it is re-verified at tag time.
     customerAcquisition:
       status: available-public
       procedure: Mirror the public GHCR digest into the customer registry by digest and record the destination digest.
     approval:
       status: approved
       basis: >-
-        Owner-selected cut-1 session-delete source 36d1e3d4 on
-        refs/heads/release/schema-cut1-36d1e3d4 (Khaliq, Agent Relay approval
-        apv_Z8GwsHqE62N72HpV11nvU, 2026-12-08; c96fd08f stays ineligible).
-        Exact-source publish run 48105886094, dispatched on Khaliq's direct
-        go, with a Sigstore release receipt; amd64+arm64 and OCI revision
+        The sessions-pipeline main image staging runs (read API on
+        de41e319), selected by the owner on 2026-12-23 for the next
+        self-hosted release so the cut-1 session delete ships on a main
+        build. Publish run 51182286600 from main with a Sigstore release
+        receipt, re-verified by infra release-candidate; amd64+arm64
         verified anonymously from the public registry. It vendors the same
-        relayscrubber 0.5.0-alpha.10 pin as abd4e8a8
-        (packages/pipeline/scrub-bindgen-pin.json unchanged), and LICENSE
-        (FSL-1.1-ALv2, approved by Khaliq 2026-11-19 for self-hosted
-        distribution) is unchanged.
+        relayscrubber 0.5.0-alpha.10 pin as 36d1e3d4 (packages/pipeline/scrub-bindgen-pin.json
+        unchanged), and LICENSE (FSL-1.1-ALv2, approved by Khaliq 2026-11-19
+        for self-hosted distribution) is unchanged.
 
   - id: sessions-migration-postgresql
     active: true

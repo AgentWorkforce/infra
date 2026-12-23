@@ -141,14 +141,15 @@ relayauth:
 sessions-pipeline:
   worker:
     image:
-      # Customer services image from relayhistory-pipeline 36d1e3d4, the
-      # owner-selected cut-1 session-delete source
-      # (refs/heads/release/schema-cut1-36d1e3d4), publish run 48105886094
-      # (Sigstore release receipt), amd64 and arm64. Over abd4e8a8 it adds
-      # the fence-aware bob-costas and referee workers, so session delete
-      # works with summaries on, and 22 migrations (062300-20261208030000 and
-      # HoopDb 0007_summary_erase_cutover) that the migrate Job applies. It
-      # keeps abd4e8a8's session-analysis runner, the read API's summary
+      # Customer services image from relayhistory-pipeline main ccb0f38f,
+      # publish run 51182286600 (Sigstore release receipt), amd64 and arm64.
+      # It carries the cut-1 session-delete source (36d1e3d4: the fence-aware
+      # bob-costas and referee workers, so session delete works with summaries
+      # on) as merged into main (ea866c35), and over 36d1e3d4 adds five
+      # migrations (20261208011000-20261222010000) that the migrate Job
+      # applies; the role bootstraps are unchanged. Over abd4e8a8 the cut-1
+      # source added 22 migrations (062300-20261208030000 and HoopDb
+      # 0007_summary_erase_cutover). It keeps abd4e8a8's session-analysis runner, the read API's summary
       # search backend and retryable session_partial answer (this profile
       # sets session-read-api summaries.searchBackend postgres and
       # search.sessionPartialRetryable true under sessionReadApi below, and
@@ -170,7 +171,7 @@ sessions-pipeline:
       # upgrade from 0.3.6 adds session_token_verifier.sql and
       # session_ingest_roles.sql; the others already ran at install.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
     # REQUIRED OVERRIDE: existing Secret name; see README for required keys.
     existingSecret: example-agent-relay-secrets
     summaryEncryption:
@@ -220,7 +221,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
     # REQUIRED OVERRIDE: existing Secret name; see README for required keys.
     existingSecret: example-agent-relay-secrets
     hoopdb:
@@ -263,7 +264,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
     # REQUIRED OVERRIDE: https://<gkeIngress.hosts.history>.
     origin: https://history.placeholder.company
     completeSince: epoch
@@ -331,7 +332,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
     # REQUIRED OVERRIDE: the same origin as sessionReadApi.origin.
     origin: https://history.placeholder.company
     allowInClusterHttp: true
@@ -367,7 +368,7 @@ sessions-pipeline:
     image:
       # Same services image repository and digest as worker.
       repository: ghcr.io/agentworkforce/sessions-pipeline
-      digest: sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8
+      digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78
     completeSince: epoch
     config: { existingSecret: search-indexer-runtime }
     search: { backend: postgres, backendId: gcp-native }

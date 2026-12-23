@@ -130,7 +130,7 @@ class On(unittest.TestCase):
         spec = job['spec']['template']['spec']
         self.assertEqual(spec['serviceAccountName'], 'agent-relay-db-repair')
         self.assertEqual(spec['initContainers'][0]['image'],
-                         'ghcr.io/agentworkforce/sessions-pipeline@sha256:10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8')
+                         'ghcr.io/agentworkforce/sessions-pipeline@sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78')
         self.assertEqual(spec['containers'][0]['command'], ['node', '/opt/relaycast/db-repair/repair.mjs'])
         # The Secrets are read through the API, never mounted.
         self.assertFalse([v for v in spec['volumes'] if 'secret' in v and v['name'].startswith('secret-')])
