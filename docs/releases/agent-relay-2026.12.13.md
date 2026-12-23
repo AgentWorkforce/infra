@@ -1,22 +1,24 @@
 # Agent Relay 2026.12.13
 
-Chart `agent-relay` 0.7.151 (`sessions-pipeline` 0.8.95, `relay-control` chart
-0.4.38, `relay-webapp` chart 0.2.11, `relaygate` 0.1.19, `relayflows` 0.2.5).
+Chart `agent-relay` 0.7.163 (`sessions-pipeline` 0.8.102, `relay-control` chart
+0.4.43, `relay-webapp` chart 0.2.12, `relaygate` 0.1.23, `relayflows` 0.2.5).
 Tag `agent-relay-2026.12.13`.
 
 | Component | Image | Source |
 | --- | --- | --- |
-| relay-control | `sha256:c854d2165e29…` (0.5.62) | relay-control `bb40dd23` |
-| relay-webapp | `sha256:974986dfc274…` | relay-web `7491cff5` |
+| relay-control | `sha256:24b17517d3cb…` (0.5.79) | relay-control `8aa5019b` |
+| relay-webapp | `sha256:de2bab119476…` | relay-web `ddf0c2b2` |
 | sessions-pipeline | `sha256:de41e3197abb…` | relayhistory-pipeline `ccb0f38f` (main) |
 
 The full digests are in
 [`releases/agent-relay-2026.12.13/pins.json`](../../releases/agent-relay-2026.12.13/pins.json).
 
-relay-control moves from 0.5.49 (`0de8e2c8`) to 0.5.62: 71 commits and 28
-forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
-`00d5db54` to `7491cff5` (16 commits). The chart moves from 0.7.135 to
-0.7.151. sessions-pipeline moves from `36d1e3d4` (the cut-1 release branch) to
+relay-control moves from 0.5.49 (`0de8e2c8`) to 0.5.79 (`8aa5019b`), with
+forward-only migrations `0112` to `0167`. relay-webapp moves from relay-web
+`00d5db54` to `ddf0c2b2` (23 commits). The chart moves from 0.7.135 to
+0.7.163. The sections below itemize relay-control to 0.5.62, relay-web to
+`7491cff5` and the chart to 0.7.151; the later changes are listed under Known
+gaps. sessions-pipeline moves from `36d1e3d4` (the cut-1 release branch) to
 relayhistory-pipeline main `ccb0f38f`, which carries cut-1 as merged into main
 and five new forward-only migrations; agent-relay 0.7.163 pins it in the
 customer profiles and qualifies it for the fence-aware workers.
@@ -159,7 +161,7 @@ session delete is still there. Everything new below is off by default.
 ## Upgrade
 
 1. **Back up the Control database first.** relay-control applies migrations
-   `0112` to `0145` on start, forward only. A Helm rollback leaves them
+   `0112` to `0167` on start, forward only. A Helm rollback leaves them
    applied; running 0.5.49 again needs the backup restored.
 2. Mirror the relay-control, relay-webapp and sessions-pipeline digests from
    [`pins.json`](../../releases/agent-relay-2026.12.13/pins.json) into your
@@ -177,7 +179,7 @@ session delete is still there. Everything new below is off by default.
 
 Migration notes:
 
-- All 28 add tables, columns, indexes or triggers, or widen a check
+- Migrations `0112` to `0145`: all 28 add tables, columns, indexes or triggers, or widen a check
   (`0127`, adding `guest`). New constraints on existing tables (`0114`,
   `0117`, `0118`, `0121`) cover new columns that existing rows satisfy.
 - `0133` makes one data change: it revokes relay-node tokens that a member
@@ -286,17 +288,18 @@ Upgrading from 2026.12.11 or earlier also needs the steps in
 ## Verification
 
 - relay-control 0.5.62's CI passed on its source commit `bb40dd23` (typecheck and
-  tests, PostgreSQL suites, the import verifier and owner-inbox parity).
+  tests, PostgreSQL suites, the import verifier and owner-inbox parity). CI for
+  the pinned 0.5.79 (`8aa5019b`) is not recorded here.
 - The operator enrollment flow was proven live on a customer install running
   2026.12.12: a token minted in the relay-control pod registered a
   `cloudWorker`, which is online.
 
 ## Not verified
 
-- No replica or customer install has run relay-control 0.5.62, relay-webapp
-  `974986df` or chart 0.7.151 yet; this release was not upgrade-tested on the verification
+- No replica or customer install has run relay-control 0.5.79, relay-webapp
+  `de2bab11` or chart 0.7.163 yet; this release was not upgrade-tested on the verification
   replica.
-- The 28 migrations have not been applied to a copy of a production Control
+- The Control migrations (`0112` to `0167`) have not been applied to a copy of a production Control
   database.
 - `agent-relay-selfhost-flows` has not run against a live worker: the first
   install to take this release runs the end-to-end check.
@@ -307,6 +310,11 @@ Upgrading from 2026.12.11 or earlier also needs the steps in
   has erase receipts.
 
 ## Known gaps
+
+- Not itemized yet: relay-control 0.5.62 → 0.5.79 (`bb40dd23` → `8aa5019b`,
+  including migrations `0146` to `0167`), relay-web `7491cff5` → `ddf0c2b2`,
+  and chart 0.7.152 to 0.7.162. The migration notes above cover `0112` to
+  `0145` only.
 
 - The exact-head acceptance gate was not run: the `infra-acceptance-arlap`
   runner group is not provisioned, as for 2026.11.23 through 2026.12.12.
