@@ -153,6 +153,11 @@ class SessionCreated(unittest.TestCase):
         v = values(**on(controlUrl=listener))
         v["ingestEdge"]["relaycontrol"].update(url=listener, caConfigMap="internal-ca-v1")
         self.refused(v, "not the 8443 introspection listener in ingestEdge.relaycontrol.url")
+        # The same listener under the short Service name or http is the same listener.
+        for alias in ("https://relay-control.ci.svc:8443", "http://relay-control.ci.svc.cluster.local:8443"):
+            with self.subTest(alias=alias):
+                v["ingestEdge"]["sessionCreated"]["controlUrl"] = alias
+                self.refused(v, "not the 8443 introspection listener in ingestEdge.relaycontrol.url")
         # The main router on Control's http port beside it is accepted.
         v["ingestEdge"]["sessionCreated"]["controlUrl"] = IN_CLUSTER
         self.assertEqual(self.env(v)["SESSION_CREATED_V1_CONTROL_URL"]["value"], IN_CLUSTER)

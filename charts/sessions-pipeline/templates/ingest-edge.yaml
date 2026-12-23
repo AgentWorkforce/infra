@@ -257,7 +257,9 @@ appends the fixed path /internal/v1/events/session-created, served by Control's 
 {{- $scUrl = include "sessions-pipeline.ingestEdge.endpoint" (dict "name" "ingestEdge.sessionCreated.controlUrl" "url" $sc.controlUrl "allowHttp" $c.allowInClusterHttp) -}}
 {{- /* With internal trust, relaycontrol.url is Control's 8443 introspection listener (checked above); the agent-relay
 umbrella, which sees relay-control.introspection.tlsSecret, also refuses any :8443 origin of the Control Service. */ -}}
-{{- if and $trust (eq $scUrl $introspect) }}{{ fail "ingestEdge.sessionCreated.controlUrl must be Control's main HTTP Service port, not the 8443 introspection listener in ingestEdge.relaycontrol.url (it does not serve /internal/v1/events/session-created)" }}{{ end -}}
+{{- $scListener := dict -}}
+{{- range $u := list $scUrl $introspect }}{{ $_ := set $scListener $u (regexReplaceAll "[.]svc[.]cluster[.]local:" (regexReplaceAll "^https?://" $u "") ".svc:") }}{{ end -}}
+{{- if and $trust (eq (get $scListener $scUrl) (get $scListener $introspect)) }}{{ fail "ingestEdge.sessionCreated.controlUrl must be Control's main HTTP Service port, not the 8443 introspection listener in ingestEdge.relaycontrol.url (it does not serve /internal/v1/events/session-created)" }}{{ end -}}
 {{- $scSecret = $sc.secret -}}
 {{- if or (not (kindIs "map" $scSecret)) (ne (len $scSecret) 2) (not (kindIs "string" $scSecret.name)) (not (kindIs "string" $scSecret.key)) (not $scSecret.name) (not $scSecret.key) -}}
 {{- fail "ingestEdge.sessionCreated.enabled=true requires ingestEdge.sessionCreated.secret with exactly nonempty name and key strings" -}}
