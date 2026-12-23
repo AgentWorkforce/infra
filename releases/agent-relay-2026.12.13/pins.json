@@ -10,9 +10,9 @@
     },
     "relay-webapp": {
       "repository": "ghcr.io/agentworkforce/relay-webapp",
-      "digest": "sha256:de2bab119476d3926888f7e92dc257fa937b52fa6631f9bd9e07258a118ec9ca",
+      "digest": "sha256:d323b36531af84c614882c13df950293d86e9140f45d7fbce55186d845887c9a",
       "sourceRepository": "AgentWorkforce/relay-web",
-      "sourceRevision": "ddf0c2b215e039eaabc82b1c3f21c519d9d3e965"
+      "sourceRevision": "45e020eafcde7be94cd77676c2414db49bde8419"
     },
     "sessions-pipeline": {
       "repository": "ghcr.io/agentworkforce/sessions-pipeline",
