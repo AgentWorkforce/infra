@@ -426,9 +426,15 @@ from this block.
   port too.
 - The producer mints and sends on either ledger (`ingestEdge.ledger: sql` or
   `s3`). While it is on, the same ingest edge also serves
-  `POST /v1/sessions/live-start`, which needs no chart setting. It needs a
-  services image that contains the producer and its migration; an older image
-  ignores the variables.
+  `POST /v1/delivery/live-start`. In native mode the shipped ingresses (EKS
+  ALB, GKE, Traefik) already route the `/v1/delivery` prefix to the ingest
+  edge, so it is reachable with no chart change. In gate-only mode
+  (`global.relaygate.gateOnly.enabled`) relaygate fronts `/v1/delivery` and
+  forwards only the routes it knows (others answer
+  `relaygate_route_not_proxied`), so it needs a matching relaygate passthrough
+  first: a relaygate change, not a chart setting. It needs a services image
+  that contains the producer and its migration; an older image ignores the
+  variables.
 
 ## S3 upload ledger (decision 0005, default off)
 

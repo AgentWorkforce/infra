@@ -245,8 +245,11 @@ keys can be shared by several readers. Neither may double as redemption. */ -}}
 {{- /* session.created.v1 producer (relayhistory-pipeline src/session-ingest/session-created-v1.ts). Off renders
 none of SESSION_CREATED_V1_*; extraEnv is refused above, so these names come only from this block. The producer
 appends the fixed path /internal/v1/events/session-created, served by Control's main HTTP router only. */ -}}
-{{- $sc := $c.sessionCreated | default dict -}}
-{{- if not (kindIs "map" $sc) }}{{ fail "ingestEdge.sessionCreated must be an object" }}{{ end -}}
+{{- $sc := dict -}}
+{{- if not (kindIs "invalid" $c.sessionCreated) -}}
+{{- if not (kindIs "map" $c.sessionCreated) }}{{ fail "ingestEdge.sessionCreated must be an object" }}{{ end -}}
+{{- $sc = $c.sessionCreated -}}
+{{- end -}}
 {{- range $k, $_ := $sc }}{{ if not (has $k (list "enabled" "controlUrl" "secret")) }}{{ fail (printf "ingestEdge.sessionCreated.%s is not supported (enabled, controlUrl, secret)" $k) }}{{ end }}{{ end -}}
 {{- $scOn := dig "enabled" false $sc -}}
 {{- if not (kindIs "bool" $scOn) }}{{ fail "ingestEdge.sessionCreated.enabled must be a boolean" }}{{ end -}}

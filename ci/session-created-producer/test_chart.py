@@ -205,9 +205,17 @@ class SessionCreated(unittest.TestCase):
     def test_shape_refused(self):
         self.refused(values(**on(controlURL=IN_CLUSTER)),
                      "ingestEdge.sessionCreated.controlURL is not supported (enabled, controlUrl, secret)")
+        for scalar in ("true", False, 0, "", []):
+            with self.subTest(sessionCreated=scalar):
+                v = values()
+                v["ingestEdge"]["sessionCreated"] = scalar
+                self.refused(v, "ingestEdge.sessionCreated must be an object")
+        # null deletes the key in Helm's merge: the chart default (off).
         v = values()
-        v["ingestEdge"]["sessionCreated"] = "true"
-        self.refused(v, "ingestEdge.sessionCreated must be an object")
+        v["ingestEdge"]["sessionCreated"] = None
+        env = self.env(v)
+        for name in NAMES:
+            self.assertNotIn(name, env)
 
     def test_dedicated_secret(self):
         message = "ingestEdge.sessionCreated.secret needs a dedicated Secret"
@@ -280,6 +288,18 @@ class Umbrella(unittest.TestCase):
         for url in ("https://relay-control.ci.svc.cluster.local:8443", "http://relay-control.ci.svc:8443"):
             with self.subTest(url=url):
                 p = self.render(LISTENER, *self.producer(url=url))
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("not the 8443 introspection listener", p.stderr)
+        # Default naming (no fullnameOverride): <release>-relay-control. The same Service's main port renders.
+        p = self.render(LISTENER, "relay-control.fullnameOverride=",
+                        "relaygate.control.introspectUrl=http://agent-relay-relay-control.ci.svc.cluster.local/internal/v1/auth/introspect",
+                        *self.producer(url="http://agent-relay-relay-control.ci.svc.cluster.local"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for url in ("https://agent-relay-relay-control.ci.svc.cluster.local:8443", "http://agent-relay-relay-control.ci.svc:8443"):
+            with self.subTest(default_name=url):
+                p = self.render(LISTENER, "relay-control.fullnameOverride=",
+                                "relaygate.control.introspectUrl=http://agent-relay-relay-control.ci.svc.cluster.local/internal/v1/auth/introspect",
+                                *self.producer(url=url))
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("not the 8443 introspection listener", p.stderr)
         # Without the listener, 8443 may be Control's main service.port.

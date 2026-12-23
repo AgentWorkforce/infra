@@ -267,14 +267,13 @@ ci_only_values:
     why: migration (existing cluster) with CI tenant values.
 
   - file: ci/ingest-edge-values.yaml
-    why: Render-only native ingest fixture with synthetic image/CA identities; never
+    why: Render-only native ingest fixture with synthetic image/CA identities; never install it.
   - file: ci/ingest-edge-pod-identity-values.yaml
     why: Ingest edge with Pod Identity S3 credentials and per-session erase.
   - file: ci/ingest-edge-s3-ledger-values.yaml
     why: Render-only ingest edge on the S3 upload ledger with the re-arm sweeper; synthetic identities, never install it.
   - file: ci/ingest-edge-session-created-values.yaml
     why: Render-only ingest edge with the session.created.v1 producer on an in-cluster http Control origin; synthetic identities, never install it.
-      install it.
   - file: ci/search-indexer-values.yaml
     why: Render-only search indexer fixture with a fake image identity; never install it.
   - file: ci/azure-blob-values.yaml
@@ -12124,7 +12123,7 @@ entries:
   - id: opt.sessions-pipeline.session-created-v1
     kind: option
     title: session.created.v1 producer on the ingest edge
-    description: 'Off by default; renders nothing. enabled true renders SESSION_CREATED_V1_ENABLED=true, SESSION_CREATED_V1_CONTROL_URL and SESSION_CREATED_V1_CONTROL_SECRET on the ingest edge, which POSTs each minted event to <controlUrl>/internal/v1/events/session-created on relay-control''s main HTTP Service port (never the 8443 introspection listener, which the render refuses). controlUrl is a bare https origin, or http://<svc>.<ns>.svc[.cluster.local][:port] only with ingestEdge.allowInClusterHttp (ALLOW_IN_CLUSTER_HTTP, which the producer reads). The bearer comes from a dedicated Secret reference and equals relay-control''s SESSION_CREATED_INTAKE_SECRET (set with SESSION_CREATED_INTAKE_ENABLED and SESSION_AUDIENCE_FENCES_ENABLED through relay-control.extraEnv). Mints and sends on either ledger (sql or s3); while on, the edge also serves POST /v1/sessions/live-start. Needs a services image with the producer.'
+    description: 'Off by default; renders nothing. enabled true renders SESSION_CREATED_V1_ENABLED=true, SESSION_CREATED_V1_CONTROL_URL and SESSION_CREATED_V1_CONTROL_SECRET on the ingest edge, which POSTs each minted event to <controlUrl>/internal/v1/events/session-created on relay-control''s main HTTP Service port (never the 8443 introspection listener; the render refuses it when controlUrl equals the internal-trust ingestEdge.relaycontrol.url, and in the agent-relay umbrella for any :8443 origin of the Control Service while relay-control.introspection.tlsSecret is set). controlUrl is a bare https origin, or http://<svc>.<ns>.svc[.cluster.local][:port] only with ingestEdge.allowInClusterHttp (ALLOW_IN_CLUSTER_HTTP, which the producer reads). The bearer comes from a dedicated Secret reference and equals relay-control''s SESSION_CREATED_INTAKE_SECRET (set with SESSION_CREATED_INTAKE_ENABLED and SESSION_AUDIENCE_FENCES_ENABLED through relay-control.extraEnv). Mints and sends on either ledger (sql or s3). While on, the edge also serves POST /v1/delivery/live-start, natively through the existing /v1/delivery route of every shipped ingress; in gate-only mode relaygate fronts /v1/delivery and needs a matching passthrough first (a relaygate change, not this chart). Needs a services image with the producer.'
     chart: sessions-pipeline
     values: ["ingestEdge.sessionCreated.*"]
     env: [SESSION_CREATED_V1_ENABLED, SESSION_CREATED_V1_CONTROL_URL, SESSION_CREATED_V1_CONTROL_SECRET]

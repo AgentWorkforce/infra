@@ -962,14 +962,18 @@ ingestEdge:
   # renders nothing. enabled: true (a boolean) renders SESSION_CREATED_V1_ENABLED=true,
   # SESSION_CREATED_V1_CONTROL_URL and SESSION_CREATED_V1_CONTROL_SECRET, and then requires controlUrl and
   # secret.name/key. The producer POSTs to <controlUrl>/internal/v1/events/session-created on Control's MAIN
-  # HTTP Service port (relay-control service.port), never the 8443 introspection listener (refused; it
-  # does not serve that route). controlUrl is a bare origin: https://<host>[:port], or
+  # HTTP Service port (relay-control service.port), never the 8443 introspection listener, which does not
+  # serve that route. The render refuses the listener where it can see it: here when controlUrl equals the
+  # internal-trust relaycontrol.url, and in the agent-relay umbrella for any :8443 origin of the Control
+  # Service while relay-control.introspection.tlsSecret is set. controlUrl is a bare origin: https://<host>[:port], or
   # http://<svc>.<ns>.svc[.cluster.local][:port] only with allowInClusterHttp=true (ALLOW_IN_CLUSTER_HTTP,
   # which the producer also reads). secret is the bearer, by Secret reference only: the same value as
   # relay-control's SESSION_CREATED_INTAKE_SECRET (32+ bytes), in a Secret dedicated to this credential.
-  # Mints and sends on either ledger (sql or s3); while on, the edge also serves POST /v1/sessions/live-start
-  # (no chart setting). Needs a services image with the producer and
-  # its migration; extraEnv stays refused, so these three names come only from here.
+  # Mints and sends on either ledger (sql or s3). While on, the edge also serves POST /v1/delivery/live-start:
+  # natively through the existing /v1/delivery route of every shipped ingress; in gate-only mode relaygate
+  # fronts /v1/delivery and needs a matching passthrough first (a relaygate change, not this chart). Needs a
+  # services image with the producer and its migration; extraEnv stays refused, so these three names come
+  # only from here.
   sessionCreated:
     enabled: false
     controlUrl: ""
