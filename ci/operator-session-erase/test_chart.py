@@ -822,6 +822,184 @@ class OperatorSessionErase(unittest.TestCase):
         control["sessionErasureApi"] = {"enabled": False}
         self.render("agent-relay", values)
 
+    # Scoped erase stages with the S3 erase fence (relayhistory-pipeline docs/operator-session-erase-runtime.md
+    # "Direct-to-S3 path"): the S3 upload ledger, async admission and direct upload under the erase fence.
+    def scoped_values(self, *, api=True):
+        values = self.pipeline_values()
+        self.enable_pipeline(values, api=api)
+        ingest = values["ingestEdge"]
+        ingest.update(ledger="s3", s3EraseFence=True, admission={"mode": "async"},
+                      uploadDirect={"mode": "allowlist", "allowlist": ["org:org_ci"],
+                                    "witness": {"existingSecret": "upload-witness", "key": "witness"}})
+        values["operatorSessionErase"]["stages"] = "scoped"
+        values["global"]["operatorSessionErase"].update(
+            workerTransition={"enabled": True}, unverifiedOutcome={"enabled": True}, compatibleReceiptReaders=True)
+        return values
+
+    SCOPED_ENV = ("SESSION_ERASE_STAGES", "INGEST_S3_ERASE_FENCE")
+
+    def test_scoped_default_off_renders_unchanged(self):
+        defaults = yaml.safe_load((ROOT / "charts/sessions-pipeline/values.yaml").read_text())
+        self.assertEqual(defaults["operatorSessionErase"]["stages"], "global")
+        self.assertIs(defaults["ingestEdge"]["s3EraseFence"], False)
+        # The defaults render exactly as values that predate the keys (both omitted), with and without the erase.
+        for erase_on in (False, True):
+            with self.subTest(erase_on=erase_on):
+                values = self.pipeline_values()
+                if erase_on:
+                    self.enable_pipeline(values)
+                explicit = copy.deepcopy(values)
+                explicit.setdefault("operatorSessionErase", {})["stages"] = "global"
+                explicit["ingestEdge"]["s3EraseFence"] = False
+                omitted = copy.deepcopy(values)
+                omitted.setdefault("operatorSessionErase", {})["stages"] = None
+                omitted["ingestEdge"]["s3EraseFence"] = None
+                docs = self.render("sessions-pipeline", explicit)
+                self.assertEqual(docs, self.render("sessions-pipeline", omitted))
+                for deploy in self.deployments(docs):
+                    for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                        for name in self.SCOPED_ENV:
+                            self.assertNotIn(name, self.env(container))
+        # The S3 ledger without the opt-in renders neither variable.
+        s3 = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-s3-ledger-values.yaml").read_text())
+        for name in self.SCOPED_ENV:
+            self.assertNotIn(name, self.ingest_env(self.render("sessions-pipeline", s3)))
+
+    def test_scoped_renders_on_the_eraser_only(self):
+        values = self.scoped_values()
+        docs = self.render("sessions-pipeline", values)
+        env = self.ingest_env(docs)
+        self.assertEqual(env["SESSION_ERASE_STAGES"], {"name": "SESSION_ERASE_STAGES", "value": "scoped"})
+        self.assertEqual(env["INGEST_S3_ERASE_FENCE"], {"name": "INGEST_S3_ERASE_FENCE", "value": "on"})
+        # The rest of the pipeline's scoped startup contract, on the same process.
+        for name, value in {"INGEST_LEDGER": "s3", "SESSION_ERASE_FENCE_ENFORCED": "1", "SESSION_ERASE_BYTES_ENABLED": "1",
+                            "SESSION_ERASE_WORKER_TRANSITION": "1", "SESSION_ERASE_UNVERIFIED_OUTCOME": "1",
+                            "SELFHOST_INGEST_ADMISSION": "async", "HISTORY_UPLOAD_DIRECT": "allowlist", "LOCKER_PROVIDER": "s3"}.items():
+            self.assertEqual(env[name]["value"], value, name)
+        for deploy in self.deployments(docs):
+            if deploy["metadata"]["labels"].get("app.kubernetes.io/component") == "ingest-edge":
+                continue
+            for container in deploy["spec"]["template"]["spec"].get("containers", []):
+                for name in self.SCOPED_ENV:
+                    self.assertNotIn(name, self.env(container), deploy["metadata"]["name"])
+        for job in (d for d in docs if d.get("kind") == "Job"):
+            for container in job["spec"]["template"]["spec"].get("containers", []):
+                for name in self.SCOPED_ENV:
+                    self.assertNotIn(name, self.env(container))
+        # Sync admission without direct upload is also a scoped install the binary accepts.
+        values["ingestEdge"].update(admission={"mode": "sync"}, uploadDirect={"mode": "off"})
+        self.assertEqual(self.ingest_env(self.render("sessions-pipeline", values))["SESSION_ERASE_STAGES"]["value"], "scoped")
+
+    def test_scoped_half_configurations_fail(self):
+        erase = lambda v: v["global"]["operatorSessionErase"]
+        cases = [
+            # Scoped without the fence, and the fence without scoped.
+            (lambda v: v["ingestEdge"].update(s3EraseFence=False), "operatorSessionErase.stages=scoped requires ingestEdge.s3EraseFence=true"),
+            (lambda v: v["operatorSessionErase"].update(stages="global"), "ingestEdge.s3EraseFence=true requires operatorSessionErase.stages=scoped"),
+            # Scoped off the S3 ledger (the fence too).
+            (lambda v: v["ingestEdge"].update(ledger="sql"), "operatorSessionErase.stages=scoped requires ingestEdge.ledger=s3"),
+            (lambda v: v["ingestEdge"].pop("ledger"), "operatorSessionErase.stages=scoped requires ingestEdge.ledger=s3"),
+            # The rest of the binary's scoped startup refusals.
+            (lambda v: erase(v).update(fenceEnforced=False), "operatorSessionErase.stages=scoped requires global.operatorSessionErase.fenceEnforced=true"),
+            (lambda v: v["operatorSessionErase"]["bytes"].update(enabled=False), "operatorSessionErase.stages=scoped requires operatorSessionErase.bytes.enabled=true"),
+            (lambda v: erase(v).update(workerTransition={"enabled": False}), "operatorSessionErase.stages=scoped requires global.operatorSessionErase.workerTransition.enabled=true"),
+            (lambda v: erase(v).update(unverifiedOutcome={"enabled": False}), "operatorSessionErase.stages=scoped requires global.operatorSessionErase.unverifiedOutcome.enabled=true"),
+            # Types.
+            (lambda v: v["operatorSessionErase"].update(stages="Scoped"), "operatorSessionErase.stages must be global or scoped"),
+            (lambda v: v["operatorSessionErase"].update(stages=True), "operatorSessionErase.stages must be global or scoped"),
+            (lambda v: v["ingestEdge"].update(s3EraseFence="on"), "ingestEdge.s3EraseFence must be a boolean"),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.scoped_values()
+                mutate(values)
+                self.render("sessions-pipeline", values, fail=message)
+        # The fence alone, without any erase, is still the fence without scoped.
+        plain = yaml.safe_load((ROOT / "charts/sessions-pipeline/ci/ingest-edge-s3-ledger-values.yaml").read_text())
+        plain["ingestEdge"]["s3EraseFence"] = True
+        self.render("sessions-pipeline", plain, fail="ingestEdge.s3EraseFence=true requires operatorSessionErase.stages=scoped")
+
+    def test_refusals_without_the_scoped_opt_in_are_unchanged(self):
+        # Without both halves the existing refusals still fire, with their existing text.
+        values = self.scoped_values()
+        values["operatorSessionErase"]["stages"] = "global"
+        values["ingestEdge"]["s3EraseFence"] = False
+        self.render("sessions-pipeline", values, fail="ingestEdge.ledger=s3 refuses the operator session erase")
+        values["ingestEdge"]["ledger"] = "sql"
+        self.render("sessions-pipeline", values, fail="operator session erase requires ingestEdge.admission.mode=sync; async and drain have no writer-drain protocol")
+        values["ingestEdge"]["admission"] = {"mode": "sync"}
+        self.render("sessions-pipeline", values, fail="operator session erase requires ingestEdge.uploadDirect.mode=off (HISTORY_UPLOAD_DIRECT must remain off")
+
+    def scoped_umbrella_values(self):
+        pipeline = self.scoped_values()
+        erase = pipeline["global"].pop("operatorSessionErase")
+        control = self.control_values()
+        control.setdefault("services", {}).setdefault("relayhistoryBackend", "legacy")
+        control["sessionErasureApi"] = {"enabled": True, "url": "http://test-ingest-edge.ci.svc.cluster.local", "existingSecret": "erase-api", "secretKey": "current"}
+        history_upload = copy.deepcopy(yaml.safe_load((ROOT / "charts/relay-control/values.yaml").read_text())["historyUpload"])
+        history_upload.update(mode="on", bucket=pipeline["ingestEdge"]["locker"]["bucket"], region="us-east-1",
+                              keyRoot=pipeline["ingestEdge"]["keyRoot"], publicEndpoint="https://uploads.example.com")
+        history_upload["credentials"].update(existingSecret="upload-issuer", accessKeyIdKey="access", secretAccessKeyKey="secret")
+        history_upload["witness"].update(existingSecret="upload-witness", key="witness")
+        control["historyUpload"] = history_upload
+        components = {name: False for name in yaml.safe_load((ROOT / "charts/agent-relay/values.yaml").read_text())["components"]}
+        components.update(sessionsPipeline=True, control=True)
+        return {"components": components, "global": {"operatorSessionErase": erase}, "sessions-pipeline": pipeline, "relay-control": control}
+
+    def test_umbrella_scoped_admits_control_direct_upload(self):
+        # Control on with the edge on: every granted upload is promoted.
+        values = self.scoped_umbrella_values()
+        values["sessions-pipeline"]["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[])
+        docs = self.render("agent-relay", values)
+        env = self.ingest_env(docs)
+        self.assertEqual(env["SESSION_ERASE_STAGES"]["value"], "scoped")
+        self.assertEqual(env["INGEST_S3_ERASE_FENCE"]["value"], "on")
+        self.assertEqual(env["HISTORY_UPLOAD_DIRECT"]["value"], "on")
+        control = next(d for d in self.deployments(docs) if d["metadata"]["name"].endswith("relay-control"))
+        self.assertIn("SESSION_ERASE_API_URL", self.env(control["spec"]["template"]["spec"]["containers"][0]))
+        # allowlist on both sides is admitted: the lists cannot be compared (user IDs vs org:/ws:), so the operator
+        # keeps every Control-allowlisted user's workspace on the edge allowlist (documented).
+        values = self.scoped_umbrella_values()
+        values["relay-control"]["historyUpload"].update(mode="allowlist", allowlist=["user_ci"])
+        self.assertEqual(self.ingest_env(self.render("agent-relay", values))["HISTORY_UPLOAD_DIRECT"]["value"], "allowlist")
+        # Control allowlist with the edge on is admitted too.
+        values["sessions-pipeline"]["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[])
+        self.render("agent-relay", values)
+
+    def test_umbrella_scoped_refuses_control_on_with_edge_allowlist(self):
+        # Control on grants uploads from workspaces the edge allowlist excludes; the edge leaves them current in the
+        # upload inbox (history_upload_direct_excluded), which a scoped pass does not cover.
+        values = self.scoped_umbrella_values()
+        self.assertEqual(values["relay-control"]["historyUpload"]["mode"], "on")
+        self.assertEqual(values["sessions-pipeline"]["ingestEdge"]["uploadDirect"]["mode"], "allowlist")
+        self.render("agent-relay", values, fail="relay-control.historyUpload.mode=on with scoped operator session erase requires sessions-pipeline.ingestEdge.uploadDirect.mode=on")
+        self.render("agent-relay", values, fail="scoped erase does not cover the upload inbox")
+
+    def test_umbrella_scoped_fail_closed(self):
+        old = "operator session erase fencing requires relay-control.historyUpload.mode=off; Control must not issue direct-upload grants without a supported writer-drain protocol"
+        pipe = lambda v: v["sessions-pipeline"]
+        cases = [
+            # Grants must be promoted by the fenced ingest edge, in the bucket and key root the eraser covers.
+            (lambda v: pipe(v)["ingestEdge"].update(uploadDirect={"mode": "off"}), "requires sessions-pipeline.ingestEdge.uploadDirect.mode allowlist or on"),
+            (lambda v: (pipe(v)["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[]), v["relay-control"]["historyUpload"].update(bucket="other-upload-bucket")), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
+            (lambda v: (pipe(v)["ingestEdge"]["uploadDirect"].update(mode="on", allowlist=[]), v["relay-control"]["historyUpload"].update(keyRoot="other-root")), "requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot"),
+            # A half-configured subchart fails with the subchart's own message.
+            (lambda v: pipe(v)["ingestEdge"].update(s3EraseFence=False), "operatorSessionErase.stages=scoped requires ingestEdge.s3EraseFence=true"),
+            (lambda v: pipe(v)["operatorSessionErase"].update(stages="global"), "ingestEdge.s3EraseFence=true requires operatorSessionErase.stages=scoped"),
+            # An external pipeline (components.sessionsPipeline=false) is never assumed scoped.
+            (lambda v: v["components"].update(sessionsPipeline=False), old),
+        ]
+        for mutate, message in cases:
+            with self.subTest(message=message):
+                values = self.scoped_umbrella_values()
+                mutate(values)
+                self.render("agent-relay", values, fail=message)
+        # Without the opt-in the original refusal fires (fenceEnforced + historyUpload on, the SQL ledger, sync).
+        values = self.scoped_umbrella_values()
+        pipe(values)["operatorSessionErase"]["stages"] = "global"
+        pipe(values)["ingestEdge"].update(s3EraseFence=False, ledger="sql", admission={"mode": "sync"}, uploadDirect={"mode": "off"})
+        self.render("agent-relay", values, fail=old)
+
 
 if __name__ == "__main__":
     unittest.main()
