@@ -185,6 +185,48 @@ data "aws_iam_policy_document" "build" {
       )
     }
   }
+  # Retention (deploy.json snapshot.keep): read the tags of, and delete, old manual snapshots. A coarse backstop for
+  # ci-deploy.sh, which alone checks the exact "<name>-<run id>-<attempt>" id and the matching run tag: IAM allows only
+  # snapshots named "<name>-*" (never the database), a delete also needs an agent-relay/run tag (any value), and a
+  # snapshot tagged agent-relay/keep=true is denied (DeleteDBSnapshot supports rds:snapshot-tag/<key> on its snapshot
+  # resource). RdsSnapshot above still allows rds:AddTagsToResource on "<name>-*", so the role could retag first.
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotTags"
+      effect    = "Allow"
+      actions   = ["rds:ListTagsForResource"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:${var.name}-*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotPrune"
+      effect    = "Allow"
+      actions   = ["rds:DeleteDBSnapshot"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:${var.name}-*"]
+      condition {
+        test     = "Null"
+        variable = "rds:snapshot-tag/agent-relay/run"
+        values   = ["false"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotKeepDeny"
+      effect    = "Deny"
+      actions   = ["rds:DeleteDBSnapshot"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:*"]
+      condition {
+        test     = "StringEqualsIgnoreCase"
+        variable = "rds:snapshot-tag/agent-relay/keep"
+        values   = ["true"]
+      }
+    }
+  }
   dynamic "statement" {
     for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
     content {
