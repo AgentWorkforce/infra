@@ -644,7 +644,15 @@ flood the logs and enforce would refuse them all. */ -}}
   (dig "uploadDirect" "witness" "existingSecret" "" $edge)
   (dig "uploadDirect" "rthVerifier" "jwtSecret" "existingSecret" "" $edge)
   (dig "shepherdSecret" "name" "" $edge) -}}
+{{- $sessionCreated := and (kindIs "map" $edge.sessionCreated) (eq (dig "enabled" false $edge.sessionCreated) true) -}}
+{{- if $sessionCreated }}{{ $refs = append $refs (dig "sessionCreated" "secret" "name" "" $edge) }}{{ end -}}
 {{- if has $listener $refs }}{{ fail "relay-control.introspection.tlsSecret must be distinct from ingestEdge credentials" }}{{ end -}}
+{{- /* With the listener on, Control's main port is never 8443 (relay-control refuses it), so a :8443 origin of the
+Control Service is the introspection listener, which does not serve /internal/v1/events/session-created. */ -}}
+{{- if $sessionCreated -}}
+{{- $controlService := dig "fullnameOverride" "" $control | default (printf "%s-%s" .Release.Name (dig "nameOverride" "" $control | default "relay-control")) | trunc 63 | trimSuffix "-" -}}
+{{- if regexMatch (printf "^https?://%s[.]%s[.]svc([.]cluster[.]local)?:8443$" (regexQuoteMeta $controlService) (regexQuoteMeta .Release.Namespace)) (trim (toString (dig "sessionCreated" "controlUrl" "" $edge))) }}{{ fail "sessions-pipeline.ingestEdge.sessionCreated.controlUrl must be Control's main HTTP Service port (relay-control service.port), not the 8443 introspection listener" }}{{ end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $gateTLS := and $gateEnabled (dig "control" "caConfigMap" "" $gate) -}}

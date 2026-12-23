@@ -142,14 +142,26 @@ class SessionCreated(unittest.TestCase):
             "query": ("https://control.example.com?x=1", True, bare),
             "no scheme": ("relay-control.ci.svc.cluster.local", True, bare),
             "invalid port": ("http://relay-control.ci.svc:70000", True, "ingestEdge.sessionCreated.controlUrl has an invalid port"),
-            "introspection listener": ("https://relay-control.ci.svc.cluster.local:8443", True,
-                                       "not the 8443 introspection listener"),
-            "introspection listener, short name": ("http://relay-control.ci.svc:8443", True,
-                                                   "not the 8443 introspection listener"),
         }
         for label, (url, allow, message) in cases.items():
             with self.subTest(label):
                 self.refused(values(allow_http=allow, **on(controlUrl=url)), message)
+
+    def test_introspection_listener_refused(self):
+        """With internal trust, relaycontrol.url is Control's 8443 introspection listener: never the intake origin."""
+        listener = "https://relay-control.ci.svc.cluster.local:8443"
+        v = values(**on(controlUrl=listener))
+        v["ingestEdge"]["relaycontrol"].update(url=listener, caConfigMap="internal-ca-v1")
+        self.refused(v, "not the 8443 introspection listener in ingestEdge.relaycontrol.url")
+        # The main router on Control's http port beside it is accepted.
+        v["ingestEdge"]["sessionCreated"]["controlUrl"] = IN_CLUSTER
+        self.assertEqual(self.env(v)["SESSION_CREATED_V1_CONTROL_URL"]["value"], IN_CLUSTER)
+
+    def test_port_8443_without_the_listener_accepted(self):
+        """Without relay-control.introspection.tlsSecret, 8443 can be Control's main service.port."""
+        for url in ("http://relay-control.ci.svc.cluster.local:8443", "https://relay-control.ci.svc:8443"):
+            with self.subTest(url=url):
+                self.assertEqual(self.env(values(**on(controlUrl=url)))["SESSION_CREATED_V1_CONTROL_URL"]["value"], url)
 
     def test_enabled_requires_url_and_secret(self):
         url = "ingestEdge.sessionCreated.enabled=true requires ingestEdge.sessionCreated.controlUrl"
@@ -200,6 +212,13 @@ class SessionCreated(unittest.TestCase):
         v = values(**on())
         v["ingestEdge"].update(shepherdBatch=True, shepherdSecret={"name": "session-created-intake", "key": "secret"})
         self.refused(v, message)
+        v = values(**on())
+        v["ingestEdge"]["relaycontrol"].update(url="https://relay-control.ci.svc.cluster.local:8443", caConfigMap="internal-ca-v1",
+                                               clientTLSSecret="session-created-intake")
+        self.refused(v, message)
+        v = values(**on())
+        v["operatorSessionErase"] = {"api": {"existingSecret": "session-created-intake"}}
+        self.refused(v, message)
 
     def test_extra_env_still_refused(self):
         for name in NAMES:
@@ -226,6 +245,49 @@ class SessionCreated(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         for name in NAMES:
             self.assertNotIn(name, p.stdout)
+
+
+UMBRELLA = ROOT / "charts/agent-relay"
+LISTENER = "relay-control.introspection.tlsSecret=control-internal-v1"
+EDGE = "sessions-pipeline.ingestEdge.sessionCreated."
+
+
+class Umbrella(unittest.TestCase):
+    """agent-relay: with Control's introspection listener on, the producer never targets it or holds its key."""
+
+    def render(self, *sets):
+        return subprocess.run(["helm", "template", "agent-relay", str(UMBRELLA), "-n", "ci", "--no-hooks",
+                               "-f", str(UMBRELLA / "values-gcp-proof.yaml"),
+                               "-f", str(UMBRELLA / "ci/gate-sessions-eks-values.yaml"),
+                               "--set", ",".join(sets)], text=True, capture_output=True)
+
+    def producer(self, url="http://relay-control.ci.svc.cluster.local", secret="session-created-intake"):
+        return [EDGE + "enabled=true", EDGE + "controlUrl=" + url, EDGE + "secret.name=" + secret]
+
+    def test_main_port_renders(self):
+        for sets in ([LISTENER, *self.producer()], self.producer()):
+            with self.subTest(sets=sets):
+                p = self.render(*sets)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("SESSION_CREATED_V1_CONTROL_URL", p.stdout)
+
+    def test_listener_port_refused(self):
+        for url in ("https://relay-control.ci.svc.cluster.local:8443", "http://relay-control.ci.svc:8443"):
+            with self.subTest(url=url):
+                p = self.render(LISTENER, *self.producer(url=url))
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("not the 8443 introspection listener", p.stderr)
+        # Without the listener, 8443 may be Control's main service.port.
+        p = self.render(*self.producer(url="http://relay-control.ci.svc.cluster.local:8443"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_listener_key_never_reaches_the_edge(self):
+        p = self.render(LISTENER, *self.producer(secret="control-internal-v1"), EDGE + "secret.key=tls.key")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("relay-control.introspection.tlsSecret must be distinct from ingestEdge credentials", p.stderr)
+        # A disabled producer reserves nothing.
+        p = self.render(LISTENER, EDGE + "enabled=false", EDGE + "secret.name=control-internal-v1")
+        self.assertEqual(p.returncode, 0, p.stderr)
 
 
 if __name__ == "__main__":

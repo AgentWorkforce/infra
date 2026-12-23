@@ -397,8 +397,10 @@ from this block.
 
 - With `enabled: true` the render fails unless `controlUrl` and
   `secret.name`/`key` are set. `secret` takes exactly `name` and `key`, and
-  must be a Secret of its own: not the runtime, Locker, upload witness,
-  verifier, analytics or shepherd Secret. It holds the same value as
+  must be a Secret of its own: not the runtime, Locker, Control client TLS,
+  upload witness, verifier, analytics, operator session erase, upstream
+  assertion or shepherd Secret (the agent-relay umbrella also keeps it off
+  `relay-control.introspection.tlsSecret`). It holds the same value as
   relay-control's `SESSION_CREATED_INTAKE_SECRET` (at least 32 bytes). Set that
   on relay-control with `SESSION_CREATED_INTAKE_ENABLED=true` and
   `SESSION_AUDIENCE_FENCES_ENABLED=true` through `relay-control.extraEnv`, the
@@ -411,8 +413,11 @@ from this block.
 - The producer POSTs to `<controlUrl>/internal/v1/events/session-created`,
   which Control serves on its main HTTP router: the relay-control Service's
   `http` port (`service.port`, default 80). The `8443` introspection listener
-  (`introspection.tlsSecret`) answers 404 there, so an in-cluster `:8443`
-  origin is refused.
+  (`introspection.tlsSecret`) answers 404 there. The render refuses it: here
+  when `controlUrl` equals the internal-trust `ingestEdge.relaycontrol.url`, and
+  in the agent-relay umbrella for any `:8443` origin of the Control Service
+  while the listener is on (relay-control then refuses `service.port: 8443`).
+  Without the listener, `8443` may be Control's main port and is accepted.
 - NetworkPolicy: the ingest edge's own policy (`ingestEdge.networkPolicy`) is
   ingress-only, so it needs no egress rule. relay-control's policy admits its
   `http` port from `networkPolicy.ingressFrom` (every same-namespace pod when

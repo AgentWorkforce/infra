@@ -962,7 +962,7 @@ ingestEdge:
   # renders nothing. enabled: true (a boolean) renders SESSION_CREATED_V1_ENABLED=true,
   # SESSION_CREATED_V1_CONTROL_URL and SESSION_CREATED_V1_CONTROL_SECRET, and then requires controlUrl and
   # secret.name/key. The producer POSTs to <controlUrl>/internal/v1/events/session-created on Control's MAIN
-  # HTTP Service port (relay-control service.port), never the 8443 introspection listener (refused here; it
+  # HTTP Service port (relay-control service.port), never the 8443 introspection listener (refused; it
   # does not serve that route). controlUrl is a bare origin: https://<host>[:port], or
   # http://<svc>.<ns>.svc[.cluster.local][:port] only with allowInClusterHttp=true (ALLOW_IN_CLUSTER_HTTP,
   # which the producer also reads). secret is the bearer, by Secret reference only: the same value as
