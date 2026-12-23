@@ -443,6 +443,9 @@ spec:
             - { name: INGEST_KEY_ROOT, value: {{ $c.keyRoot | quote }} }
             {{- if eq $ledger "s3" }}
             - { name: INGEST_LEDGER, value: "s3" }
+            {{- if eq $c.s3EraseFence true }}
+            - { name: INGEST_S3_ERASE_FENCE, value: "on" }
+            {{- end }}
             {{- if $c.s3TenantLimit }}
             - { name: INGEST_S3_TENANT_LIMIT, value: "on" }
             {{- end }}

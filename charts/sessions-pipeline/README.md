@@ -408,7 +408,9 @@ byte-identical to the chart before they existed.
   whose state is SQL-only:
   - `ingestEdge.sessionSelection: true` (`RELAYHISTORY_SELFHOST_SESSION_SELECTION`);
   - the operator session erase (`global.operatorSessionErase.fenceEnforced`,
-    `operatorSessionErase.api.enabled`, `operatorSessionErase.bytes.enabled`).
+    `operatorSessionErase.api.enabled`, `operatorSessionErase.bytes.enabled`),
+    unless the install opts into the direct-to-S3 erase path below
+    (`operatorSessionErase.stages: scoped` with `ingestEdge.s3EraseFence: true`).
   - Upload consent (`INGEST_UPLOAD_CONSENT`) is never rendered by this chart and
     `ingestEdge.extraEnv` is refused, so it is always `off` here.
 - With `s3`, `ingestEdge.maxPerUser` and `maxPerOrg` no longer bound the sync
@@ -421,6 +423,68 @@ byte-identical to the chart before they existed.
   `<keyRoot>/.ledger/fence-authority.json` and
   `<keyRoot>/.ledger/fence-authority/*`. Nothing in the S3 ledger is ever
   deleted (pipeline `docs/selfhost-composition.md`).
+
+### Operator session erase on the direct-to-S3 path (default off)
+
+relayhistory-pipeline `docs/operator-session-erase-runtime.md` ("Direct-to-S3
+path", pipeline main `ccb0f38f` or later) erases sessions on the S3 ledger with
+async admission and direct desktop upload. Two values opt in, and only
+together:
+
+| Value | Default | Renders on the ingest edge |
+| --- | --- | --- |
+| `operatorSessionErase.stages` | `global` (nothing) | `scoped`: `SESSION_ERASE_STAGES=scoped` |
+| `ingestEdge.s3EraseFence` | `false` (nothing) | `true`: `INGEST_S3_ERASE_FENCE=on` |
+
+With both, every admission path of the ingest edge (sync, async accept before
+staging, the async consumer and upload promotion) refuses an erased session
+409 `operator_session_erased`, and the eraser proves only the org-scoped
+staged prefixes. That is the writer-drain protocol async admission and direct
+upload lacked, so the chart then lifts its `admission.mode=sync`,
+`uploadDirect.mode=off` and S3-ledger erase refusals, and the agent-relay
+umbrella lifts its `relay-control.historyUpload.mode=off` refusal.
+
+The render fails, as the binary does at startup, unless all of these hold:
+`global.operatorSessionErase.fenceEnforced`, `operatorSessionErase.bytes.enabled`,
+`global.operatorSessionErase.workerTransition.enabled`, `ingestEdge.ledger: s3`
+and `ingestEdge.locker.provider: s3`. A scoped pass completes
+`erased_unverified`, so `global.operatorSessionErase.unverifiedOutcome.enabled`
+(with `compatibleReceiptReaders`) is required too. Either value alone fails the
+render with its own message. With Control's grants on, the umbrella also
+requires `relay-control.historyUpload.bucket`/`keyRoot` equal to
+`ingestEdge.locker.bucket`/`keyRoot`, and an edge that promotes every upload
+Control grants:
+
+| `relay-control.historyUpload.mode` | `ingestEdge.uploadDirect.mode` | Render |
+| --- | --- | --- |
+| `on` | `on` | allowed |
+| `on` | `allowlist` or `off` | refused |
+| `allowlist` | `on` | allowed |
+| `allowlist` | `allowlist` | allowed, but the chart cannot compare the lists |
+| `allowlist` | `off` | refused |
+
+The edge leaves an upload from an excluded workspace current in
+`<keyRoot>/.upload-inbox/` (`history_upload_direct_excluded`). Scoped erase does
+not cover the upload inbox and the lifecycle rule expires only noncurrent
+versions, so an erased session's bytes would stay there. With `allowlist` on
+both sides (Control lists user IDs, the edge `org:`/`ws:` entries), **every
+Control-allowlisted user's workspace must be on the edge allowlist**.
+
+Known limit: `fenceEnforced` still refuses a ClickHouse reader
+(`sessionReadApi.search.clickhouse.enabled`), so scoped erase is not available
+on an install whose reader is ClickHouse.
+
+Outside the chart, the Locker bucket needs the inbox lifecycle rule:
+NoncurrentVersionExpiration with NoncurrentDays 1 on exactly
+`<keyRoot>/.admission-inbox/` and `<keyRoot>/.upload-inbox/`, and no other
+rule that expires anything under the key root (with the Terraform examples,
+keep `sessions_bucket_noncurrent_version_expiration_days = 0`). The examples'
+sessions bucket module replaces the whole lifecycle configuration on apply and
+cannot express the inbox rule yet, so a rule added by hand is removed by the
+next apply: re-check it after every apply. The eraser fails each pass
+(`staged_lifecycle_missing`) until the rule is in force. The
+eraser identity, its IAM role and the `bulls96_session_erase_search` login are
+provisioned as for any erase install (docs/operator-session-erase-upgrade.md).
 
 ### Operator steps on self-host
 

@@ -56,9 +56,12 @@ Returns sql or s3. */}}
 {{- $c := .Values.ingestEdge -}}
 {{- $ledger := $c.ledger | default "sql" -}}
 {{- if not (has $ledger (list "sql" "s3")) }}{{ fail "ingestEdge.ledger must be sql or s3" }}{{ end -}}
+{{- /* The scoped erase stages with the S3 erase fence (operatorSessionErase.stages, ingestEdge.s3EraseFence) are the
+one S3-ledger erase composition the binary accepts; validated here so their messages win over the refusal below. */ -}}
+{{- $scoped := include "sessions-pipeline.operatorSessionErase.scoped" . -}}
 {{- if and $c.enabled (eq $ledger "s3") -}}
 {{- if $c.sessionSelection }}{{ fail "ingestEdge.ledger=s3 refuses ingestEdge.sessionSelection=true (RELAYHISTORY_SELFHOST_SESSION_SELECTION): its state is SQL-only, and the binary refuses this combination at startup" }}{{ end -}}
-{{- if or .Values.global.operatorSessionErase.fenceEnforced .Values.operatorSessionErase.api.enabled .Values.operatorSessionErase.bytes.enabled }}{{ fail "ingestEdge.ledger=s3 refuses the operator session erase (global.operatorSessionErase.fenceEnforced, operatorSessionErase.api.enabled, operatorSessionErase.bytes.enabled): its state is SQL-only, and the binary refuses this combination at startup" }}{{ end -}}
+{{- if and (or .Values.global.operatorSessionErase.fenceEnforced .Values.operatorSessionErase.api.enabled .Values.operatorSessionErase.bytes.enabled) (ne $scoped "true") }}{{ fail "ingestEdge.ledger=s3 refuses the operator session erase (global.operatorSessionErase.fenceEnforced, operatorSessionErase.api.enabled, operatorSessionErase.bytes.enabled): its state is SQL-only, and the binary refuses this combination at startup unless operatorSessionErase.stages=scoped with ingestEdge.s3EraseFence=true" }}{{ end -}}
 {{- end -}}
 {{- $ledger -}}
 {{- end -}}

@@ -188,7 +188,24 @@ not with existingConfigMap, and not when it pulls its policy from relay-control.
 {{- $apiOn := dig "enabled" false $api -}}
 {{- $handoffOn := dig "enabled" false $handoff -}}
 {{- $fence := dig "operatorSessionErase" "fenceEnforced" false (.Values.global | default dict) -}}
-{{- if and $fence (dig "control" true $components) (ne (dig "historyUpload" "mode" "off" $control) "off") }}{{ fail "operator session erase fencing requires relay-control.historyUpload.mode=off; Control must not issue direct-upload grants without a supported writer-drain protocol" }}{{ end -}}
+{{- /* Control's direct-upload grants (relay-control.historyUpload) need a writer-drain protocol under the erase fence.
+The supported one is the pipeline's direct-to-S3 path (relayhistory-pipeline docs/operator-session-erase-runtime.md):
+scoped erase stages with the S3 erase fence on the S3 upload ledger and an S3 Locker, where the ingest accept path
+refuses an erased session 409 before staging it and the eraser scopes its stages to that path. The sessions-pipeline
+subchart validates the rest of that composition (bytes, workerTransition, unverifiedOutcome); here the grants must
+land where the fenced ingest edge promotes them and the scoped eraser and inbox lifecycle rule cover them. */ -}}
+{{- if and $fence (dig "control" true $components) (ne (dig "historyUpload" "mode" "off" $control) "off") -}}
+{{- $edge := dig "ingestEdge" dict $pipeline | default dict -}}
+{{- $scoped := and (dig "sessionsPipeline" true $components) (eq (toString (dig "operatorSessionErase" "stages" "global" $pipeline)) "scoped") (eq (toString (dig "s3EraseFence" false $edge)) "true") (eq (toString (dig "ledger" "sql" $edge)) "s3") (eq (toString (dig "locker" "provider" "s3" $edge)) "s3") -}}
+{{- if not $scoped }}{{ fail "operator session erase fencing requires relay-control.historyUpload.mode=off; Control must not issue direct-upload grants without a supported writer-drain protocol (the supported one: sessions-pipeline.operatorSessionErase.stages=scoped with sessions-pipeline.ingestEdge.s3EraseFence=true, ingestEdge.ledger=s3 and ingestEdge.locker.provider=s3)" }}{{ end -}}
+{{- $edgeMode := toString (dig "uploadDirect" "mode" "off" $edge) -}}
+{{- if eq $edgeMode "off" }}{{ fail "relay-control.historyUpload with scoped operator session erase requires sessions-pipeline.ingestEdge.uploadDirect.mode allowlist or on: the fenced ingest edge must promote Control's direct uploads, or they stay current in the upload inbox where neither the eraser nor the inbox lifecycle rule removes them" }}{{ end -}}
+{{- /* Control on grants every user; an edge allowlist excludes some workspaces, whose uploads the edge leaves current
+(history_upload_direct_excluded) in the upload inbox that a scoped pass skips. allowlist on both sides cannot be
+compared here (Control lists user IDs, the edge org:/ws:); the operator keeps them consistent (documented). */ -}}
+{{- if and (eq (toString (dig "historyUpload" "mode" "off" $control)) "on") (ne $edgeMode "on") }}{{ fail "relay-control.historyUpload.mode=on with scoped operator session erase requires sessions-pipeline.ingestEdge.uploadDirect.mode=on: Control would grant uploads from workspaces the edge allowlist excludes, the edge leaves those uploads current in <keyRoot>/.upload-inbox/ (history_upload_direct_excluded), and scoped erase does not cover the upload inbox, so an erased session's bytes could stay there indefinitely" }}{{ end -}}
+{{- if or (ne (toString (dig "historyUpload" "bucket" "" $control)) (toString (dig "locker" "bucket" "" $edge))) (ne (toString (dig "historyUpload" "keyRoot" "96bulls" $control)) (toString (dig "keyRoot" "96bulls" $edge))) }}{{ fail "relay-control.historyUpload with scoped operator session erase requires historyUpload.bucket and keyRoot equal to sessions-pipeline.ingestEdge.locker.bucket and keyRoot: the scoped eraser and the inbox lifecycle rule cover only <keyRoot>/.upload-inbox/ in the ingest Locker bucket" }}{{ end -}}
+{{- end -}}
 {{- if or $apiOn $handoffOn -}}
 {{- if not (dig "sessionsPipeline" true $components) }}{{ fail "operator session erase API requires components.sessionsPipeline=true" }}{{ end -}}
 {{- if not (dig "control" true $components) }}{{ fail "operator session erase API requires components.control=true" }}{{ end -}}

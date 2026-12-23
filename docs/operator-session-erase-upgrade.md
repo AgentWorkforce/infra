@@ -210,6 +210,34 @@ each worker's `eraseFence.enforced`.
    `relay-control.historyUpload.mode=off`. The chart refuses erase fencing
    while either the scanner or Control's grant issuer is enabled because those
    paths have no erase writer-drain protocol.
+
+   **Exception: the direct-to-S3 path.** An install on the S3 upload ledger
+   (`ingestEdge.ledger: s3`, S3 Locker) may keep async admission, the scanner
+   and Control's grants. In one upgrade, set
+   `sessions-pipeline.operatorSessionErase.stages: scoped` and
+   `sessions-pipeline.ingestEdge.s3EraseFence: true` together with
+   `fenceEnforced`, `operatorSessionErase.bytes.enabled`,
+   `workerTransition.enabled`, `unverifiedOutcome.enabled` and
+   `compatibleReceiptReaders` (steps 3 and 4 then happen together; the pipeline
+   refuses scoped stages without byte deletion). Control's `historyUpload`
+   bucket and key root must equal the ingest Locker bucket and key root.
+   `historyUpload.mode=on` needs `ingestEdge.uploadDirect.mode=on` (the chart
+   refuses `allowlist`). With `allowlist` on both sides, every
+   Control-allowlisted user's workspace must be on the edge allowlist: the
+   chart cannot compare user IDs with `org:`/`ws:` entries, and the edge leaves
+   an excluded upload current in `<keyRoot>/.upload-inbox/`, which scoped erase
+   does not cover. Scoped erase is not available with a ClickHouse reader
+   (step 2 still applies). First apply the inbox
+   lifecycle rule to the Locker bucket and remove every other expiring rule
+   under the key root. The Terraform examples' bucket module replaces the whole
+   lifecycle configuration on apply and drops a hand-added rule, so re-check it
+   after each apply (relayhistory-pipeline
+   `docs/operator-session-erase-runtime.md`, "Direct-to-S3 path"). The
+   sessions-pipeline chart README, "Operator session erase on the direct-to-S3
+   path", lists what the chart checks. A dead-lettered attempt or an upload that
+   was never promoted stays current and is not erased; the receipt stays
+   `erased_unverified`, and the pipeline runbook covers redrive or manual
+   deletion.
 2. Disable `sessionReadApi.search.clickhouse` and scale every legacy
    `alleyoop` ingest Deployment to zero. The initial eraser supports only the
    managed ingest edge, one managed consumer, and PostgreSQL or OpenSearch
@@ -268,7 +296,12 @@ each worker's `eraseFence.enforced`.
    `{"event":"session_erase_aws_role","outcome":"assumed"}` after the rollout.
    To move a store from its Secret to the role on a running install, disable
    the API and handoff, then byte deletion (Roll back), and enable byte
-   deletion again with the new mode. Verify a controlled erase removes the expected Locker
+   deletion again with the new mode. A scoped install (the direct-to-S3 path in step 1)
+   cannot turn byte deletion off while the fence stays on: the pipeline refuses
+   scoped stages without it. Disable the API and handoff, wait until no erase
+   receipt is pending, then change the mode in one upgrade with byte deletion
+   left on, and re-enable the API and handoff after the ingest logs
+   `"outcome":"assumed"` (role mode). Verify a controlled erase removes the expected Locker
    object versions and search rows while retaining an auditable receipt.
 5. Enable the ingest API and Control handoff together. In the umbrella chart,
    set Control's URL to the exact in-cluster ingest Service origin (for example
@@ -293,7 +326,17 @@ each worker's `eraseFence.enforced`.
 ## Roll back
 
 Disable the Control handoff and ingest erase API first, then byte deletion.
-Keep the fence enforced. Once erase jobs exist, removing fences can resurrect
+Keep the fence enforced.
+
+A scoped install (the direct-to-S3 path in Roll out step 1) rolls back only
+the Control handoff and the ingest erase API. Byte deletion, the scoped stages
+and the S3 erase fence stay on with the fence enforced: the chart and the
+pipeline refuse the fence on the S3 ledger without the S3 erase fence, and
+scoped stages without byte deletion. Leaving the direct-to-S3 path means
+turning off Control's grants (`relay-control.historyUpload.mode=off`),
+draining the upload inbox and the async admission inbox, and moving to a
+supported non-scoped composition. That is a separately planned change, not a
+rollback step. Once erase jobs exist, removing fences can resurrect
 stale bytes or projections and is not a supported rollback. Before any erase
 job exists, a failed upgrade may restore the recorded Helm revision and
 database snapshot. After the first erase job or receipt exists, preserve the
