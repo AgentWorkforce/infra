@@ -21,17 +21,16 @@
 {{- end -}}
 {{- if not (kindIs "map" $c.credentials) }}{{ fail "historyUpload.credentials must be an object" }}{{ end -}}
 {{- if not (has $c.mode (list "off" "allowlist" "on")) }}{{ fail "historyUpload.mode must be off, allowlist or on" }}{{ end -}}
-{{- $f := $c.orgFenceAuthority -}}
+{{- $f := dict "mode" "off" -}}
+{{- if hasKey $c "orgFenceAuthority" }}{{ $f = $c.orgFenceAuthority }}{{ end -}}
 {{- if not (kindIs "map" $f) }}{{ fail "historyUpload.orgFenceAuthority must be an object" }}{{ end -}}
 {{- if not (and (kindIs "string" $f.mode) (has $f.mode (list "off" "on"))) }}{{ fail "historyUpload.orgFenceAuthority.mode must be off or on" }}{{ end -}}
 {{- if eq $f.mode "on" -}}
 {{- if eq $c.mode "off" }}{{ fail "historyUpload.orgFenceAuthority requires direct uploads" }}{{ end -}}
 {{- $r := $f.rearm -}}
 {{- if not (kindIs "map" $r) }}{{ fail "historyUpload.orgFenceAuthority.rearm must be an object" }}{{ end -}}
-{{- range $name := list "namespace" "cronJob" -}}
-{{- $value := index $r $name -}}
-{{- if not (and (kindIs "string" $value) (regexMatch "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" $value)) }}{{ fail (printf "historyUpload.orgFenceAuthority.rearm.%s must be a DNS name" $name) }}{{ end -}}
-{{- end -}}
+{{- if not (and (kindIs "string" $r.namespace) (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $r.namespace)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.namespace must be a DNS label of at most 63 characters" }}{{ end -}}
+{{- if not (and (kindIs "string" $r.cronJob) (le (len $r.cronJob) 52) (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $r.cronJob)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.cronJob must be a DNS subdomain of at most 52 characters" }}{{ end -}}
 {{- if not (and (kindIs "slice" $r.imageDigests) (kindIs "slice" $r.gitShas)) }}{{ fail "historyUpload.orgFenceAuthority.rearm imageDigests and gitShas must be lists" }}{{ end -}}
 {{- if and (empty $r.imageDigests) (empty $r.gitShas) }}{{ fail "historyUpload.orgFenceAuthority.rearm requires a trusted image digest or git SHA" }}{{ end -}}
 {{- range $value := $r.imageDigests -}}
@@ -94,8 +93,10 @@
 {{- if or (not $c.publicEndpoint) $c.kmsKeyArn }}
 - { name: SELFHOST_HISTORY_UPLOAD_KMS_KEY_ARN, value: {{ $c.kmsKeyArn | quote }} }
 {{- end }}
-{{- if eq $c.orgFenceAuthority.mode "on" }}
-{{- $r := $c.orgFenceAuthority.rearm }}
+{{- $f := dict "mode" "off" }}
+{{- if hasKey $c "orgFenceAuthority" }}{{ $f = $c.orgFenceAuthority }}{{ end }}
+{{- if eq $f.mode "on" }}
+{{- $r := $f.rearm }}
 - { name: SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY, value: "on" }
 - { name: SELFHOST_HISTORY_UPLOAD_REARM_NAMESPACE, value: {{ $r.namespace | quote }} }
 - { name: SELFHOST_HISTORY_UPLOAD_REARM_CRONJOB, value: {{ $r.cronJob | quote }} }

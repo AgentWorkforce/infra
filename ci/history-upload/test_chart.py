@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ UPLOAD = dict(mode="allowlist", allowlist=["test_user"], bucket="test-relay-sess
               witness=dict(existingSecret="test-upload-witness", key="key"))
 
 class HistoryUpload(unittest.TestCase):
-    def render(self, upload=None, extra=None, failure=None):
+    def render(self, upload=None, extra=None, failure=None, chart=None, upgrade=False):
         v = yaml.safe_load((ROOT / 'charts/relay-control/ci/default-values.yaml').read_text())
         if upload is not None:
             v['historyUpload'] = upload
@@ -23,7 +24,7 @@ class HistoryUpload(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'values.yaml'
             path.write_text(yaml.safe_dump(v))
-            p = subprocess.run(['helm', 'template', 'test', str(ROOT / 'charts/relay-control'), '-f', str(path)], text=True, capture_output=True)
+            p = subprocess.run(['helm', 'template', 'test', str(chart or ROOT / 'charts/relay-control'), '-f', str(path), *(['--is-upgrade'] if upgrade else [])], text=True, capture_output=True)
         if failure:
             self.assertNotEqual(p.returncode, 0)
             self.assertIn(failure, p.stderr)
@@ -97,6 +98,31 @@ class OrgFenceAuthority(unittest.TestCase):
                  for e in d['spec']['template']['spec']['containers'][0]['env']]
         self.assertNotIn('SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY', names)
         self.assertFalse(any(n.startswith('SELFHOST_HISTORY_UPLOAD_REARM_') for n in names))
+
+    def test_old_reused_defaults_keep_authority_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / 'relay-control'
+            shutil.copytree(ROOT / 'charts/relay-control', chart)
+            values_path = chart / 'values.yaml'
+            values = yaml.safe_load(values_path.read_text())
+            values['historyUpload'].pop('orgFenceAuthority')
+            values_path.write_text(yaml.safe_dump(values))
+            for upload in (None, UPLOAD):
+                with self.subTest(direct_uploads=upload is not None):
+                    self.assertEqual(self.render(upload, chart=chart, upgrade=True), self.render(upload, upgrade=True))
+            for invalid in (False, 0, '', []):
+                with self.subTest(invalid=invalid):
+                    self.render({**UPLOAD, 'orgFenceAuthority': invalid}, chart=chart,
+                                failure='orgFenceAuthority must be an object')
+
+    def test_kubernetes_sweeper_names(self):
+        self.render(self.values(namespace='a' * 63, cronJob='a' * 52))
+        self.render(self.values(namespace='a', cronJob='a.b'))
+        for changes in [dict(namespace='pipeline.test'), dict(namespace='a' * 64),
+                        dict(namespace='-pipeline'), dict(cronJob='a' * 53),
+                        dict(cronJob='a..b'), dict(cronJob='a.-b'), dict(cronJob='sweeper-')]:
+            with self.subTest(changes=changes):
+                self.render(self.values(**changes), failure='historyUpload.orgFenceAuthority.rearm')
 
     def test_git_only_revision_and_age_boundaries(self):
         for age in (60, 1800):

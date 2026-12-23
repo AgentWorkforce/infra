@@ -318,6 +318,7 @@ and pipeline owner attestations that every serving Worker mirrors fences and
 legacy HTTP admission stops at a marker. Prove a new org's first upload end to
 end before rollout. An app-only bucket with deployment-wide authority may
 already admit new orgs; confirm that deployment's authority model first.
-The default is off and emits no authority or receipt env vars. Rollback sets
+The default is off and emits no authority or receipt env vars. Old reused values
+that omit the new block also keep it off. Rollback sets
 mode to off; existing markers remain. This chart change grants no IAM or
 rollout approval.
