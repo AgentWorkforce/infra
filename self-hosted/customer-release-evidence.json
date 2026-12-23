@@ -111,7 +111,7 @@
       "protected": false,
       "requiredApprovals": 0
     },
-    "imageManifestSha256": "sha256:d2d05c56ff5db3d798dbd131cdf452cd846946a6c5330a962d57e03a1773f05c",
+    "imageManifestSha256": "sha256:a69d70dd1adbef2174aa2d9ad616cf44a0e38bdd7e6b57951fabe3f79137bc8b",
     "valuesFile": "charts/agent-relay/values-gcp.yaml"
   },
   "releaseDecision": "blocked",

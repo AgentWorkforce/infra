@@ -18,7 +18,7 @@ NATIVE = {'services': {
 
 
 SERVICES_IMAGE = ('ghcr.io/agentworkforce/sessions-pipeline@sha256:'
-                  '10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8')
+                  'de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78')
 AKS_FIXTURE = 'charts/agent-relay/ci/aks-native-values.yaml'
 # The HoopDb layout postgres-setup.sh writes for a fresh install.
 AKS_LAYOUT = {'sessions-pipeline': {
@@ -232,7 +232,7 @@ class NativeNoRelayauth(unittest.TestCase):
             self.assertIn(name, deployments)
 
         services_image = ('ghcr.io/agentworkforce/sessions-pipeline@sha256:'
-                          '10848c5ea79c560da22de3a1b381310946f3ac98c8b2c302c54dbe14684c68c8')
+                          'de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78')
         services_pods = []
         for workload in [*deployments.values(), *jobs.values()]:
             pod = workload['spec']['template']['spec']
@@ -374,7 +374,7 @@ class NativeNoRelayauth(unittest.TestCase):
         for name in ('agent-relay-read-api', 'proof-ingest-edge', 'proof-search-indexer'):
             self.assertIn(name, deployments)
             self.assertTrue(deployments[name]['spec']['template']['spec']['containers'][0]['image'].startswith(
-                'ghcr.io/agentworkforce/sessions-pipeline@sha256:10848c5e'))
+                'ghcr.io/agentworkforce/sessions-pipeline@sha256:de41e319'))
         services = {doc['metadata']['name']: doc for doc in docs if doc.get('kind') == 'Service'}
         self.assertIn('agent-relay-read-api', services)
         self.assertEqual(
