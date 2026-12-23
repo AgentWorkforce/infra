@@ -661,6 +661,17 @@ postgresCa:
 historyUpload:
   mode: "off" # off | allowlist | on
   allowlist: [] # Control user IDs, not emails
+  # Requires a qualified Control image containing relay-control #651, both sides
+  # of the marker IAM grant, and pipeline fleet attestations before enablement.
+  orgFenceAuthority:
+    mode: "off" # off | on; create-only per-org markers before org creation commits
+    rearm:
+      namespace: ""
+      cronJob: ""
+      imageDigests: [] # trusted sha256:<64 lowercase hex>; at least one revision
+      gitShas: [] # trusted 40 lowercase hex; if both lists are set, both must match
+      ledgerBucket: "" # empty: same bucket as historyUpload.bucket
+      maxAgeSeconds: 1800 # integer 60..1800
   bucket: ""
   region: ""
   keyRoot: 96bulls

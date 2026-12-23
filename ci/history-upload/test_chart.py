@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ UPLOAD = dict(mode="allowlist", allowlist=["test_user"], bucket="test-relay-sess
               witness=dict(existingSecret="test-upload-witness", key="key"))
 
 class HistoryUpload(unittest.TestCase):
-    def render(self, upload=None, extra=None, failure=None):
+    def render(self, upload=None, extra=None, failure=None, chart=None, upgrade=False):
         v = yaml.safe_load((ROOT / 'charts/relay-control/ci/default-values.yaml').read_text())
         if upload is not None:
             v['historyUpload'] = upload
@@ -23,7 +24,7 @@ class HistoryUpload(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'values.yaml'
             path.write_text(yaml.safe_dump(v))
-            p = subprocess.run(['helm', 'template', 'test', str(ROOT / 'charts/relay-control'), '-f', str(path)], text=True, capture_output=True)
+            p = subprocess.run(['helm', 'template', 'test', str(chart or ROOT / 'charts/relay-control'), '-f', str(path), *(['--is-upgrade'] if upgrade else [])], text=True, capture_output=True)
         if failure:
             self.assertNotEqual(p.returncode, 0)
             self.assertIn(failure, p.stderr)
@@ -70,6 +71,87 @@ class HistoryUpload(unittest.TestCase):
     def test_extra_env_cannot_override_guard_or_leak_witness(self):
         for name in ['SELFHOST_HISTORY_UPLOAD_DIRECT', 'SELFHOST_HISTORY_UPLOAD_WITNESS_KEY', 'SELFHOST_HISTORY_UPLOAD_WITNESS_KEY_FILE']:
             self.render(extra=dict(extraEnv=[dict(name=name, value='unsafe')]), failure='managed by historyUpload')
+
+class OrgFenceAuthority(unittest.TestCase):
+    render = HistoryUpload.render
+
+    def values(self, **changes):
+        rearm = dict(namespace='pipeline-test', cronJob='test-rearm-sweeper',
+                     imageDigests=['sha256:' + 'a' * 64], gitShas=[],
+                     ledgerBucket='', maxAgeSeconds=1800)
+        return {**UPLOAD, 'orgFenceAuthority': dict(mode='on', rearm={**rearm, **changes})}
+
+    def test_authority_is_opt_in_and_api_only(self):
+        docs = self.render(self.values(gitShas=['b' * 40], ledgerBucket='test-ledger'))
+        pod = next(d for d in docs if d['kind'] == 'Deployment')['spec']['template']['spec']
+        env = {e['name']: e['value'] for e in pod['containers'][0]['env'] if 'value' in e}
+        expected = dict(ORG_FENCE_AUTHORITY='on', REARM_NAMESPACE='pipeline-test',
+                        REARM_CRONJOB='test-rearm-sweeper', REARM_IMAGE_DIGESTS='sha256:' + 'a' * 64,
+                        REARM_GIT_SHAS='b' * 40, REARM_LEDGER_BUCKET='test-ledger', REARM_MAX_AGE_SECONDS='1800')
+        for name, value in expected.items():
+            self.assertEqual(env['SELFHOST_HISTORY_UPLOAD_' + name], value)
+        job = next(d for d in docs if d['kind'] == 'Job')['spec']['template']
+        base = next(d for d in self.render(UPLOAD) if d['kind'] == 'Job')['spec']['template']
+        self.assertEqual(job, base)
+        off = self.render(UPLOAD)
+        names = [e['name'] for d in off if d['kind'] == 'Deployment'
+                 for e in d['spec']['template']['spec']['containers'][0]['env']]
+        self.assertNotIn('SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY', names)
+        self.assertFalse(any(n.startswith('SELFHOST_HISTORY_UPLOAD_REARM_') for n in names))
+
+    def test_old_reused_defaults_keep_authority_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / 'relay-control'
+            shutil.copytree(ROOT / 'charts/relay-control', chart)
+            values_path = chart / 'values.yaml'
+            values = yaml.safe_load(values_path.read_text())
+            values['historyUpload'].pop('orgFenceAuthority')
+            values_path.write_text(yaml.safe_dump(values))
+            for upload in (None, UPLOAD):
+                with self.subTest(direct_uploads=upload is not None):
+                    self.assertEqual(self.render(upload, chart=chart, upgrade=True), self.render(upload, upgrade=True))
+            for invalid in (False, 0, '', []):
+                with self.subTest(invalid=invalid):
+                    self.render({**UPLOAD, 'orgFenceAuthority': invalid}, chart=chart,
+                                failure='orgFenceAuthority must be an object')
+
+    def test_kubernetes_sweeper_names(self):
+        self.render(self.values(namespace='a' * 63, cronJob='a' * 52))
+        self.render(self.values(namespace='a', cronJob='a.b'))
+        for changes in [dict(namespace='pipeline.test'), dict(namespace='a' * 64),
+                        dict(namespace='-pipeline'), dict(cronJob='a' * 53),
+                        dict(cronJob='a..b'), dict(cronJob='a.-b'), dict(cronJob='sweeper-')]:
+            with self.subTest(changes=changes):
+                self.render(self.values(**changes), failure='historyUpload.orgFenceAuthority.rearm')
+
+    def test_git_only_revision_and_age_boundaries(self):
+        for age in (60, 1800):
+            docs = self.render(self.values(imageDigests=[], gitShas=['b' * 40], maxAgeSeconds=age))
+            env = {e['name']: e.get('value') for d in docs if d['kind'] == 'Deployment'
+                   for e in d['spec']['template']['spec']['containers'][0]['env']}
+            self.assertEqual(env['SELFHOST_HISTORY_UPLOAD_REARM_IMAGE_DIGESTS'], '')
+            self.assertEqual(env['SELFHOST_HISTORY_UPLOAD_REARM_MAX_AGE_SECONDS'], str(age))
+
+    def test_incomplete_or_malformed_expectations_refuse(self):
+        cases = [dict(namespace=''), dict(namespace='bad namespace'), dict(cronJob=''),
+                 dict(imageDigests=[], gitShas=[]), dict(imageDigests='sha256:' + 'a' * 64),
+                 dict(imageDigests=['sha256:bad']), dict(imageDigests=[17]), dict(gitShas=['abcd']),
+                 dict(gitShas='b' * 40), dict(ledgerBucket=17), dict(ledgerBucket=UPLOAD['bucket']),
+                 dict(ledgerBucket='bad bucket'), dict(maxAgeSeconds=59), dict(maxAgeSeconds=1801),
+                 dict(maxAgeSeconds=60.5), dict(maxAgeSeconds=True), dict(maxAgeSeconds='1800')]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.render(self.values(**changes), failure='historyUpload.orgFenceAuthority.rearm')
+        self.render({**self.values(), 'mode': 'off'}, failure='requires direct uploads')
+        self.render({**UPLOAD, 'orgFenceAuthority': dict(mode='yes')}, failure='mode must be off or on')
+        self.render({**UPLOAD, 'orgFenceAuthority': 'on'}, failure='must be an object')
+        self.render({**UPLOAD, 'orgFenceAuthority': dict(mode='on', rearm='invalid')}, failure='rearm must be an object')
+
+    def test_extra_env_cannot_replace_protected_expectations(self):
+        for name in ['ORG_FENCE_AUTHORITY', 'REARM_NAMESPACE', 'REARM_CRONJOB', 'REARM_IMAGE_DIGESTS',
+                     'REARM_GIT_SHAS', 'REARM_LEDGER_BUCKET', 'REARM_MAX_AGE_SECONDS']:
+            self.render(extra=dict(extraEnv=[dict(name='SELFHOST_HISTORY_UPLOAD_' + name, value='unsafe')]),
+                        failure='managed by historyUpload')
 
 class CompatibleUpload(unittest.TestCase):
     render = HistoryUpload.render

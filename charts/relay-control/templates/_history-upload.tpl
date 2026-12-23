@@ -21,6 +21,29 @@
 {{- end -}}
 {{- if not (kindIs "map" $c.credentials) }}{{ fail "historyUpload.credentials must be an object" }}{{ end -}}
 {{- if not (has $c.mode (list "off" "allowlist" "on")) }}{{ fail "historyUpload.mode must be off, allowlist or on" }}{{ end -}}
+{{- $f := dict "mode" "off" -}}
+{{- if hasKey $c "orgFenceAuthority" }}{{ $f = $c.orgFenceAuthority }}{{ end -}}
+{{- if not (kindIs "map" $f) }}{{ fail "historyUpload.orgFenceAuthority must be an object" }}{{ end -}}
+{{- if not (and (kindIs "string" $f.mode) (has $f.mode (list "off" "on"))) }}{{ fail "historyUpload.orgFenceAuthority.mode must be off or on" }}{{ end -}}
+{{- if eq $f.mode "on" -}}
+{{- if eq $c.mode "off" }}{{ fail "historyUpload.orgFenceAuthority requires direct uploads" }}{{ end -}}
+{{- $r := $f.rearm -}}
+{{- if not (kindIs "map" $r) }}{{ fail "historyUpload.orgFenceAuthority.rearm must be an object" }}{{ end -}}
+{{- if not (and (kindIs "string" $r.namespace) (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $r.namespace)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.namespace must be a DNS label of at most 63 characters" }}{{ end -}}
+{{- if not (and (kindIs "string" $r.cronJob) (le (len $r.cronJob) 52) (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $r.cronJob)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.cronJob must be a DNS subdomain of at most 52 characters" }}{{ end -}}
+{{- if not (and (kindIs "slice" $r.imageDigests) (kindIs "slice" $r.gitShas)) }}{{ fail "historyUpload.orgFenceAuthority.rearm imageDigests and gitShas must be lists" }}{{ end -}}
+{{- if and (empty $r.imageDigests) (empty $r.gitShas) }}{{ fail "historyUpload.orgFenceAuthority.rearm requires a trusted image digest or git SHA" }}{{ end -}}
+{{- range $value := $r.imageDigests -}}
+{{- if not (and (kindIs "string" $value) (regexMatch "^sha256:[0-9a-f]{64}$" $value)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.imageDigests must contain sha256:<64 lowercase hex>" }}{{ end -}}
+{{- end -}}
+{{- range $value := $r.gitShas -}}
+{{- if not (and (kindIs "string" $value) (regexMatch "^[0-9a-f]{40}$" $value)) }}{{ fail "historyUpload.orgFenceAuthority.rearm.gitShas must contain 40 lowercase hex" }}{{ end -}}
+{{- end -}}
+{{- if not (kindIs "string" $r.ledgerBucket) }}{{ fail "historyUpload.orgFenceAuthority.rearm.ledgerBucket must be a string" }}{{ end -}}
+{{- if and $r.ledgerBucket (or (eq $r.ledgerBucket $c.bucket) (not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $r.ledgerBucket))) }}{{ fail "historyUpload.orgFenceAuthority.rearm.ledgerBucket must be another S3 bucket" }}{{ end -}}
+{{- $age := toString $r.maxAgeSeconds -}}
+{{- if or (kindIs "string" $r.maxAgeSeconds) (not (regexMatch "^[0-9]+$" $age)) (lt (int $age) 60) (gt (int $age) 1800) }}{{ fail "historyUpload.orgFenceAuthority.rearm.maxAgeSeconds must be an integer from 60 to 1800" }}{{ end -}}
+{{- end -}}
 {{- if ne $c.mode "off" -}}
 {{- if and (eq $c.mode "allowlist") (empty $c.allowlist) }}{{ fail "historyUpload.allowlist is required in allowlist mode" }}{{ end -}}
 {{- range $id := $c.allowlist }}{{ if or (not (kindIs "string" $id)) (not $id) (contains "," $id) (ne (trim $id) $id) }}{{ fail "historyUpload.allowlist must contain nonempty user IDs without commas or surrounding whitespace" }}{{ end }}{{ end -}}
@@ -69,6 +92,18 @@
 {{- end }}
 {{- if or (not $c.publicEndpoint) $c.kmsKeyArn }}
 - { name: SELFHOST_HISTORY_UPLOAD_KMS_KEY_ARN, value: {{ $c.kmsKeyArn | quote }} }
+{{- end }}
+{{- $f := dict "mode" "off" }}
+{{- if hasKey $c "orgFenceAuthority" }}{{ $f = $c.orgFenceAuthority }}{{ end }}
+{{- if eq $f.mode "on" }}
+{{- $r := $f.rearm }}
+- { name: SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY, value: "on" }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_NAMESPACE, value: {{ $r.namespace | quote }} }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_CRONJOB, value: {{ $r.cronJob | quote }} }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_IMAGE_DIGESTS, value: {{ join "," $r.imageDigests | quote }} }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_GIT_SHAS, value: {{ join "," $r.gitShas | quote }} }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_LEDGER_BUCKET, value: {{ $r.ledgerBucket | quote }} }
+- { name: SELFHOST_HISTORY_UPLOAD_REARM_MAX_AGE_SECONDS, value: {{ $r.maxAgeSeconds | quote }} }
 {{- end }}
 - { name: SELFHOST_HISTORY_UPLOAD_MAX_OBJECT_BYTES, value: "2097152" }
 - { name: SELFHOST_HISTORY_UPLOAD_WITNESS_KEY_FILE, value: /var/run/agent-relay/history-upload/witness }
