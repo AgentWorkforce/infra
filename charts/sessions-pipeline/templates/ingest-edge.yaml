@@ -242,6 +242,38 @@ keys can be shared by several readers. Neither may double as redemption. */ -}}
   (dig "relaygate" "upstreamAuth" "verify" "publicKeys" "secretName" "" (.Values.global | default dict)) -}}
 {{- if has $sh.name $otherSecrets }}{{ fail "ingestEdge.shepherdSecret needs a dedicated Secret" }}{{ end -}}
 {{- end -}}
+{{- /* session.created.v1 producer (relayhistory-pipeline src/session-ingest/session-created-v1.ts). Off renders
+none of SESSION_CREATED_V1_*; extraEnv is refused above, so these names come only from this block. The producer
+appends the fixed path /internal/v1/events/session-created, served by Control's main HTTP router only. */ -}}
+{{- $sc := $c.sessionCreated | default dict -}}
+{{- if not (kindIs "map" $sc) }}{{ fail "ingestEdge.sessionCreated must be an object" }}{{ end -}}
+{{- range $k, $_ := $sc }}{{ if not (has $k (list "enabled" "controlUrl" "secret")) }}{{ fail (printf "ingestEdge.sessionCreated.%s is not supported (enabled, controlUrl, secret)" $k) }}{{ end }}{{ end -}}
+{{- $scOn := dig "enabled" false $sc -}}
+{{- if not (kindIs "bool" $scOn) }}{{ fail "ingestEdge.sessionCreated.enabled must be a boolean" }}{{ end -}}
+{{- $scUrl := "" -}}
+{{- $scSecret := dict -}}
+{{- if $scOn -}}
+{{- if or (not (kindIs "string" $sc.controlUrl)) (not $sc.controlUrl) }}{{ fail "ingestEdge.sessionCreated.enabled=true requires ingestEdge.sessionCreated.controlUrl (Control's main HTTP origin)" }}{{ end -}}
+{{- $scUrl = include "sessions-pipeline.ingestEdge.endpoint" (dict "name" "ingestEdge.sessionCreated.controlUrl" "url" $sc.controlUrl "allowHttp" $c.allowInClusterHttp) -}}
+{{- if regexMatch "\\.svc(\\.cluster\\.local)?:8443$" $scUrl }}{{ fail "ingestEdge.sessionCreated.controlUrl must be Control's main HTTP Service port, not the 8443 introspection listener (it does not serve /internal/v1/events/session-created)" }}{{ end -}}
+{{- $scSecret = $sc.secret -}}
+{{- if or (not (kindIs "map" $scSecret)) (ne (len $scSecret) 2) (not (kindIs "string" $scSecret.name)) (not (kindIs "string" $scSecret.key)) (not $scSecret.name) (not $scSecret.key) -}}
+{{- fail "ingestEdge.sessionCreated.enabled=true requires ingestEdge.sessionCreated.secret with exactly nonempty name and key strings" -}}
+{{- end -}}
+{{- if or (gt (len $scSecret.name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $scSecret.name)) -}}
+{{- fail "ingestEdge.sessionCreated.secret.name must be a Kubernetes Secret name" -}}
+{{- end -}}
+{{- if or (gt (len $scSecret.key) 253) (not (regexMatch "^[A-Za-z0-9._-]+$" $scSecret.key)) (eq $scSecret.key ".") (hasPrefix ".." $scSecret.key) -}}
+{{- fail "ingestEdge.sessionCreated.secret.key must be a Kubernetes data key" -}}
+{{- end -}}
+{{- /* The bearer goes to Control's intake only; it shares a Secret with no other ingest edge credential. */ -}}
+{{- $scOthers := list $runtimeSecret $storeSecret
+  (dig "witness" "existingSecret" "" $upload)
+  (dig "jwtSecret" "existingSecret" "" $rth)
+  (dig "existingSecret" "" ($c.analytics | default dict)) -}}
+{{- if $c.shepherdBatch }}{{ $scOthers = append $scOthers (dig "name" "" ($c.shepherdSecret | default dict)) }}{{ end -}}
+{{- if has $scSecret.name (compact $scOthers) }}{{ fail "ingestEdge.sessionCreated.secret needs a dedicated Secret (not the runtime, Locker, upload witness, verifier, analytics or shepherd Secret)" }}{{ end -}}
+{{- end -}}
 {{- $tls := $c.postgres.tlsProfile | default "custom-ca" -}}
 {{- if not (has $tls (list "supabase" "custom-ca")) }}{{ fail "ingestEdge.postgres.tlsProfile must be supabase or custom-ca" }}{{ end -}}
 {{- $caMap := "" -}}
@@ -404,6 +436,13 @@ spec:
             {{- end }}
             - { name: RELAYHISTORY_INGEST_PG_POOL_MAX, value: {{ $c.postgres.poolMax | quote }} }
             - { name: ALLOW_IN_CLUSTER_HTTP, value: {{ $c.allowInClusterHttp | quote }} }
+            {{- if $scOn }}
+            - { name: SESSION_CREATED_V1_ENABLED, value: "true" }
+            - { name: SESSION_CREATED_V1_CONTROL_URL, value: {{ $scUrl | quote }} }
+            - name: SESSION_CREATED_V1_CONTROL_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ $scSecret.name | quote }}, key: {{ $scSecret.key | quote }} }
+            {{- end }}
             - { name: LOCKER_PROVIDER, value: {{ $provider | quote }} }
             - { name: LOCKER_BUCKET, value: {{ $bucket | quote }} }
             {{- with $endpoint }}

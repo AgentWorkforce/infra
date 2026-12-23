@@ -958,6 +958,21 @@ ingestEdge:
   shepherdBatch: false
   # Required only with shepherdBatch. Use a different Secret from relaygate.
   shepherdSecret: { name: "", key: secret }
+  # session.created.v1 producer (relayhistory-pipeline src/session-ingest/session-created-v1.ts). Default off
+  # renders nothing. enabled: true (a boolean) renders SESSION_CREATED_V1_ENABLED=true,
+  # SESSION_CREATED_V1_CONTROL_URL and SESSION_CREATED_V1_CONTROL_SECRET, and then requires controlUrl and
+  # secret.name/key. The producer POSTs to <controlUrl>/internal/v1/events/session-created on Control's MAIN
+  # HTTP Service port (relay-control service.port), never the 8443 introspection listener (refused here; it
+  # does not serve that route). controlUrl is a bare origin: https://<host>[:port], or
+  # http://<svc>.<ns>.svc[.cluster.local][:port] only with allowInClusterHttp=true (ALLOW_IN_CLUSTER_HTTP,
+  # which the producer also reads). secret is the bearer, by Secret reference only: the same value as
+  # relay-control's SESSION_CREATED_INTAKE_SECRET (32+ bytes), in a Secret dedicated to this credential.
+  # Mints only on the SQL ledger (ledger: s3 keeps it a no-op). Needs a services image with the producer and
+  # its migration; extraEnv stays refused, so these three names come only from here.
+  sessionCreated:
+    enabled: false
+    controlUrl: ""
+    secret: { name: "", key: secret }
   # Upload accounting ledger (pipeline decision 0005, INGEST_LEDGER). sql (the
   # default) renders nothing and keeps the SQL ledger. s3 renders INGEST_LEDGER=s3:
   # every admission path of this ingest (sync, async consumer, direct-upload
