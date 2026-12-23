@@ -1603,6 +1603,7 @@ chart `agent-relay` · values [`values-gcp-proof.yaml`](../charts/agent-relay/va
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | `postgres` | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `true` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
 | shipped | [Retire a legacy Deployment while retaining resources](#opt-legacy-deployment-retirement) | `true`, `false` | `true` | values `deployment.enabled` |
+| shipped | [New-organization fence authority](#opt-history-org-fence-authority) | `off`, `on` | `off` | values `relay-control.historyUpload.orgFenceAuthority.*`; env `SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY`, `SELFHOST_HISTORY_UPLOAD_REARM_NAMESPACE`, `SELFHOST_HISTORY_UPLOAD_REARM_CRONJOB`, `SELFHOST_HISTORY_UPLOAD_REARM_IMAGE_DIGESTS`, `SELFHOST_HISTORY_UPLOAD_REARM_GIT_SHAS`, `SELFHOST_HISTORY_UPLOAD_REARM_LEDGER_BUCKET`, `SELFHOST_HISTORY_UPLOAD_REARM_MAX_AGE_SECONDS` |
 
 ### Profile: relayfile
 
@@ -1934,6 +1935,7 @@ chart `agent-relay` · values [`values-eks.yaml`](../charts/agent-relay/values-e
 | shipped | [Summary search backend](#opt-session-read-api-summary-search-backend) | (no default), `postgres` | `postgres` | values `summaries.searchBackend`; env `READ_API_SUMMARY_SEARCH_BACKEND` |
 | shipped | [Retryable 503 for a partially indexed session's first page](#opt-session-read-api-session-partial-retryable) | `false`, `true` | `true` | values `search.sessionPartialRetryable`; env `READ_API_SESSION_PARTIAL_RETRYABLE` |
 | shipped | [Retire a legacy Deployment while retaining resources](#opt-legacy-deployment-retirement) | `true`, `false` | `false` | values `deployment.enabled` |
+| shipped | [New-organization fence authority](#opt-history-org-fence-authority) | `off`, `on` | `off` | values `relay-control.historyUpload.orgFenceAuthority.*`; env `SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY`, `SELFHOST_HISTORY_UPLOAD_REARM_NAMESPACE`, `SELFHOST_HISTORY_UPLOAD_REARM_CRONJOB`, `SELFHOST_HISTORY_UPLOAD_REARM_IMAGE_DIGESTS`, `SELFHOST_HISTORY_UPLOAD_REARM_GIT_SHAS`, `SELFHOST_HISTORY_UPLOAD_REARM_LEDGER_BUCKET`, `SELFHOST_HISTORY_UPLOAD_REARM_MAX_AGE_SECONDS` |
 
 ### Profile: telemetry-collector
 
@@ -6849,7 +6851,7 @@ MinIO requires the amended nullable-KMS contract and compatible Desktop.
 
 <a id="opt-history-org-fence-authority"></a>
 
-**New-organization fence authority** · shipped · chart `relay-control` · profiles relay-control
+**New-organization fence authority** · shipped · chart `relay-control` · profiles relay-control, agent-relay, agent-relay-aks-native
 
 Create-only per-org authority markers inside org creation, using a fresh full re-arm sweeper pass from protected deployment configuration. Requires a Control image containing relay-control PR 651, target-bucket marker IAM and pipeline attestations before enablement. A deployment-wide marker may already cover an app-only bucket; verify the authority model before selecting this option.
 
