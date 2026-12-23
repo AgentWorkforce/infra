@@ -185,14 +185,45 @@ data "aws_iam_policy_document" "build" {
       )
     }
   }
-  # Retention (deploy.json snapshot.keep): read the agent-relay/keep tag and delete this deploy's own old manual
-  # snapshots. Only snapshots named "<name>-*", never the database itself.
+  # Retention (deploy.json snapshot.keep): read the tags of, and delete, this deploy's own old manual snapshots.
+  # Only snapshots named "<name>-*", never the database itself. A delete also needs the agent-relay/run tag every CI
+  # snapshot gets, and is denied outright for a snapshot tagged agent-relay/keep=true (DeleteDBSnapshot supports the
+  # rds:snapshot-tag/<key> condition key on its snapshot resource), whatever ci-deploy.sh decides.
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotTags"
+      effect    = "Allow"
+      actions   = ["rds:ListTagsForResource"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:${var.name}-*"]
+    }
+  }
   dynamic "statement" {
     for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
     content {
       sid       = "RdsSnapshotPrune"
-      actions   = ["rds:DeleteDBSnapshot", "rds:ListTagsForResource"]
+      effect    = "Allow"
+      actions   = ["rds:DeleteDBSnapshot"]
       resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:${var.name}-*"]
+      condition {
+        test     = "Null"
+        variable = "rds:snapshot-tag/agent-relay/run"
+        values   = ["false"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = each.key == "apply" && length(var.rds_instance_identifiers) > 0 ? [1] : []
+    content {
+      sid       = "RdsSnapshotKeepDeny"
+      effect    = "Deny"
+      actions   = ["rds:DeleteDBSnapshot"]
+      resources = ["arn:${local.partition}:rds:${local.region}:${local.account}:snapshot:*"]
+      condition {
+        test     = "StringEqualsIgnoreCase"
+        variable = "rds:snapshot-tag/agent-relay/keep"
+        values   = ["true"]
+      }
     }
   }
   dynamic "statement" {

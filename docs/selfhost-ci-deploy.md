@@ -64,17 +64,26 @@ Every apply creates a manual RDS snapshot, and an AWS account holds at most 100 
 snapshot, the apply prunes the deploy's own old ones:
 
 - It lists the instance's manual snapshots (`DescribeDBSnapshots --db-instance-identifier <id> --snapshot-type
-  manual`, every page). Candidates are only `available` snapshots whose id starts with `<module name>-`, the
-  prefix this deploy names its snapshots with. Snapshots made by hand, by other tooling or by another deploy are
-  never touched (the apply role can only delete `<module name>-*` snapshots anyway).
+  manual`, every page). A candidate is a snapshot this deploy's CI made, and must meet all of these:
+  - its status is `available` and it has a `SnapshotCreateTime`;
+  - its id is exactly `<module name>-<run id>-<run attempt>`, the shape the workflow's `RUN_ID` gives;
+  - it is tagged `agent-relay/run=<run id>-<run attempt>`, matching its id, the tag every CI snapshot gets.
+
+  No other snapshot is deleted, whoever made it, even one named under the deploy's prefix:
+  - a hand-made `<module name>-before-migration`;
+  - a sibling deploy's `<module name>-2-<run>`;
+  - an untagged copy;
+  - one made by other tooling or another deploy.
+
+  A snapshot that fails the tag check is logged and left alone, and it is not counted.
 - A snapshot tagged `agent-relay/keep=true` is protected: never deleted, and not counted.
 - With `keep` or more unprotected candidates, the oldest (by `SnapshotCreateTime`) are deleted until `keep - 1`
   remain, so `keep` remain once this run's snapshot exists. Each deletion is logged by id, and the apply waits (up
   to 5 minutes in all) for the deletions to finish before the create.
 - `keep` is an integer, at least 5; default 30.
-- Pruning is best effort. A failed deletion is logged and the next one is tried; a listing or tag read that fails
-  is logged and nothing is deleted (a snapshot whose tags cannot be read is never deleted). Only a failed
-  `CreateDBSnapshot` fails the apply, with its own error.
+- Pruning is best effort. A failed deletion is logged and the next one is tried. A listing or tag read that fails or
+  cannot be parsed (no `DBSnapshots` or `TagList` array) is logged and nothing is deleted, so a snapshot whose tags
+  cannot be read is never deleted. Only a failed `CreateDBSnapshot` fails the apply, with its own error.
 
 To keep a deploy's restore point for good, for example before a one-way migration, dispatch the apply with the
 reusable workflow input `keep-snapshot: true` (the caller workflow has to pass it through, like
@@ -83,9 +92,15 @@ reusable workflow input `keep-snapshot: true` (the caller workflow has to pass i
 (`aws rds add-tags-to-resource` / `remove-tags-from-resource`). Protected snapshots still count against the
 account quota: delete them by hand once they are no longer needed.
 
-The apply role needs `rds:DeleteDBSnapshot` and `rds:ListTagsForResource` on `<module name>-*` snapshots
-(statement `RdsSnapshotPrune` of `terraform/modules/aws/ci-deploy`). Until the module is applied with it, the
-tag reads fail with `AccessDenied`: the apply logs that, deletes nothing and creates its snapshot as before.
+The `terraform/modules/aws/ci-deploy` module enforces the same rules in IAM:
+- `RdsSnapshotTags` allows `rds:ListTagsForResource` on `<module name>-*` snapshots.
+- `RdsSnapshotPrune` allows `rds:DeleteDBSnapshot` on `<module name>-*` snapshots, only when they carry an
+  `agent-relay/run` tag.
+- `RdsSnapshotKeepDeny` denies `rds:DeleteDBSnapshot` on any snapshot tagged `agent-relay/keep=true`, using the
+  `rds:snapshot-tag/<key>` condition key, which `DeleteDBSnapshot` supports.
+
+None of these statements covers the database. Until the module is applied with them, tag reads fail with
+`AccessDenied`: the apply logs that, deletes nothing and creates its snapshot as before.
 
 ## Secrets
 

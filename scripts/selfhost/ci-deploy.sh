@@ -239,34 +239,50 @@ plan_all(){
 }
 
 # prune_rds_snapshots <instance> <prefix> <keep>: make room for this run's snapshot. Lists the instance's manual
-# snapshots (every page); only "available" ones whose id starts with <prefix> (this deploy's "<name>-") are
-# candidates. A snapshot tagged agent-relay/keep=true is protected: never deleted, not counted. With <keep> or more
-# unprotected candidates, the oldest (SnapshotCreateTime) are deleted until <keep>-1 remain, so <keep> remain once
-# this run's snapshot exists. Best effort: a failure is logged and never fails the run (the create that follows
-# reports the real error); a snapshot whose tags cannot be read stops the pruning, so nothing unchecked is deleted.
+# snapshots (every page). A candidate is a snapshot this CI deploy made: "available", with a creation time, its id
+# exactly <prefix><run id>-<run attempt> (<prefix> is this deploy's "<name>-"; the workflow's RUN_ID is
+# <run id>-<run attempt>), and tagged agent-relay/run=<that run>. Anything else (a hand-made "<name>-before-x", a
+# sibling deploy's "<name>-2-<run>", an untagged copy) is never deleted. A snapshot tagged agent-relay/keep=true is
+# protected: never deleted, not counted. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
+# are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best effort: a failure is
+# logged and never fails the run (the create that follows reports the real error); a listing or tag read that fails
+# or cannot be parsed stops the pruning, so nothing unchecked is deleted.
 prune_rds_snapshots(){
   local db=$1 prefix=$2 keep=$3 page marker="" all="$WORK/rds-snapshots.jsonl" err="$WORK/rds-prune.err"
-  local id arn tags n i cands=() deleted=()
+  local id arn run tags verdict n i cands=() deleted=()
   : > "$all"
   while :; do
     page=$(aws rds describe-db-snapshots --db-instance-identifier "$db" --snapshot-type manual --max-records 100 \
       --no-paginate ${marker:+--marker "$marker"} --output json 2>"$err") ||
       { log "snapshot prune: listing the manual snapshots of $db failed, nothing deleted: $(head -c 300 "$err")"; return 0; }
-    jq -c '.DBSnapshots[]?' <<<"$page" >> "$all" || { log "snapshot prune: unreadable listing, nothing deleted"; return 0; }
+    [ "$(jq -r '.DBSnapshots | type' <<<"$page" 2>/dev/null)" = array ] ||
+      { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
+    jq -c '.DBSnapshots[]' <<<"$page" >> "$all"
     marker=$(jq -r '.Marker // empty' <<<"$page")
     [ -n "$marker" ] || break
   done
-  while IFS=$'\t' read -r id arn; do
+  while IFS=$'\t' read -r id arn run; do
     [ -n "$id" ] || continue
     if ! tags=$(aws rds list-tags-for-resource --resource-name "$arn" --output json 2>"$err"); then
       log "snapshot prune: cannot read the tags of $id, nothing deleted: $(head -c 300 "$err")"; return 0
     fi
-    if jq -e 'any(.TagList[]?; .Key == "agent-relay/keep" and ((.Value // "") | ascii_downcase) == "true")' <<<"$tags" >/dev/null; then
-      log "snapshot prune: $id is tagged agent-relay/keep=true (protected, not counted)"; continue
+    # keep / ci / other; anything but a TagList array of tags (invalid JSON, {}, no output) is a failed read.
+    if ! verdict=$(jq -er --arg run "$run" 'if (.TagList | type) != "array" then error("no TagList array")
+        elif any(.TagList[]; .Key == "agent-relay/keep" and ((.Value // "") | ascii_downcase) == "true") then "keep"
+        elif any(.TagList[]; .Key == "agent-relay/run" and .Value == $run) then "ci"
+        else "other" end' <<<"$tags" 2>/dev/null); then
+      log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0
     fi
-    cands+=("$id")
-  done < <(jq -rs --arg p "${prefix,,}" '[.[] | select(.Status == "available" and ((.DBSnapshotIdentifier // "") | ascii_downcase | startswith($p)))]
-      | sort_by(.SnapshotCreateTime) | .[] | [.DBSnapshotIdentifier, .DBSnapshotArn] | @tsv' "$all")
+    case "$verdict" in
+      keep) log "snapshot prune: $id is tagged agent-relay/keep=true (protected, not counted)" ;;
+      ci) cands+=("$id") ;;
+      *) log "snapshot prune: $id has no agent-relay/run=$run tag: not a CI deploy snapshot, left alone" ;;
+    esac
+  done < <(jq -rs --arg p "${prefix,,}" '[.[] | select(.Status == "available"
+        and ((.SnapshotCreateTime // "") | type == "string" and length > 0)
+        and ((.DBSnapshotIdentifier // "") | ascii_downcase | test("^" + $p + "[0-9]+-[0-9]+$")))]
+      | sort_by(.SnapshotCreateTime) | .[]
+      | [.DBSnapshotIdentifier, .DBSnapshotArn, (.DBSnapshotIdentifier | ascii_downcase | ltrimstr($p))] | @tsv' "$all")
   n=${#cands[@]}
   if [ "$n" -lt "$keep" ]; then log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: nothing to delete"; return 0; fi
   log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: deleting the oldest $((n - keep + 1))"
@@ -295,7 +311,7 @@ snapshot(){
     none) log "snapshot: none configured"; echo "none" > "$REPORT_DIR/snapshot" ;;
     rds)
       local db keep prefix tags=("Key=agent-relay/run,Value=$RUN_ID")
-      db=$(jq -r '.snapshot.instance' "$CFG"); keep=$(jq -r '.snapshot.keep // 30' "$CFG")
+      db=$(jq -r '.snapshot.instance' "$CFG"); keep=$(jq -r '(.snapshot.keep // 30) | floor' "$CFG")  # 5.0 -> 5 for the arithmetic
       # The same name as the id above ("<name>-<run>"), up to and including the dash before the run.
       prefix="$(printf '%s' "${CI_DEPLOY_NAME:-deploy}" | tr -c 'A-Za-z0-9-' '-' | tr -s '-' | sed 's/-*$//')-"
       prune_rds_snapshots "$db" "$prefix" "$keep"

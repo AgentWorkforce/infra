@@ -817,16 +817,22 @@ if [ "$1" = secretsmanager'''))
         self.assertIn("rds create-db-snapshot --db-instance-identifier pg --db-snapshot-identifier env-deploy-123-1", self.log())
 
     def rds_snapshots(self, snaps, keep=5, page_size=3):
-        """An RDS snapshot config and fake listing: snaps are (id, minute created, status, protected)."""
+        """An RDS snapshot config and fake listing. Each snap is (id, minute created or None, status, tags): tags is
+        "ci" (agent-relay/run=<the run in the id>), "keep" (that and agent-relay/keep=true), "none" (no tags) or a
+        raw string written as the ListTagsForResource response."""
         for f in self.fake.glob("rds-*"):
             f.unlink()
         self.state({"a": 1}, DEPLOY)
         self.render({"a": 2}, DEPLOY)
         self.config({"type": "rds", "instance": "pg", "keep": keep})
         (self.bin / "aws").write_text(FAKE_AWS_RDS)
+
+        def created(minute):
+            return None if minute is None else \
+                f"2026-12-{1 + minute // 1440:02d}T{minute // 60 % 24:02d}:{minute % 60:02d}:00.000Z"
         items = [{"DBSnapshotIdentifier": i, "DBSnapshotArn": f"arn:aws:rds:us-west-2:111111111111:snapshot:{i}",
                   "DBInstanceIdentifier": "pg", "SnapshotType": "manual", "Status": status,
-                  "SnapshotCreateTime": f"2026-12-{1 + minute // 1440:02d}T{minute // 60 % 24:02d}:{minute % 60:02d}:00.000Z"}
+                  **({} if minute is None else {"SnapshotCreateTime": created(minute)})}
                  for i, minute, status, _ in snaps]
         pages = [items[i:i + page_size] for i in range(0, len(items), page_size)] or [[]]
         for n, page in enumerate(pages):
@@ -834,10 +840,17 @@ if [ "$1" = secretsmanager'''))
             if n + 1 < len(pages):
                 body["Marker"] = f"m{n + 1}"
             (self.fake / f"rds-page-{0 if n == 0 else f'm{n}'}.json").write_text(json.dumps(body))
-        for i, _, _, protected in snaps:
-            if protected:
-                (self.fake / f"rds-tags-{i}.json").write_text(json.dumps(
-                    {"TagList": [{"Key": "agent-relay/run", "Value": "1"}, {"Key": "agent-relay/keep", "Value": "true"}]}))
+        for i, _, _, tags in snaps:
+            run = re.sub(r"^env-deploy-", "", i)
+            body = {"ci": {"TagList": [{"Key": "agent-relay/run", "Value": run}]},
+                    "keep": {"TagList": [{"Key": "agent-relay/run", "Value": run}, {"Key": "agent-relay/keep", "Value": "true"}]},
+                    "none": {"TagList": []}}.get(tags)
+            (self.fake / f"rds-tags-{i}.json").write_text(json.dumps(body) if body is not None else tags)
+
+    @staticmethod
+    def ci(n, minute=None, status="available", tags="ci"):
+        """A snapshot as the CI deploy names it: env-deploy-<run id>-<attempt>, created at minute n by default."""
+        return (f"env-deploy-{1000 + n}-1", n if minute is None else minute, status, tags)
 
     def apply_rds(self, **env):
         p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", CI_DEPLOY_NAME="env-deploy", **env)
@@ -845,7 +858,7 @@ if [ "$1" = secretsmanager'''))
         return p, report, deleted
 
     def test_rds_prune_under_keep_deletes_nothing(self):
-        self.rds_snapshots([(f"env-deploy-{n}", n, "available", False) for n in range(4)])
+        self.rds_snapshots([self.ci(n) for n in range(4)])
         p, report, deleted = self.apply_rds()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(deleted, [])
@@ -857,10 +870,10 @@ if [ "$1" = secretsmanager'''))
     def test_rds_prune_deletes_the_oldest_down_to_keep_minus_one(self):
         # Eight snapshots on three pages, listed out of creation order: the four oldest go, four remain (+ this run's).
         minutes = [50, 10, 70, 20, 80, 40, 30, 60]
-        self.rds_snapshots([(f"env-deploy-{m}", m, "available", False) for m in minutes])
+        self.rds_snapshots([self.ci(m) for m in minutes])
         p, report, deleted = self.apply_rds()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(deleted, ["env-deploy-10", "env-deploy-20", "env-deploy-30", "env-deploy-40"])
+        self.assertEqual(deleted, ["env-deploy-1010-1", "env-deploy-1020-1", "env-deploy-1030-1", "env-deploy-1040-1"])
         log = self.log()
         self.assertIn("--marker m1", log)
         self.assertIn("--marker m2", log)
@@ -872,43 +885,58 @@ if [ "$1" = secretsmanager'''))
 
     def test_rds_prune_never_deletes_or_counts_a_keep_tagged_snapshot(self):
         # The two oldest are protected: four unprotected stay under keep 5, so nothing is deleted.
-        self.rds_snapshots([(f"env-deploy-{n}", n, "available", n < 2) for n in range(6)])
+        self.rds_snapshots([self.ci(n, tags="keep" if n < 2 else "ci") for n in range(6)])
         p, report, deleted = self.apply_rds()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(deleted, [])
-        self.assertIn("env-deploy-0 is tagged agent-relay/keep=true", (report / "log.txt").read_text())
+        self.assertIn("env-deploy-1000-1 is tagged agent-relay/keep=true", (report / "log.txt").read_text())
         # With one more, the oldest unprotected one goes and both protected ones stay.
         (self.fake / "log").unlink()
-        self.rds_snapshots([(f"env-deploy-{n}", n, "available", n < 2) for n in range(7)])
+        self.rds_snapshots([self.ci(n, tags="keep" if n < 2 else "ci") for n in range(7)])
         p, _, deleted = self.apply_rds()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(deleted, ["env-deploy-2"])
+        self.assertEqual(deleted, ["env-deploy-1002-1"])
 
     def test_rds_prune_continues_past_a_failed_deletion(self):
-        self.rds_snapshots([(f"env-deploy-{n}", n, "available", False) for n in range(7)])
-        p, report, deleted = self.apply_rds(FAKE_DELETE_FAIL="env-deploy-0")
+        self.rds_snapshots([self.ci(n) for n in range(7)])
+        p, report, deleted = self.apply_rds(FAKE_DELETE_FAIL="env-deploy-1000-1")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(deleted, ["env-deploy-1", "env-deploy-2"])
-        self.assertIn("deleting env-deploy-0 failed (continuing)", (report / "log.txt").read_text())
+        self.assertEqual(deleted, ["env-deploy-1001-1", "env-deploy-1002-1"])
+        self.assertIn("deleting env-deploy-1000-1 failed (continuing)", (report / "log.txt").read_text())
         self.assertIn("create-db-snapshot", self.log())
         self.assertEqual(json.loads((self.fake / "state.json").read_text())["revision"], 8)
 
-    def test_rds_prune_touches_only_this_deploys_available_snapshots(self):
-        others = [("other-deploy-1", 0, "available", False), ("before-migration-0042", 1, "available", False),
-                  ("env-deployment-1", 2, "available", False), ("env-deploy-creating", 3, "creating", False),
-                  ("env-deploy-failed", 4, "failed", False)]
-        self.rds_snapshots(others + [(f"env-deploy-{n}", 10 + n, "available", False) for n in range(6)])
-        p, _, deleted = self.apply_rds()
+    def test_rds_prune_touches_only_this_deploys_ci_snapshots(self):
+        # All older than the CI ones, so any of them would be deleted first if it were a candidate.
+        others = [
+            ("other-deploy-5-1", 0, "available", "ci"),                 # another deploy
+            ("env-deploy-before-migration", 1, "available", "none"),    # made by hand under this deploy's prefix
+            ("env-deploy-before-migration-2", 2, "available", "none"),
+            ("env-deploy-2-30-1", 3, "available", "ci"),                # a sibling deploy named env-deploy-2
+            ("env-deploy-40-1", 4, "available", "none"),                # the CI shape, but no agent-relay/run tag
+            ("env-deploy-41-1", 5, "available", '{"TagList": [{"Key": "agent-relay/run", "Value": "99-9"}]}'),  # wrong run
+            ("env-deploy-42-1", 6, "creating", "ci"),
+            ("env-deploy-43-1", 7, "failed", "ci"),
+            ("env-deploy-44-1", None, "available", "ci"),               # no SnapshotCreateTime
+        ]
+        self.rds_snapshots(others + [self.ci(10 + n) for n in range(6)])
+        p, report, deleted = self.apply_rds()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(deleted, ["env-deploy-0", "env-deploy-1"])
-        self.assertNotIn("list-tags-for-resource --resource-name arn:aws:rds:us-west-2:111111111111:snapshot:other", self.log())
+        self.assertEqual(deleted, ["env-deploy-1010-1", "env-deploy-1011-1"])
+        log, text = self.log(), (report / "log.txt").read_text()
+        for i in ("other-deploy-5-1", "env-deploy-before-migration", "env-deploy-2-30-1", "env-deploy-42-1",
+                  "env-deploy-43-1", "env-deploy-44-1"):
+            self.assertNotIn(f"snapshot:{i} ", log + " ")
+            self.assertNotIn(f"--db-snapshot-identifier {i}\n", log)
+        self.assertIn("env-deploy-40-1 has no agent-relay/run=40-1 tag", text)
+        self.assertIn("env-deploy-41-1 has no agent-relay/run=41-1 tag", text)
 
     def test_rds_prune_problems_never_block_the_create(self):
         # Before the IAM change is applied: tags (or the listing) cannot be read, nothing is deleted, the create runs.
-        for fault, said in (("FAKE_TAGS_FAIL", "cannot read the tags of env-deploy-0, nothing deleted"),
+        for fault, said in (("FAKE_TAGS_FAIL", "cannot read the tags of env-deploy-1000-1, nothing deleted"),
                             ("FAKE_LIST_FAIL", "listing the manual snapshots of pg failed, nothing deleted")):
             with self.subTest(fault=fault):
-                self.rds_snapshots([(f"env-deploy-{n}", n, "available", False) for n in range(7)])
+                self.rds_snapshots([self.ci(n) for n in range(7)])
                 (self.fake / "log").unlink(missing_ok=True)
                 p, report, deleted = self.apply_rds(**{fault: "1"})
                 self.assertEqual(p.returncode, 0, p.stderr)
@@ -917,8 +945,29 @@ if [ "$1" = secretsmanager'''))
                 self.assertIn("AccessDenied", (report / "log.txt").read_text())
                 self.assertIn("create-db-snapshot", self.log())
 
+    def test_rds_prune_unreadable_tags_delete_nothing(self):
+        # A tag response that is not a TagList array is a failed read, never "not protected".
+        for body in ("not json {", "{}", '{"TagList": null}', '{"TagList": ["x"]}', "",
+                     '{"TagList": {"t": {"Key": "agent-relay/run", "Value": "1000-1"}}}'):
+            with self.subTest(body=body):
+                self.rds_snapshots([self.ci(0, tags=body)] + [self.ci(n) for n in range(1, 8)])
+                (self.fake / "log").unlink(missing_ok=True)
+                p, report, deleted = self.apply_rds()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(deleted, [])
+                self.assertIn("unreadable tags of env-deploy-1000-1, nothing deleted", (report / "log.txt").read_text())
+                self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_unreadable_listing_deletes_nothing(self):
+        self.rds_snapshots([self.ci(n) for n in range(7)])
+        (self.fake / "rds-page-0.json").write_text('{"Snapshots": []}')
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, [])
+        self.assertIn("unreadable listing of pg, nothing deleted", (report / "log.txt").read_text())
+
     def test_rds_create_failure_still_fails_the_apply(self):
-        self.rds_snapshots([(f"env-deploy-{n}", n, "available", False) for n in range(7)])
+        self.rds_snapshots([self.ci(n) for n in range(7)])
         p, _, deleted = self.apply_rds(FAKE_CREATE_FAIL="1")
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(len(deleted), 3)
@@ -943,6 +992,15 @@ if [ "$1" = secretsmanager'''))
                 p, _ = self.run_script("plan")
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("snapshot.keep must be an integer of at least 5", p.stderr)
+
+    def test_snapshot_keep_written_as_a_float(self):
+        # 5.0 is an integer value; jq 1.7+ prints it as 5.0, which bash arithmetic would reject.
+        self.rds_snapshots([self.ci(n) for n in range(6)], keep=5.0)
+        self.assertIn('"keep": 5.0', (self.bundle / "env/deploy.json").read_text())
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1000-1", "env-deploy-1001-1"])
+        self.assertIn("6 unprotected env-deploy-* snapshot(s), keep 5: deleting the oldest 2", (report / "log.txt").read_text())
 
     def test_pre_upgrade_hook_failure_says_no_rollback(self):
         self.render({"a": 2}, DEPLOY)

@@ -132,19 +132,35 @@ run "rds_snapshot_retention" {
     rds_instance_identifiers = ["env-pg"]
   }
   assert {
-    condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).actions == toset(["rds:DeleteDBSnapshot", "rds:ListTagsForResource"])
-    error_message = "apply can delete snapshots and read their tags (the agent-relay/keep tag)."
+    condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotTags"]).actions == toset(["rds:ListTagsForResource"]) && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotTags"]).resources == toset(["arn:aws:rds:us-west-2:111111111111:snapshot:env-deploy-*"])
+    error_message = "apply reads the tags of this deploy's own snapshots only."
+  }
+  assert {
+    condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).effect == "Allow" && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).actions == toset(["rds:DeleteDBSnapshot"])
+    error_message = "apply may delete snapshots."
   }
   assert {
     condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).resources == toset(["arn:aws:rds:us-west-2:111111111111:snapshot:env-deploy-*"])
-    error_message = "Deleting and tag reads are scoped to this deploy's own snapshots, never the database."
+    error_message = "Deletes are scoped to this deploy's own snapshots, never the database."
   }
   assert {
-    condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : !contains(tolist(s.actions), "rds:DeleteDBSnapshot") || s.sid == "RdsSnapshotPrune"])
-    error_message = "No other statement grants rds:DeleteDBSnapshot."
+    condition     = length(one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).condition) == 1 && alltrue([for c in one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]).condition : c.test == "Null" && c.variable == "rds:snapshot-tag/agent-relay/run" && tolist(c.values) == tolist(["false"])])
+    error_message = "A delete needs the agent-relay/run tag every CI snapshot gets."
   }
   assert {
-    condition     = length([for s in data.aws_iam_policy_document.build["plan"].statement : s if s.sid == "RdsSnapshotPrune"]) == 0
+    condition     = one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotKeepDeny"]).effect == "Deny" && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotKeepDeny"]).actions == toset(["rds:DeleteDBSnapshot"]) && one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotKeepDeny"]).resources == toset(["arn:aws:rds:us-west-2:111111111111:snapshot:*"])
+    error_message = "Deleting any snapshot is denied when it is tagged agent-relay/keep=true."
+  }
+  assert {
+    condition     = length(one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotKeepDeny"]).condition) == 1 && alltrue([for c in one([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotKeepDeny"]).condition : c.test == "StringEqualsIgnoreCase" && c.variable == "rds:snapshot-tag/agent-relay/keep" && tolist(c.values) == tolist(["true"])])
+    error_message = "The Deny matches the agent-relay/keep=true tag."
+  }
+  assert {
+    condition     = alltrue([for s in data.aws_iam_policy_document.build["apply"].statement : !contains(tolist(s.actions), "rds:DeleteDBSnapshot") || contains(["RdsSnapshotPrune", "RdsSnapshotKeepDeny"], s.sid)])
+    error_message = "No other statement mentions rds:DeleteDBSnapshot."
+  }
+  assert {
+    condition     = length([for s in data.aws_iam_policy_document.build["plan"].statement : s if contains(tolist(s.actions), "rds:DeleteDBSnapshot")]) == 0
     error_message = "The plan role never deletes snapshots."
   }
 }
@@ -152,7 +168,7 @@ run "rds_snapshot_retention" {
 run "no_rds_no_snapshot_retention" {
   command = plan
   assert {
-    condition     = length([for s in data.aws_iam_policy_document.build["apply"].statement : s if s.sid == "RdsSnapshotPrune"]) == 0
+    condition     = length([for s in data.aws_iam_policy_document.build["apply"].statement : s if contains(["RdsSnapshotTags", "RdsSnapshotPrune", "RdsSnapshotKeepDeny"], s.sid)]) == 0
     error_message = "Without RDS instances there is no snapshot permission."
   }
 }

@@ -16,9 +16,10 @@ workflow, the bundle and the first run.
 - **Artifacts.** A private SSE-KMS bucket: `plan-bundles/`, `apply-bundles/`, `runs/<run>/<mode>/` reports,
   `snapshots/` (pg_dump). RDS snapshots are named `<name>-<run>`.
 - **RDS snapshots** (with `rds_instance_identifiers`). The apply role creates, tags and describes snapshots of
-  those instances, and may delete and read the tags of `<name>-*` snapshots only (statement `RdsSnapshotPrune`,
-  never the database): each apply prunes the deploy's own old snapshots down to `snapshot.keep`, skipping any
-  tagged `agent-relay/keep=true`. See "RDS snapshot retention" in the doc above.
+  those instances. It may also read the tags of `<name>-*` snapshots (`RdsSnapshotTags`), and delete `<name>-*`
+  snapshots that carry an `agent-relay/run` tag (`RdsSnapshotPrune`); neither covers the database. Deleting any
+  snapshot tagged `agent-relay/keep=true` is denied (`RdsSnapshotKeepDeny`). Each apply prunes the deploy's own
+  old CI snapshots down to `snapshot.keep`. See "RDS snapshot retention" in the doc above.
 
 A plan reads Helm release state, which contains Secrets: never trust `pull_request` for the plan role (the
 module refuses it). Pull requests can render offline instead.
