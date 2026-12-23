@@ -6,15 +6,15 @@ Tag `agent-relay-2026.12.13`.
 
 | Component | Image | Source |
 | --- | --- | --- |
-| relay-control | `sha256:c854d2165e29…` (0.5.62) | relay-control `bb40dd23` |
+| relay-control | `sha256:9e641e1391e5…` (0.5.63) | relay-control `355659c6` |
 | relay-webapp | `sha256:974986dfc274…` | relay-web `7491cff5` |
 | sessions-pipeline | `sha256:10848c5ea79c…` (unchanged) | relayhistory-pipeline `36d1e3d4` |
 
 The full digests are in
 [`releases/agent-relay-2026.12.13/pins.json`](../../releases/agent-relay-2026.12.13/pins.json).
 
-relay-control moves from 0.5.49 (`0de8e2c8`) to 0.5.62: 71 commits and 28
-forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
+relay-control moves from 0.5.49 (`0de8e2c8`) to 0.5.63: 75 commits and 29
+forward-only migrations (`0112` to `0146`). relay-webapp moves from relay-web
 `00d5db54` to `7491cff5` (16 commits). The chart moves from 0.7.135 to
 0.7.151.
 
@@ -36,7 +36,7 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
   the guide's enrollment command creates the Secret only after minting
   succeeds (#807, #812).
 
-### relay-control (0.5.49 → 0.5.62)
+### relay-control (0.5.49 → 0.5.63)
 
 - **Owner inbox:** human-only confirmations, approval alerts at every
   severity, iOS sign-in, workspace agent identities can ask their owner
@@ -60,6 +60,12 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
 - **Delegation:** on by default for new workspaces; the push delegation
   class; environment-scoped self-redeem.
 - **Identity:** AWS login aligned; Microsoft scoped to the app host.
+- **Sign-in page (0.5.63):** `/login` shows an agent logo row and puts SSO
+  first (#560); a new password is confirmed before a temporary password or
+  setup key is spent (#562).
+- **ChatGPT Relay (0.5.63):** reply consent is saved per inbox and DM senders
+  are verified (#561, migration `0146`).
+- **Sessions pipeline (0.5.63):** an internal capture-policy lookup (#559).
 
 ### Dashboard (relay-web `00d5db54` → `7491cff5`)
 
@@ -78,7 +84,7 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
   (#206) shows only when Control reports `session_delete_own`, which it does
   when the sessions pipeline advertises owner-only erase.
 - **Public `/downloads`:** a signed-out page listing Desktop builds (#235,
-  #236). It reads relay-control's site-downloads feed, which 0.5.62 does not
+  #236). It reads relay-control's site-downloads feed, which 0.5.63 does not
   have yet, so it shows "Desktop downloads aren't available yet."; signed-in
   users still get the workspace downloads card.
 
@@ -106,7 +112,7 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
 ## Upgrade
 
 1. **Back up the Control database first.** relay-control applies migrations
-   `0112` to `0145` on start, forward only. A Helm rollback leaves them
+   `0112` to `0146` on start, forward only. A Helm rollback leaves them
    applied; running 0.5.49 again needs the backup restored.
 2. Mirror the relay-control and relay-webapp digests from
    [`pins.json`](../../releases/agent-relay-2026.12.13/pins.json) into your
@@ -122,7 +128,7 @@ forward-only migrations (`0112` to `0145`). relay-webapp moves from relay-web
 
 Migration notes:
 
-- All 28 add tables, columns, indexes or triggers, or widen a check
+- All 29 add tables, columns, indexes or triggers, or widen a check
   (`0127`, adding `guest`). New constraints on existing tables (`0114`,
   `0117`, `0118`, `0121`) cover new columns that existing rows satisfy.
 - `0133` makes one data change: it revokes relay-node tokens that a member
@@ -134,7 +140,7 @@ Upgrading from 2026.12.11 or earlier also needs the steps in
 
 ## Verification
 
-- relay-control 0.5.62's CI passed on its source commit `bb40dd23` (typecheck and
+- relay-control 0.5.63's CI passed on its source commit `355659c6` (typecheck and
   tests, PostgreSQL suites, the import verifier and owner-inbox parity).
 - The operator enrollment flow was proven live on a customer install running
   2026.12.12: a token minted in the relay-control pod registered a
@@ -142,10 +148,10 @@ Upgrading from 2026.12.11 or earlier also needs the steps in
 
 ## Not verified
 
-- No replica or customer install has run relay-control 0.5.62, relay-webapp
+- No replica or customer install has run relay-control 0.5.63, relay-webapp
   `974986df` or chart 0.7.151 yet; this release was not upgrade-tested on the verification
   replica.
-- The 28 migrations have not been applied to a copy of a production Control
+- The 29 migrations have not been applied to a copy of a production Control
   database.
 - `agent-relay-selfhost-flows` has not run against a live worker: the first
   install to take this release runs the end-to-end check.
