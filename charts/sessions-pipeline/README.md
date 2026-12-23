@@ -381,6 +381,61 @@ page: a deployment default (relay-control `sharing.defaultMode`) has no
 so the direct-upload credentials ask is checked too. Needs a services image from
 pipeline #532 or later; an older image ignores the variable.
 
+## session.created.v1 producer (default off)
+
+`ingestEdge.sessionCreated` configures the ingest edge's session.created.v1
+producer (relayhistory-pipeline `src/session-ingest/session-created-v1.ts`).
+The default renders nothing, byte-identical to the chart before it existed.
+`ingestEdge.extraEnv` stays refused, so the three variables below come only
+from this block.
+
+| Value | Default | Renders on the ingest edge |
+| --- | --- | --- |
+| `ingestEdge.sessionCreated.enabled` | `false` (nothing) | `true`: `SESSION_CREATED_V1_ENABLED=true` and the two below. Must be a boolean. |
+| `ingestEdge.sessionCreated.controlUrl` | `""` | `SESSION_CREATED_V1_CONTROL_URL`: Control's main HTTP origin, bare (no path, query or trailing slash) |
+| `ingestEdge.sessionCreated.secret.name` / `.key` | `""` / `secret` | `SESSION_CREATED_V1_CONTROL_SECRET` from that Secret key (`secretKeyRef`, never a literal) |
+
+- With `enabled: true` the render fails unless `controlUrl` and
+  `secret.name`/`key` are set. `secret` takes exactly `name` and `key`, and
+  must be a Secret of its own: not the runtime, Locker, Control client TLS,
+  upload witness, verifier, analytics, operator session erase, upstream
+  assertion or shepherd Secret (the agent-relay umbrella also keeps it off
+  `relay-control.introspection.tlsSecret`). It holds the same value as
+  relay-control's `SESSION_CREATED_INTAKE_SECRET` (at least 32 bytes). Set that
+  on relay-control with `SESSION_CREATED_INTAKE_ENABLED=true` and
+  `SESSION_AUDIENCE_FENCES_ENABLED=true` through `relay-control.extraEnv`, the
+  secret with `valueFrom.secretKeyRef`.
+- `controlUrl` is validated like `ingestEdge.relaycontrol.url`: `https://<host>[:port]`,
+  or `http://<svc>.<ns>.svc[.cluster.local][:port]` only with
+  `ingestEdge.allowInClusterHttp: true`. The edge already renders that flag as
+  `ALLOW_IN_CLUSTER_HTTP`, and the producer reads it to admit the http Service
+  origin, for example `http://relay-control.<ns>.svc.cluster.local`.
+- The producer POSTs to `<controlUrl>/internal/v1/events/session-created`,
+  which Control serves on its main HTTP router: the relay-control Service's
+  `http` port (`service.port`, default 80). The `8443` introspection listener
+  (`introspection.tlsSecret`) answers 404 there. The render refuses it: here
+  when `controlUrl` equals the internal-trust `ingestEdge.relaycontrol.url`, and
+  in the agent-relay umbrella for any `:8443` origin of the Control Service
+  while the listener is on (relay-control then refuses `service.port: 8443`).
+  Without the listener, `8443` may be Control's main port and is accepted.
+- NetworkPolicy: the ingest edge's own policy (`ingestEdge.networkPolicy`) is
+  ingress-only, so it needs no egress rule. relay-control's policy admits its
+  `http` port from `networkPolicy.ingressFrom` (every same-namespace pod when
+  empty, as in the shipped profiles). If you narrow that list, admit the ingest
+  edge pods (`app.kubernetes.io/name: session-ingest-edge`) on Control's `http`
+  port too.
+- The producer mints and sends on either ledger (`ingestEdge.ledger: sql` or
+  `s3`). While it is on, the same ingest edge also serves
+  `POST /v1/delivery/live-start`. In native mode the shipped ingresses (EKS
+  ALB, GKE, Traefik) already route the `/v1/delivery` prefix to the ingest
+  edge, so it is reachable with no chart change. In gate-only mode
+  (`global.relaygate.gateOnly.enabled`) relaygate fronts `/v1/delivery` and
+  forwards only the routes it knows (others answer
+  `relaygate_route_not_proxied`), so it needs a matching relaygate passthrough
+  first: a relaygate change, not a chart setting. It needs a services image
+  that contains the producer and its migration; an older image ignores the
+  variables.
+
 ## S3 upload ledger (decision 0005, default off)
 
 Pipeline decision 0005 (`docs/decisions/0005-s3-native-upload-ledger.md`) moves
