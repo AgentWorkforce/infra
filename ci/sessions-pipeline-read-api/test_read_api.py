@@ -557,6 +557,9 @@ class ReadApi(unittest.TestCase):
             docs = self.render(*gate, overlay={"networkPolicy": network_policy})
             policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
             self.assertEqual(len(policies), 1)
+            # The policy guards exactly the reader pods: its selector is the Deployment's.
+            deployment = next(d for d in docs if d["kind"] == "Deployment")
+            self.assertEqual(policies[0]["spec"]["podSelector"], deployment["spec"]["selector"])
             return policies[0]["spec"]
 
         def peers(spec):
@@ -573,7 +576,6 @@ class ReadApi(unittest.TestCase):
                 spec = policy(network_policy)
                 self.assertEqual(spec["policyTypes"], ["Ingress"])
                 self.assertNotIn("egress", spec)
-                self.assertEqual(spec["podSelector"]["matchLabels"]["app.kubernetes.io/component"], "read-api")
                 self.assertEqual(spec["ingress"], [{"from": relaygate, "ports": [{"port": "http"}]}])
                 # (c) No ipBlock or namespaceSelector source, and no empty (allow-all) peer.
                 for peer in peers(spec):
