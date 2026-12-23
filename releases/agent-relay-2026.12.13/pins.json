@@ -4,9 +4,9 @@
   "pins": {
     "relay-control": {
       "repository": "ghcr.io/agentworkforce/relay-control",
-      "digest": "sha256:24b17517d3cb23279f27dda467bffe579f93a847ad42b8f1e257f0bd7aa972bc",
+      "digest": "sha256:b0fe65a7b808dceda69f7c913e9b248f28bddc33518fb7d4e902302e106c16ad",
       "sourceRepository": "AgentWorkforce/relay-control",
-      "sourceRevision": "8aa5019b25ae456825f0ad1dbc6ce3f1874cedd0"
+      "sourceRevision": "3c298813b2b9023406621b913ad204e1976db4a9"
     },
     "relay-webapp": {
       "repository": "ghcr.io/agentworkforce/relay-webapp",
