@@ -299,3 +299,25 @@ Introspection configuration uses `extraEnv` with Secret refs. The switch does
 not disable the RelayAuth component or reroute History automatically, and old
 images that require RelayAuth must retain the default. Render-only no-RelayAuth
 fixtures are not compatible image releases or runtime acceptance evidence.
+
+## New-organization fence authority
+
+`historyUpload.orgFenceAuthority.mode: "on"` renders
+`SELFHOST_HISTORY_UPLOAD_ORG_FENCE_AUTHORITY` and its `SELFHOST_HISTORY_UPLOAD_REARM_*`
+receipt expectations on the API only. Direct uploads must be enabled. Under
+`orgFenceAuthority.rearm`, set the serving sweeper's `namespace`, `cronJob`,
+`imageDigests` and/or `gitShas`, optional separate `ledgerBucket`, and
+`maxAgeSeconds` (60..1800). If both revision lists are populated, both must match
+the receipt. These are trusted deployment facts, never values inferred from a
+receipt. Control only reads receipts; it never writes them.
+
+Enablement requires a separately qualified Control image containing
+[relay-control #651](https://github.com/AgentWorkforce/relay-control/pull/651),
+create-only marker and read/list/KMS permissions for the actual upload bucket,
+and pipeline owner attestations that every serving Worker mirrors fences and
+legacy HTTP admission stops at a marker. Prove a new org's first upload end to
+end before rollout. An app-only bucket with deployment-wide authority may
+already admit new orgs; confirm that deployment's authority model first.
+The default is off and emits no authority or receipt env vars. Rollback sets
+mode to off; existing markers remain. This chart change grants no IAM or
+rollout approval.
