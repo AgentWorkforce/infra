@@ -187,8 +187,15 @@ Migration notes:
 ### Sessions pipeline
 
 The chart's migrate Job (`worker.migrations.enabled`, the default) applies
-these on the first rollout of the new image, before the runtime replicas
-roll. The flags that use them can stay off.
+these during the upgrade. The flags that use them can stay off. The Job is
+not a Helm hook, and the chart does not hold the runtime Deployments until
+it finishes: the ingest edge's `Recreate` strategy does not order schema
+changes either. Treat it as an operator barrier. Watch the migrate Job
+complete, and confirm the ingest edge and read API come up Ready on the new
+image, before you turn on any feature that needs these migrations. Installs
+with operator erase enabled follow step 5 of
+[operator-session-erase-upgrade.md](../operator-session-erase-upgrade.md):
+finish the migrations before rolling the runtime replicas.
 
 | Migration | What it does |
 | --- | --- |
@@ -237,6 +244,13 @@ profiles from 2026.12.10 or 2026.12.12. Check these:
   SQL Jobs, apply the release overlay after them or update those pins.
   `update.sh` moves pins it recognizes but never edits
   `fenceCapableWorkerDigests`.
+- **Native session briefs** (`sessions-pipeline.worker.nativeBrief.enabled`):
+  the site values carry their own `worker.nativeBrief.image`, and the
+  release overlay does not set it. The chart refuses a brief image that
+  differs from the migrate Job's image or from any active sibling worker's
+  image. So set `worker.nativeBrief.image.repository` and `.digest` to the
+  same services image (`de41e319`, or your mirror of it) in the same
+  upgrade, after the overlay.
 - **Install with erase receipts and worker history:** if erase admission
   refuses with RH013 ("select the worker transition first"), select the
   transition with `supabase/operations/operator_erase_select_worker_transition.sql`
