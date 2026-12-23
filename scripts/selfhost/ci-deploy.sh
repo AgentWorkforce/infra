@@ -39,7 +39,8 @@ while IFS= read -r p; do inside "$p" >/dev/null; done < <(jq -r '.releases[] | .
 [ -z "$(jq -r '.releases[] | select(.chart == null or .namespace == null or .values == null) | .name' "$CFG")" ] ||
   die "deploy.json: every release needs name, namespace, chart and values"
 # snapshot.keep (RDS): how many of this deploy's unprotected manual snapshots remain after an apply's snapshot.
-jq -e '(.snapshot.keep // 30) | type == "number" and . == floor and . >= 5' "$CFG" >/dev/null ||
+# Unset or null means 30; anything else (false included, which // would turn into the default) must be valid.
+jq -e '.snapshot.keep? | . == null or (type == "number" and . == floor and . >= 5)' "$CFG" >/dev/null ||
   die "deploy.json: snapshot.keep must be an integer of at least 5"
 
 cutover=""

@@ -937,7 +937,7 @@ if [ "$1" = secretsmanager'''))
         self.assertNotIn("agent-relay/keep", self.log().split("create-db-snapshot")[-1])
 
     def test_snapshot_keep_is_validated(self):
-        for keep in (4, 5.5, "30", 0):
+        for keep in (4, 5.5, "30", 0, False, True, [30]):
             with self.subTest(keep=keep):
                 self.config({"type": "rds", "instance": "pg", "keep": keep})
                 p, _ = self.run_script("plan")
