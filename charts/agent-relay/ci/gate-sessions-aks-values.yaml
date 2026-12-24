@@ -19,7 +19,7 @@ global:
       scope: sessions
 relaygate:
   image:
-    digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
+    digest: sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae
   policy:
     # Control callers (dashboard, desktop): admins by email until the read
     # mint carries a role; gid 33 reads every session and the aggregates.
@@ -50,6 +50,8 @@ relaygate:
     introspectUrl: http://relay-control.ci.svc.cluster.local/internal/v1/auth/introspect
     sessionIngestAudience: https://history.gcp-proof.agentrelay.com
   secrets:
+    # First-claim verification: one read service token per workspace.
+    claimCheckToken: { name: relaygate-claim-check, key: token }
     # The ingest edge's Control introspection secret (sessions-pipeline.ingestEdge.config).
     relaycontrolIntrospectSecret: { name: agent-relay-gcp-proof, key: relaycontrol-introspect-secret }
     # The read API's READ_API_INTERNAL_SECRET (sessionReadApi.auth.selfIssued.internalSecret).

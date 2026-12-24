@@ -163,6 +163,15 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- end }}
 {{- end }}
 
+{{- /* "on" or "off". Unquoted YAML on/off arrive as booleans; anything else is refused, never defaulted. */ -}}
+{{- define "relaygate.claimCheck" -}}
+{{- $c := .Values.claimCheck -}}
+{{- if kindIs "invalid" $c }}on
+{{- else if kindIs "bool" $c }}{{ ternary "on" "off" $c }}
+{{- else if and (kindIs "string" $c) (has $c (list "on" "off")) }}{{ $c }}
+{{- else }}{{ fail "relaygate: claimCheck must be \"on\" or \"off\"" }}
+{{- end }}
+{{- end }}
 {{- define "relaygate.validate" -}}
 {{- if and (hasKey .Values "shepherdHistory") (not (kindIs "bool" .Values.shepherdHistory)) }}
 {{- fail "relaygate: shepherdHistory must be a boolean" }}
@@ -207,6 +216,7 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- if and .Values.privateAdoption (include "relaygate.gateOnly" .) }}
 {{- fail "relaygate: privateAdoption requires direct reads with gateOnly disabled" }}
 {{- end }}
+{{- $_ := include "relaygate.claimCheck" . -}}
 {{- with .Values.secrets.claimCheckToken }}
 {{- if and .name (or (not (trim $.Values.proxy.sessionsUrl)) (not (trim (default "" .key)))) }}
 {{- fail "relaygate: claimCheckToken needs proxy.sessionsUrl and a Secret key" }}

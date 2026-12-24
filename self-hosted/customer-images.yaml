@@ -586,34 +586,37 @@ images:
       - Deployment/<release>-relaygate:relaygate
     current:
       repository: ghcr.io/agentworkforce/relaygate
-      digest: sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2
+      digest: sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae
       chartStatus: optional-preview
       valuesFile: charts/relaygate/values.yaml
     source:
       repository: https://github.com/AgentWorkforce/relaygate
-      revision: 701c76b2daca9753849088ed9fa9327677089e1d
+      revision: c05f2c7de7d97cda5718be0e879418402acdaea7
       reproducibleReference: true
       note: >-
-        relaygate v0.1.3, corrected merge #61 (701c76b2), including the
-        independently reviewed 095d2f1 source-qualified work-group ownership
-        fix. #60/5813c63 alone and b67e552 are insufficient. release.yml
-        run 49796943644 succeeded; source/workflow-bound GitHub attestation
-        independently verified before pinning.
+        relaygate v0.1.7, main c05f2c7d: v0.1.3 (corrected merge #61,
+        701c76b2) plus the Share transcript proxy (#62), first-claim
+        verification, team-scoped session access (#68), the session access
+        writers (#75) and shepherd history. #60/5813c63 alone and b67e552
+        are insufficient. release.yml run 51533516808 succeeded;
+        source/workflow-bound GitHub attestation verified with
+        gh attestation verify before pinning. No independent source review
+        of 701c76b2..c05f2c7d is recorded.
     license:
       status: review-required
       spdx: BUSL-1.1
-      evidence: https://github.com/AgentWorkforce/relaygate/blob/701c76b2daca9753849088ed9fa9327677089e1d/LICENSE
+      evidence: https://github.com/AgentWorkforce/relaygate/blob/c05f2c7de7d97cda5718be0e879418402acdaea7/LICENSE
     platforms:
       expected: [linux/amd64, linux/arm64]
       verifiedFromRegistry: [linux/amd64, linux/arm64]
       status: verified
       verificationAccess: anonymous
     release:
-      workflow: https://github.com/AgentWorkforce/relaygate/blob/701c76b2daca9753849088ed9fa9327677089e1d/.github/workflows/release.yml
-      run: https://github.com/AgentWorkforce/relaygate/actions/runs/49796943644
+      workflow: https://github.com/AgentWorkforce/relaygate/blob/c05f2c7de7d97cda5718be0e879418402acdaea7/.github/workflows/release.yml
+      run: https://github.com/AgentWorkforce/relaygate/actions/runs/51533516808
       trigger: workflow_dispatch
       buildsCommittedRevision: true
-      publishedTags: [v0.1.3]
+      publishedTags: [v0.1.7]
       publishesSbom: true
       publishesProvenance: true
       provenanceMode: max-plus-github-attestation
@@ -624,12 +627,13 @@ images:
     approval:
       status: provenance-review-required
       basis: >-
-        The v0.1.3 chart pin is requested for infra #793. Publication evidence
-        and source/workflow-bound attestation are verified, but the earlier
-        v0.1.1/FSL distribution approval does not transfer to this digest or
-        its BUSL-1.1 license. The component remains optional and off by default.
+        The v0.1.7 chart pin replaces v0.1.3 so the chart default has
+        team-scoped session access and the session access writers. Publication
+        evidence and source/workflow-bound attestation are verified, but the
+        earlier v0.1.1/FSL distribution approval does not transfer to this
+        digest or its BUSL-1.1 license. The component remains optional and off by default.
         Customer distribution requires its separate release approval.
-      blockingReasons: [relaygate-v0.1.3-customer-distribution-approval]
+      blockingReasons: [relaygate-v0.1.7-customer-distribution-approval]
 
   # Optional durable-actors images (agent-relay 0.3.12, values-eks-actors.yaml).
   # Inactive here: the GCP customer profile keeps durable actors and the
