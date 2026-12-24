@@ -41,6 +41,8 @@ relaygate:
     introspectUrl: http://relay-control.ci.svc.cluster.local/internal/v1/auth/introspect
     sessionIngestAudience: https://history.gcp-proof.agentrelay.com
   secrets:
+    # First-claim verification: one read service token per workspace.
+    claimCheckToken: { name: relaygate-claim-check, key: token }
     # The ingest edge's Control introspection secret (sessions-pipeline.ingestEdge.config).
     relaycontrolIntrospectSecret: { name: agent-relay-gcp-proof, key: relaycontrol-introspect-secret }
     # The read API's READ_API_INTERNAL_SECRET (sessionReadApi.auth.selfIssued.internalSecret).

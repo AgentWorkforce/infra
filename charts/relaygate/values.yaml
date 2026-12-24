@@ -197,6 +197,13 @@ sessionsListener:
   controlFrom:
     - podSelector: { matchLabels: { app.kubernetes.io/name: relay-control } }
 
+# First-claim verification (relaygate v0.1.6+): before a session's first
+# upload is accepted, relaygate asks the reader whether the session already
+# exists under another uploader. "on" (the image's default) renders nothing.
+# "off" renders SESSIONS_CLAIM_CHECK=off: a session already in Sessions with
+# no owner in relaygate goes to whoever uploads to it first.
+claimCheck: "on"
+
 secrets:
   # With proxy.relaycastUrl: the rk_live_ workspace key relaygate registers agents with upstream.
   relaycastWorkspaceKey: { name: "", key: workspace-key }
@@ -206,8 +213,12 @@ secrets:
   # Optional, with proxy.sessionsUrl: an rth_st_ service token with rth:sync
   # and rth:read, for callers that send no Sessions credential of their own.
   sessionsToken: { name: "", key: token }
-  # Relaygate v0.1.6+. Comma-separated workspace read service tokens for
-  # first-claim verification only. Never set these as the upload fallback.
+  # Relaygate v0.1.6+ (the pinned v0.1.7 included). Comma-separated workspace
+  # read service tokens for first-claim verification only. Never set these as
+  # the upload fallback. Needed whenever the reader refuses upload credentials
+  # (the agent-relay umbrella's built-in reader does, and requires this with
+  # gate-only): without one, a new session's first upload answers
+  # 503 relaygate_unavailable (claim_check_unavailable).
   claimCheckToken: { name: "", key: token }
   # Required only with shepherdHistory. Shared solely with the Control API.
   shepherdHistorySecret: { name: "", key: secret }

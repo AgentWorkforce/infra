@@ -71,6 +71,12 @@ relaygate:
     # REQUIRED OVERRIDE: = sessions-pipeline.ingestEdge.origin.
     sessionIngestAudience: https://history.placeholder.company
   secrets:
+    # REQUIRED: first-claim verification (relaygate v0.1.6+, the pinned v0.1.7
+    # included). Create the Secret first: one Sessions read service token
+    # (rth:read) per workspace, comma-separated, in this key. Without it a new
+    # session's first upload answers 503 relaygate_unavailable. Roll the pod
+    # after changing it. docs/self-hosted-relaygate.md, "First-claim verification".
+    claimCheckToken: { name: relaygate-claim-check, key: token }
     # The ingest edge's Control introspection secret (sessions-pipeline.ingestEdge.config).
     relaycontrolIntrospectSecret: { name: agent-relay-ingest-edge-runtime, key: introspect-secret }
     # The read API's internal secret (sessions-pipeline.sessionReadApi.auth.selfIssued.internalSecret).

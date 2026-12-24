@@ -156,6 +156,9 @@ spec:
             - name: SESSIONS_INTERNAL_SECRET
               valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.sessionsInternalSecret.name }}, key: {{ $.Values.secrets.sessionsInternalSecret.key }} } }
             {{- end }}
+            {{- if eq (default "on" $.Values.claimCheck | toString) "off" }}
+            - { name: SESSIONS_CLAIM_CHECK, value: "off" }
+            {{- end }}
             {{- with $.Values.secrets.claimCheckToken }}
             {{- if .name }}
             - name: SESSIONS_CLAIM_CHECK_TOKEN

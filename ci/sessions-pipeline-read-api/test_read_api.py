@@ -173,6 +173,41 @@ class ReadApi(unittest.TestCase):
         self.assertNotEqual(standalone.returncode, 0)
         self.assertIn("requires the sessions-pipeline release", standalone.stderr)
 
+    def test_gate_only_needs_a_claim_check_token_or_an_explicit_opt_out(self):
+        chart = ROOT / "charts/agent-relay"
+        base = ["helm", "template", "test", str(chart), "-n", "ci",
+                "-f", str(chart / "values-gcp-proof.yaml"),
+                "-f", str(chart / "ci/gate-sessions-gke-values.yaml")]
+
+        def gate_env(rendered):
+            gate = next(d for d in yaml.safe_load_all(rendered) if d and d.get("kind") == "Deployment" and
+                        d["metadata"]["name"].endswith("relaygate"))
+            return {e["name"]: e for e in gate["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+        with_token = subprocess.run(base, capture_output=True, text=True)
+        self.assertEqual(with_token.returncode, 0, with_token.stderr)
+        env = gate_env(with_token.stdout)
+        self.assertEqual(env["SESSIONS_CLAIM_CHECK_TOKEN"]["valueFrom"]["secretKeyRef"],
+                         {"name": "relaygate-claim-check", "key": "token"})
+        self.assertNotIn("SESSIONS_CLAIM_CHECK", env)
+
+        missing = subprocess.run([*base, "--set", "relaygate.secrets.claimCheckToken.name="],
+                                 capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("requires relaygate.secrets.claimCheckToken", missing.stderr)
+        self.assertIn("relaygate.claimCheck to off", missing.stderr)
+
+        opted_out = subprocess.run([*base, "--set", "relaygate.secrets.claimCheckToken.name=",
+                                    "--set-string", "relaygate.claimCheck=off"], capture_output=True, text=True)
+        self.assertEqual(opted_out.returncode, 0, opted_out.stderr)
+        env = gate_env(opted_out.stdout)
+        self.assertEqual(env["SESSIONS_CLAIM_CHECK"]["value"], "off")
+        self.assertNotIn("SESSIONS_CLAIM_CHECK_TOKEN", env)
+
+        invalid = subprocess.run([*base, "--set-string", "relaygate.claimCheck=maybe"], capture_output=True, text=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("claimCheck must be", invalid.stderr)
+
     def test_share_is_refused_when_relaygate_fronts_history(self):
         chart = ROOT / "charts/agent-relay"
         base = ["helm", "template", "test", str(chart), "-n", "ci",

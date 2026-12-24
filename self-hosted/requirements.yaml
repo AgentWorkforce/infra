@@ -3497,7 +3497,7 @@ compatibility:
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
       images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
-      notes: 'Carries 0.7.163 with relaygate 0.1.24: the built-in gate now defaults to relaygate v0.1.7 (main c05f2c7d, sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae), which has team-scoped session access, the session access writers, the Share transcript proxy and first-claim verification. Gate-only installs whose reader rejects upload credentials must set relaygate.secrets.claimCheckToken before taking it. No other image, migration or route change. No deployment or release is implied.'
+      notes: 'Carries 0.7.163 with relaygate 0.1.24: the built-in gate now defaults to relaygate v0.1.7 (main c05f2c7d, sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae), which has team-scoped session access, the session access writers, the Share transcript proxy and first-claim verification. With global.relaygate.gateOnly.enabled the chart now refuses to render without relaygate.secrets.claimCheckToken, unless relaygate.claimCheck is off: an upgrade of a gate-only install needs that Secret first. The gate-only overlays (values-gcp-relaygate.yaml, values-eks-relaygate.yaml) name it. No other image, migration or route change. No deployment or release is implied.'
     - id: agent-relay-0.7.163
       status: planned
       current: false
@@ -6394,7 +6394,7 @@ compatibility:
       app_versions: { relaygate: 0.1.0 }
       images:
         relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest: sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae }
-      notes: "Carries 0.1.23. Pins relaygate v0.1.7 from main c05f2c7d, sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae, release.yml run 51533516808; source/workflow-bound GitHub attestation verified. Adds team-scoped session access (#68), the session access writers (#75), the Share transcript proxy (#62) and first-claim verification to the default image: an install whose reader rejects upload credentials must set secrets.claimCheckToken first. No deployment, customer release or live adoption is implied."
+      notes: "Carries 0.1.23. Pins relaygate v0.1.7 from main c05f2c7d, sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae, release.yml run 51533516808; source/workflow-bound GitHub attestation verified. Adds team-scoped session access (#68), the session access writers (#75), the Share transcript proxy (#62) and first-claim verification to the default image: an install whose reader rejects upload credentials must set secrets.claimCheckToken first. Adds claimCheck (on, the default, renders nothing; off renders SESSIONS_CLAIM_CHECK=off). No deployment, customer release or live adoption is implied."
     - id: relaygate-0.1.23
       status: planned
       current: false
@@ -11680,8 +11680,8 @@ entries:
     title: relaygate Sessions proxy
     description: Off by default. With proxy.sessionsUrl the gate serves Sessions at /sessions, filtered by the policy's sessionDefaults and sessionOverrides; uploaders and readers use https://<gate>/sessions. The gate forwards each caller's own Sessions credential (rg_ token in X-Relaygate-Token, the Sessions token in Authorization) and optionally uses secrets.claimCheckToken for first claims. For privateAdoption, verify CNI enforcement, absence of other matching ingress grants and denial from an unrelated pod as described in the private adoption guide. proxy.sessionsUploadUrl and proxy.sessionsReadUrl split the upstreams, and proxy.sessionsHosts serves the history origin's host at the root (then both split upstreams are required, so requests can't loop back to the gate).
     chart: relaygate
-    values: [proxy.sessionsUrl, proxy.sessionsUploadUrl, proxy.sessionsReadUrl, proxy.sessionsHosts, "secrets.sessionsToken.*", "secrets.claimCheckToken.*", privateAdoption, "policy.sessionDefaults", "policy.sessionOverrides"]
-    env: [SESSIONS_URL, SESSIONS_UPLOAD_URL, SESSIONS_READ_URL, SESSIONS_HOSTS, SESSIONS_TOKEN, SESSIONS_CLAIM_CHECK_TOKEN]
+    values: [proxy.sessionsUrl, proxy.sessionsUploadUrl, proxy.sessionsReadUrl, proxy.sessionsHosts, "secrets.sessionsToken.*", "secrets.claimCheckToken.*", claimCheck, privateAdoption, "policy.sessionDefaults", "policy.sessionOverrides"]
+    env: [SESSIONS_URL, SESSIONS_UPLOAD_URL, SESSIONS_READ_URL, SESSIONS_HOSTS, SESSIONS_TOKEN, SESSIONS_CLAIM_CHECK_TOKEN, SESSIONS_CLAIM_CHECK]
     profiles: [relaygate]
     status: shipped
     provided_by: operator

@@ -120,10 +120,15 @@ credentials. Store one read service token per workspace in the referenced
 key, separated by commas. The gate uses these only when checking first
 claims. Keep them separate from the upload fallback and the admin Secret.
 Verify each workspace before switching traffic. Roll the pod when rotating
-the tokens. The default chart image (v0.1.7) has this support, so an install
+the tokens. The default chart image (v0.1.7) runs this check, so an install
 whose reader rejects upload credentials must set the token before it takes
 that image: without one, a first upload of a new session answers
-`503 relaygate_unavailable` (`claim_check_unavailable`).
+`503 relaygate_unavailable` (`claim_check_unavailable`). With
+`global.relaygate.gateOnly.enabled`, the agent-relay chart refuses to render
+until the token's Secret is named. `relaygate.claimCheck: "off"` renders
+`SESSIONS_CLAIM_CHECK=off` instead and lifts that requirement; a session
+already in Sessions with no owner in relaygate then goes to whoever uploads
+to it first, so use it only where every session was adopted or none exist.
 
 ### Internal HTTPS for Control introspection
 
