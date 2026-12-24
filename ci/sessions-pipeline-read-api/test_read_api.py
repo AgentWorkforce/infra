@@ -204,9 +204,20 @@ class ReadApi(unittest.TestCase):
         self.assertEqual(env["SESSIONS_CLAIM_CHECK"]["value"], "off")
         self.assertNotIn("SESSIONS_CLAIM_CHECK_TOKEN", env)
 
-        invalid = subprocess.run([*base, "--set-string", "relaygate.claimCheck=maybe"], capture_output=True, text=True)
-        self.assertNotEqual(invalid.returncode, 0)
-        self.assertIn("claimCheck must be", invalid.stderr)
+        # The overlay names the Secret; off must not mount it, quoted or as the YAML boolean.
+        for flag in (("--set-string", "relaygate.claimCheck=off"), ("--set", "relaygate.claimCheck=false")):
+            with self.subTest(flag=flag):
+                inherited = subprocess.run([*base, *flag], capture_output=True, text=True)
+                self.assertEqual(inherited.returncode, 0, inherited.stderr)
+                env = gate_env(inherited.stdout)
+                self.assertEqual(env["SESSIONS_CLAIM_CHECK"]["value"], "off")
+                self.assertNotIn("SESSIONS_CLAIM_CHECK_TOKEN", env)
+
+        for flag in (("--set-string", "relaygate.claimCheck=maybe"), ("--set", "relaygate.claimCheck=0")):
+            with self.subTest(flag=flag):
+                invalid = subprocess.run([*base, *flag], capture_output=True, text=True)
+                self.assertNotEqual(invalid.returncode, 0)
+                self.assertIn("claimCheck must be", invalid.stderr)
 
     def test_share_is_refused_when_relaygate_fronts_history(self):
         chart = ROOT / "charts/agent-relay"

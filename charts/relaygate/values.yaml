@@ -201,7 +201,9 @@ sessionsListener:
 # upload is accepted, relaygate asks the reader whether the session already
 # exists under another uploader. "on" (the image's default) renders nothing.
 # "off" renders SESSIONS_CLAIM_CHECK=off: a session already in Sessions with
-# no owner in relaygate goes to whoever uploads to it first.
+# no owner in relaygate goes to whoever uploads to it first, and
+# secrets.claimCheckToken is not mounted even if it is named. Unquoted on/off
+# (YAML booleans) are accepted; any other value is refused.
 claimCheck: "on"
 
 secrets:

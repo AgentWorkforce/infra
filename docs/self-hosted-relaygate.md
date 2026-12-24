@@ -126,7 +126,8 @@ that image: without one, a first upload of a new session answers
 `503 relaygate_unavailable` (`claim_check_unavailable`). With
 `global.relaygate.gateOnly.enabled`, the agent-relay chart refuses to render
 until the token's Secret is named. `relaygate.claimCheck: "off"` renders
-`SESSIONS_CLAIM_CHECK=off` instead and lifts that requirement; a session
+`SESSIONS_CLAIM_CHECK=off` instead, lifts that requirement and stops mounting
+the token Secret even where an overlay names it; a session
 already in Sessions with no owner in relaygate then goes to whoever uploads
 to it first, so use it only where every session was adopted or none exist.
 
