@@ -192,7 +192,8 @@ class ReadApi(unittest.TestCase):
 
         compatible = [*base, "--set", "relay-control.sessionShares.enabled=true",
                       "--set", "global.relaygate.gateOnly.relaygateImageVersion=0.1.4"]
-        old_digest = subprocess.run(compatible, capture_output=True, text=True)
+        old_digest = subprocess.run([*compatible, "--set", "relaygate.image.digest=sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2"],
+                                    capture_output=True, text=True)
         self.assertNotEqual(old_digest.returncode, 0)
         self.assertIn("chart's v0.1.3 digest does not", old_digest.stderr)
         changed_digest = subprocess.run([*compatible, "--set", "relaygate.image.digest=sha256:" + "a" * 64],

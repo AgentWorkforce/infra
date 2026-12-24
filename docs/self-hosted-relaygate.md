@@ -120,7 +120,10 @@ credentials. Store one read service token per workspace in the referenced
 key, separated by commas. The gate uses these only when checking first
 claims. Keep them separate from the upload fallback and the admin Secret.
 Verify each workspace before switching traffic. Roll the pod when rotating
-the tokens. The default chart image predates this support.
+the tokens. The default chart image (v0.1.7) has this support, so an install
+whose reader rejects upload credentials must set the token before it takes
+that image: without one, a first upload of a new session answers
+`503 relaygate_unavailable` (`claim_check_unavailable`).
 
 ### Internal HTTPS for Control introspection
 
@@ -766,7 +769,7 @@ relaygate:
 ```
 
 A rule with `clients` must list `hosted` in `kinds` (relaygate refuses the
-policy otherwise). The relaygate image the chart pins (v0.1.3) supports hosted
+policy otherwise). The relaygate image the chart pins (v0.1.7) supports hosted
 rules. `values-eks-relaygate.yaml` and `values-gcp-relaygate.yaml` carry this
 rule. See relaygate `docs/contract.md`, "Hosted participants".
 
@@ -875,7 +878,7 @@ Both Secrets are read by relaygate and relay-control from this one place, so the
 
 ### Session access writers (opt-in)
 
-relaygate main 4913a75 and later has two service principals that write session access for relay-control when no person's credential is involved (relaygate `docs/contract.md`, "Runtime session access"): the deny-only recovery writer (`svc:session-recovery`, `RELAYGATE_SESSION_RECOVERY_SECRET`) and the defaults writer (`svc:session-defaults`, `RELAYGATE_SESSION_DEFAULTS_SECRET`). Each has its own secret, and a `_PREVIOUS` secret is accepted during a rotation. They're served only on relaygate's internal Sessions listener (`SESSIONS_PORT`), so they need gate-only. With a secret unset, its routes answer 404. Nothing renders by default. The chart's pinned v0.1.3 image doesn't read them, and relay-control needs an image that does. The chart can't check either image.
+relaygate main 4913a75 and later has two service principals that write session access for relay-control when no person's credential is involved (relaygate `docs/contract.md`, "Runtime session access"): the deny-only recovery writer (`svc:session-recovery`, `RELAYGATE_SESSION_RECOVERY_SECRET`) and the defaults writer (`svc:session-defaults`, `RELAYGATE_SESSION_DEFAULTS_SECRET`). Each has its own secret, and a `_PREVIOUS` secret is accepted during a rotation. They're served only on relaygate's internal Sessions listener (`SESSIONS_PORT`), so they need gate-only. With a secret unset, its routes answer 404. Nothing renders by default. The chart's pinned v0.1.7 image reads them (v0.1.3 and earlier don't), and relay-control needs an image that does. The chart can't check either image.
 
 Create each Secret first. Every value must be at least 32 characters and differ from each other and from every other relaygate secret, or relaygate refuses to start. Then set:
 
@@ -982,13 +985,14 @@ session-intel paths remain denied. No direct Reader bypass is added, and both
 reader and ingest NetworkPolicies remain gated. The private Sessions listener
 remains reachable only by Control, never a public edge backend.
 
-The chart now pins `ghcr.io/agentworkforce/relaygate@sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2`
-(v0.1.3), built from corrected source `701c76b2daca9753849088ed9fa9327677089e1d`
-([relaygate#61](https://github.com/AgentWorkforce/relaygate/pull/61), implementing
+The chart now pins `ghcr.io/agentworkforce/relaygate@sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae`
+(v0.1.7), built from main `c05f2c7de7d97cda5718be0e879418402acdaea7`, which carries the corrected
+[relaygate#61](https://github.com/AgentWorkforce/relaygate/pull/61) (implementing
 [relaygate#59](https://github.com/AgentWorkforce/relaygate/issues/59)).
-[Release run 49796943644](https://github.com/AgentWorkforce/relaygate/actions/runs/49796943644)
-verified multi-arch SBOM/provenance and GitHub build attestation; the pin was
-independently verified against that source and `release.yml` signer.
+[Release run 51533516808](https://github.com/AgentWorkforce/relaygate/actions/runs/51533516808)
+verified multi-arch SBOM/provenance and GitHub build attestation;
+`gh attestation verify` binds the digest to that commit and to `release.yml`
+on main. It has not had the independent source review v0.1.3 had.
 **b67e552 lacks the handler, and #60/5813c63 alone lacks the source-qualified
 ownership correction.** External image overrides must include #61 or a reviewed
 equivalent. The image uses BUSL-1.1; previous v0.1.1/FSL customer-distribution

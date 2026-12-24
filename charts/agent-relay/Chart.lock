@@ -34,6 +34,6 @@ dependencies:
   version: 0.3.13
 - name: relaygate
   repository: file://../relaygate
-  version: 0.1.23
-digest: sha256:99845e25dfeee7c2bab486cbe4f28e31071ab4851b4ad417b9297b441f6039b4
-generated: "2026-12-22T22:50:25.663142+01:00"
+  version: 0.1.24
+digest: sha256:d0e7a905e6e96440914ea05ad5c5de53ddd20bd86b2062684780144868618858
+generated: "2026-12-24T08:17:37.566037+01:00"

@@ -786,9 +786,9 @@ Do not infer compatibility from rendering this opt-in against an older image.
 
 Gate-only History routing admits Exact `GET /v1/session-intel/work-groups`
 through relaygate for scope `sessions` or `all`. The umbrella pins relaygate
-v0.1.3, digest `sha256:c3d758429b538f2f9c2abf6590ef69ba530d0c3b1de99d5882378b31a636a9a2`,
-from corrected source `701c76b2daca9753849088ed9fa9327677089e1d` (#61).
-The leaf chart's external gate must include that source or a reviewed equivalent;
+v0.1.7, digest `sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae`,
+from source `c05f2c7de7d97cda5718be0e879418402acdaea7`, which carries the corrected #61.
+The leaf chart's external gate must include #61 or a reviewed equivalent;
 **b67e552 and #60/5813c63 alone are insufficient**. See the
 [work-group route and verified release evidence](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
 for gate-off behavior, private-listener boundaries and the EO staging allowlist.
