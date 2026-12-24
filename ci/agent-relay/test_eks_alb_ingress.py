@@ -1086,7 +1086,7 @@ class ShepherdHistory(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('must be a boolean', result.stderr)
         for option, reason in [
-            ('', 'secrets.claimCheckToken.name'),
+            ('relaygate.secrets.claimCheckToken.name=', 'secrets.claimCheckToken'),
             (self.token + ',relaygate.control.introspectUrl=http://control/wrong', '/introspect'),
             (self.token + ',relaygate.control.sessionIngestAudience=https://wrong.example', 'proxy.sessionsHosts'),
             (self.token + ',relaygate.control.sessionIngestAudience=https://history.gcp-proof.agentrelay.com/path',
