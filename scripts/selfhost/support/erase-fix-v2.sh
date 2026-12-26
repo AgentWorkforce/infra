@@ -277,7 +277,8 @@ simulate() { # one line per need: PASS/FAIL action resource
     [ -n "$act" ] || continue
     ctx=(); [ -n "$pfx" ] && ctx=(--context-entries "ContextKeyName=s3:prefix,ContextKeyValues=$pfx,ContextKeyType=string")
     [[ "$act" == kms:* ]] && ctx=(--context-entries "ContextKeyName=kms:ViaService,ContextKeyValues=$KMS_VIA,ContextKeyType=string")
-    d=$(aws iam simulate-principal-policy --policy-source-arn "$ROLE_ARN" --action-names "$act" --resource-arns "$res" "${ctx[@]}" \
+    # Bash 3.2 treats an empty array as unset under nounset (macOS's /bin/bash).
+    d=$(aws iam simulate-principal-policy --policy-source-arn "$ROLE_ARN" --action-names "$act" --resource-arns "$res" ${ctx[@]+"${ctx[@]}"} \
          --query 'EvaluationResults[0].EvalDecision' --output text 2>&1) || { echo "SIM-ERROR $act :: $(echo "$d" | tail -1)"; SIMFAIL=1; continue; }
     note=""; [ "$act" = s3:GetObject ] && note="  (needed by the conditional sentinel write)"
     [[ "$act" == kms:* ]] && note="  (via $KMS_VIA; the bucket's SSE-KMS key)"
