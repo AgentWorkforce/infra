@@ -3483,9 +3483,24 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.164
+    - id: agent-relay-0.7.165
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.165, relay-control: 0.4.44, relay-webapp: 0.2.12 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.20, relayauth: 0.1.5, sessions-pipeline: 0.8.102, relay-control: 0.4.44, relay-webapp: 0.2.12, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.24 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.164 with relay-control 0.4.44: selectedFeatures accepts teams (organization teams and team-scoped session audiences; needs relay-control 0.5.20 or later). The chart refused the name although Control has served it since 0.5.20. No default, image or rendered output changes for an install that does not select it.'
+    - id: agent-relay-0.7.164
+      status: planned
+      current: false
       charts: { agent-relay: 0.7.164, relay-control: 0.4.43, relay-webapp: 0.2.12 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -12574,7 +12589,7 @@ entries:
     title: Explicit optional Control features
     description: |
       selectedFeatures=null preserves the existing extraEnv/default selection.
-      A managed list selects flows, relayfile, chief, usage, launch, usage_people, events_shim, connect and assistants; [] explicitly
+      A managed list selects flows, relayfile, chief, usage, launch, usage_people, events_shim, teams, connect and assistants; [] explicitly
       serves core only. usage serves the owner-only Usage page (counts only).
       While it is off Control keeps no active-user or search counters; session
       and summary counts come from the session directory, which records
@@ -12591,6 +12606,9 @@ entries:
       by default. events_shim serves the webhook inboxes that wake an idle agent
       under /api/v1/events-shim (404 before authentication while off) and needs
       relay-control 0.5.24 or later.
+      teams serves organization teams and, behind relaygate, team-scoped
+      session audiences; it is off by default and needs relay-control 0.5.20
+      or later.
       connect serves isolated Relay Connect rooms and public joins. It is off
       by default and requires a compatible Control image and migrations.
       assistants serves the personal assistant API and its pages under
@@ -12609,7 +12627,7 @@ entries:
     provided_by: operator
     default: null
     choices: [{ value: null }, { value: [], note: Core only }, { value: [flows, relayfile, chief] }, { value: [usage], note: Owner-only Usage page }, { value: [launch], note: MCP agent launch }, { value: [usage, usage_people], note: Usage page with the per-member drill-down }, { value: [events_shim], note: Webhook inboxes that wake an agent }, { value: [connect], note: Relay Connect rooms }, { value: [assistants], note: Personal assistant API and pages }]
-    verify: Render explicit core with an empty SELFHOST_FEATURES, render events_shim alone and in a list, and refuse unknown names, duplicates and duplicate extraEnv.
+    verify: Render explicit core with an empty SELFHOST_FEATURES, render events_shim alone and in a list, render teams, and refuse unknown names, duplicates and duplicate extraEnv.
     sources: [charts/relay-control/templates/deployment.yaml, charts/relay-control/templates/_helpers.tpl, ci/control-features/test_chart.py]
 
   - id: opt.relay-control.session-shares
