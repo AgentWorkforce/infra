@@ -42,6 +42,10 @@ class ControlFeatures(unittest.TestCase):
         self.assertEqual(self.render(["events_shim"]), "events_shim")
         self.assertEqual(self.render(["usage", "usage_people", "events_shim"]), "usage,usage_people,events_shim")
 
+    def test_teams_renders(self):
+        self.assertEqual(self.render(["teams"]), "teams")
+        self.assertEqual(self.render(["usage", "launch", "flows", "teams"]), "usage,launch,flows,teams")
+
     def test_assistants_is_opt_in(self):
         self.assertEqual(self.render(["assistants"]), "assistants")
         self.assertEqual(self.render(["connect", "assistants"]), "connect,assistants")
