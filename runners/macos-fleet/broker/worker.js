@@ -1,4 +1,4 @@
-// fleet-runner-jit: one endpoint, POST /mint. A Mac authenticates with its
+// fleet-runner-jit: POST /mint and GET /idle/cloud. A Mac authenticates with its
 // own key (Authorization: Bearer <key>); the sha256 of that key selects the
 // repo, installation and runner name it may mint for. The Worker then signs
 // a GitHub App JWT, takes a short installation token scoped to that one repo
@@ -55,32 +55,82 @@ async function gh(path, token, body) {
 
 async function mint(env, machine, slot) {
   const [owner, repo] = machine.repo.split("/");
-  const inst = await gh(`/app/installations/${machine.installation_id}/access_tokens`, await appJwt(env),
+  const jwt = await appJwt(env);
+  const id = machine.installation_id ?? (await gh(`/repos/${owner}/${repo}/installation`, jwt)).id;
+  if (!/^[1-9][0-9]*$/.test(String(id))) throw new Error("Invalid installation");
+  const inst = await gh(`/app/installations/${id}/access_tokens`, jwt,
     { repositories: [repo], permissions: { administration: "write" } });
   const name = `${machine.name}-${slot}-${Date.now().toString(36)}`;
   const jit = await gh(`/repos/${owner}/${repo}/actions/runners/generate-jitconfig`, inst.token,
-    { name, runner_group_id: RUNNER_GROUP_ID, labels: LABELS, work_folder: "_work" });
+    { name, runner_group_id: RUNNER_GROUP_ID, labels: machine.label ? [machine.label] : LABELS, work_folder: "_work" });
   return { name, config: jit.encoded_jit_config };
+}
+
+// The Cloud workflow has a separate read capability. Never accept a
+// caller-supplied repository, runner name or GitHub permission here.
+async function cloudIdle(env) {
+  const jwt = await appJwt(env);
+  const repo = "/repos/AgentWorkforce/cloud";
+  const { id } = await gh(repo + "/installation", jwt);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid installation");
+  const { token } = await gh(`/app/installations/${id}/access_tokens`, jwt,
+    { repositories: ["cloud"], permissions: { administration: "read" } });
+  const runners = [];
+  const ids = new Set();
+  let total;
+  // Bound GitHub calls and fail closed on incomplete or shifting pages.
+  for (let page = 1; page <= 10; page++) {
+    const data = await gh(repo + "/actions/runners?per_page=100&page=" + page, token);
+    total ??= data.total_count;
+    if (!Number.isSafeInteger(total) || total < 1 || total > 1000 ||
+        total !== data.total_count || !Array.isArray(data.runners) || !data.runners.length) return false;
+    for (const runner of data.runners) {
+      if (!Number.isSafeInteger(runner.id) || ids.has(runner.id)) return false;
+      ids.add(runner.id);
+      runners.push(runner);
+    }
+    if (runners.length >= total) break;
+  }
+  if (runners.length !== total) return false;
+  const live = runners.filter(r => r.status === "online" &&
+    r.labels.some(label => label.name === "dogpatch-mini-cloud"));
+  return live.length === 1 && live[0].busy === false &&
+    /^dogpatch-mini-cloud-[a-z0-9]+$/.test(live[0].name);
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") return text(200, "ok\n");
-    if (url.pathname !== "/mint" || request.method !== "POST") return text(404, "not found\n");
+    const idle = url.pathname === "/idle/cloud" && request.method === "GET";
+    if (!idle && (url.pathname !== "/mint" || request.method !== "POST")) return text(404, "not found\n");
 
     const auth = request.headers.get("authorization") || "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth);
     if (!m) return text(401, "unauthorized\n");
     const keyId = await sha256Hex(m[1]);
+    if (idle) {
+      if (keyId !== env.CLOUD_IDLE_READ_SHA256) return text(403, "forbidden");
+      try { return text(200, await cloudIdle(env) ? "idle" : "unavailable"); }
+      catch { return text(503, "unavailable"); }
+    }
+    if (keyId === env.CLOUD_IDLE_READ_SHA256) return text(403, "forbidden");
     let machines = {};
     try { machines = JSON.parse(env.MACHINE_KEYS || "{}"); } catch { return text(500, "MACHINE_KEYS is not JSON\n"); }
-    const machine = machines[keyId];
+    // Keep the original fleet mapping independent. Each new binding can
+    // be revoked separately, and neither the host nor the request picks a repo.
+    let machine = machines[keyId];
+    if (keyId === env.SF_RELAY_SHA256) {
+      machine = { name: "sf-mini", slot: "a", label: "sf-mini-relay", repo: "AgentWorkforce/relay-app" };
+    } else if (keyId === env.DOGPATCH_CLOUD_SHA256) {
+      machine = { name: "dogpatch-mini", slot: "cloud", label: "dogpatch-mini-cloud", repo: "AgentWorkforce/cloud" };
+    }
     const audit = { t: new Date().toISOString(), key: keyId.slice(0, 12), ip: request.headers.get("cf-connecting-ip") };
     if (!machine) { console.log(JSON.stringify({ ...audit, ok: false, why: "unknown key" })); return text(403, "forbidden\n"); }
 
     let slot = "a";
     try { const b = await request.json(); if (typeof b.slot === "string" && /^[a-z0-9]{1,8}$/.test(b.slot)) slot = b.slot; } catch { /* body optional */ }
+    if (machine.slot && machine.slot !== slot) return text(403, "forbidden\n");
     try {
       const { name, config } = await mint(env, machine, slot);
       console.log(JSON.stringify({ ...audit, ok: true, repo: machine.repo, runner: name }));

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check disposable runner capacity every minute
+
+[Timer]
+OnActiveSec=2s
+OnUnitActiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

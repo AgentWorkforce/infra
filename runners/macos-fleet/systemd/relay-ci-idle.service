@@ -1,0 +1,13 @@
+[Unit]
+Description=Report idle SF capacity and remove superseded runner registrations
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/relay-ci
+ExecStart=%h/.local/share/relay-ci/report-idle.sh --publish --prune
+Environment=PATH=%h/.local/bin:/usr/bin:/bin GH_PROMPT_DISABLED=1
+TimeoutStartSec=90
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+LimitCORE=0
