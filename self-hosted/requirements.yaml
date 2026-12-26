@@ -3497,7 +3497,7 @@ compatibility:
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
       images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
-      notes: 'Carries 0.7.164 with relay-control 0.4.44: selectedFeatures accepts teams (organization teams and team-scoped session audiences; needs relay-control 0.5.20 or later). The chart refused the name although Control has served it since 0.5.20. No default, image or rendered output changes for an install that does not select it.'
+      notes: 'Carries 0.7.164 with relay-control 0.4.44: selectedFeatures accepts teams (organization teams and team-scoped session audiences; needs relay-control 0.5.20 or later). The chart refused the name although Control has served it since 0.5.20. No default or image changes. For an install that does not select it the only rendered differences are the chart version labels on resource metadata and, where registered telemetry is on, the chart version Control reports in its environment, which restarts the Control pods once on upgrade.'
     - id: agent-relay-0.7.164
       status: planned
       current: false
