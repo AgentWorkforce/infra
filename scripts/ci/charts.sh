@@ -1517,7 +1517,7 @@ for chart in "${charts[@]}"; do
         # values-eks-relaygate.yaml) render, route the history host to
         # relaygate, and deploy the relaygate chart's pinned digest, which must
         # match its self-hosted/customer-images.yaml entry.
-        rg_digest=sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae
+        rg_digest=sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568
         [ "$(yq '.images[] | select(.id == "relaygate") | .current.digest' self-hosted/customer-images.yaml)" = "$(yq '.image.digest' charts/relaygate/values.yaml)" ] \
           || err "$chart: charts/relaygate image.digest must match its self-hosted/customer-images.yaml entry"
         gcp_stack=(-f charts/agent-relay/values-gcp.yaml -f charts/agent-relay/values-gcp-native.yaml -f charts/agent-relay/ci/gcp-native-values.yaml -f charts/agent-relay/values-gcp-relaygate.yaml)

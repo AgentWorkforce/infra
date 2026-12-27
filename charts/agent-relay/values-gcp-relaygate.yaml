@@ -71,7 +71,7 @@ relaygate:
     # REQUIRED OVERRIDE: = sessions-pipeline.ingestEdge.origin.
     sessionIngestAudience: https://history.placeholder.company
   secrets:
-    # REQUIRED: first-claim verification (relaygate v0.1.6+, the pinned v0.1.7
+    # REQUIRED: first-claim verification (relaygate v0.1.6+, the pinned v0.1.8
     # included). Create the Secret first: one Sessions read service token
     # (rth:read) per workspace, comma-separated, in this key. Without it a new
     # session's first upload answers 503 relaygate_unavailable. Roll the pod
