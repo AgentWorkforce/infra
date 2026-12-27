@@ -1,15 +1,16 @@
 nameOverride: ""
 fullnameOverride: ""
 
-# Published relaygate v0.1.7 multi-arch index (linux/amd64, linux/arm64),
-# source c05f2c7de7d97cda5718be0e879418402acdaea7: adds team-scoped session
+# Published relaygate v0.1.8 multi-arch index (linux/amd64, linux/arm64),
+# source 930e36d2d476de9bb5ed320ecb2144115f31cce2: adds team-scoped session
 # access (#68), the session access writers (#75) and the Share transcript
-# proxy (#62) to v0.1.3. release.yml run 51533516808 verified SPDX SBOM,
+# proxy (#62) to v0.1.3, and lets a device upload claim a session a canonical
+# read API has no source for yet (#86). release.yml run 52099952847 verified SPDX SBOM,
 # max-mode provenance and GitHub build attestation.
 # See self-hosted/customer-images.yaml. Mirror by digest for your registry.
 image:
   repository: ghcr.io/agentworkforce/relaygate
-  digest: sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae
+  digest: sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -215,7 +216,7 @@ secrets:
   # Optional, with proxy.sessionsUrl: an rth_st_ service token with rth:sync
   # and rth:read, for callers that send no Sessions credential of their own.
   sessionsToken: { name: "", key: token }
-  # Relaygate v0.1.6+ (the pinned v0.1.7 included). Comma-separated workspace
+  # Relaygate v0.1.6+ (the pinned v0.1.8 included). Comma-separated workspace
   # read service tokens for first-claim verification only. Never set these as
   # the upload fallback. Needed whenever the reader refuses upload credentials
   # (the agent-relay umbrella's built-in reader does, and requires this with
@@ -233,7 +234,7 @@ secrets:
   # then checks relay-control's read-token mint calls against it.
   sessionsInternalSecret: { name: "", key: secret }
   # Optional, unset by default: the session access writers' secrets
-  # (relaygate main 4913a75 or later; the pinned v0.1.7 image reads them).
+  # (relaygate main 4913a75 or later; the pinned v0.1.8 image reads them).
   # relay-control calls two relaygate service principals with them when no
   # person's credential is involved:
   # - sessionRecoverySecret: RELAYGATE_SESSION_RECOVERY_SECRET, the deny-only

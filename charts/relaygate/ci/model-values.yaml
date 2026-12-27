@@ -1,5 +1,5 @@
 image:
-  digest: sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae
+  digest: sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568
 secrets:
   anthropicApiKey: { name: relaygate-anthropic, key: api-key }
 policy:

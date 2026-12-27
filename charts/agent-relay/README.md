@@ -1160,8 +1160,8 @@ workspace-scoped session search, and replay.
 
 Gate-only History routing admits Exact `GET /v1/session-intel/work-groups`
 through relaygate for scope `sessions` or `all`. The umbrella pins relaygate
-v0.1.7, digest `sha256:8cb3d0a3f224c5c621f875d4a1dd55b2773fb9cd981dfdb910972dd7281a85ae`,
-from source `c05f2c7de7d97cda5718be0e879418402acdaea7`, which carries the corrected #61.
+v0.1.8, digest `sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568`,
+from source `930e36d2d476de9bb5ed320ecb2144115f31cce2`, which carries the corrected #61.
 The leaf chart's external gate must include #61 or a reviewed equivalent;
 **b67e552 and #60/5813c63 alone are insufficient**. See the
 [work-group route and verified release evidence](https://github.com/AgentWorkforce/infra/blob/main/docs/self-hosted-relaygate.md#work-group-reads)
