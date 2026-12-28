@@ -1,0 +1,88 @@
+# One fixed read-only Control connection probe, never a Helm apply.
+# The caller pins this workflow and tools-ref together and supplies a committed
+# diagnostic.json. The Job/runner comes ONLY from this pinned tools checkout.
+name: Self-hosted Control connection preflight
+
+on:
+  workflow_call:
+    inputs:
+      diagnostic-directory: { type: string, required: true }
+      tools-ref: { type: string, required: true }
+      approval-environment: { type: string, required: true }
+      aws-region: { type: string, required: true }
+      apply-role-arn: { type: string, required: true }
+      project: { type: string, required: true }
+      bucket: { type: string, required: true }
+      log-group: { type: string, required: true }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  connection-preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.approval-environment }}
+    # Serialize with normal apply/rollback on this exact project.
+    concurrency: { group: "ci-deploy-${{ inputs.project }}", cancel-in-progress: false }
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { path: site, persist-credentials: false }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: AgentWorkforce/infra
+          ref: ${{ inputs.tools-ref }}
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts/selfhost
+      - name: Validate pinned inputs and build diagnostic-only bundle
+        id: bundle
+        env:
+          TOOLS_REF: ${{ inputs.tools-ref }}
+          DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
+          APPROVAL_ENV: ${{ inputs.approval-environment }}
+          AWS_REGION_INPUT: ${{ inputs.aws-region }}
+          PROJECT: ${{ inputs.project }}
+          ROLE: ${{ inputs.apply-role-arn }}
+          BUCKET: ${{ inputs.bucket }}
+          LOG_GROUP_INPUT: ${{ inputs.log-group }}
+        run: |
+          set -euo pipefail
+          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C tools rev-parse HEAD)" = "$TOOLS_REF" ]
+          [ "$DIAGNOSTIC_DIR" = environments/agentrelay-staging/diagnostics/claude-connection ]
+          [ "$APPROVAL_ENV" = agentrelay-staging ] && [ "$AWS_REGION_INPUT" = us-west-2 ]
+          [ "$PROJECT" = agentrelay-staging-deploy-apply ]
+          [ "$ROLE" = arn:aws:iam::299324001577:role/agentrelay-staging-deploy-github-apply ]
+          [ "$BUCKET" = agentrelay-staging-deploy-299324001577 ]
+          [ "$LOG_GROUP_INPUT" = /codebuild/agentrelay-staging-deploy ]
+          sha=$(python3 tools/scripts/selfhost/ci_connection_preflight.py bundle \
+            "site/$DIAGNOSTIC_DIR" tools "$RUNNER_TEMP/connection-preflight.tgz")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "diagnostic bundle sha256 $sha"
+      - name: Existing staging CodeBuild trigger role
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df
+        with:
+          role-to-assume: ${{ inputs.apply-role-arn }}
+          role-session-name: connection-preflight-${{ github.run_id }}
+          aws-region: ${{ inputs.aws-region }}
+      - name: Execute exactly one diagnostic build
+        env:
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          LOG_GROUP: ${{ inputs.log-group }}
+          PROJECT: ${{ inputs.project }}
+          BUCKET: ${{ inputs.bucket }}
+        run: |
+          set -euo pipefail
+          tools/scripts/selfhost/ci-deploy-run.sh start "$PROJECT" "$BUCKET" \
+            "apply-bundles/$RUN_ID.tgz" "$RUNNER_TEMP/connection-preflight.tgz" \
+            "$RUNNER_TEMP/report" MODE=connection-preflight
+      - name: Retain sanitized diagnostic report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connection-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: ignore
+          retention-days: 90
