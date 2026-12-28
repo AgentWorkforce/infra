@@ -34,9 +34,11 @@ STAGES = {
 
 class Progress:
     """Retain only controlled stage/UID facts, including ambiguous creation."""
-    def __init__(self, directory):
+    def __init__(self, directory, *, kind=KIND, prefix="connection-preflight"):
+        require(prefix in ("connection-preflight", "ledger-preflight"), "progress_prefix")
         self.directory = directory
-        self.value = {"kind": KIND, "outcome": "pending", "no_retry": True,
+        self.prefix = prefix
+        self.value = {"kind": kind, "outcome": "pending", "no_retry": True,
                       "future_migration_authorized": False, "job_create_attempted": False}
 
     def __call__(self, stage, **facts):
@@ -55,9 +57,9 @@ class Progress:
 
     def save(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = self.directory / "connection-preflight-progress.tmp"
+        temporary = self.directory / (self.prefix + "-progress.tmp")
         temporary.write_text(json.dumps(self.value, indent=2) + "\n")
-        temporary.replace(self.directory / "connection-preflight-progress.json")
+        temporary.replace(self.directory / (self.prefix + "-progress.json"))
 
     def failed(self):
         self.value["outcome"] = "failed"
@@ -273,11 +275,16 @@ def valid_result(value):
 
 
 def run(root, progress=None):
+    return run_fixed(root, progress, validate, valid_result, KIND, "connection-preflight")
+
+
+def run_fixed(root, progress, validate_descriptor, validate_result, kind, mode):
+    """Shared controller; policies are functions from pinned source, never inputs."""
     # Reject the apply project's default before reading inputs or invoking tools.
-    require(os.environ.get("MODE") == "connection-preflight", "explicit_mode_required")
+    require(os.environ.get("MODE") == mode, "explicit_mode_required")
     mark = progress or (lambda *args, **kwargs: None)
     mark("inputs")
-    manifest, job = validate(root / "env")
+    manifest, job = validate_descriptor(root / "env")
     ns, name = manifest["namespace"], manifest["job_name"]
     mark("aws_identity", job_name=name)
     account = invoke(["aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text"])
@@ -320,16 +327,17 @@ def run(root, progress=None):
     require(len(pods) == 1, "pod_count")
     admitted_pod(job, pods[0], uid)
     mark("probe_result")
-    output = kube(ns, "logs", pods[0]["metadata"]["name"], "-c", "connection-check")
+    output = kube(ns, "logs", pods[0]["metadata"]["name"], "-c",
+                  job["spec"]["template"]["spec"]["containers"][0]["name"])
     require(len(output) < 8192, "probe_output_limit")
-    result = valid_result(json.loads(output))
+    result = validate_result(json.loads(output))
     mark("metadata_after")
     after = {"secret": metadata(ns, "secret", manifest["secret"]),
              "ca": metadata(ns, "configmap", manifest["ca"])}
     require(before == after, "inputs_changed_invalidate")
     # Metadata stability is conditional on no rotation; it cannot prove a
     # projected volume's exact revision during a concurrent rotation.
-    report = {"kind": KIND, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
+    report = {"kind": kind, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
               "probe": result, "input_stability_observed": True,
               "rotation_invalidates": True, "future_migration_authorized": False,
               "cleanup": "Job TTL 300s; no manual deletion or retry"}
@@ -337,9 +345,14 @@ def run(root, progress=None):
 
 
 def verify_report(directory, report_directory):
+    return verify_fixed_report(directory, report_directory, KIND, valid_result,
+                               "connection-preflight.json", LOG_RECEIPT)
+
+
+def verify_fixed_report(directory, report_directory, kind, validate_result, filename, log_receipt):
     manifest = read_json(directory / "diagnostic.json")
-    report = read_json(report_directory / "connection-preflight.json")
-    require(report.get("kind") == KIND and report.get("ok") is True and
+    report = read_json(report_directory / filename)
+    require(report.get("kind") == kind and report.get("ok") is True and
             report.get("diagnostic") == manifest, "report_binding")
     require(report.get("input_stability_observed") is True and
             report.get("rotation_invalidates") is True and
@@ -351,8 +364,8 @@ def verify_report(directory, report_directory):
         require(set(value) == {"uid", "resourceVersion"} and
                 all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]+", v)
                     for v in value.values()), "report_inputs")
-    valid_result(report["probe"])
-    require((report_directory / "log.txt").read_text() == LOG_RECEIPT, "report_log")
+    validate_result(report["probe"])
+    require((report_directory / "log.txt").read_text() == log_receipt, "report_log")
 
 
 def main():
