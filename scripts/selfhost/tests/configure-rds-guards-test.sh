@@ -319,6 +319,55 @@ out="$(lib "WORK=$work; mkdir -p \"\$WORK\"; printf synthetic >\"\$WORK/admin.js
 [[ "$rc" == 23 && ! -e "$work/admin.json" ]] \
   || fail "rekey EXIT: exiting Secret delete retained the master login: rc=$rc $out"
 rm -rf "$work"
+# T3746: every local password copy (admin.json, admin.pw and the master,
+# re-key and verify Secret scratch directories) is gone before EXIT starts any
+# cluster cleanup, which can exit (23 here) or be interrupted. The exit status
+# is the one that ended the run (or the helper's own exit), and an owned lock is
+# either released or left for dead-owner recovery, never removed half-way.
+creds() { # <work>: synthetic credential material in every scratch location
+  mkdir -p "$1/master-secret" "$1/rekey-secret" "$1/verify-secret"
+  printf synthetic >"$1/admin.json"; printf synthetic >"$1/admin.pw"
+  printf synthetic >"$1/master-secret/PGPASSWORD"; printf synthetic >"$1/rekey-secret/PGPASSWORD"
+  printf synthetic >"$1/rekey-secret/pw-role_a"; printf synthetic >"$1/verify-secret/pw-role_a"
+}
+nocreds='for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$WORK/$f" ]] || echo "credential-present:$f"; done'
+for helper in master_secret_delete login_secret_delete; do
+  work="$tmp/work/t3746-$helper"; rm -rf "$work" "$lock"; creds "$work"
+  out="$(lib "rekey_lock_acquire; WORK=$work; $helper() { $nocreds; exit 23; }; trap 'rekey_exit_cleanup' EXIT; exit 0" 2>&1)" && rc=0 || rc=$?
+  [[ "$rc" == 23 && "$out" != *credential-present* ]] \
+    || fail "T3746 ($helper exits 23): a password copy was still on disk when it ran, or the status changed: rc=$rc $out"
+  for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$work/$f" ]] || fail "T3746 ($helper exits 23): $f left behind"; done
+  [[ -d "$lock" && "$(cut -d' ' -f2 "$lock/owner")" == "$host" ]] \
+    || fail "T3746 ($helper exits 23): the owned lock was not left whole for dead-owner recovery"
+  rm -rf "$lock" "$work"
+done
+# Interrupted: the run is killed while a Secret delete hangs. Nothing local is left.
+work="$tmp/work/t3746-killed"; rm -rf "$work" "$lock"; creds "$work"
+( lib "rekey_lock_acquire; WORK=$work; master_secret_delete() { $nocreds >\"\$WORK/../t3746-killed.seen\"; echo \$\$ >\"\$WORK/../t3746-killed.hang\"; sleep 60; }; trap 'rekey_exit_cleanup' EXIT; exit 9" >/dev/null 2>&1 ) & kpid=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/work/t3746-killed.hang" ]] && break; sleep 0.05; done
+[[ -e "$tmp/work/t3746-killed.hang" ]] || fail "T3746 (interrupted): cleanup did not reach the Secret delete"
+sleep 0.1; hpid="$(cat "$tmp/work/t3746-killed.hang")"
+pkill -KILL -P "$hpid" 2>/dev/null; kill -KILL "$hpid" 2>/dev/null; wait "$kpid" 2>/dev/null || true
+[[ ! -s "$tmp/work/t3746-killed.seen" ]] || fail "T3746 (interrupted): a password copy existed when the Secret delete started: $(cat "$tmp/work/t3746-killed.seen")"
+for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$work/$f" ]] || fail "T3746 (interrupted): $f left behind"; done
+[[ -d "$lock" ]] || fail "T3746 (interrupted): the owned lock vanished instead of staying for dead-owner recovery"
+rm -rf "$lock" "$work" "$tmp/work/t3746-killed".*
+# Normal exit: the run's status is kept and its lock released.
+for expected in 0 7; do
+  work="$tmp/work/t3746-normal-$expected"; rm -rf "$work"; creds "$work"
+  out="$(lib "rekey_lock_acquire; WORK=$work; master_secret_delete() { $nocreds; }; login_secret_delete() { $nocreds; }; trap 'rekey_exit_cleanup' EXIT; exit $expected" 2>&1)" && rc=0 || rc=$?
+  [[ "$rc" == "$expected" && "$out" != *credential-present* && ! -e "$work" && ! -e "$lock" ]] \
+    || fail "T3746 (exit $expected): status, scrub order or lock release wrong: rc=$rc $out"
+done
+# --check-databases has its own EXIT trap: it scrubs before its Secret delete too.
+trapline="$(sed -n 's/^  WORK="$(mktemp -d)"; trap '\''\(.*\)'\'' EXIT$/\1/p' "$SCRIPT")"
+[[ "$trapline" == "scrub_local_credentials; master_secret_delete; "* ]] || fail "T3746 (check-only): trap does not scrub first: $trapline"
+work="$tmp/work/t3746-check"; rm -rf "$work"; creds "$work"
+out="$(lib "WORK=$work; master_secret_delete() { $nocreds; exit 23; }; trap '$trapline' EXIT; exit 0" 2>&1)" && rc=0 || rc=$?
+[[ "$rc" == 23 && "$out" != *credential-present* && ! -e "$work/admin.json" && ! -e "$work/master-secret" ]] \
+  || fail "T3746 (check-only): password copy present during the Secret delete: rc=$rc $out"
+rm -rf "$work"
+pass "T3746: every local password copy is removed before EXIT's Secret deletes; a delete that exits 23 or is killed leaves none, keeps the status and leaves the owned lock for recovery"
 # A guard path replaced after flock is rejected, closed, and reopened at the
 # new inode. The helper keeps the old inode locked only until that retry.
 out="$(lib 'python3() { unset -f python3; mv "$STATE_DIR/rekey.lock.guard" "$STATE_DIR/rekey.lock.guard.old"; : >"$STATE_DIR/rekey.lock.guard"; command python3 "$@"; }; rekey_guard_acquire 0 && rekey_guard_release' 2>&1)" \

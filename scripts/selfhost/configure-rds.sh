@@ -1018,10 +1018,19 @@ rekey_lock_release() { # only our own lock: a replacement owner's is left alone
   rekey_guard_release
   REKEY_LOCK_HELD=""
 }
+# scrub_local_credentials: every local copy of a password this run made under
+# $WORK: the master login (admin.json, admin.pw) and the password scratch
+# directories of the master, re-key and verify Secrets. EXIT calls it before any
+# step that talks to the cluster, so an interrupted or exiting Secret cleanup
+# can no longer leave a password on disk.
+scrub_local_credentials() {
+  [[ -n "${WORK:-}" ]] || return 0
+  rm -rf "$WORK/admin.json" "$WORK/admin.pw" "$WORK/master-secret" "$WORK/rekey-secret" "$WORK/verify-secret"
+}
 rekey_exit_cleanup() {
   local status=$?
   trap - EXIT
-  rm -f "$WORK/admin.json" || true
+  scrub_local_credentials || printf 'WARNING: could not remove a temporary password file under %s\n' "$WORK" >&2
   master_secret_delete || true
   login_secret_delete || true
   rm -rf "$WORK" ${CHART_DIR:+"$CHART_DIR"} || printf 'WARNING: could not remove temporary installer files\n' >&2
@@ -1229,7 +1238,7 @@ database_check() {
 }
 
 if [[ "$CHECK_ONLY" == 1 ]]; then
-  WORK="$(mktemp -d)"; trap 'master_secret_delete; rm -rf "$WORK"' EXIT
+  WORK="$(mktemp -d)"; trap 'scrub_local_credentials; master_secret_delete; rm -rf "$WORK"' EXIT
   log "Database check (read-only; --check-databases)"
   info "kube context: $KUBE_CONTEXT, namespace $NAMESPACE, RDS host $RDS_HOST"
   ns_err="$(kubectl --context "$KUBE_CONTEXT" get namespace "$NAMESPACE" -o name 2>&1)" \
