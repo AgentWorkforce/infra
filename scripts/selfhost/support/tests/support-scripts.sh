@@ -165,24 +165,30 @@ esac
 X
 chmod +x "$T/efbin/kubectl" "$T/efbin/aws"
 efrun() { ( cd "$T/efrun" && PATH="$T/efbin:$PATH" STUB_LOG="$T/ef.log" "$@" 2>&1 ); }
+# Exercise runtime expansion too: bash -n cannot catch an empty array under
+# nounset on macOS Bash 3.2. Use both the system and the PATH interpreter.
+for b in /bin/bash "$(command -v bash)"; do
+  [[ -x "$b" ]] || continue
+  v="$("$b" -c 'echo ${BASH_VERSION%%.*}')"
 : > "$T/ef.log"
-o="$(efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, SSE-KMS customer key by alias: resolves the key in the bucket region, simulates kms via S3, offers UseSessionBucketKmsKey, changes nothing" \
+o="$(efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, SSE-KMS customer key by alias: resolves the key in the bucket region, simulates kms via S3, offers UseSessionBucketKmsKey, changes nothing" \
   '[[ $rc == 1 ]] && grep -q "aws kms describe-key --key-id alias/session-key --region us-west-2" "$T/ef.log" && grep -q "ContextKeyName=kms:ViaService,ContextKeyValues=s3.us-west-2.amazonaws.com" "$T/ef.log" && grep -q "FAIL  kms:GenerateDataKey" <<<"$o" && grep -qF "\"Sid\":\"UseSessionBucketKmsKey\",\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\",\"kms:Decrypt\"],\"Resource\":\"arn:aws:kms:us-west-2:123456789012:key/k1\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"s3.us-west-2.amazonaws.com\"}}" <<<"$o" && grep -q "key policy of arn:aws:kms:us-west-2:123456789012:key/k1 must also allow" <<<"$o" && grep -q "Not changed" <<<"$o" && ! grep -qE "aws iam put-role-policy|aws kms (put|create)" "$T/ef.log"'
 : > "$T/ef.log"
-o="$(STUB_KID=alias/aws/s3 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, SSE-KMS with aws/s3: no KMS need, no describe-key" \
+o="$(STUB_KID=alias/aws/s3 efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, SSE-KMS with aws/s3: no KMS need, no describe-key" \
   '[[ $rc == 0 ]] && grep -q "AWS managed key aws/s3" <<<"$o" && ! grep -q "kms describe-key" "$T/ef.log" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
-o="$(STUB_MGR=AWS efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, an alias of an AWS managed key: no KMS grant" '[[ $rc == 0 ]] && grep -q "is AWS managed: no KMS grant needed" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
-o="$(STUB_ALG=AES256 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, SSE-S3: no KMS read or grant" '[[ $rc == 0 ]] && ! grep -q UseSessionBucketKmsKey <<<"$o" && grep -q "RESULT: the eraser role already allows every delete call" <<<"$o"'
-o="$(STUB_ENC_DENY=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, encryption unreadable (AccessDenied): stops, never offers a policy without a KMS decision" '[[ $rc == 1 ]] && grep -q "STOP: cannot read the default encryption of bucket bkt" <<<"$o" && ! grep -q "Policy to add" <<<"$o"'
-o="$(STUB_ENC_NONE=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, no default encryption: supported, no KMS grant" '[[ $rc == 0 ]] && grep -q "default encryption: none" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
-o="$(STUB_WT=1 efrun bash "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
-expect "erase-fix-v2.sh --check, fence-aware erase on SSE-KMS: stops (no IAM grant fixes the refusal)" '[[ $rc == 1 ]] && grep -q "STOP: bucket default encryption is SSE-KMS and this install runs the fence-aware erase" <<<"$o"'
+o="$(STUB_MGR=AWS efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, an alias of an AWS managed key: no KMS grant" '[[ $rc == 0 ]] && grep -q "is AWS managed: no KMS grant needed" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
+o="$(STUB_ALG=AES256 efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, SSE-S3: no KMS read or grant" '[[ $rc == 0 ]] && ! grep -q UseSessionBucketKmsKey <<<"$o" && grep -q "RESULT: the eraser role already allows every delete call" <<<"$o"'
+o="$(STUB_ENC_DENY=1 efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, encryption unreadable (AccessDenied): stops, never offers a policy without a KMS decision" '[[ $rc == 1 ]] && grep -q "STOP: cannot read the default encryption of bucket bkt" <<<"$o" && ! grep -q "Policy to add" <<<"$o"'
+o="$(STUB_ENC_NONE=1 efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, no default encryption: supported, no KMS grant" '[[ $rc == 0 ]] && grep -q "default encryption: none" <<<"$o" && ! grep -q UseSessionBucketKmsKey <<<"$o"'
+o="$(STUB_WT=1 efrun "$b" "$SUP/erase-fix-v2.sh" --check </dev/null)"; rc=$?
+expect "bash $v erase-fix-v2.sh --check, fence-aware erase on SSE-KMS: stops (no IAM grant fixes the refusal)" '[[ $rc == 1 ]] && grep -q "STOP: bucket default encryption is SSE-KMS and this install runs the fence-aware erase" <<<"$o"'
+done
 
 echo; echo "support script tests: $PASS passed, $FAIL failed"
 (( FAIL == 0 ))
