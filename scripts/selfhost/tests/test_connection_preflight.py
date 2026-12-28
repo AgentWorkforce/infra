@@ -185,7 +185,7 @@ class PreflightTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.valid_result(value)
 
-    def drive(self, root, *, changed=False, uncertain=False, mutate_pod=False, old_job=False):
+    def drive(self, root, *, changed=False, uncertain=False, mutate_pod=False, old_job=False, progress=None):
         value = manifest()
         job = json.loads(CANONICAL.read_text())
         calls, metadata_reads = [], 0
@@ -237,7 +237,7 @@ class PreflightTest(unittest.TestCase):
                 m, "metadata", side_effect=metadata), patch.dict(
                 os.environ, {"MODE": "connection-preflight"}):
             try:
-                return m.run(root), calls
+                return m.run(root, progress), calls
             except Exception as error:
                 return error, calls
 
@@ -365,6 +365,29 @@ class PreflightTest(unittest.TestCase):
             self.assertEqual(json.loads((root / "report/connection-preflight.json").read_text()),
                              {"ok": True})
             self.assertIn("future migration is not authorized", (root / "report/log.txt").read_text())
+
+    def test_failure_progress_retains_only_safe_stage_and_known_uid(self):
+        for uncertain in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fixture(root)
+                progress = m.Progress(root / "report")
+                error, _ = self.drive(root, uncertain=uncertain, mutate_pod=not uncertain,
+                                      progress=progress)
+                self.assertIsInstance(error, Exception)
+                progress.failed()
+                value = json.loads((root / "report/connection-preflight-progress.json").read_text())
+                self.assertEqual(value["outcome"], "failed")
+                self.assertEqual(value["stage"], "create" if uncertain else "admission")
+                self.assertTrue(value["job_create_attempted"])
+                self.assertTrue(value["no_retry"])
+                self.assertFalse(value["future_migration_authorized"])
+                if uncertain:
+                    self.assertNotIn("job_uid", value)
+                else:
+                    self.assertEqual(value["job_uid"], "owned-job-uid")
+                with self.assertRaises(ValueError):
+                    progress("unexpected raw exception")
 
 
 if __name__ == "__main__":

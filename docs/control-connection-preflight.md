@@ -81,6 +81,9 @@ The report contains approved booleans/timeouts, Job UID and resource-version
 metadata only. All stdout/stderr from AWS and Kubernetes commands is captured
 and never echoed raw. A probe failure does not authorize retry, database
 migration, schema changes, flag activation or replacement of any service.
+An incremental progress receipt retains a controlled stage, whether creation
+was attempted and any known Job UID. An ambiguous create retains no invented
+UID. Failures preserve that receipt without exception text or raw output.
 
 ## Offline validation
 

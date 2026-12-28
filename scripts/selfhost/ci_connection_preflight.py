@@ -26,6 +26,42 @@ RESULT_FLAGS = (
 )
 SCOPE_FLAGS = ("ddl_executed", "advisory_lock_requested", "ledger_read", "apply_authorized")
 LOG_RECEIPT = "Fixed connection preflight passed; future migration is not authorized.\n"
+STAGES = {
+    "inputs", "aws_identity", "rds_identity", "metadata_before", "existing_job",
+    "create", "created", "completion", "admission", "probe_result", "metadata_after", "completed",
+}
+
+
+class Progress:
+    """Retain only controlled stage/UID facts, including ambiguous creation."""
+    def __init__(self, directory):
+        self.directory = directory
+        self.value = {"kind": KIND, "outcome": "pending", "no_retry": True,
+                      "future_migration_authorized": False, "job_create_attempted": False}
+
+    def __call__(self, stage, **facts):
+        require(stage in STAGES and set(facts) <= {"job_uid", "job_name", "job_create_attempted"},
+                "progress_shape")
+        for key in ("job_uid", "job_name"):
+            if key in facts:
+                require(isinstance(facts[key], str) and
+                        re.fullmatch(r"[A-Za-z0-9-]+", facts[key]), "progress_identity")
+        if "job_create_attempted" in facts:
+            require(type(facts["job_create_attempted"]) is bool, "progress_attempt")
+        self.value.update(stage=stage, **facts)
+        if stage == "completed":
+            self.value["outcome"] = "completed"
+        self.save()
+
+    def save(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        temporary = self.directory / "connection-preflight-progress.tmp"
+        temporary.write_text(json.dumps(self.value, indent=2) + "\n")
+        temporary.replace(self.directory / "connection-preflight-progress.json")
+
+    def failed(self):
+        self.value["outcome"] = "failed"
+        self.save()
 
 
 def require(condition, category):
@@ -236,13 +272,17 @@ def valid_result(value):
     return {k: value[k] for k in ("check", "ok", *RESULT_FLAGS, "migration_timeouts_ms", *SCOPE_FLAGS)}
 
 
-def run(root):
+def run(root, progress=None):
     # Reject the apply project's default before reading inputs or invoking tools.
     require(os.environ.get("MODE") == "connection-preflight", "explicit_mode_required")
+    mark = progress or (lambda *args, **kwargs: None)
+    mark("inputs")
     manifest, job = validate(root / "env")
     ns, name = manifest["namespace"], manifest["job_name"]
+    mark("aws_identity", job_name=name)
     account = invoke(["aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text"])
     require(account.decode().strip() == manifest["account"], "effective_account")
+    mark("rds_identity")
     database = json.loads(invoke([
         "aws", "rds", "describe-db-instances", "--region", manifest["region"],
         "--db-instance-identifier", manifest["database_instance"], "--output", "json"]))
@@ -252,14 +292,19 @@ def run(root):
             and instances[0]["Engine"] == "postgres" and
             instances[0]["EngineVersion"].startswith("17.") and
             instances[0]["DBInstanceStatus"] == "available", "direct_instance")
+    mark("metadata_before")
     before = {"secret": metadata(ns, "secret", manifest["secret"]),
               "ca": metadata(ns, "configmap", manifest["ca"])}
+    mark("existing_job")
     existing = kube(ns, "get", "job", name, "--ignore-not-found", "-o", "name")
     require(not existing.strip(), "job_exists_no_retry")
     # Exactly one create. An ambiguous response is failure, never retried.
+    mark("create", job_create_attempted=True)
     created = json.loads(kube(ns, "create", "-f", "-", "-o", "json",
                              data=(root / "env/job.json").read_bytes()))
     uid = created["metadata"]["uid"]
+    mark("created", job_uid=uid)
+    mark("completion")
     kube(ns, "wait", "--for=condition=Complete", "job/" + name, "--timeout=65s", timeout=70)
     actual = json.loads(kube(ns, "get", "job", name, "-o", "json"))
     require(actual["metadata"]["uid"] == uid and actual["status"].get("succeeded") == 1
@@ -269,13 +314,16 @@ def run(root):
             all(actual["spec"].get(k) == job["spec"][k] for k in
                 ("backoffLimit", "activeDeadlineSeconds", "ttlSecondsAfterFinished")),
             "admitted_job_budget")
+    mark("admission")
     pods = json.loads(kube(ns, "get", "pods", "-l", "batch.kubernetes.io/controller-uid=" + uid,
                           "-o", "json")).get("items", [])
     require(len(pods) == 1, "pod_count")
     admitted_pod(job, pods[0], uid)
+    mark("probe_result")
     output = kube(ns, "logs", pods[0]["metadata"]["name"], "-c", "connection-check")
     require(len(output) < 8192, "probe_output_limit")
     result = valid_result(json.loads(output))
+    mark("metadata_after")
     after = {"secret": metadata(ns, "secret", manifest["secret"]),
              "ca": metadata(ns, "configmap", manifest["ca"])}
     require(before == after, "inputs_changed_invalidate")
@@ -320,22 +368,32 @@ def main():
     verify.add_argument("directory", type=Path)
     verify.add_argument("report_directory", type=Path)
     args = parser.parse_args()
+    progress = None
     try:
         if args.command == "bundle":
             print(bundle(args.directory, args.tools, args.destination))
         elif args.command == "verify-report":
             verify_report(args.directory, args.report_directory)
         else:
-            report = run(args.root)
+            if os.environ.get("MODE") == "connection-preflight":
+                progress = Progress(Path(os.environ["REPORT_DIR"]))
+            report = run(args.root, progress)
             directory = Path(os.environ["REPORT_DIR"])
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "connection-preflight.json").write_text(json.dumps(report, indent=2) + "\n")
             # The shared GitHub transport requires log.txt as its completion
             # receipt. Keep it sanitized; never copy raw subprocess output.
             (directory / "log.txt").write_text(LOG_RECEIPT)
+            if progress:
+                progress("completed")
             print(json.dumps({"kind": KIND, "ok": True, "future_migration_authorized": False}))
     except Exception:
         # Do not include exceptions from a credential, kube object or driver.
+        if progress:
+            try:
+                progress.failed()
+            except Exception:
+                pass  # Preserve the sanitized primary failure if storage fails.
         print(json.dumps({"kind": KIND, "ok": False, "reason": "diagnostic_failed",
                           "no_retry": True}), file=sys.stderr)
         return 1
