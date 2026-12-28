@@ -1,0 +1,125 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "relay-control-connection-check-e6ac678fc9",
+    "namespace": "agent-relay-staging",
+    "labels": {
+      "app.kubernetes.io/name": "relay-control",
+      "app.kubernetes.io/instance": "agent-relay",
+      "app.kubernetes.io/component": "connection-preflight"
+    },
+    "annotations": {
+      "agentrelay.com/fixed-runner-sha256": "e6ac678fc9d64c2cac91138aeeb1c0dabc680233d56601988847d847b896c195",
+      "agentrelay.com/expected-source-sha": "469e13d8f4d567315dab85c891cb01f089f9edff",
+      "agentrelay.com/plan-bundle-sha256": "6dd211fd308bb0756447072af9231ce3c2ccb098d3240cb03e98d9f44d1aff73"
+    }
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 45,
+    "ttlSecondsAfterFinished": 300,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "relay-control",
+          "app.kubernetes.io/instance": "agent-relay",
+          "app.kubernetes.io/component": "migration"
+        }
+      },
+      "spec": {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "securityContext": {
+          "runAsUser": 1000,
+          "runAsGroup": 1000,
+          "fsGroup": 1000,
+          "runAsNonRoot": true,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "containers": [
+          {
+            "name": "connection-check",
+            "image": "ghcr.io/agentworkforce/relay-control@sha256:201a198292e35632c9ff7c35dd8c1040380c03e8cf302c038b5c2f42806fd592",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "node",
+              "-e",
+              "'use strict';\nconst assert=require('node:assert/strict');\nconst FIXED_TARGET=Object.freeze({host:'agent-relay-staging-pg.clu8a8gkemp8.us-west-2.rds.amazonaws.com',port:5432,database:'relaycontrol'});\nconst POOL_OPTIONS=Object.freeze({max:10,idleTimeoutMillis:30000,connectionTimeoutMillis:5000});\nfunction validateParameters(raw,parameters,target=FIXED_TARGET){\n const url=new URL(raw.trim());\n assert(['postgres:','postgresql:'].includes(url.protocol));\n assert.equal(url.hostname,target.host);assert.equal(Number(url.port||5432),target.port);\n assert.equal(decodeURIComponent(url.pathname.slice(1)),target.database);assert(!url.hash&&url.username&&url.password);\n // Exact pg parser output is authoritative. Refuse query-level alternate\n // routing/session options rather than silently dropping them as the old probe did.\n for(const [key,value] of url.searchParams){\n  assert(['sslmode','application_name'].includes(key),'unreviewed URI option');\n  if(key==='sslmode')assert(['require','verify-full'].includes(value));\n }\n assert.equal(parameters.host,target.host);assert.equal(Number(parameters.port),target.port);\n assert.equal(parameters.database,target.database);assert.equal(parameters.user,decodeURIComponent(url.username));\n assert(parameters.ssl && parameters.ssl.rejectUnauthorized!==false,'verified TLS required');\n assert(!parameters.options,'unreviewed startup options');\n return {user:parameters.user};\n}\nfunction canonicalAddress(value){return String(value).replace(/^::ffff:/,'');}\nfunction validateTlsAndAddress(client,addresses){\n const stream=client.connection.stream;\n assert(stream.encrypted===true&&stream.authorized===true&&!stream.authorizationError,'TLS verification failed');\n const remote=canonicalAddress(stream.remoteAddress);\n assert(addresses.some(x=>canonicalAddress(x.address)===remote),'endpoint DNS mismatch');\n return remote;\n}\nfunction validateObservation(row,expectedUser,remote,target=FIXED_TARGET){\n assert(row&&row.database===target.database&&row.db_user===expectedUser);\n assert(row.primary===true&&/^17\\d{4}$/.test(String(row.version_num)));\n assert(Number.isSafeInteger(row.backend_pid)&&row.backend_pid>0);\n assert.equal(canonicalAddress(row.server_address),remote);assert.equal(Number(row.server_port),target.port);\n}\nfunction verifyContinuity(rows){\n assert.equal(rows.length,3);assert(rows.every(r=>r.backend_pid===rows[0].backend_pid));\n assert.equal(rows[1].read_only,'on');assert.equal(rows[2].read_only,'on');\n}\nconst IDENTITY_SQL=\"SELECT pg_backend_pid() AS backend_pid,current_database() AS database,current_user AS db_user,NOT pg_is_in_recovery() AS primary,current_setting('server_version_num') AS version_num,host(inet_server_addr()) AS server_address,inet_server_port() AS server_port,current_setting('transaction_read_only') AS read_only\";\nasync function inspectConnection({pool,raw,parameters,prepare,lookup,target=FIXED_TARGET,onPhase=()=>{}}){\n let client,transaction=false,failed;\n try{\n  onPhase('preconnect_parameters');const identity=validateParameters(raw,parameters,target);\n  assert(process.env.NODE_TLS_REJECT_UNAUTHORIZED!=='0','global TLS verification disabled');\n  onPhase('connect');client=await pool.connect();client.on('error',error=>{failed=error;});\n  onPhase('parsed_parameters');validateParameters(raw,client.connectionParameters,target);\n  onPhase('resolve_endpoint');const addresses=await lookup(target.host,{all:true});\n  onPhase('tls_peer');const remote=validateTlsAndAddress(client,addresses);\n  const sample=async()=>{if(failed)throw failed;const r=await client.query(IDENTITY_SQL);assert.equal(r.rows.length,1);validateObservation(r.rows[0],identity.user,remote,target);return r.rows[0];};\n  onPhase('before_setup_identity');const first=await sample();\n  // This diagnostic adds read-only as a safety restriction AFTER the normal\n  // connection has been made; it does not change connection routing or claim\n  // the real migration itself runs read-only.\n  onPhase('read_only_guard');await client.query(\"SET default_transaction_read_only = on\");\n  onPhase('timeout_setup');const timeouts=await prepare(client);\n  onPhase('prepared_identity');const prepared=await sample();\n  onPhase('begin_read_only');await client.query('BEGIN READ ONLY');transaction=true;\n  onPhase('transaction_identity');const inside=await sample();onPhase('continuity');verifyContinuity([first,prepared,inside]);\n  onPhase('rollback');await client.query('ROLLBACK');transaction=false;\n  return {check:'control095_effective_connection',ok:true,normal_cli_full_uri_used:true,exact_pool_options:true,effective_target_matches:true,verified_tls:true,direct_endpoint_dns_matches_peer:true,server_address_matches_peer:true,primary_pg17:true,user_matches_uri:true,backend_same_across_observed_phases:true,read_only_observed:true,migration_timeouts_ms:timeouts,ddl_executed:false,advisory_lock_requested:false,ledger_read:false,apply_authorized:false};\n }finally{\n  if(client){if(transaction&&!failed){try{await client.query('ROLLBACK');}catch{}}client.release(true);}\n  await pool.end();\n }\n}\nmodule.exports={FIXED_TARGET,POOL_OPTIONS,validateParameters,canonicalAddress,validateTlsAndAddress,validateObservation,verifyContinuity,inspectConnection};\n\nconst {createRequire}=require('node:module');\nconst {lookup}=require('node:dns/promises');\nconst requireControl=createRequire('/app/node_modules/relay-control/package.json');\nconst {Pool,Client}=requireControl('pg');\nlet finished=false,phase='module_setup';\nfunction refusal(error){if(!finished){finished=true;const code=typeof error?.code==='string'&&/^[A-Z0-9_]{2,32}$/.test(error.code)?error.code:null;process.stdout.write(JSON.stringify({check:'control095_effective_connection',ok:false,phase,reason:'preflight_refused',reason_code:code,raw_error_printed:false})+'\\n');}process.exit(1);}\nconst watchdog=setTimeout(refusal,20000);\nprocess.on('uncaughtException',refusal);process.on('unhandledRejection',refusal);\n(async()=>{\n try{\n  const {loadMigrationsDatabaseUrl}=await import('file:///app/node_modules/relay-control/dist/config.js');\n  const {prepareMigrationTimeouts}=await import('file:///app/node_modules/relay-control/dist/migration-timeouts.js');\n  phase='effective_connection';\n  const raw=loadMigrationsDatabaseUrl();\n  const options={connectionString:raw,...POOL_OPTIONS};\n  const parameters=new Client(options).connectionParameters;\n  // Validate the full parsed destination BEFORE any connection/authentication.\n  validateParameters(raw,parameters);\n  if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0')throw new Error('TLS policy refused');\n  const pool=new Pool(options);\n  const result=await inspectConnection({pool,raw,parameters,prepare:prepareMigrationTimeouts,lookup,onPhase:value=>{phase=value;}});\n  clearTimeout(watchdog);finished=true;process.stdout.write(JSON.stringify(result)+'\\n');\n }catch(error){refusal(error);}\n})();\n"
+            ],
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "resources": {
+              "requests": {
+                "cpu": "25m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "250m",
+                "memory": "128Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "database",
+                "mountPath": "/var/run/agent-relay/secrets",
+                "readOnly": true
+              },
+              {
+                "name": "postgres-ca",
+                "mountPath": "/etc/postgres-ca",
+                "readOnly": true
+              }
+            ],
+            "env": [
+              {
+                "name": "DATABASE_MIGRATIONS_URL_FILE",
+                "value": "/var/run/agent-relay/secrets/database-migrations-url"
+              },
+              {
+                "name": "NODE_EXTRA_CA_CERTS",
+                "value": "/etc/postgres-ca/ca.crt"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "database",
+            "secret": {
+              "secretName": "agent-relay-staging",
+              "defaultMode": 288,
+              "items": [
+                {
+                  "key": "database-migrations-url",
+                  "path": "database-migrations-url"
+                }
+              ]
+            }
+          },
+          {
+            "name": "postgres-ca",
+            "configMap": {
+              "name": "rds-ca",
+              "items": [
+                {
+                  "key": "ca.crt",
+                  "path": "ca.crt"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
