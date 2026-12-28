@@ -50,9 +50,11 @@ jobs:
           LOG_GROUP_INPUT: ${{ inputs.log-group }}
         run: |
           set -euo pipefail
-          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C tools rev-parse HEAD)" = "$TOOLS_REF" ]
+          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [ "$(git -C tools rev-parse HEAD)" = "$TOOLS_REF" ]
           [ "$DIAGNOSTIC_DIR" = environments/agentrelay-staging/diagnostics/claude-connection ]
-          [ "$APPROVAL_ENV" = agentrelay-staging ] && [ "$AWS_REGION_INPUT" = us-west-2 ]
+          [ "$APPROVAL_ENV" = agentrelay-staging ]
+          [ "$AWS_REGION_INPUT" = us-west-2 ]
           [ "$PROJECT" = agentrelay-staging-deploy-apply ]
           [ "$ROLE" = arn:aws:iam::299324001577:role/agentrelay-staging-deploy-github-apply ]
           [ "$BUCKET" = agentrelay-staging-deploy-299324001577 ]
@@ -73,11 +75,14 @@ jobs:
           LOG_GROUP: ${{ inputs.log-group }}
           PROJECT: ${{ inputs.project }}
           BUCKET: ${{ inputs.bucket }}
+          DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
         run: |
           set -euo pipefail
           tools/scripts/selfhost/ci-deploy-run.sh start "$PROJECT" "$BUCKET" \
             "apply-bundles/$RUN_ID.tgz" "$RUNNER_TEMP/connection-preflight.tgz" \
             "$RUNNER_TEMP/report" MODE=connection-preflight
+          python3 tools/scripts/selfhost/ci_connection_preflight.py verify-report \
+            "site/$DIAGNOSTIC_DIR" "$RUNNER_TEMP/report"
       - name: Retain sanitized diagnostic report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

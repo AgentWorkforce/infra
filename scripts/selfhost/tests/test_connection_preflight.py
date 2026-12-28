@@ -1,5 +1,6 @@
 """Offline fixed-probe transport checks; no cloud, cluster or DB connections."""
 import copy
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -194,6 +195,13 @@ class PreflightTest(unittest.TestCase):
                "spec": copy.deepcopy(job["spec"]["template"]["spec"])}
         if mutate_pod:
             pod["spec"]["containers"][0]["env"].append({"name": "PGHOST", "value": "other"})
+        pod["spec"]["volumes"][1]["configMap"]["defaultMode"] = 420
+
+        def metadata(*args):
+            nonlocal metadata_reads
+            metadata_reads += 1
+            return {"uid": "resource-uid", "resourceVersion":
+                    "2" if changed and metadata_reads > 2 else "1"}
 
         def invoke(args, **kwargs):
             nonlocal metadata_reads
@@ -206,10 +214,6 @@ class PreflightTest(unittest.TestCase):
                     "Engine": "postgres", "EngineVersion": "17.9",
                     "DBInstanceStatus": "available"}]}).encode()
             op = args[3]
-            if op == "get" and args[4] in ("secret", "configmap"):
-                metadata_reads += 1
-                version = "2" if changed and metadata_reads > 2 else "1"
-                return ("resource-uid " + version).encode()
             if op == "get" and "--ignore-not-found" in args:
                 return b"job/already-exists" if old_job else b""
             if op == "create":
@@ -229,7 +233,8 @@ class PreflightTest(unittest.TestCase):
                 return json.dumps(good_result()).encode()
             raise AssertionError("unexpected operation")
 
-        with patch.object(m, "invoke", side_effect=invoke), patch.dict(
+        with patch.object(m, "invoke", side_effect=invoke), patch.object(
+                m, "metadata", side_effect=metadata), patch.dict(
                 os.environ, {"MODE": "connection-preflight"}):
             try:
                 return m.run(root), calls
@@ -247,6 +252,97 @@ class PreflightTest(unittest.TestCase):
             self.assertEqual(sum(a[3:4] == ["create"] for a in calls if a[0] == "kubectl"), 1)
             self.assertFalse(any(any(x in a for x in ("delete", "apply", "patch", "helm", "snapshot"))
                                  for a in calls))
+
+    def test_admitted_configmap_default_and_no_extra_args(self):
+        job = json.loads(CANONICAL.read_text())
+        pod = {"metadata": {"ownerReferences": [{"kind": "Job", "uid": "uid", "controller": True}]},
+               "spec": copy.deepcopy(job["spec"]["template"]["spec"])}
+        pod["spec"]["volumes"][1]["configMap"]["defaultMode"] = 420
+        m.admitted_pod(job, pod, "uid")
+        for change in ("mode", "args"):
+            value = copy.deepcopy(pod)
+            if change == "mode":
+                value["spec"]["volumes"][1]["configMap"]["defaultMode"] = 511
+            else:
+                value["spec"]["containers"][0]["args"] = ["extra"]
+            with self.assertRaises(ValueError):
+                m.admitted_pod(job, value, "uid")
+
+    def test_metadata_requires_server_side_partial_object_no_fallback_or_annotations(self):
+        from unittest.mock import MagicMock
+        for kind in ("PartialObjectMetadata", "Secret"):
+            opener = MagicMock()
+            response = opener.open.return_value.__enter__.return_value
+            response.status = 200
+            payload = {
+                "apiVersion": "meta.k8s.io/v1", "kind": kind,
+                "metadata": {"uid": "resource-uid", "resourceVersion": "123",
+                             "annotations": {"private": "MUST_NOT_OUTPUT"}}}
+            if kind == "Secret":
+                payload["data"] = {"private": "MUST_NOT_OUTPUT"}
+            response.read.return_value = json.dumps(payload).encode()
+            with patch.object(m, "metadata_proxy", return_value=nullcontext("http://127.0.0.1:1234")), \
+                    patch.object(m.urllib.request, "build_opener", return_value=opener):
+                if kind == "Secret":
+                    with self.assertRaises(ValueError):
+                        m.metadata("agent-relay-staging", "secret", "agent-relay-staging")
+                else:
+                    self.assertEqual(m.metadata("agent-relay-staging", "secret", "agent-relay-staging"),
+                                     {"uid": "resource-uid", "resourceVersion": "123"})
+            request = opener.open.call_args[0][0]
+            self.assertEqual(request.get_header("Accept"),
+                             "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1")
+            self.assertEqual(opener.open.call_count, 1)
+
+    def test_metadata_proxy_is_loopback_restricted_and_always_cleaned_up(self):
+        from unittest.mock import MagicMock
+        for fail in (False, True):
+            with tempfile.TemporaryFile() as output:
+                output.write(b"Starting to serve on 127.0.0.1:32123\n")
+                output.seek(0)
+                process = MagicMock(stdout=output)
+                with patch.object(m.subprocess, "Popen", return_value=process) as start:
+                    try:
+                        with m.metadata_proxy() as origin:
+                            self.assertEqual(origin, "http://127.0.0.1:32123")
+                            if fail:
+                                raise ValueError("fixture failure")
+                    except ValueError:
+                        self.assertTrue(fail)
+                arguments = start.call_args[0][0]
+                self.assertIn("--address=127.0.0.1", arguments)
+                self.assertIn("--port=0", arguments)
+                self.assertIn("--reject-methods=POST,PUT,PATCH,DELETE", arguments)
+                self.assertTrue(any(a.startswith("--accept-paths=^/api/v1/namespaces/agent-relay-staging/")
+                                    for a in arguments))
+                process.terminate.assert_called_once()
+                process.wait.assert_called_once_with(timeout=3)
+
+    def test_fetched_report_is_required_and_bound_to_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = fixture(root)
+            report, _ = self.drive(root)
+            out = root / "report"
+            out.mkdir()
+            (out / "log.txt").write_text(m.LOG_RECEIPT)
+            with self.assertRaises(ValueError):
+                m.verify_report(env, out)
+            (out / "connection-preflight.json").write_text(json.dumps(report))
+            m.verify_report(env, out)
+            for change in ("diagnostic", "ok", "scope", "probe"):
+                value = copy.deepcopy(report)
+                if change == "diagnostic":
+                    value["diagnostic"]["job_sha256"] = "f" * 64
+                elif change == "ok":
+                    value["ok"] = False
+                elif change == "scope":
+                    value["future_migration_authorized"] = True
+                else:
+                    value["probe"]["verified_tls"] = False
+                (out / "connection-preflight.json").write_text(json.dumps(value))
+                with self.assertRaises(ValueError):
+                    m.verify_report(env, out)
 
     def test_rotation_admission_drift_uncertain_create_and_existing_job_never_retry(self):
         for options in ({"changed": True}, {"mutate_pod": True}, {"uncertain": True}, {"old_job": True}):

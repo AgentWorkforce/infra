@@ -40,12 +40,18 @@ transport; its plan-only capacity retry does not apply.
 
 Before creation the controller checks the effective AWS account, the RDS
 instance's exact direct endpoint/port and PostgreSQL17 availability, and named
-Secret/CA UID and resourceVersion metadata. It creates exactly one reviewed
+Secret/CA UID and resourceVersion metadata, requested as server-side
+PartialObjectMetadata through a temporary, loopback-only kubectl proxy restricted
+to those two named resources. It refuses full-object fallback and retains no
+annotations. The proxy is terminated by its owner on every exit.
+It creates exactly one reviewed
 Job, checks completion, owner UID and admitted Pod inputs, reads only that
 container's bounded JSON result, and rechecks Secret/CA metadata. Drift,
 unverifiable admission, unknown completion or unexpected results invalidate
 the observation. No credential value or raw diagnostic error enters logs or
-the retained report.
+the retained report. GitHub also parses the downloaded JSON and checks its
+descriptor binding and every required success/scope fact; log.txt alone cannot
+establish diagnostic success.
 
 Metadata stability is conditional on no rotation. ResourceVersion alone
 cannot identify a projected volume revision during concurrent rotation.

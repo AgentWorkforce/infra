@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Fixed connection-probe transport. No deployment, DDL, snapshot or retry path."""
 import argparse
+from contextlib import contextmanager
+import copy
 import gzip
 import hashlib
 import io
@@ -8,9 +10,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tarfile
+import urllib.request
 
 KIND = "control-effective-migration-connection-v1"
 SHA = re.compile(r"[a-f0-9]{64}")
@@ -20,6 +24,8 @@ RESULT_FLAGS = (
     "primary_pg17", "user_matches_uri", "backend_same_across_observed_phases",
     "read_only_observed",
 )
+SCOPE_FLAGS = ("ddl_executed", "advisory_lock_requested", "ledger_read", "apply_authorized")
+LOG_RECEIPT = "Fixed connection preflight passed; future migration is not authorized.\n"
 
 
 def require(condition, category):
@@ -131,13 +137,62 @@ def kube(namespace, *args, **kwargs):
     return invoke(["kubectl", "-n", namespace, *args], **kwargs)
 
 
+@contextmanager
+def metadata_proxy():
+    # Let kubectl retain/authenticate its own credentials. No kubeconfig token
+    # extraction, credential output or general proxy service is needed.
+    process = subprocess.Popen([
+        "kubectl", "proxy", "--address=127.0.0.1", "--port=0",
+        "--accept-hosts=^127[.]0[.]0[.]1$",
+        "--accept-paths=^/api/v1/namespaces/agent-relay-staging/(secrets/agent-relay-staging|configmaps/rds-ca)$",
+        "--reject-methods=POST,PUT,PATCH,DELETE"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        ready, _, _ = select.select([process.stdout], [], [], 5)
+        require(ready, "metadata_proxy_start")
+        line = os.read(process.stdout.fileno(), 256).decode().strip()
+        match = re.fullmatch(r"Starting to serve on 127[.]0[.]0[.]1:([0-9]{1,5})", line)
+        require(match and 0 < int(match[1]) <= 65535, "metadata_proxy_address")
+        yield "http://127.0.0.1:" + match[1]
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+        process.stdout.close()
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError("metadata_redirect_refused")
+
+
 def metadata(namespace, kind, name):
-    raw = kube(namespace, "get", kind, name, "-o",
-               'jsonpath={.metadata.uid}{" "}{.metadata.resourceVersion}')
-    parts = raw.decode().split()
-    require(len(parts) == 2 and all(re.fullmatch(r"[A-Za-z0-9-]+", p) for p in parts),
-            "resource_metadata")
-    return {"uid": parts[0], "resourceVersion": parts[1]}
+    require(namespace == "agent-relay-staging" and (kind, name) in
+            (("secret", "agent-relay-staging"), ("configmap", "rds-ca")), "metadata_target")
+    plural = {"secret": "secrets", "configmap": "configmaps"}[kind]
+    with metadata_proxy() as origin:
+        request = urllib.request.Request(
+            origin + "/api/v1/namespaces/" + namespace + "/" + plural + "/" + name,
+            headers={"Accept": "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"})
+        # No full-object fallback, redirect or process HTTP proxy. An API server
+        # that does not support PartialObjectMetadata must fail this diagnostic.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        with opener.open(request, timeout=5) as response:
+            require(response.status == 200, "metadata_status")
+            raw = response.read(65537)
+            require(len(raw) <= 65536, "metadata_size")
+            value = json.loads(raw)
+    require(set(value) == {"kind", "apiVersion", "metadata"} and
+            value.get("kind") == "PartialObjectMetadata" and
+            value.get("apiVersion") == "meta.k8s.io/v1", "metadata_only_response")
+    obj = value["metadata"]
+    require(all(isinstance(obj.get(k), str) and re.fullmatch(r"[A-Za-z0-9-]+", obj[k])
+                for k in ("uid", "resourceVersion")), "resource_metadata")
+    # Never retain annotations, labels, managed fields or any other body field.
+    return {k: obj[k] for k in ("uid", "resourceVersion")}
 
 
 def admitted_pod(job, pod, uid):
@@ -152,8 +207,14 @@ def admitted_pod(job, pod, uid):
     for field in ("command", "image", "name", "env", "volumeMounts", "securityContext", "resources"):
         require(actual["containers"][0].get(field) == expected["containers"][0].get(field),
                 "admitted_container")
+    require(actual["containers"][0].get("args", []) ==
+            expected["containers"][0].get("args", []), "admitted_args")
     require(not actual["containers"][0].get("envFrom"), "admitted_environment")
-    require(actual["volumes"] == expected["volumes"], "admitted_volumes")
+    volumes = copy.deepcopy(expected["volumes"])
+    for volume in volumes:
+        if "configMap" in volume:
+            volume["configMap"].setdefault("defaultMode", 420)
+    require(actual["volumes"] == volumes, "admitted_volumes")
     # Admission may add other defaults; the reviewed restrictions must survive.
     require(all(actual["securityContext"].get(k) == v
                 for k, v in expected["securityContext"].items()), "admitted_security")
@@ -170,10 +231,9 @@ def valid_result(value):
                          ("transaction_timeout", 30000)):
         number = value["migration_timeouts_ms"][key]
         require(type(number) is int and 0 < number <= ceiling, "timeout_bounds")
-    require(all(value.get(k) is False for k in
-                ("ddl_executed", "advisory_lock_requested", "ledger_read", "apply_authorized")),
+    require(all(value.get(k) is False for k in SCOPE_FLAGS),
             "probe_scope")
-    return {k: value[k] for k in ("check", "ok", *RESULT_FLAGS, "migration_timeouts_ms")}
+    return {k: value[k] for k in ("check", "ok", *RESULT_FLAGS, "migration_timeouts_ms", *SCOPE_FLAGS)}
 
 
 def run(root):
@@ -221,11 +281,30 @@ def run(root):
     require(before == after, "inputs_changed_invalidate")
     # Metadata stability is conditional on no rotation; it cannot prove a
     # projected volume's exact revision during a concurrent rotation.
-    report = {"kind": KIND, "ok": True, "job_uid": uid, "inputs": after,
+    report = {"kind": KIND, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
               "probe": result, "input_stability_observed": True,
               "rotation_invalidates": True, "future_migration_authorized": False,
               "cleanup": "Job TTL 300s; no manual deletion or retry"}
     return report
+
+
+def verify_report(directory, report_directory):
+    manifest = read_json(directory / "diagnostic.json")
+    report = read_json(report_directory / "connection-preflight.json")
+    require(report.get("kind") == KIND and report.get("ok") is True and
+            report.get("diagnostic") == manifest, "report_binding")
+    require(report.get("input_stability_observed") is True and
+            report.get("rotation_invalidates") is True and
+            report.get("future_migration_authorized") is False, "report_scope")
+    require(isinstance(report.get("job_uid"), str) and
+            re.fullmatch(r"[A-Za-z0-9-]+", report["job_uid"]), "report_job")
+    for item in ("secret", "ca"):
+        value = report["inputs"][item]
+        require(set(value) == {"uid", "resourceVersion"} and
+                all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]+", v)
+                    for v in value.values()), "report_inputs")
+    valid_result(report["probe"])
+    require((report_directory / "log.txt").read_text() == LOG_RECEIPT, "report_log")
 
 
 def main():
@@ -237,10 +316,15 @@ def main():
     make.add_argument("destination", type=Path)
     execute = commands.add_parser("run")
     execute.add_argument("root", type=Path)
+    verify = commands.add_parser("verify-report")
+    verify.add_argument("directory", type=Path)
+    verify.add_argument("report_directory", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "bundle":
             print(bundle(args.directory, args.tools, args.destination))
+        elif args.command == "verify-report":
+            verify_report(args.directory, args.report_directory)
         else:
             report = run(args.root)
             directory = Path(os.environ["REPORT_DIR"])
@@ -248,8 +332,7 @@ def main():
             (directory / "connection-preflight.json").write_text(json.dumps(report, indent=2) + "\n")
             # The shared GitHub transport requires log.txt as its completion
             # receipt. Keep it sanitized; never copy raw subprocess output.
-            (directory / "log.txt").write_text(
-                "Fixed connection preflight passed; future migration is not authorized.\n")
+            (directory / "log.txt").write_text(LOG_RECEIPT)
             print(json.dumps({"kind": KIND, "ok": True, "future_migration_authorized": False}))
     except Exception:
         # Do not include exceptions from a credential, kube object or driver.
