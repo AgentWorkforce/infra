@@ -1,9 +1,4 @@
-{{- $p := .Values.pluginRunner -}}
-{{- range $flag := list "enabled" "enqueueCompleted" "liveWrites" -}}
-{{- if not (kindIs "bool" (get $p $flag)) -}}
-{{- fail (printf "sessions-pipeline-worker: pluginRunner.%s must be a boolean" $flag) -}}
-{{- end -}}
-{{- end -}}
+{{- $p := include "sessions-pipeline-worker.pluginRunner" . | fromJson -}}
 {{- if and $p.enqueueCompleted (not (and $p.enabled .Values.sessionAnalysis.enabled)) -}}
 {{- fail "sessions-pipeline-worker: pluginRunner.enqueueCompleted requires the plugin runner and session analysis" -}}
 {{- end -}}
@@ -18,8 +13,13 @@
 {{- fail "sessions-pipeline-worker: pluginRunner.imageDigest requires a pinned services image with plugin-runner" -}}
 {{- end -}}
 {{- range $rule := list "dnsTo" "databaseTo" "controlTo" -}}
-{{- if empty (get $p.egress $rule) -}}
-{{- fail (printf "sessions-pipeline-worker: pluginRunner.egress.%s must list explicit destinations" $rule) -}}
+{{- $peers := get ($p.egress | default dict) $rule -}}
+{{- $error := printf "sessions-pipeline-worker: pluginRunner.egress.%s must list explicit destinations" $rule -}}
+{{- if or (not (kindIs "slice" $peers)) (empty $peers) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- range $peer := $peers -}}
+{{- include "sessions-pipeline-worker.pluginRunnerEgressPeer" (dict "peer" $peer "error" $error) -}}
 {{- end -}}
 {{- end -}}
 {{- range $port := list "databasePort" "controlPort" -}}
@@ -60,6 +60,15 @@ spec:
       {{- include "sessions-pipeline-worker.pullSecrets" . | nindent 6 }}
       {{- with .Values.podSecurityContext }}
       securityContext: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: plugin-runner

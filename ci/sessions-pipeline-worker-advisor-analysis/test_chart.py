@@ -1,5 +1,6 @@
 """coordination-advisor and session-analysis: default off, dormant, enabled, refusals."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -27,12 +28,19 @@ def merge(a, b):
 
 
 class AdvisorAnalysis(unittest.TestCase):
-    def render(self, overrides=None, fail=None):
+    def render(self, overrides=None, fail=None, saved_defaults=None):
         v = merge(yaml.safe_load(BASE.read_text()), overrides or {})
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "values.yaml"
             p.write_text(yaml.safe_dump(v))
-            r = subprocess.run(["helm", "template", "ci", str(CHART), "-n", "ci", "-f", str(p)], text=True, capture_output=True)
+            chart = CHART
+            if saved_defaults is not None:
+                # Helm --reuse-values uses the installed chart's values as the
+                # new chart defaults, so newly added keys can be absent.
+                chart = Path(folder) / CHART.name
+                shutil.copytree(CHART, chart)
+                (chart / "values.yaml").write_text(saved_defaults)
+            r = subprocess.run(["helm", "template", "ci", str(chart), "-n", "ci", "-f", str(p)], text=True, capture_output=True)
         if fail:
             self.assertNotEqual(r.returncode, 0, "rendered but should fail: " + fail)
             self.assertIn(fail, r.stderr)
@@ -60,6 +68,21 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertIsNone(self.env(docs, "plugin-runner"))
         self.assertFalse([d for d in docs if "plugin-runner" in d["metadata"]["name"]])
 
+    def test_linear_plugin_missing_from_reused_0_7_26_values(self):
+        defaults = subprocess.check_output([
+            "git", "show", "sessions-pipeline-worker-0.7.26:charts/sessions-pipeline-worker/values.yaml",
+        ], cwd=ROOT, text=True)
+        self.assertNotIn("pluginRunner", yaml.safe_load(defaults))
+        for override in [{}, {"pluginRunner": {"enabled": False}}]:
+            with self.subTest(override=override):
+                docs = self.render({**override, "sessionAnalysis": ANALYSIS}, saved_defaults=defaults)
+                self.assertIsNone(self.env(docs, "plugin-runner"))
+                self.assertNotIn("PIPELINE_PLUGIN_LINEAR_ENABLED", self.env(docs, "session-analysis"))
+        for flag in ["enabled", "enqueueCompleted", "liveWrites"]:
+            with self.subTest(flag=flag):
+                self.render({"pluginRunner": {flag: "false"}}, saved_defaults=defaults,
+                            fail=f"pluginRunner.{flag} must be a boolean")
+
     def test_linear_plugin_uses_only_dedicated_secret_and_egress(self):
         opts = {"enabled": True, "imageDigest": "sha256:" + "b" * 64, "orgId": "org-a",
                 "workspaceId": "workspace-a", "controlOrigin": "https://control.example.test",
@@ -67,7 +90,17 @@ class AdvisorAnalysis(unittest.TestCase):
                 "egress": {"dnsTo": [{"namespaceSelector": {"matchLabels": {"name": "kube-system"}}}],
                            "databaseTo": [{"ipBlock": {"cidr": "192.0.2.10/32"}}],
                            "controlTo": [{"ipBlock": {"cidr": "192.0.2.11/32"}}]}}
-        docs = self.render({"pluginRunner": opts})
+        scheduling = {
+            "nodeSelector": {"workload": "sessions"},
+            "tolerations": [{"key": "workload", "operator": "Equal", "value": "sessions", "effect": "NoSchedule"}],
+            "affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                {"matchExpressions": [{"key": "workload", "operator": "In", "values": ["sessions"]}]},
+            ]}}},
+        }
+        docs = self.render({"pluginRunner": opts, **scheduling})
+        pod = next(d["spec"]["template"]["spec"] for d in docs if d["kind"] == "Deployment"
+                   and d["spec"]["template"]["spec"]["containers"][0]["name"] == "plugin-runner")
+        self.assertEqual({key: pod[key] for key in scheduling}, scheduling)
         env = self.env(docs, "plugin-runner")
         self.assertEqual(env["LINEAR_PLUGIN_LIVE_WRITES"], "false")
         self.assertEqual(env["LINEAR_PLUGIN_DATABASE_URL"]["secretKeyRef"], {"name": "linear-runner", "key": "databaseUrl"})
@@ -78,7 +111,11 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertEqual(policy["spec"]["ingress"], [])
         analysis = self.env(self.render({"pluginRunner": {**opts, "enqueueCompleted": True}, "sessionAnalysis": ANALYSIS}), "session-analysis")
         self.assertEqual(analysis["PIPELINE_PLUGIN_LINEAR_ENABLED"], "true")
-        self.render({"pluginRunner": {**opts, "egress": {**opts["egress"], "controlTo": []}}}, fail="must list explicit destinations")
+        for peers in ([], [{}], [{"namespaceSelector": {}}], [{"podSelector": {"matchLabels": {}}}],
+                      [{"ipBlock": {"cidr": "0.0.0.0/0"}}], [{"ipBlock": {"cidr": "::/0"}}]):
+            with self.subTest(peers=peers):
+                self.render({"pluginRunner": {**opts, "egress": {**opts["egress"], "controlTo": peers}}},
+                            fail="pluginRunner.egress.controlTo must list explicit destinations")
         self.render({"pluginRunner": {**opts, "controlOrigin": "http://control.example.test"}}, fail="requires a bare HTTPS origin")
 
     def test_advisor_dormant_then_enabled(self):

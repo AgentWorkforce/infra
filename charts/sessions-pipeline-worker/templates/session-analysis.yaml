@@ -1,6 +1,7 @@
 {{- include "sessions-pipeline-worker.validate" . -}}
 {{- $s := .Values.sessionAnalysis -}}
 {{- if $s.enabled }}
+{{- $plugin := include "sessions-pipeline-worker.pluginRunner" . | fromJson -}}
 {{- $component := "session-analysis" -}}
 {{- $analysisImage := $s.image | default dict -}}
 {{- $t := include "sessions-pipeline-worker.sessionAnalysisTls" . | fromJson }}
@@ -82,7 +83,7 @@ spec:
           image: {{ include "sessions-pipeline-worker.analysisImage" . | quote }}
           imagePullPolicy: {{ $analysisImage.pullPolicy | default .Values.image.pullPolicy }}
           env:
-            {{- if .Values.pluginRunner.enqueueCompleted }}
+            {{- if $plugin.enqueueCompleted }}
             - { name: PIPELINE_PLUGIN_LINEAR_ENABLED, value: "true" }
             {{- end }}
             - { name: SERVICE, value: "session-analysis" }

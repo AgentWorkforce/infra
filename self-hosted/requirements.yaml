@@ -8606,12 +8606,14 @@ entries:
     title: Linear plugin runner
     chart: sessions-pipeline-worker
     description: |
-      Starts only when pluginRunner.enabled is true. The runner uses a dedicated
+      Set worker.pluginRunner.enabled on sessions-pipeline or pluginRunner.enabled
+      on a standalone sessions-pipeline-worker install. The runner uses a dedicated
       bulls96_plugin_runner HoopDb login, a tenant-bound relay-control bearer,
       and explicit DNS, database and Control egress. Control owns the Linear
       credential. A pinned services image must contain the runner entry point.
       Completion intake and live writes are separate options and default off.
     values: [pluginRunner.*]
+    values_prefix: { selfhost-postgres: worker, external-selfhosted: worker, aws-rds-native: worker, external-rds: worker }
     env: [LINEAR_PLUGIN_RUNNER_ENABLED, LINEAR_PLUGIN_LIVE_WRITES, LINEAR_PLUGIN_ORG_ID, LINEAR_PLUGIN_WORKSPACE_ID, LINEAR_PLUGIN_CONTROL_ORIGIN, LINEAR_PLUGIN_DATABASE_URL, LINEAR_PLUGIN_CONTROL_BEARER, PIPELINE_PLUGIN_LINEAR_ENABLED]
     profiles: [selfhost-postgres, external-selfhosted, aws-rds-native, external-rds]
     provided_by: operator
