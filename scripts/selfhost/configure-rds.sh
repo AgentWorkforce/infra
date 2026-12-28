@@ -857,7 +857,14 @@ verify_saved_logins() {
 #     still refuses an owner on another host or an unwritten owner.
 #   - A lock from another host, or one whose owner is not written yet, is never
 #     broken. Release removes the lock only while it still holds our token.
-REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN="" REKEY_GUARD_ERROR=""
+#   - Installers from before the guard (release-pinned copies sharing this
+#     STATE_DIR) recover a dead owner only while holding the directory
+#     $lock.takeover, and do not take the guard. A takeover here therefore also
+#     creates $lock.takeover (os.mkdir, before the final owner check) and keeps it
+#     until the replacement owner is published, so the two never interleave. An
+#     existing $lock.takeover is ambiguous (an older run mid-recovery, or one that
+#     died there): the takeover is refused, never guessed.
+REKEY_LOCK_HELD="" REKEY_LOCK_TOKEN="" REKEY_GUARD_ERROR="" REKEY_TAKEOVER_GATE=""
 rekey_guard_acquire() { # <wait>: 0 refuses a busy guard; 1 waits up to 10 s
   local guard="$STATE_DIR/rekey.lock.guard" attempt rc
   REKEY_GUARD_ERROR=unusable
@@ -905,7 +912,14 @@ PYLOCK
   return 2
 }
 rekey_guard_release() { exec 9>&-; }
+rekey_takeover_gate_release() { # only the gate this run created
+  [[ -n "$REKEY_TAKEOVER_GATE" ]] || return 0
+  rmdir "$REKEY_TAKEOVER_GATE" 2>/dev/null \
+    || printf 'WARNING: could not remove the takeover gate %s; dead-owner recovery refuses until it is removed by hand\n' "$REKEY_TAKEOVER_GATE" >&2
+  REKEY_TAKEOVER_GATE=""
+}
 rekey_lock_refuse() { # called only while the guard is held
+  rekey_takeover_gate_release
   rekey_guard_release
   die "$*"
 }
@@ -946,6 +960,8 @@ rekey_lock_acquire() {
       REKEY_LOCK_HELD="$lock"
       { printf '%s\n' "$REKEY_LOCK_TOKEN" >"$lock/owner.tmp" && mv -f "$lock/owner.tmp" "$lock/owner"; } \
         || rekey_lock_refuse "could not write the re-key lock $lock; nothing was changed"
+      # Published: an older installer now sees a live owner, so its gate can go.
+      rekey_takeover_gate_release
       rekey_guard_release
       return 0
     else
@@ -954,6 +970,17 @@ rekey_lock_acquire() {
     owner="$(cat "$lock/owner" 2>/dev/null || true)"
     rekey_lock_owner_dead "$owner" \
       || rekey_lock_refuse "another configure-rds.sh run on this STATE_DIR holds the re-key lock $lock (${owner:-its owner is still being written}). Wait for it to finish; if that run is gone, remove $lock and rerun. Nothing was changed"
+    # The guard holds current contenders out; the legacy gate holds older ones
+    # out, from before the final owner check until the replacement is published.
+    if [[ -z "$REKEY_TAKEOVER_GATE" ]]; then
+      if rekey_lock_mkdir "$lock.takeover"; then
+        REKEY_TAKEOVER_GATE="$lock.takeover"
+      elif [[ "$?" == 1 ]]; then
+        rekey_lock_refuse "another run (possibly an older configure-rds.sh) is recovering the re-key lock $lock: $lock.takeover exists. Rerun once it is done; if no run is, check that $lock/owner is gone or dead, remove $lock.takeover, and rerun. Nothing was changed"
+      else
+        rekey_lock_refuse "could not create the takeover gate $lock.takeover; nothing was changed"
+      fi
+    fi
     # The guard holds all local contenders out while we recheck the owner.
     again="$(cat "$lock/owner" 2>/dev/null || true)"
     if [[ "$again" == "$owner" ]]; then
