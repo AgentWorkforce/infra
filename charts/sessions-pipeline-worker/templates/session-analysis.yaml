@@ -82,6 +82,9 @@ spec:
           image: {{ include "sessions-pipeline-worker.analysisImage" . | quote }}
           imagePullPolicy: {{ $analysisImage.pullPolicy | default .Values.image.pullPolicy }}
           env:
+            {{- if .Values.pluginRunner.enqueueCompleted }}
+            - { name: PIPELINE_PLUGIN_LINEAR_ENABLED, value: "true" }
+            {{- end }}
             - { name: SERVICE, value: "session-analysis" }
             - { name: OTEL_SERVICE_NAME, value: "session-analysis" }
             {{- /* Same configured-or-blank rule as the other workers: the image bakes a local-stack collector address. */}}

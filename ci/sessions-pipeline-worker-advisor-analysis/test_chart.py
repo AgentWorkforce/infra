@@ -55,6 +55,32 @@ class AdvisorAnalysis(unittest.TestCase):
         self.assertIsNone(self.env(docs, "session-analysis"))
         self.assertFalse([d for d in docs if "COORDINATION_ADVISOR" in yaml.safe_dump(d) or "SESSION_ANALYSIS" in yaml.safe_dump(d)])
 
+    def test_linear_plugin_is_dormant_by_default(self):
+        docs = self.render()
+        self.assertIsNone(self.env(docs, "plugin-runner"))
+        self.assertFalse([d for d in docs if "plugin-runner" in d["metadata"]["name"]])
+
+    def test_linear_plugin_uses_only_dedicated_secret_and_egress(self):
+        opts = {"enabled": True, "imageDigest": "sha256:" + "b" * 64, "orgId": "org-a",
+                "workspaceId": "workspace-a", "controlOrigin": "https://control.example.test",
+                "existingSecret": "linear-runner",
+                "egress": {"dnsTo": [{"namespaceSelector": {"matchLabels": {"name": "kube-system"}}}],
+                           "databaseTo": [{"ipBlock": {"cidr": "192.0.2.10/32"}}],
+                           "controlTo": [{"ipBlock": {"cidr": "192.0.2.11/32"}}]}}
+        docs = self.render({"pluginRunner": opts})
+        env = self.env(docs, "plugin-runner")
+        self.assertEqual(env["LINEAR_PLUGIN_LIVE_WRITES"], "false")
+        self.assertEqual(env["LINEAR_PLUGIN_DATABASE_URL"]["secretKeyRef"], {"name": "linear-runner", "key": "databaseUrl"})
+        self.assertEqual(env["LINEAR_PLUGIN_CONTROL_BEARER"]["secretKeyRef"], {"name": "linear-runner", "key": "controlBearer"})
+        self.assertEqual({key for key in env if "TOKEN" in key or "SECRET" in key or key == "HOOPDB_URL"}, set())
+        policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and "plugin-runner" in d["metadata"]["name"])
+        self.assertEqual(len(policy["spec"]["egress"]), 3)
+        self.assertEqual(policy["spec"]["ingress"], [])
+        analysis = self.env(self.render({"pluginRunner": {**opts, "enqueueCompleted": True}, "sessionAnalysis": ANALYSIS}), "session-analysis")
+        self.assertEqual(analysis["PIPELINE_PLUGIN_LINEAR_ENABLED"], "true")
+        self.render({"pluginRunner": {**opts, "egress": {**opts["egress"], "controlTo": []}}}, fail="must list explicit destinations")
+        self.render({"pluginRunner": {**opts, "controlOrigin": "http://control.example.test"}}, fail="requires a bare HTTPS origin")
+
     def test_advisor_dormant_then_enabled(self):
         e = self.env(self.render({"components": {"coordination-advisor": {"enabled": True}}}), "coordination-advisor")
         self.assertEqual(e["SERVICE"], "coordination-advisor")
