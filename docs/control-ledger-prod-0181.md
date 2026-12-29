@@ -27,9 +27,10 @@ lock. Each run needs the owner's own authorization.
 ## Set the target
 
 `TARGET` in the controller names the database that the migration Secret must
-point to. It starts with the value of the earlier checks: the direct host,
-port 5432. The connection check found that the Secret holds something else
-(`target_mismatch`), so expect that result until `TARGET` is corrected.
+point to: the session pooler, port 5432. The first run (2026-12-29) still
+expected the direct host and ended in `target_mismatch`, without connecting.
+Its receipt showed the right project and database at a pooler host, and
+`TARGET` now holds that host's hash.
 
 | Field | Value |
 | --- | --- |
