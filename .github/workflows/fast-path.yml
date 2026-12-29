@@ -687,7 +687,7 @@ jobs:
           tee "$RUNNER_TEMP/classifier-results"
         # Each case emits its numbered receipt only after its assertion and rollback.
         diff -u <(seq 1 24) <(sed -nE 's/^ok ([0-9]+) - .+$/\1/p' "$RUNNER_TEMP/classifier-results")
-    - name: Exercise direct staging ledger SQL on a separate disposable PG17 cluster
+    - name: Exercise staging and production ledger SQL on a separate disposable PG17 cluster
       env:
         POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         RUN_DISPOSABLE_LEDGER_PG: '1'
@@ -695,6 +695,7 @@ jobs:
         set -euo pipefail
         test -n "$POSTGRES_CONTAINER"
         python3 -B scripts/selfhost/tests/test_ledger_staging_four.py LedgerTest.test_disposable_ledger_sql -v
+        python3 -B scripts/selfhost/tests/test_ledger_prod_0181.py LedgerTest.test_disposable_ledger_sql -v
     env:
       HELM_VERSION: v4.3.1
       KUBECONFORM_VERSION: v0.8.0
@@ -835,6 +836,8 @@ jobs:
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_preflight.py' -v
     - name: Direct staging ledger observation tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_staging_four.py' -v
+    - name: Production ledger check tests
+      run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_prod_0181.py' -v
     - name: CI Terraform script tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_terraform.py' -v
     - name: RDS eraser role with a non-superuser owner
