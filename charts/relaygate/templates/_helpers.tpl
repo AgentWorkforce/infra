@@ -182,9 +182,9 @@ refuses any other with a client certificate). Empty when off. */ -}}
 {{- $writers := include "relaygate.sessionAccessWriters" . | fromJson -}}
 {{- if not (index $writers "RELAYGATE_SESSION_DEFAULTS_SECRET").name }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionDefaultsSecret, with which relay-control writes the default" }}{{ end -}}
 {{- $id := printf "%s/%s" (toString $ref.name) (toString $ref.key) -}}
-{{- $values := .Values -}}
-{{- range $name, $other := $values.secrets }}
-{{- if and (ne $name "sessionCreatedSecret") (kindIs "map" $other) (dig "name" "" $other) (eq $id (printf "%s/%s" (toString $other.name) (toString (dig "key" "" $other)))) }}{{ fail (printf "relaygate: secrets.sessionCreatedSecret must be a different Secret key from secrets.%s" $name) }}{{ end -}}
+{{- $others := dict "relaycastWorkspaceKey" .Values.secrets.relaycastWorkspaceKey "relaygateSecret" .Values.secrets.relaygateSecret "sessionsToken" .Values.secrets.sessionsToken "claimCheckToken" .Values.secrets.claimCheckToken "shepherdHistorySecret" .Values.secrets.shepherdHistorySecret "adminToken" .Values.secrets.adminToken "relaycontrolIntrospectSecret" .Values.secrets.relaycontrolIntrospectSecret "sessionsInternalSecret" .Values.secrets.sessionsInternalSecret "sessionRecoverySecret" .Values.secrets.sessionRecoverySecret "sessionRecoverySecretPrevious" .Values.secrets.sessionRecoverySecretPrevious "sessionDefaultsSecret" .Values.secrets.sessionDefaultsSecret "sessionDefaultsSecretPrevious" .Values.secrets.sessionDefaultsSecretPrevious "anthropicApiKey" .Values.secrets.anthropicApiKey -}}
+{{- range $name, $other := $others }}
+{{- if and (kindIs "map" $other) (dig "name" "" $other) (eq $id (printf "%s/%s" (toString $other.name) (toString (dig "key" "" $other)))) }}{{ fail (printf "relaygate: secrets.sessionCreatedSecret must be a different Secret key from secrets.%s" $name) }}{{ end -}}
 {{- end }}
 {{- end }}
 {{- end }}
