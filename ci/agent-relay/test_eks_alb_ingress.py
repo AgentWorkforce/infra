@@ -697,6 +697,9 @@ class EksReadinessRoute(unittest.TestCase):
         result = self.render(READINESS, env={}, extraEdges=[pattern_edge('public.example.com')])
         docs, _ = self.route(result)
         self.assertEqual([d['metadata']['name'] for d in docs], ['agent-relay', 'agent-relay-public', 'agent-relay-readiness'])
+        for doc in docs:
+            self.assertEqual(doc['metadata']['annotations']['alb.ingress.kubernetes.io/ssl-policy'],
+                             'ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09', doc['metadata']['name'])
 
     def test_validates_against_the_kubernetes_schema(self):
         _, doc = self.route(self.render(READINESS))

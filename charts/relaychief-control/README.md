@@ -73,7 +73,7 @@ pod policy does not admit). The ALB's default health check path is `/`, which
 this service answers with 404, so set
 `alb.ingress.kubernetes.io/healthcheck-path` to `/healthz`. Also set
 `alb.ingress.kubernetes.io/ssl-policy` (the example uses
-`ELBSecurityPolicy-TLS13-1-2-2021-06`): this chart's Ingress creates its own
+`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`): this chart's Ingress creates its own
 ALB, and without the annotation the AWS Load Balancer Controller gives the
 HTTPS listener `ELBSecurityPolicy-2016-08`, which still accepts TLS 1.0 and
 1.1. Adding it to a running release changes the listener in place. `ingressFrom`
