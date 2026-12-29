@@ -70,26 +70,26 @@ export class McpClient {
     this.#tokens = tokens;
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async callTool(name: string, args: Record<string, unknown>, preserveEnvelope = false): Promise<unknown> {
     if (!this.#session) await this.#initialize();
     try {
-      return await this.#toolCall(name, args);
+      return await this.#toolCall(name, args, preserveEnvelope);
     } catch (err) {
       // Session expired on the server: start a new one once.
       if ((err as { status?: number }).status === 404 || (err as { status?: number }).status === 400) {
         this.#session = null;
         this.#protocolVersion = null;
         await this.#initialize();
-        return this.#toolCall(name, args);
+        return this.#toolCall(name, args, preserveEnvelope);
       }
       throw err;
     }
   }
 
-  async #toolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async #toolCall(name: string, args: Record<string, unknown>, preserveEnvelope: boolean): Promise<unknown> {
     const r = (await this.#rpc("tools/call", { name, arguments: args })) as { isError?: boolean; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
     if (r?.isError) throw new McpToolError(r.content?.map((c) => c.text ?? "").join(" ").slice(0, 500) || "tool error", name);
-    return r?.structuredContent ?? r;
+    return preserveEnvelope ? r : r?.structuredContent ?? r;
   }
 
   async #initialize(): Promise<void> {

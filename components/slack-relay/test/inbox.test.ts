@@ -313,3 +313,25 @@ test("a stalled MCP stream is cancelled, other threads progress and same-thread 
   await tick();
   assert.deepEqual(states(), ["held", "queued", "handled"]);
 });
+
+test("durable ingest rejects conflicting, unrelated and nested receipts", async () => {
+  const message = { ...msg.event, channelName: "general" };
+  const request_id = requestId("create", message.channel, message.ts);
+  const good = { request_id, state: "committed" };
+  const text = (value: unknown) => [{ type: "text", text: JSON.stringify(value) }];
+  for (const receipt of [
+    { ...good, request_id: "wrong" },
+    { structuredContent: { ...good, request_id: "wrong" } },
+    { content: text({ history: good, state: "failed" }) },
+    { content: text({ history: good }) },
+    { structuredContent: good, content: text({ state: "failed" }) },
+    { content: [{ text: 'invalid "state":"committed"' }] },
+  ]) {
+    const ingest = new SlackIngest({ durableInbox: true, brain: { callTool: async () => receipt } });
+    await assert.rejects(ingest.add(message));
+  }
+  const ingest = new SlackIngest({ durableInbox: true, brain: {
+    callTool: async () => ({ structuredContent: good, content: text(good) }),
+  } });
+  assert.ok(await ingest.add(message));
+});

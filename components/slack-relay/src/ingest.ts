@@ -19,7 +19,7 @@ export interface IngestMessage {
 }
 
 export interface ToolCaller {
-  callTool(name: string, args: Record<string, unknown>): Promise<unknown>;
+  callTool(name: string, args: Record<string, unknown>, preserveEnvelope?: boolean): Promise<unknown>;
 }
 
 /** Messages that look like they carry credentials are withheld from the brain. */
@@ -50,6 +50,40 @@ export function receiptState(r: unknown): string {
   if (typeof o?.structuredContent?.state === "string") return o.structuredContent.state;
   const text = o?.content?.map((c) => c.text ?? "").join("") ?? "";
   return /"state"\s*:\s*"([a-z_]+)"/.exec(text)?.[1] ?? "";
+}
+
+// Only explicit, consistent top-level evidence can retire an encrypted event.
+// Historical or nested states in the text are never proof of this request.
+function durableReceiptState(value: unknown, requestId: string): string {
+  const invalid = () => new Error("unverified brain receipt");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  const envelope = value as Record<string, unknown>;
+  const states = new Set<string>();
+  function accept(receipt: unknown) {
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) throw invalid();
+    const r = receipt as Record<string, unknown>;
+    if ("request_id" in r && r.request_id !== requestId) throw invalid();
+    if (typeof r.state !== "string" || !/^[a-z_]+$/.test(r.state)) throw invalid();
+    states.add(r.state);
+  }
+  if ("request_id" in envelope && envelope.request_id !== requestId) throw invalid();
+  if ("state" in envelope) accept(envelope);
+  if ("structuredContent" in envelope) accept(envelope.structuredContent);
+  if ("content" in envelope) {
+    if (!Array.isArray(envelope.content)) throw invalid();
+    for (const item of envelope.content) {
+      if (typeof item?.text !== "string") throw invalid();
+      accept(JSON.parse(item.text));
+    }
+  }
+  if (states.size !== 1) throw invalid();
+  return [...states][0]!;
+}
+
+function durableErrorCode(err: unknown): string | undefined {
+  if (!(err instanceof McpToolError)) return;
+  try { return JSON.parse(err.message)?.code; }
+  catch { return; }
 }
 
 /** The server has no get_write_request tool at all (JSON-RPC method/tool unknown). */
@@ -167,14 +201,20 @@ export class SlackIngest {
   /** True when this message's create request is on record (gbrain get_write_request). */
   async #created(brain: ToolCaller, m: IngestMessage): Promise<boolean> {
     const id = requestId("create", m.channel, m.ts);
+    let receipt: unknown;
     try {
-      await brain.callTool("get_write_request", { request_id: id });
+      receipt = await brain.callTool("get_write_request", { request_id: id }, this.#durableInbox);
     } catch (err) {
-      if (this.#durableInbox && toolCode(err) !== "not_found") throw err;
+      if (this.#durableInbox && durableErrorCode(err) !== "not_found") throw err;
       // not_found, a server without receipts (unknown tool) or a failed lookup:
       // treat it as not created and append. The append itself still fails loudly
       // if the server is unreachable; at worst a replayed first line repeats.
       return false;
+    }
+    if (this.#durableInbox) {
+      const state = durableReceiptState(receipt, id);
+      if (state === "committed") return true;
+      if (state !== "pending" && state !== "queued" && state !== "processing") throw new Error("unverified create receipt");
     }
     // Created by this message before (maybe still pending): its page must
     // exist before anything after it is appended.
@@ -195,7 +235,7 @@ export class SlackIngest {
     try {
       await write(brain, "append_page", { slug, text: line, request_id: appendId, ...source });
     } catch (err) {
-      if (this.#durableInbox && toolCode(err) !== "page_not_found") throw err;
+      if (this.#durableInbox && durableErrorCode(err) !== "page_not_found") throw err;
       if (!(err instanceof McpToolError) || !/not.?found|no such page|does not exist|unknown page/i.test(err.message)) throw err;
       // First message of the day in this channel: create the page with it.
       const day = slug.split("/").pop();
@@ -207,7 +247,7 @@ export class SlackIngest {
         await write(brain, "put_page", { slug, content, request_id: createId, ...source });
       } catch (e) {
         // Another writer created it first: append after all.
-        if (!(e instanceof McpToolError) || (this.#durableInbox && toolCode(e) !== "already_exists")) throw e;
+        if (!(e instanceof McpToolError) || (this.#durableInbox && durableErrorCode(e) !== "already_exists")) throw e;
         await write(brain, "append_page", { slug, text: line, request_id: appendId, ...source });
         if (this.#durableInbox) await this.#committed(brain, appendId);
         return slug;
@@ -226,10 +266,11 @@ export class SlackIngest {
   async #committed(brain: ToolCaller, id: string): Promise<void> {
     const deadline = Date.now() + this.#commitTimeoutMs;
     for (;;) {
-      let state = "pending";
+      let result: unknown;
+      let found = false;
       try {
-        // Only legacy ingest tolerates servers without verifiable receipts.
-        state = receiptState(await brain.callTool("get_write_request", { request_id: id })) || (this.#durableInbox ? "pending" : "committed");
+        result = await brain.callTool("get_write_request", { request_id: id }, this.#durableInbox);
+        found = true;
       } catch (err) {
         // Only a server that has no receipt tool ends the wait; not_found
         // (the receipt isn't visible yet) and transient failures keep polling.
@@ -238,6 +279,7 @@ export class SlackIngest {
           return;
         }
       }
+      const state = !found ? "pending" : this.#durableInbox ? durableReceiptState(result, id) : receiptState(result) || "committed";
       if (state === "committed") return;
       if (/conflict|failed|refused|rejected|cancel/.test(state)) throw new Error(`brain write ${id} ended ${state}`);
       if (Date.now() > deadline) throw new Error(`brain write ${id} still ${state} after ${this.#commitTimeoutMs} ms`);
