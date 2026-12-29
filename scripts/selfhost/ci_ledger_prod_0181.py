@@ -1,8 +1,9 @@
-"""One fixed, read-only check of the production Control ledger before 0.5.102, using the protected apply project.
+"""One fixed, read-only check of the production Control ledger for 0.5.102, using the protected apply project.
 
 Everything reviewed is in TARGET and in ledger-prod-0181/. After a change there, run `pins` and copy the two hashes.
 """
 import argparse
+from dataclasses import dataclass
 import gzip
 import hashlib
 import io
@@ -56,49 +57,87 @@ KINDS = frozenset((*CONNECTIONS, "direct_6543", "rds", "other"))
 STATES = ("baseline_match", "pending", "already_applied", "missing_baseline", "checksum_drift", "extra")
 
 
+@dataclass(frozen=True)
+class Policy:
+    purpose: str
+    mode: str
+    kind: str
+    check: str
+    job_name: str
+    runner_sha: str
+    job_sha: str
+    entry: str
+    expected_state: str
+
+
+# Only the two fixed Python entry points select a policy. No descriptor,
+# environment variable or workflow input can change the success criterion.
+PREFLIGHT = Policy(PURPOSE, MODE, KIND, "control_ledger_0181", JOB_NAME, RUNNER_SHA,
+                   JOB_SHA, "ledger-prod-0181-entry.sh", "pending")
+APPLIED = Policy("applied", "prod-ledger-0181-applied", "control-fixed-prod-ledger-0181-applied-v1",
+                 "control_ledger_0181_applied", "relay-control-prod-ledger-0181-applied-v1",
+                 "72ae620935b1f8615ae288a26014d2cbdfdb97e74b13fe416e448b4101c2bade",
+                 "f0de1a2a14bc48b1cb74883b81a5c64fd18d11bef27b44af7aa7f2fc9934c153",
+                 "ledger-prod-0181-applied-entry.sh", "already_applied")
+
+
 def sha256(value):
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
 
 
-def render(tools):
+def render(tools, policy=PREFLIGHT):
     """The program and the public Job, from their reviewed sources and the constants above."""
     require(TARGET["connection"] in CONNECTIONS, "target_connection")
     source = tools / SOURCE
     runner = (source / "probe.cjs").read_text()
     for name, value in (
+            ("CHECK", policy.check),
             ("TARGET", {k: TARGET[k] for k in
                         ("connection", "database_host_sha256", "project_host_sha256", "database")}),
             ("FILES", FILES), ("SQL", (source / "ledger.sql").read_text())):
         mark = '"@@' + name + '@@"'
         require(runner.count(mark) == 1, "runner_template")
         runner = runner.replace(mark, json.dumps(value))
+    # Preserve the reviewed preflight bytes. The post-check requires all
+    # six names in the matching-checksum group and no other exceptions.
+    require(runner.count('"@@VERDICT@@"') == 1, "verdict_template")
+    if policy is PREFLIGHT:
+        verdict = ('counts.baseline_match === FILES.baseline && JSON.stringify(pending) === JSON.stringify(FILES.pending) &&\n'
+                   '    states.slice(2).every((state) => counts[state] === 0)')
+    else:
+        require(policy is APPLIED, "unknown_policy")
+        verdict = ('counts.baseline_match === FILES.baseline && counts.already_applied === FILES.pending.length &&\n'
+                   '    JSON.stringify(applied) === JSON.stringify(FILES.pending) &&\n'
+                   '    counts.pending === 0 && states.slice(3).every((state) => counts[state] === 0)')
+    runner = runner.replace('"@@VERDICT@@"', verdict)
     job = t.read_json(source / "preflight.job.json")
     container, = job["spec"]["template"]["spec"]["containers"]
     require(job["metadata"]["name"] == JOB_NAME and container["image"] == "@@IMAGE@@" and
             container["command"] == ["node", "-e", "@@RUNNER@@"], "job_template")
+    job["metadata"]["name"] = policy.job_name
     container["image"] = TARGET["image"]
     container["command"][2] = runner
     job["metadata"]["annotations"] = {"agentrelay.com/fixed-runner-sha256": sha256(runner)}
     return runner, (json.dumps(job, indent=2) + "\n").encode()
 
 
-def descriptor(source):
+def descriptor(source, policy=PREFLIGHT):
     resources = {key: source.get(key) for key in ("namespace", "secret", "ca")}
     # Bind the private site names before putting them into any Job or URL.
     c.pin(c.RESOURCE_SHA, *resources.values())
-    return {"version": 1, "kind": KIND, "purpose": PURPOSE, "runner_sha256": RUNNER_SHA, "job_sha256": JOB_SHA,
-            "job_name": JOB_NAME, **TARGET, **resources}
+    return {"version": 1, "kind": policy.kind, "purpose": policy.purpose, "runner_sha256": policy.runner_sha, "job_sha256": policy.job_sha,
+            "job_name": policy.job_name, **TARGET, **resources}
 
 
-def validate(directory, job_path):
+def validate(directory, job_path, policy=PREFLIGHT):
     manifest = t.read_json(directory / "diagnostic.json")
-    require(type(manifest["version"]) is int and manifest == descriptor(manifest), "ledger_descriptor")
+    require(type(manifest["version"]) is int and manifest == descriptor(manifest, policy), "ledger_descriptor")
     require(job_path.is_file() and not job_path.is_symlink(), "ledger_job_regular")
     data = job_path.read_bytes()
-    require(sha256(data) == JOB_SHA, "ledger_job_digest")
+    require(sha256(data) == policy.job_sha, "ledger_job_digest")
     job = json.loads(data)
     command = job["spec"]["template"]["spec"]["containers"][0]["command"]
-    require(command[:2] == ["node", "-e"] and len(command) == 3 and sha256(command[2]) == RUNNER_SHA, "ledger_runner")
+    require(command[:2] == ["node", "-e"] and len(command) == 3 and sha256(command[2]) == policy.runner_sha, "ledger_runner")
     # Only these three already pinned names come from the private descriptor.
     job["metadata"]["namespace"] = manifest["namespace"]
     volumes = job["spec"]["template"]["spec"]["volumes"]
@@ -115,7 +154,7 @@ def valid_target(value):
             re.fullmatch("[0-9a-f]{64}", value["host_sha256"]), "target_shape")
 
 
-def valid_ledger(value, exact):
+def valid_ledger(value, exact, policy=PREFLIGHT):
     require(isinstance(value, dict) and set(value) == {"counts", "pending", "already_applied"}, "ledger_shape")
     counts = value["counts"]
     require(isinstance(counts, dict) and set(counts) == set(STATES) and
@@ -124,15 +163,15 @@ def valid_ledger(value, exact):
         names = value[state]
         require(isinstance(names, list) and names == [n for n in FILES["pending"] if n in names] and
                 len(names) == counts[state], "ledger_names")
-    expected = {**dict.fromkeys(STATES, 0), "baseline_match": FILES["baseline"], "pending": len(FILES["pending"])}
+    expected = {**dict.fromkeys(STATES, 0), "baseline_match": FILES["baseline"], policy.expected_state: len(FILES["pending"])}
     require((counts == expected) is exact, "ledger_verdict")
 
 
-def valid_result(value, success=True):
+def valid_result(value, success=True, policy=PREFLIGHT):
     require(isinstance(value, dict), "probe_shape")
     stage = value.get("stage")
     require(stage == "complete" if success else stage in FAILURES, "stage")
-    expected = {"check": "control_ledger_0181", "ok": success, "stage": stage,
+    expected = {"check": policy.check, "ok": success, "stage": stage,
                 "target": value.get("target"), "ledger": value.get("ledger"),
                 "retry_authorized": False, "migration_authorized": False}
     require(value == expected and all(value[k] is expected[k] for k in
@@ -142,26 +181,29 @@ def valid_result(value, success=True):
     else:
         require(value["target"] is None, "probe_shape")
     if stage in ("complete", "ledger_mismatch"):
-        valid_ledger(value["ledger"], success)
+        valid_ledger(value["ledger"], success, policy)
     else:
         require(value["ledger"] is None, "probe_shape")
     return expected
 
 
-def bundle(directory, tools, destination):
-    require(not directory.is_symlink() and directory.name == PURPOSE, "directory")
+def bundle(directory, tools, destination, policy=PREFLIGHT):
+    require(not directory.is_symlink() and directory.name == policy.purpose, "directory")
     manifest = t.read_json(directory / "diagnostic.json")
-    require(type(manifest["version"]) is int and manifest == descriptor(manifest), "ledger_descriptor")
-    runner, job = render(tools)
-    require(sha256(runner) == RUNNER_SHA and sha256(job) == JOB_SHA, "source_mismatch")
+    require(type(manifest["version"]) is int and manifest == descriptor(manifest, policy), "ledger_descriptor")
+    runner, job = render(tools, policy)
+    require(sha256(runner) == policy.runner_sha and sha256(job) == policy.job_sha, "source_mismatch")
     scripts = tools / "scripts/selfhost"
     contents = {
         "env/diagnostic.json": (json.dumps(manifest, indent=2) + "\n").encode(),
         "env/job.json": job,
-        "infra/scripts/selfhost/ci-deploy.sh": (scripts / "ledger-prod-0181-entry.sh").read_bytes(),
+        "infra/scripts/selfhost/ci-deploy.sh": (scripts / policy.entry).read_bytes(),
         **{"infra/scripts/selfhost/" + name: (scripts / name).read_bytes() for name in
            ("ci_ledger_prod_0181.py", "ci_connection_prod.py", "ci_connection_preflight.py")},
     }
+    if policy is APPLIED:
+        wrapper = "ci_ledger_prod_0181_applied.py"
+        contents["infra/scripts/selfhost/" + wrapper] = (scripts / wrapper).read_bytes()
     with destination.open("wb") as output:
         with gzip.GzipFile(fileobj=output, mode="wb", mtime=0, filename="") as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as archive:
@@ -172,11 +214,11 @@ def bundle(directory, tools, destination):
     return sha256(destination.read_bytes())
 
 
-def run(root, progress=None):
-    require(os.environ.get("MODE") == MODE, "explicit_mode_required")
+def run(root, progress=None, policy=PREFLIGHT):
+    require(os.environ.get("MODE") == policy.mode, "explicit_mode_required")
     mark = progress or (lambda *args, **kwargs: None)
     mark("inputs")
-    manifest, job = validate(root / "env", root / "env/job.json")
+    manifest, job = validate(root / "env", root / "env/job.json", policy)
     ns, name = manifest["namespace"], manifest["job_name"]
     mark("aws_identity", job_name=name)
     c.verify_build(manifest)
@@ -227,7 +269,7 @@ def run(root, progress=None):
     output = kube(ns, "logs", pods[0]["metadata"]["name"], "-c",
                   job["spec"]["template"]["spec"]["containers"][0]["name"])
     require(len(output) < 8192, "probe_output_limit")
-    result = valid_result(json.loads(output), succeeded)
+    result = valid_result(json.loads(output), succeeded, policy)
     if not succeeded and progress:
         progress.value["probe"] = result
         progress.save()
@@ -244,38 +286,39 @@ def run(root, progress=None):
         raise ValueError("failed_ledger_check")
     # Metadata stability is conditional on no rotation; it cannot prove a
     # projected volume's exact revision during a concurrent rotation.
-    report = {"kind": KIND, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
+    report = {"kind": policy.kind, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
               "probe": result, "input_stability_observed": True,
               "rotation_invalidates": True, "future_migration_authorized": False,
               "cleanup": "Job TTL 300s; no manual deletion or retry"}
     return report
 
 
-def verify_report(directory, report_directory):
+def verify_report(directory, report_directory, policy=PREFLIGHT):
     manifest = t.read_json(directory / "diagnostic.json")
-    require(manifest == descriptor(manifest), "ledger_descriptor")
-    t.verify_fixed_report(directory, report_directory, KIND, valid_result, "ledger-preflight.json", LOG_RECEIPT)
+    require(manifest == descriptor(manifest, policy), "ledger_descriptor")
+    t.verify_fixed_report(directory, report_directory, policy.kind, lambda v: valid_result(v, policy=policy),
+                          "ledger-preflight.json", LOG_RECEIPT)
 
 
-def receipt(directory, report_directory):
+def receipt(directory, report_directory, policy=PREFLIGHT):
     # Only enums, counts, reviewed file names, one host hash and a Kubernetes UID reach the Actions artifact.
     state = t.read_json(report_directory / "ledger-preflight-progress.json")
-    require(state["kind"] == KIND and state["stage"] in t.STAGES and
+    require(state["kind"] == policy.kind and state["stage"] in t.STAGES and
             state["outcome"] in ("completed", "failed"), "progress")
     ok = state["outcome"] == "completed"
     uid = state.get("job_uid")
     require(uid is None or re.fullmatch("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", uid), "uid")
     probe = None
     if ok:
-        verify_report(directory, report_directory)
+        verify_report(directory, report_directory, policy)
         report = t.read_json(report_directory / "ledger-preflight.json")
         require(state["stage"] == "completed" and uid and uid == report["job_uid"], "uid_match")
-        probe = valid_result(report["probe"])
+        probe = valid_result(report["probe"], policy=policy)
     elif "probe" in state:
-        probe = valid_result(state["probe"], False)
+        probe = valid_result(state["probe"], False, policy)
     confirmed = ok or (state["stage"] == "probe_result" and probe is not None and
                        state.get("metadata_revalidated") is True)
-    safe = {"kind": KIND, "ok": ok, "metadata_revalidated": confirmed, "job_uid": uid,
+    safe = {"kind": policy.kind, "ok": ok, "metadata_revalidated": confirmed, "job_uid": uid,
             "controller_stage": state["stage"], "probe_stage": probe["stage"] if probe else "unclassified",
             "target": probe and probe["target"], "ledger": probe and probe["ledger"],
             "retry_authorized": False, "future_migration_authorized": False}
@@ -285,7 +328,7 @@ def receipt(directory, report_directory):
     require(ok, "diagnostic_failed")
 
 
-def main():
+def main(policy=PREFLIGHT):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("bundle")
@@ -305,32 +348,32 @@ def main():
     progress = None
     try:
         if args.command == "bundle":
-            print(bundle(args.directory, args.tools, args.destination))
+            print(bundle(args.directory, args.tools, args.destination, policy))
         elif args.command == "pins":
-            runner, job = render(Path(__file__).resolve().parents[2])
+            runner, job = render(Path(__file__).resolve().parents[2], policy)
             print(json.dumps({"RUNNER_SHA": sha256(runner), "JOB_SHA": sha256(job)}, indent=2))
         elif args.command == "descriptor":
-            print(json.dumps(descriptor(vars(args)), indent=2))
+            print(json.dumps(descriptor(vars(args), policy), indent=2))
         elif args.command == "verify-report":
-            receipt(args.directory, args.report_directory)
+            receipt(args.directory, args.report_directory, policy)
         else:
-            if os.environ.get("MODE") == MODE:
-                progress = t.Progress(Path(os.environ["REPORT_DIR"]), kind=KIND, prefix="ledger-preflight")
-            report = run(args.root, progress)
+            if os.environ.get("MODE") == policy.mode:
+                progress = t.Progress(Path(os.environ["REPORT_DIR"]), kind=policy.kind, prefix="ledger-preflight")
+            report = run(args.root, progress, policy)
             directory = Path(os.environ["REPORT_DIR"])
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "ledger-preflight.json").write_text(json.dumps(report, indent=2) + "\n")
             (directory / "log.txt").write_text(LOG_RECEIPT)
             if progress:
                 progress("completed")
-            print(json.dumps({"kind": KIND, "ok": True, "retry_authorized": False}))
+            print(json.dumps({"kind": policy.kind, "ok": True, "retry_authorized": False}))
     except Exception:
         if progress:
             try:
                 progress.failed()
             except Exception:
                 pass
-        print(json.dumps({"kind": KIND, "ok": False, "reason": "diagnostic_failed",
+        print(json.dumps({"kind": policy.kind, "ok": False, "reason": "diagnostic_failed",
                           "no_retry": True}), file=sys.stderr)
         return 1
     return 0

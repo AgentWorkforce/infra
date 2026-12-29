@@ -119,3 +119,41 @@ version and settings are not known here.
 `python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_prod_0181.py'`
 runs everything on fakes. With `RUN_DISPOSABLE_LEDGER_PG=1` and PostgreSQL 17
 binaries it also runs the SQL on a throwaway cluster, as CI does.
+
+## Verify all six checksums after the upgrade
+
+The post-migration check has a separate manual caller and a separate result.
+Keep the original preflight caller and descriptor intact. The two checks use
+the same pinned session pooler, project, reader image, SQL inventory and
+transaction protections. The original preflight still requires six pending
+files. Its rendered runner and Job hashes are unchanged.
+
+For the protected site, use the following pair only after review.
+
+- `.github/workflows/prod-control-ledger-0181-applied.yml` calls
+  `.github/workflows/selfhost-ci-ledger-prod-0181-applied.yml` at the
+  reviewed Infra commit. Pin `tools-ref` to that same commit.
+- Generate the site's `diagnostic.json` in
+  `environments/<protected-environment>/diagnostics/control-ledger-0181/applied`
+  with `python3 scripts/selfhost/ci_ledger_prod_0181_applied.py descriptor`
+  and the same three private resource flags as above. Keep those values
+  private. The applied entry point also supports `pins` for offline review.
+
+Obtain the owner's authorization for one manual dispatch of the reviewed
+main commit. Confirm the upgrade receipt, stable inputs and no competing
+operation. The workflow uses the existing protected deployment lock,
+accepts only attempt one and creates at most one Job with no backoff.
+The check cannot consume an approval token itself. A separate dispatch
+requires new authorization. On failure or interruption, inspect the
+original receipt and build. Do not rerun the Job or replay the upgrade.
+
+Require a successful build and a matching `ledger-receipt.json` with kind
+`control-fixed-prod-ledger-0181-applied-v1`, a Job UID, `ok=true`,
+`metadata_revalidated=true` and `probe_stage=complete`. Both the probe and
+controller require 167 baseline matches, exactly the six reviewed names
+under `already_applied` and zero pending, missing, extra or drifted rows.
+The checksums correspond to Control source
+`d232213763fcd558fecf32281b9eef3e9288f04d`. A later inventory needs its
+own review. The receipt covers the migration ledger at one database
+snapshot. It cannot establish deployed image identity, effective runtime
+grants, schema contents or application readiness.

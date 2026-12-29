@@ -13,7 +13,7 @@ function finish(category, facts = {}) {
   if (finished) return;
   finished = true;
   const ok = category === "complete";
-  const result = {check: "control_ledger_0181", ok, stage: category, target: null, ledger: null, ...facts,
+  const result = {check: "@@CHECK@@", ok, stage: category, target: null, ledger: null, ...facts,
     retry_authorized: false, migration_authorized: false};
   fs.writeSync(1, JSON.stringify(result) + "\n");
   process.exit(ok ? 0 : 1);
@@ -82,8 +82,7 @@ function classify(rows) {
   }
   // Both lists can only hold reviewed names, and names of any other row are never reported.
   for (const list of [pending, applied]) if (!Array.isArray(list) || list.some((name) => !FILES.pending.includes(name))) throw Error();
-  const exact = counts.baseline_match === FILES.baseline && JSON.stringify(pending) === JSON.stringify(FILES.pending) &&
-    states.slice(2).every((state) => counts[state] === 0);
+  const exact = "@@VERDICT@@";
   return {exact, ledger: {counts, pending, already_applied: applied}};
 }
 

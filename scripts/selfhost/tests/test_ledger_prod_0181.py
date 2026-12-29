@@ -28,11 +28,11 @@ BUILD = {"MODE": m.MODE, "CI_DEPLOY_PROJECT_MODE": "apply", "CI_DEPLOY_NAME": "e
 RESOURCES = {"namespace": "example-namespace", "secret": "example-secret", "ca": "example-ca"}
 
 
-def fixture(root, dirname="env"):
+def fixture(root, dirname="env", policy=m.PREFLIGHT):
     directory = root / dirname
     directory.mkdir()
-    (directory / "diagnostic.json").write_text(json.dumps(m.descriptor(RESOURCES)))
-    (directory / "job.json").write_bytes(m.render(ROOT)[1])
+    (directory / "diagnostic.json").write_text(json.dumps(m.descriptor(RESOURCES, policy)))
+    (directory / "job.json").write_bytes(m.render(ROOT, policy)[1])
     return directory
 
 
@@ -45,10 +45,14 @@ POOLER = {"kind": "session_pooler", "kind_matches": False, "host_matches": False
           "database_matches": True, "host_sha256": "a" * 64}
 
 
-def result(stage):
-    return {"check": "control_ledger_0181", "ok": stage == "complete", "stage": stage,
+APPLIED = {"counts": {**dict.fromkeys(m.STATES, 0), "baseline_match": 167, "already_applied": 6},
+           "pending": [], "already_applied": m.FILES["pending"]}
+
+
+def result(stage, policy=m.PREFLIGHT):
+    return {"check": policy.check, "ok": stage == "complete", "stage": stage,
             "target": POOLER if stage == "target_mismatch" else None,
-            "ledger": {"complete": LEDGER, "ledger_mismatch": PARTIAL}.get(stage),
+            "ledger": {"complete": APPLIED if policy is m.APPLIED else LEDGER, "ledger_mismatch": PARTIAL}.get(stage),
             "retry_authorized": False, "migration_authorized": False}
 
 
@@ -86,6 +90,10 @@ class LedgerTest(unittest.TestCase):
         self.assertLess(set(r[:2] for r in reviewed), set(r[:2] for r in rows))
 
     def test_probe_for_each_connection_type(self):
+        self.exercise_probe(m.PREFLIGHT)
+        self.exercise_probe(m.APPLIED)
+
+    def exercise_probe(self, policy):
         project = "abcdefghijklmnopqrst"
         for connection, host in (("direct", "db." + project + ".supabase.co"),
                                  ("session_pooler", "aws-0-example.pooler.supabase.com"),
@@ -93,7 +101,7 @@ class LedgerTest(unittest.TestCase):
             target = {"connection": connection, "database_host_sha256": m.sha256(host),
                       "project_host_sha256": m.sha256("db." + project + ".supabase.co")}
             with self.subTest(connection=connection), patch.dict(m.TARGET, target):
-                data = {"runner": m.render(ROOT)[0], "target": m.TARGET, "files": m.FILES, "project": project, "host": host}
+                data = {"runner": m.render(ROOT, policy)[0], "applied": policy is m.APPLIED, "target": m.TARGET, "files": m.FILES, "project": project, "host": host}
                 done = subprocess.run(["node", str(SELFHOST / "tests/ledger-prod-0181.cjs")], input=json.dumps(data),
                                       timeout=30, capture_output=True, text=True)
                 self.assertEqual((done.returncode, done.stdout), (0, "all probe checks passed\n"), done.stderr)
@@ -188,6 +196,15 @@ class LedgerTest(unittest.TestCase):
                     out = query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;" + sql + ";ROLLBACK")
                     return {state: (int(count), names[1:-1].split(",") if names else None)
                             for state, count, names in (line.split("|") for line in out.splitlines())}
+                def verify_applied(exact):
+                    rows = check()
+                    facts = {"counts": {k: rows.get(k, (0, None))[0] for k in m.STATES},
+                             "already_applied": rows.get("already_applied", (0, []))[1],
+                             "pending": rows.get("pending", (0, []))[1]}
+                    m.valid_ledger(facts, exact, m.APPLIED)
+                    with self.assertRaises(ValueError):
+                        m.valid_ledger(facts, not exact, m.APPLIED)
+
                 self.assertEqual(int(query("SHOW server_version_num")) // 10000, 17)
                 query("CREATE TABLE control_schema_migrations(name text PRIMARY KEY, checksum text)")
                 insert = lambda chosen: query("INSERT INTO control_schema_migrations VALUES " +
@@ -195,19 +212,72 @@ class LedgerTest(unittest.TestCase):
                 insert(row for row in rows if row[2] == "true")
                 new = m.FILES["pending"]
                 self.assertEqual(check(), {"baseline_match": (167, None), "pending": (6, new)})
+                verify_applied(False)
                 insert(row for row in rows if row[0] == new[0])
                 self.assertEqual(check(), {"already_applied": (1, new[:1]), "baseline_match": (167, None), "pending": (5, new[1:])})
+                verify_applied(False)
                 insert(row for row in rows if row[0] in new[1:])
                 self.assertEqual(check(), {"already_applied": (6, new), "baseline_match": (167, None)})
+                verify_applied(True)
                 query("DELETE FROM control_schema_migrations WHERE name=(SELECT min(name) FROM control_schema_migrations); "
                       "UPDATE control_schema_migrations SET checksum='wrong' WHERE name LIKE '0179%'; "
                       "INSERT INTO control_schema_migrations VALUES ('other.sql','extra')")
                 self.assertEqual({state: count for state, (count, _) in check().items()},
                                  {"already_applied": 5, "baseline_match": 166, "checksum_drift": 1, "extra": 1, "missing_baseline": 1})
+                verify_applied(False)
             finally:
                 subprocess.run(ctl + ["-m", "immediate", "stop"], check=True, stdout=subprocess.DEVNULL)
                 if container:
                     subprocess.run(prefix + ["rm", "-rf", d], check=True)
+
+    def test_applied_profile_does_not_accept_preflight_inputs_or_results(self):
+        post = m.APPLIED
+        runner, job = m.render(ROOT, post)
+        self.assertEqual((m.sha256(runner), m.sha256(job)), (post.runner_sha, post.job_sha))
+        self.assertNotEqual((post.runner_sha, post.job_sha), (m.RUNNER_SHA, m.JOB_SHA))
+        self.assertEqual(json.loads(job)["metadata"]["name"], post.job_name)
+        for policy, other in [(post, m.PREFLIGHT), (m.PREFLIGHT, post)]:
+            with self.assertRaises(ValueError):
+                m.valid_result(result("complete", other), policy=policy)
+            with self.assertRaises(ValueError):
+                m.valid_result(dict(result("complete", other), check=policy.check), policy=policy)
+            with patch.dict(os.environ, {"MODE": other.mode}), self.assertRaises(ValueError):
+                m.run(Path("/never"), policy=policy)
+            entry = subprocess.run(["bash", str(SELFHOST / policy.entry), other.mode, "/never"],
+                                   env={**os.environ, "MODE": policy.mode}, capture_output=True)
+            self.assertEqual(entry.returncode, 2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            site = fixture(root, "applied", post)
+            output = root / "bundle.tgz"
+            self.assertEqual(m.bundle(site, ROOT, output, post), m.bundle(site, ROOT, output, post))
+            with tarfile.open(output) as archive:
+                self.assertIn("infra/scripts/selfhost/ci_ledger_prod_0181_applied.py", archive.getnames())
+                self.assertEqual(archive.extractfile("env/job.json").read(), job)
+                self.assertEqual(archive.extractfile("infra/scripts/selfhost/ci-deploy.sh").read(),
+                                 (SELFHOST / post.entry).read_bytes())
+            with self.assertRaises(ValueError):
+                m.bundle(site, ROOT, output)
+            (site / "job.json").write_bytes(m.render(ROOT)[1])
+            with self.assertRaises(ValueError):
+                m.validate(site, site / "job.json", post)
+            (site / "diagnostic.json").write_text(json.dumps(m.descriptor(RESOURCES)))
+            with self.assertRaises(ValueError):
+                m.bundle(site, ROOT, output, post)
+
+    def test_applied_requires_all_six_exact_names_and_no_other_state(self):
+        for count in range(7):
+            names = m.FILES["pending"]
+            observed = {"counts": {**APPLIED["counts"], "already_applied": count, "pending": 6 - count},
+                        "pending": names[count:], "already_applied": names[:count]}
+            m.valid_ledger(observed, count == 6, m.APPLIED)
+            with self.assertRaises(ValueError):
+                m.valid_ledger(observed, count != 6, m.APPLIED)
+        for state in ("extra", "missing_baseline", "checksum_drift"):
+            with self.assertRaises(ValueError):
+                m.valid_ledger(dict(APPLIED, counts={**APPLIED["counts"], state: 1}), True, m.APPLIED)
+        with self.assertRaises(ValueError):
+            m.valid_ledger(dict(APPLIED, already_applied=m.FILES["pending"][:1] * 6), True, m.APPLIED)
 
     def test_wrong_modes_refuse_before_input_or_tools(self):
         for mode in (None, "", "apply", "rollback", "prod-connection-preflight", "prod-ledger-preflight"):
@@ -227,9 +297,9 @@ class LedgerTest(unittest.TestCase):
                                env={**os.environ, "MODE": m.MODE}, capture_output=True)
         self.assertEqual(child.returncode, 2)
 
-    def drive(self, root, completion="complete", uncertain=False, rotate=False):
+    def drive(self, root, completion="complete", uncertain=False, rotate=False, policy=m.PREFLIGHT):
 
-        job = json.loads(m.render(ROOT)[1])
+        job = json.loads(m.render(ROOT, policy)[1])
         calls = []
         ok = completion == "complete"
         pod = {"metadata": {"name": "ledger-pod", "ownerReferences": [
@@ -265,28 +335,32 @@ class LedgerTest(unittest.TestCase):
                 return json.dumps({"items": [pod]}).encode()
             if args[3] == "logs":
                 self.assertEqual(args[-2:], ["-c", "ledger-check"])
-                return json.dumps(result(completion)).encode()
+                return json.dumps(result(completion, policy)).encode()
             raise AssertionError("unexpected operation")
 
-        progress = m.t.Progress(root / "report", kind=m.KIND, prefix="ledger-preflight")
+        progress = m.t.Progress(root / "report", kind=policy.kind, prefix="ledger-preflight")
         before = {"uid": "resource-uid", "resourceVersion": "1"}
         after = dict(before, resourceVersion="2") if rotate else before
         with patch.object(m.t, "invoke", side_effect=invoke), patch.object(m.c, "metadata",
                 side_effect=[before, before, before, after]), patch.dict(
-                    os.environ, BUILD), patch.dict(m.TARGET, {"account_sha256": ACCOUNT_SHA}):
+                    os.environ, {**BUILD, "MODE": policy.mode}), patch.dict(m.TARGET, {"account_sha256": ACCOUNT_SHA}):
             try:
-                return m.run(root, progress), calls
+                return m.run(root, progress, policy), calls
             except Exception as error:
                 progress.failed()
                 return error, calls
 
     def test_controller_receipt_and_failed_job_before_ttl(self):
+        self.exercise_controller(m.PREFLIGHT)
+        self.exercise_controller(m.APPLIED)
+
+    def exercise_controller(self, policy):
         for stage, uncertain in (("complete", False), ("authentication", False),
                                  ("target_mismatch", False), ("ledger_mismatch", False), ("private", False), ("tls", True)):
             with tempfile.TemporaryDirectory() as tmp, patch.dict(m.TARGET, {"account_sha256": ACCOUNT_SHA}):
                 root = Path(tmp)
-                env = fixture(root)
-                report, calls = self.drive(root, stage, uncertain)
+                env = fixture(root, policy=policy)
+                report, calls = self.drive(root, stage, uncertain, policy=policy)
                 self.assertEqual(sum(a[3:4] == ["create"] for a in calls), 1)
                 self.assertFalse(any("delete" in a or "patch" in a or "helm" in a for a in calls))
                 out = root / "report"
@@ -297,16 +371,17 @@ class LedgerTest(unittest.TestCase):
                     progress = json.loads((out / "ledger-preflight-progress.json").read_text())
                     progress.update(outcome="completed", stage="completed")
                     (out / "ledger-preflight-progress.json").write_text(json.dumps(progress))
-                    m.receipt(env, out)
+                    m.receipt(env, out, policy)
                 else:
                     self.assertIsInstance(report, Exception)
                     with self.assertRaises(ValueError):
-                        m.receipt(env, out)
+                        m.receipt(env, out, policy)
                 receipt = json.loads((root / "ledger-receipt.json").read_text())
                 self.assertEqual(receipt["probe_stage"], "unclassified" if uncertain or stage == "private" else stage)
+                self.assertEqual(receipt["kind"], policy.kind)
                 self.assertEqual(receipt["ok"], stage == "complete")
                 self.assertEqual(receipt["metadata_revalidated"], not uncertain and stage != "private")
-                reported = result(stage) if stage in ("complete", "target_mismatch", "ledger_mismatch") else {}
+                reported = result(stage, policy) if stage in ("complete", "target_mismatch", "ledger_mismatch") else {}
                 self.assertEqual((receipt["target"], receipt["ledger"]), (reported.get("target"), reported.get("ledger")))
                 self.assertFalse(receipt["retry_authorized"])
                 self.assertNotIn("private", json.dumps(receipt))
@@ -351,8 +426,12 @@ class LedgerTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("sha256sum"), "GitHub runner uses sha256sum")
     def test_paired_caller_gate(self):
+        self.exercise_caller("", "preflight")
+        self.exercise_caller("-applied", "applied")
+
+    def exercise_caller(self, suffix, purpose):
         import yaml
-        workflow = yaml.safe_load((ROOT / ".github/workflows/selfhost-ci-ledger-prod-0181.yml").read_text())
+        workflow = yaml.safe_load((ROOT / f".github/workflows/selfhost-ci-ledger-prod-0181{suffix}.yml").read_text())
         step = workflow["jobs"]["verify-caller"]["steps"][0]
         sha = "c" * 40
         gate = step["run"]
@@ -368,26 +447,31 @@ class LedgerTest(unittest.TestCase):
                     "LOG_GROUP_INPUT": "example-log-group"}
         gate = gate.replace("5056df696bd614f118d53e059ae99309dcdcbb2e0031bbe994757540bf64dfa7", hashlib.sha256(
             json.dumps(list(bindings.values()), separators=(",", ":")).encode()).hexdigest())
-        for purpose in ("preflight",):
-            base = dict(**bindings, PATH=os.environ["PATH"], CALLER_IDS="1:2", CALLER_REPO="example/site",
-                        CALLER_REF=f"example/site/.github/workflows/prod-control-ledger-0181.yml@refs/heads/main",
-                        CALLER_SHA="a" * 40, GITHUB_SHA="a" * 40, WORKFLOW_SHA=sha, TOOLS_REF=sha,
-                        WORKFLOW_REF=f"AgentWorkforce/infra/.github/workflows/selfhost-ci-ledger-prod-0181.yml@{sha}",
-                        DIAGNOSTIC_DIR=f"environments/example-env/diagnostics/control-ledger-0181/{purpose}")
-            def status(**changes):
-                return subprocess.run(["bash", "-c", gate], env={**base, **changes}, timeout=10).returncode
-            self.assertEqual(status(), 0)
-            for key in set(base) - {"PATH"}:
-                self.assertNotEqual(status(**{key: "other"}), 0)
-            other = "reconciliation" if purpose == "preflight" else "preflight"
-            self.assertNotEqual(status(DIAGNOSTIC_DIR=base["DIAGNOSTIC_DIR"].replace(purpose, other)), 0)
-            self.assertNotEqual(status(WORKFLOW_REF=base["WORKFLOW_REF"].replace(sha, "main")), 0)
-
+        base = dict(**bindings, PATH=os.environ["PATH"], CALLER_IDS="1:2", CALLER_REPO="example/site",
+                    CALLER_REF=f"example/site/.github/workflows/prod-control-ledger-0181{suffix}.yml@refs/heads/main",
+                    CALLER_SHA="a" * 40, GITHUB_SHA="a" * 40, WORKFLOW_SHA=sha, TOOLS_REF=sha,
+                    WORKFLOW_REF=f"AgentWorkforce/infra/.github/workflows/selfhost-ci-ledger-prod-0181{suffix}.yml@{sha}",
+                    DIAGNOSTIC_DIR=f"environments/example-env/diagnostics/control-ledger-0181/{purpose}")
+        def status(**changes):
+            return subprocess.run(["bash", "-c", gate], env={**base, **changes}, timeout=10).returncode
+        self.assertEqual(status(), 0)
+        for key in set(base) - {"PATH"}:
+            self.assertNotEqual(status(**{key: "other"}), 0)
+        if suffix:
+            for field in ("CALLER_REF", "WORKFLOW_REF"):
+                self.assertNotEqual(status(**{field: base[field].replace(suffix, "")}), 0)
+        other = "applied" if purpose == "preflight" else "preflight"
+        self.assertNotEqual(status(DIAGNOSTIC_DIR=base["DIAGNOSTIC_DIR"].replace(purpose, other)), 0)
+        self.assertNotEqual(status(WORKFLOW_REF=base["WORKFLOW_REF"].replace(sha, "main")), 0)
     def test_workflow_manual_main_first_attempt_shared_lock_fixed_paths(self):
+        self.exercise_workflow("", "preflight", "")
+        self.exercise_workflow("-applied", "applied", "_applied")
+
+    def exercise_workflow(self, suffix, purpose, script):
         import yaml
-        workflow = yaml.safe_load((ROOT / ".github/workflows/selfhost-ci-ledger-prod-0181.yml").read_text())
+        workflow = yaml.safe_load((ROOT / f".github/workflows/selfhost-ci-ledger-prod-0181{suffix}.yml").read_text())
         self.assertEqual(set(workflow.get("on", workflow.get(True))), {"workflow_call"})
-        job = workflow["jobs"]["ledger-preflight"]
+        job = workflow["jobs"]["ledger-" + purpose]
         self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && "
                          "github.ref == 'refs/heads/main' && github.run_attempt == 1")
         self.assertEqual(job["concurrency"], {"group": "ci-deploy-${{ inputs.project }}",
@@ -402,10 +486,10 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(bundle["env"]["WORKFLOW_SHA"], "${{ job.workflow_sha }}")
         self.assertEqual(bundle["env"]["TOOLS_REF"], "${{ inputs.tools-ref }}")
         self.assertLess(commands.index('[ "$TOOLS_REF" = "$WORKFLOW_SHA" ]'),
-                        commands.index("ci_ledger_prod_0181.py bundle"))
-        self.assertIn("MODE=prod-ledger-0181-preflight", commands)
-        self.assertIn("ci_ledger_prod_0181.py verify-report", commands)
-        self.assertIn("diagnostics/control-ledger-0181/preflight", commands)
+                        commands.index(f"ci_ledger_prod_0181{script}.py bundle"))
+        self.assertIn(f"MODE=prod-ledger-0181-{purpose}", commands)
+        self.assertIn(f"ci_ledger_prod_0181{script}.py verify-report", commands)
+        self.assertIn(f"diagnostics/control-ledger-0181/{purpose}", commands)
         self.assertNotIn("reconciliation", commands)
         self.assertNotIn("MODE=apply", commands)
         self.assertIn('[ ! -L "site/$DIAGNOSTIC_DIR/diagnostic.json" ]', bundle["run"])
