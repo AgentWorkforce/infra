@@ -909,6 +909,20 @@ relay-control gets `RELAYGATE_SESSION_RECOVERY_SECRET` and `RELAYGATE_SESSION_DE
 
 Rendering fails when a `*Previous` is set without its current secret, when the writer secrets are set without gate-only or `proxy.sessionsUrl`, when two relaygate secrets share one Secret key, when relay-control's reference is neither relaygate's current nor its `*Previous` for that writer, when relay-control's reference is its `secretKeys.sessionReadApiSecret`, and when relay-control has no `SESSION_READ_API_URL`.
 
+### Session starts (opt-in)
+
+relaygate v0.1.9 and later can tell relay-control that a session just started, so relay-control can share it by its workspace's default audience (relaygate `docs/session-starts.md`, relay-control `docs/team-scoped-sessions.md`). It needs the defaults writer above and `claimCheck: "on"`:
+
+```yaml
+relaygate:
+  control:
+    sessionCreatedOrganizations: [<organization UUID>]
+  secrets:
+    sessionCreatedSecret: { name: relaygate-session-created, key: current }  # relay-control's SESSION_CREATED_INTAKE_SECRET
+```
+
+The event goes to `/internal/v1/events/session-created` on the origin of `control.introspectUrl`, which must have no path prefix. With `control.clientTLSSecret` that is relay-control's private HTTPS listener, which must serve the path (relay-control #757). An older relay-control answers it 404: relaygate retries for 24 hours, drops it, and the session stays private.
+
 ### Beside a direct reader (one organization)
 
 relay-control can send named organizations through relaygate while everyone else

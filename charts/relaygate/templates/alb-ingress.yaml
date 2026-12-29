@@ -18,7 +18,8 @@
 holds the two edges equal. Everything else, /internal and /admin included, is a fixed 404. The internal Sessions
 listener is never a backend. */ -}}
 {{- $exact := list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" "/v1/session-intel/work-groups" -}}
-{{- $prefix := list "/v1/sessions" "/v1/delivery" "/v1/digest" "/v1/relayfacts" "/v1/coordination" -}}
+{{- $prefix := list "/v1/sessions" "/v1/delivery" "/v1/digest" -}}
+{{- if ne (dig "relaygate" "gateOnly" "relayfactsRoutes" true (.Values.global | default dict) | toString) "false" }}{{ $prefix = concat $prefix (list "/v1/relayfacts" "/v1/coordination") }}{{ end -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
