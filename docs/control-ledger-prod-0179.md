@@ -1,6 +1,8 @@
 # Fixed production ledger observation
 
-Only the two fixed manual callers on main can use the reusable workflow. Their paths are prod-control-ledger-0179-preflight.yml and prod-control-ledger-0179-reconciliation.yml under .github/workflows. Each must pin selfhost-ci-ledger-prod-0179.yml and tools-ref to the same reviewed commit. Keep the descriptor in the matching preflight or reconciliation directory under environments/agentrelay-prod/diagnostics/control-ledger-0179. No caller can supply SQL, a Job or a command.
+Only the two fixed manual callers on main can use the reusable workflow. Their paths are prod-control-ledger-0179-preflight.yml and prod-control-ledger-0179-reconciliation.yml under .github/workflows. Each must pin selfhost-ci-ledger-prod-0179.yml and tools-ref to the same reviewed commit. Keep the descriptor in the matching preflight or reconciliation directory under environments/<protected-environment>/diagnostics/control-ledger-0179. No caller can supply SQL, a Job or a command.
+
+The permissionless caller check binds the ordered deployment inputs with SHA-256 before the protected job can start. Private resource names stay in the approved site descriptor. Both public Job templates use example names. The renderer verifies an exact digest of the private namespace, Secret and CA ConfigMap names before substitution. It then checks the complete rendered Job bytes against a separate fixed digest. Do not apply a template directly.
 
 The protected production environment serializes with apply and rollback. The build uses an explicit diagnostic mode, checks the account, role, project settings and current EKS context, compares input metadata before and after, and allows one create. The staging workflow and its RDS identity and metadata checks are unchanged.
 

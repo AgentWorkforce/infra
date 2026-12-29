@@ -20,9 +20,12 @@ import ci_ledger_prod_0179 as m
 
 ACCOUNT = "100000000001"
 ACCOUNT_SHA = hashlib.sha256(ACCOUNT.encode()).hexdigest()
-BUILD = {"MODE": m.MODE, "CI_DEPLOY_PROJECT_MODE": "apply", "CI_DEPLOY_NAME": "agentrelay-prod-deploy",
-         "CI_DEPLOY_CLUSTER": "agent-relay-prod", "AWS_DEFAULT_REGION": "us-west-2",
-         "CI_DEPLOY_BUCKET": "agentrelay-prod-deploy-" + ACCOUNT}
+BUILD = {"MODE": m.MODE, "CI_DEPLOY_PROJECT_MODE": "apply", "CI_DEPLOY_NAME": "example-deploy",
+         "CI_DEPLOY_CLUSTER": "example-namespace", "AWS_DEFAULT_REGION": "us-west-2",
+         "CI_DEPLOY_BUCKET": "example-deploy-" + ACCOUNT}
+
+
+RESOURCES = {"namespace": "example-namespace", "secret": "example-secret", "ca": "example-ca"}
 
 
 def canonical(purpose):
@@ -32,7 +35,7 @@ def canonical(purpose):
 def fixture(root, purpose, dirname="env"):
     directory = root / dirname
     directory.mkdir()
-    (directory / "diagnostic.json").write_text(json.dumps(m.descriptor(purpose)))
+    (directory / "diagnostic.json").write_text(json.dumps(m.descriptor(purpose, RESOURCES)))
     (directory / "job.json").write_bytes(canonical(purpose).read_bytes())
     return directory
 
@@ -50,6 +53,19 @@ def result(completion="not_applied"):
 
 
 class LedgerTest(unittest.TestCase):
+    def setUp(self):
+        def digest(*parts):
+            return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+        # Production names are never fixtures. Refuse these values before substituting test-only pins.
+        with self.assertRaises(ValueError):
+            m.descriptor("preflight", RESOURCES)
+        self.enterContext(patch.object(m, "RESOURCE_SHA", digest(*RESOURCES.values())))
+        self.enterContext(patch.object(m, "BUILD_SHA", digest(BUILD["CI_DEPLOY_NAME"], BUILD["CI_DEPLOY_CLUSTER"])))
+        for purpose, policy in m.POLICIES.items():
+            job_hash = hashlib.sha256(canonical(purpose).read_bytes()).hexdigest()
+            self.assertNotEqual(job_hash, policy["job_sha256"])
+            self.enterContext(patch.dict(policy, {"job_sha256": job_hash}))
+
     def test_exact_existing_runner_sql_and_only_preflight_name_delta(self):
         before = json.loads(canonical("reconciliation").read_text())
         after = json.loads(canonical("preflight").read_text())
@@ -191,8 +207,8 @@ assert.throws(()=>connectionConfig(url,""));
         for purpose in m.POLICIES:
             with tempfile.TemporaryDirectory() as d:
                 f = fixture(Path(d), purpose)
-                self.assertEqual(m.validate(f)[0], m.descriptor(purpose))
-                (f / "diagnostic.json").write_text(json.dumps(dict(m.descriptor(purpose),namespace="agent-relay-staging")))
+                self.assertEqual(m.validate(f)[0], m.descriptor(purpose, RESOURCES))
+                (f / "diagnostic.json").write_text(json.dumps(dict(m.descriptor(purpose, RESOURCES),namespace="other-namespace")))
                 with self.assertRaises(ValueError):
                     m.validate(f)
 
@@ -212,7 +228,7 @@ assert.throws(()=>connectionConfig(url,""));
                         "infra/scripts/selfhost/ci_connection_preflight.py"})
                     self.assertEqual(archive.extractfile("env/job.json").read(),
                                      canonical(purpose).read_bytes())
-                value = m.descriptor(purpose)
+                value = m.descriptor(purpose, RESOURCES)
                 value["command"] = "arbitrary"
                 (env / "diagnostic.json").write_text(json.dumps(value))
                 with self.assertRaises(ValueError):
@@ -268,10 +284,10 @@ assert.throws(()=>connectionConfig(url,""));
         def invoke(args, **kwargs):
             calls.append(args)
             if args[:2] == ["aws", "sts"]:
-                return json.dumps({"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/agentrelay-prod-deploy-build-apply/test"}).encode()
+                return json.dumps({"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/example-deploy-build-apply/test"}).encode()
             if args == ["kubectl", "config", "current-context"]:
-                return f"arn:aws:eks:us-west-2:{ACCOUNT}:cluster/agent-relay-prod".encode()
-            self.assertEqual(args[:3], ["kubectl", "-n", "agent-relay-prod"])
+                return f"arn:aws:eks:us-west-2:{ACCOUNT}:cluster/example-namespace".encode()
+            self.assertEqual(args[:3], ["kubectl", "-n", "example-namespace"])
             if "--ignore-not-found" in args:
                 return b""
             if args[3] == "create":
@@ -341,7 +357,7 @@ assert.throws(()=>connectionConfig(url,""));
                 self.assertEqual(sum(a[3:4] == ["create"] for a in calls), 1)
 
     def test_wrong_identity_and_non_production_metadata_never_contact_cluster(self):
-        good = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/agentrelay-prod-deploy-build-apply/test"}
+        good = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/example-deploy-build-apply/test"}
         with patch.dict(os.environ, BUILD), patch.object(m.t, "invoke") as invoke:
             manifest = dict(m.TARGET, account_sha256=ACCOUNT_SHA)
             for key in ("CI_DEPLOY_PROJECT_MODE", "CI_DEPLOY_NAME", "CI_DEPLOY_CLUSTER", "AWS_DEFAULT_REGION"):
@@ -356,18 +372,16 @@ assert.throws(()=>connectionConfig(url,""));
             with self.assertRaises(ValueError):
                 m.verify_build(manifest)
         with patch.object(m, "metadata_proxy") as proxy:
-            for args in (("agent-relay-staging", "secret", "agent-relay-staging"),
-                         ("agent-relay-prod", "secret", "other"),
-                         ("agent-relay-prod", "configmap", "rds-ca")):
+            for key in RESOURCES:
                 with self.assertRaises(ValueError):
-                    m.metadata(*args)
+                    m.metadata(dict(RESOURCES, **{key: "wrong"}), "secret")
             proxy.assert_not_called()
 
     @unittest.skipUnless(shutil.which("sha256sum"), "GitHub runner uses sha256sum")
     def test_paired_caller_gate(self):
         import yaml
         workflow = yaml.safe_load((ROOT / ".github/workflows/selfhost-ci-ledger-prod-0179.yml").read_text())
-        step = workflow["jobs"]["ledger-preflight"]["steps"][0]
+        step = workflow["jobs"]["verify-caller"]["steps"][0]
         sha = "c" * 40
         gate = step["run"]
         self.assertIn("github.repository_owner_id", step["env"]["CALLER_IDS"])
@@ -377,12 +391,17 @@ assert.throws(()=>connectionConfig(url,""));
                               ("795a3443aeda3fa29620383be6f8953ca3e90cff48f6a35bcaf39a5883e80fa2", "example/site")):
             self.assertIn(digest, gate)
             gate = gate.replace(digest, hashlib.sha256(value.encode()).hexdigest())
+        bindings = {"APPROVAL_ENV": "example-env", "AWS_REGION_INPUT": "example-region",
+                    "PROJECT": "example-project", "ROLE": "example-role", "BUCKET": "example-bucket",
+                    "LOG_GROUP_INPUT": "example-log-group"}
+        gate = gate.replace("5056df696bd614f118d53e059ae99309dcdcbb2e0031bbe994757540bf64dfa7", hashlib.sha256(
+            json.dumps(list(bindings.values()), separators=(",", ":")).encode()).hexdigest())
         for purpose in ("preflight", "reconciliation"):
-            base = dict(PATH=os.environ["PATH"], CALLER_IDS="1:2", CALLER_REPO="example/site",
+            base = dict(**bindings, PATH=os.environ["PATH"], CALLER_IDS="1:2", CALLER_REPO="example/site",
                         CALLER_REF=f"example/site/.github/workflows/prod-control-ledger-0179-{purpose}.yml@refs/heads/main",
                         CALLER_SHA="a" * 40, GITHUB_SHA="a" * 40, WORKFLOW_SHA=sha, TOOLS_REF=sha,
                         WORKFLOW_REF=f"AgentWorkforce/infra/.github/workflows/selfhost-ci-ledger-prod-0179.yml@{sha}",
-                        DIAGNOSTIC_DIR=f"environments/agentrelay-prod/diagnostics/control-ledger-0179/{purpose}")
+                        DIAGNOSTIC_DIR=f"environments/example-env/diagnostics/control-ledger-0179/{purpose}")
             def status(**changes):
                 return subprocess.run(["bash", "-c", gate], env={**base, **changes}, timeout=10).returncode
             self.assertEqual(status(), 0)
@@ -399,10 +418,12 @@ assert.throws(()=>connectionConfig(url,""));
         job = workflow["jobs"]["ledger-preflight"]
         self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && "
                          "github.ref == 'refs/heads/main' && github.run_attempt == 1")
-        self.assertEqual(job["concurrency"], {"group": "ci-deploy-agentrelay-prod-deploy-apply",
+        self.assertEqual(job["concurrency"], {"group": "ci-deploy-${{ inputs.project }}",
                                             "cancel-in-progress": False})
-        self.assertEqual(job["environment"], "agentrelay-prod")
-        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertEqual(job["environment"], "${{ inputs.approval-environment }}")
+        self.assertEqual(job["needs"], "verify-caller")
+        self.assertEqual(workflow["jobs"]["verify-caller"]["permissions"], {})
+        commands = "\n".join(step.get("run", "") for j in workflow["jobs"].values() for step in j["steps"])
         checkout, = [step for step in job["steps"] if step.get("with", {}).get("path") == "tools"]
         self.assertEqual(checkout["with"]["ref"], "${{ job.workflow_sha }}")
         bundle, = [step for step in job["steps"] if step.get("id") == "bundle"]

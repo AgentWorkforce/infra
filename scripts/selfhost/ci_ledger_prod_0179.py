@@ -23,10 +23,8 @@ KIND = "control-fixed-prod-ledger-0179-v1"
 RUNNER_SHA = "627c8c0ad39384a44a563977d8a83cee2f5c4aa27e1bc497a8ecc247c215c454"
 SQL_SHA = "754c2d0f1d088f7def04f4f7a2ab7ca818ae63d3b56cbb4aa1570ae989f96be1"
 TARGET = {
-    "namespace": "agent-relay-prod",
     "account_sha256": "16fa78b74f120d38ea48a028ef9b0b5229a5881122632e8c24fcc848ac20a210",
     "region": "us-west-2",
-    "secret": "agent-relay-prod", "ca": "supabase-ca",
     "database_host_sha256": "34e352584eea6899dd1e754072cac5b607e75c405cf22d3229c0714b16847321",
     "database": "relaycontrol", "database_port": 5432,
     "baseline_source_sha": "256643b2e505a43e1d746ed01d30f221f56842da",
@@ -46,19 +44,40 @@ POLICIES = {
 }
 
 
-def descriptor(purpose):
+# Bind the private site names before interpolating them into any Job or URL.
+RESOURCE_SHA = "f32d2fd6ad8bb30a9d16586ecc70a066fe58e311dc33a82db75799660dcf7f9b"
+BUILD_SHA = "324081d0b2e1772f1fb3451865d2a7861d310c139238ec530133b90ceea5b6d8"
+
+
+def pin(expected, *values):
+    require(all(isinstance(v, str) and re.fullmatch("[a-z0-9-]+", v) for v in values), "resource_name")
+    data = json.dumps(values, separators=(",", ":")).encode()
+    require(hashlib.sha256(data).hexdigest() == expected, "resource_binding")
+
+
+def descriptor(purpose, source):
+    resources = {key: source.get(key) for key in ("namespace", "secret", "ca")}
+    pin(RESOURCE_SHA, *resources.values())
     t.require(purpose in POLICIES, "ledger_purpose")
     return {"version": 1, "kind": KIND, "purpose": purpose, "runner_sha256": RUNNER_SHA,
-            **TARGET, **POLICIES[purpose]}
+            **TARGET, **resources, **POLICIES[purpose]}
 
 
 def validate(directory, job_path=None):
     manifest = t.read_json(directory / "diagnostic.json")
     purpose = manifest.get("purpose")
-    t.require(manifest == descriptor(purpose), "ledger_descriptor")
+    t.require(manifest == descriptor(purpose, manifest), "ledger_descriptor")
     path = job_path or directory / "job.json"
     t.require(path.is_file() and not path.is_symlink(), "ledger_job_regular")
     data = path.read_bytes()
+    if job_path:
+        # Only these three already pinned fields come from the private descriptor.
+        template = json.loads(data)
+        template["metadata"]["namespace"] = manifest["namespace"]
+        volumes = template["spec"]["template"]["spec"]["volumes"]
+        volumes[0]["secret"]["secretName"] = manifest["secret"]
+        volumes[1]["configMap"]["name"] = manifest["ca"]
+        data = (json.dumps(template, indent=2) + "\n").encode()
     t.require(hashlib.sha256(data).hexdigest() == POLICIES[purpose]["job_sha256"], "ledger_job_digest")
     job = json.loads(data)
     t.require(job["metadata"]["name"] == manifest["job_name"] and
@@ -100,10 +119,10 @@ def bundle(directory, tools, destination):
     t.require(purpose in POLICIES, "ledger_purpose")
     t.require(directory.name == purpose, "ledger_directory_purpose")
     canonical = tools / ("scripts/selfhost/ledger-prod-0179/" + purpose + ".job.json")
-    validate(directory, canonical)
+    manifest, job = validate(directory, canonical)
     contents = {
-        "env/diagnostic.json": (directory / "diagnostic.json").read_bytes(),
-        "env/job.json": canonical.read_bytes(),
+        "env/diagnostic.json": (json.dumps(manifest, indent=2) + "\n").encode(),
+        "env/job.json": (json.dumps(job, indent=2) + "\n").encode(),
         "infra/scripts/selfhost/ci-deploy.sh":
             (tools / "scripts/selfhost/ledger-prod-preflight-entry.sh").read_bytes(),
         "infra/scripts/selfhost/ci_ledger_preflight.py":
@@ -122,13 +141,15 @@ def bundle(directory, tools, destination):
 
 
 @contextmanager
-def metadata_proxy():
+def metadata_proxy(manifest):
+    ns, secret, ca = (manifest[k] for k in ("namespace", "secret", "ca"))
+    pin(RESOURCE_SHA, ns, secret, ca)
     # Let kubectl retain/authenticate its own credentials. No kubeconfig token
     # extraction, credential output or general proxy service is needed.
     process = subprocess.Popen([
         "kubectl", "proxy", "--address=127.0.0.1", "--port=0",
         "--accept-hosts=^127[.]0[.]0[.]1$",
-        "--accept-paths=^/api/v1/namespaces/agent-relay-prod/(secrets/agent-relay-prod|configmaps/supabase-ca)$",
+        f"--accept-paths=^/api/v1/namespaces/{ns}/(secrets/{secret}|configmaps/{ca})$",
         "--reject-methods=POST,PUT,PATCH,DELETE"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
@@ -148,11 +169,13 @@ def metadata_proxy():
         process.stdout.close()
 
 
-def metadata(namespace, kind, name):
-    require(namespace == "agent-relay-prod" and (kind, name) in
-            (("secret", "agent-relay-prod"), ("configmap", "supabase-ca")), "metadata_target")
+def metadata(manifest, kind):
+    require(kind in ("secret", "configmap"), "metadata_kind")
+    namespace = manifest["namespace"]
+    name = manifest["secret" if kind == "secret" else "ca"]
+    pin(RESOURCE_SHA, namespace, manifest["secret"], manifest["ca"])
     plural = {"secret": "secrets", "configmap": "configmaps"}[kind]
-    with metadata_proxy() as origin:
+    with metadata_proxy(manifest) as origin:
         request = urllib.request.Request(
             origin + "/api/v1/namespaces/" + namespace + "/" + plural + "/" + name,
             headers={"Accept": "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"})
@@ -177,19 +200,19 @@ def metadata(namespace, kind, name):
 
 def verify_build(manifest):
     # The reviewed buildspec creates the current context with aws eks update-kubeconfig.
+    build, cluster = os.environ.get("CI_DEPLOY_NAME"), os.environ.get("CI_DEPLOY_CLUSTER")
+    pin(BUILD_SHA, build, cluster)
     require(os.environ.get("CI_DEPLOY_PROJECT_MODE") == "apply" and
-            os.environ.get("CI_DEPLOY_NAME") == "agentrelay-prod-deploy" and
-            os.environ.get("CI_DEPLOY_CLUSTER") == "agent-relay-prod" and
             os.environ.get("AWS_DEFAULT_REGION") == manifest["region"], "build_target")
     identity = json.loads(t.invoke(["aws", "sts", "get-caller-identity", "--output", "json"]))
     account = identity["Account"]
     require(re.fullmatch("[0-9]{12}", account) and
             hashlib.sha256(account.encode()).hexdigest() == manifest["account_sha256"], "effective_account")
-    role = f"arn:aws:sts::{account}:assumed-role/agentrelay-prod-deploy-build-apply/"
+    role = f"arn:aws:sts::{account}:assumed-role/{build}-build-apply/"
     require(identity["Arn"].startswith(role), "effective_build_role")
-    expected = f"arn:aws:eks:{manifest['region']}:{account}:cluster/agent-relay-prod"
+    expected = f"arn:aws:eks:{manifest['region']}:{account}:cluster/{cluster}"
     require(t.invoke(["kubectl", "config", "current-context"]).decode().strip() == expected, "cluster")
-    require(os.environ.get("CI_DEPLOY_BUCKET") == "agentrelay-prod-deploy-" + account, "build_bucket")
+    require(os.environ.get("CI_DEPLOY_BUCKET") == build + "-" + account, "build_bucket")
 
 
 def run(root, progress=None):
@@ -201,8 +224,8 @@ def run(root, progress=None):
     mark("aws_identity", job_name=name)
     verify_build(manifest)
     mark("metadata_before")
-    before = {"secret": metadata(ns, "secret", manifest["secret"]),
-              "ca": metadata(ns, "configmap", manifest["ca"])}
+    before = {"secret": metadata(manifest, "secret"),
+              "ca": metadata(manifest, "configmap")}
     mark("existing_job")
     existing = kube(ns, "get", "job", name, "--ignore-not-found", "-o", "name")
     require(not existing.strip(), "job_exists_no_retry")
@@ -233,8 +256,8 @@ def run(root, progress=None):
     require(len(output) < 8192, "probe_output_limit")
     result = valid_result(json.loads(output), manifest["purpose"])
     mark("metadata_after")
-    after = {"secret": metadata(ns, "secret", manifest["secret"]),
-             "ca": metadata(ns, "configmap", manifest["ca"])}
+    after = {"secret": metadata(manifest, "secret"),
+             "ca": metadata(manifest, "configmap")}
     require(before == after, "inputs_changed_invalidate")
     # Metadata stability is conditional on no rotation; it cannot prove a
     # projected volume's exact revision during a concurrent rotation.
@@ -247,7 +270,7 @@ def run(root, progress=None):
 
 def verify_report(directory, report_directory):
     manifest = t.read_json(directory / "diagnostic.json")
-    t.require(manifest == descriptor(manifest.get("purpose")), "ledger_descriptor")
+    t.require(manifest == descriptor(manifest.get("purpose"), manifest), "ledger_descriptor")
     return t.verify_fixed_report(directory, report_directory, KIND,
                                  lambda v: valid_result(v, manifest["purpose"]),
                                  "ledger-preflight.json", LOG_RECEIPT)

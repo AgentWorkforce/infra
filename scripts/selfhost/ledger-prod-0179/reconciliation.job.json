@@ -3,7 +3,7 @@
   "kind": "Job",
   "metadata": {
     "name": "relay-control-prod-ledger-reconcile-627c8c0ad3",
-    "namespace": "agent-relay-prod",
+    "namespace": "example-namespace",
     "labels": {
       "app.kubernetes.io/name": "relay-control",
       "app.kubernetes.io/instance": "agent-relay",
@@ -86,7 +86,7 @@
           {
             "name": "database",
             "secret": {
-              "secretName": "agent-relay-prod",
+              "secretName": "example-secret",
               "defaultMode": 288,
               "items": [
                 {
@@ -99,7 +99,7 @@
           {
             "name": "postgres-ca",
             "configMap": {
-              "name": "supabase-ca",
+              "name": "example-ca",
               "items": [
                 {
                   "key": "ca.crt",

@@ -20,13 +20,11 @@ permissions:
   id-token: write
 
 jobs:
-  ledger-preflight:
+  verify-caller:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    environment: agentrelay-prod
-    # Serialize with normal apply/rollback on this exact project.
-    concurrency: { group: "ci-deploy-agentrelay-prod-deploy-apply", cancel-in-progress: false }
-    timeout-minutes: 15
+    permissions: {}
+    timeout-minutes: 3
     steps:
       - name: Require immutable approved caller and exact main workflow pair
         env:
@@ -38,6 +36,12 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           TOOLS_REF: ${{ inputs.tools-ref }}
           DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
+          APPROVAL_ENV: ${{ inputs.approval-environment }}
+          AWS_REGION_INPUT: ${{ inputs.aws-region }}
+          PROJECT: ${{ inputs.project }}
+          ROLE: ${{ inputs.apply-role-arn }}
+          BUCKET: ${{ inputs.bucket }}
+          LOG_GROUP_INPUT: ${{ inputs.log-group }}
         run: |
           set -euo pipefail
           sha256() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
@@ -47,12 +51,29 @@ jobs:
           [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]]
           [ "$TOOLS_REF" = "$WORKFLOW_SHA" ]
           [ "$WORKFLOW_REF" = "AgentWorkforce/infra/.github/workflows/selfhost-ci-ledger-prod-0179.yml@$TOOLS_REF" ]
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          fields = ("APPROVAL_ENV", "AWS_REGION_INPUT", "PROJECT", "ROLE", "BUCKET", "LOG_GROUP_INPUT")
+          data = json.dumps([os.environ[k] for k in fields], separators=(",", ":")).encode()
+          if hashlib.sha256(data).hexdigest() != "5056df696bd614f118d53e059ae99309dcdcbb2e0031bbe994757540bf64dfa7":
+              raise SystemExit("unrecognized deployment binding")
+          PYTHON
           case "$DIAGNOSTIC_DIR" in
-            environments/agentrelay-prod/diagnostics/control-ledger-0179/preflight) purpose=preflight ;;
-            environments/agentrelay-prod/diagnostics/control-ledger-0179/reconciliation) purpose=reconciliation ;;
+            environments/"$APPROVAL_ENV"/diagnostics/control-ledger-0179/preflight) purpose=preflight ;;
+            environments/"$APPROVAL_ENV"/diagnostics/control-ledger-0179/reconciliation) purpose=reconciliation ;;
             *) exit 2 ;;
           esac
           [ "$CALLER_REF" = "$CALLER_REPO/.github/workflows/prod-control-ledger-0179-$purpose.yml@refs/heads/main" ]
+
+  ledger-preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: verify-caller
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.approval-environment }}
+    # Serialize with normal apply/rollback on this exact project.
+    concurrency: { group: "ci-deploy-${{ inputs.project }}", cancel-in-progress: false }
+    timeout-minutes: 15
+    steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: { path: site, ref: "${{ github.sha }}", persist-credentials: false }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -68,12 +89,6 @@ jobs:
           TOOLS_REF: ${{ inputs.tools-ref }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
-          APPROVAL_ENV: ${{ inputs.approval-environment }}
-          AWS_REGION_INPUT: ${{ inputs.aws-region }}
-          PROJECT: ${{ inputs.project }}
-          ROLE: ${{ inputs.apply-role-arn }}
-          BUCKET: ${{ inputs.bucket }}
-          LOG_GROUP_INPUT: ${{ inputs.log-group }}
         run: |
           set -euo pipefail
           [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]]
@@ -83,14 +98,6 @@ jobs:
           [ "$(realpath "site/$DIAGNOSTIC_DIR")" = "$GITHUB_WORKSPACE/site/$DIAGNOSTIC_DIR" ]
           [ ! -L "site/$DIAGNOSTIC_DIR/diagnostic.json" ]
           [ "$(realpath "site/$DIAGNOSTIC_DIR/diagnostic.json")" = "$GITHUB_WORKSPACE/site/$DIAGNOSTIC_DIR/diagnostic.json" ]
-          [ "$APPROVAL_ENV" = agentrelay-prod ]
-          [ "$AWS_REGION_INPUT" = us-west-2 ]
-          [ "$PROJECT" = agentrelay-prod-deploy-apply ]
-          [[ "$ROLE" =~ ^arn:aws:iam::([0-9]{12}):role/agentrelay-prod-deploy-github-apply$ ]]
-          account="${BASH_REMATCH[1]}"
-          [ "$(printf %s "$account" | sha256sum | cut -d' ' -f1)" = 16fa78b74f120d38ea48a028ef9b0b5229a5881122632e8c24fcc848ac20a210 ]
-          [ "$BUCKET" = "agentrelay-prod-deploy-$account" ]
-          [ "$LOG_GROUP_INPUT" = /codebuild/agentrelay-prod-deploy ]
           sha=$(python3 tools/scripts/selfhost/ci_ledger_prod_0179.py bundle \
             "site/$DIAGNOSTIC_DIR" tools "$RUNNER_TEMP/ledger-preflight.tgz")
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
