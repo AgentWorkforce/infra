@@ -176,15 +176,20 @@ refuses any other with a client certificate). Empty when off. */ -}}
 {{- if and (dig "name" "" $ref) (not $orgs) }}{{ fail "relaygate: secrets.sessionCreatedSecret needs control.sessionCreatedOrganizations" }}{{ end -}}
 {{- if $orgs }}
 {{- range $orgs }}{{ if not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString .)) }}{{ fail "relaygate: control.sessionCreatedOrganizations must be lowercase organization UUIDs" }}{{ end }}{{ end -}}
-{{- if not (hasSuffix "/internal/v1/auth/introspect" (trim .Values.control.introspectUrl)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs control.introspectUrl ending in /internal/v1/auth/introspect" }}{{ end -}}
+{{- if not (regexMatch "^https?://[^/?#]+/internal/v1/auth/introspect$" (trim .Values.control.introspectUrl)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs control.introspectUrl to be http(s)://<host>/internal/v1/auth/introspect, with no path prefix" }}{{ end -}}
 {{- if or (not (dig "name" "" $ref)) (not (dig "key" "" $ref)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionCreatedSecret.name and key" }}{{ end -}}
 {{- if ne (include "relaygate.claimCheck" . | trim) "on" }}{{ fail "relaygate: control.sessionCreatedOrganizations needs claimCheck \"on\": without it no session start is ever sent" }}{{ end -}}
 {{- $writers := include "relaygate.sessionAccessWriters" . | fromJson -}}
 {{- if not (index $writers "RELAYGATE_SESSION_DEFAULTS_SECRET").name }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionDefaultsSecret, with which relay-control writes the default" }}{{ end -}}
 {{- $id := printf "%s/%s" (toString $ref.name) (toString $ref.key) -}}
 {{- $others := dict "relaycastWorkspaceKey" .Values.secrets.relaycastWorkspaceKey "relaygateSecret" .Values.secrets.relaygateSecret "sessionsToken" .Values.secrets.sessionsToken "claimCheckToken" .Values.secrets.claimCheckToken "shepherdHistorySecret" .Values.secrets.shepherdHistorySecret "adminToken" .Values.secrets.adminToken "relaycontrolIntrospectSecret" .Values.secrets.relaycontrolIntrospectSecret "sessionsInternalSecret" .Values.secrets.sessionsInternalSecret "sessionRecoverySecret" .Values.secrets.sessionRecoverySecret "sessionRecoverySecretPrevious" .Values.secrets.sessionRecoverySecretPrevious "sessionDefaultsSecret" .Values.secrets.sessionDefaultsSecret "sessionDefaultsSecretPrevious" .Values.secrets.sessionDefaultsSecretPrevious "anthropicApiKey" .Values.secrets.anthropicApiKey -}}
+{{- /* The same three that relaygate also loads from global.relaygate. */ -}}
+{{- with include "relaygate.adminToken" . | fromJson }}{{ $_ := set $others "adminToken" . }}{{ end -}}
+{{- if include "relaygate.controlPolicy.pull" . }}{{ $_ := set $others "controlPolicy.policySecret (global.relaygate)" (dict "name" .Values.global.relaygate.controlPolicy.policySecret.name "key" .Values.global.relaygate.controlPolicy.policySecret.key) }}{{ end -}}
+{{- $ua := include "relaygate.upstreamAuth" . | fromJson -}}
+{{- if dig "enabled" false $ua }}{{ $_ := set $others "upstreamAuth.privateKey (global.relaygate)" (dig "privateKey" dict $ua) }}{{ end -}}
 {{- range $name, $other := $others }}
-{{- if and (kindIs "map" $other) (dig "name" "" $other) (eq $id (printf "%s/%s" (toString $other.name) (toString (dig "key" "" $other)))) }}{{ fail (printf "relaygate: secrets.sessionCreatedSecret must be a different Secret key from secrets.%s" $name) }}{{ end -}}
+{{- if and (kindIs "map" $other) (dig "name" "" $other) (eq $id (printf "%s/%s" (toString $other.name) (toString (dig "key" "" $other)))) }}{{ fail (printf "relaygate: secrets.sessionCreatedSecret must be a different Secret key from %s" (ternary $name (printf "secrets.%s" $name) (contains "(global" $name))) }}{{ end -}}
 {{- end }}
 {{- end }}
 {{- end }}

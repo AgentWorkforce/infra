@@ -921,7 +921,7 @@ relaygate:
     sessionCreatedSecret: { name: relaygate-session-created, key: current }  # relay-control's SESSION_CREATED_INTAKE_SECRET
 ```
 
-The event goes to `/internal/v1/events/session-created` on the origin of `control.introspectUrl`. With `control.clientTLSSecret` that is relay-control's private HTTPS listener, which must serve the path (relay-control #757). An older relay-control answers it 404: relaygate retries for 24 hours, drops it, and the session stays private.
+The event goes to `/internal/v1/events/session-created` on the origin of `control.introspectUrl`, which must have no path prefix. With `control.clientTLSSecret` that is relay-control's private HTTPS listener, which must serve the path (relay-control #757). An older relay-control answers it 404: relaygate retries for 24 hours, drops it, and the session stays private.
 
 ### Beside a direct reader (one organization)
 

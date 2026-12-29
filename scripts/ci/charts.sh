@@ -1195,14 +1195,10 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$v" "gate-only with an ipBlock listener peer" "never an ipBlock" "${gate[@]}" --set-json 'sessionsListener.controlFrom=[{"ipBlock":{"cidr":"0.0.0.0/0"}}]'
 
         render "$chart" "$v" "${gate[@]}" --set fullnameOverride=gate --set global.relaygate.gateOnly.serviceName=gate >/dev/null || err "$chart: gate-only with a matching serviceName must render"
-        # albIngress: off by default; standalone gate-only only; the same History
-        # paths as the umbrella's EKS edge, never the internal listener.
+        # albIngress: off by default; standalone gate-only only. The agent-relay checks hold its
+        # paths equal to the umbrella's EKS edge (they need the umbrella's dependencies).
         ! grep -q '^kind: Ingress' <<<"$(render "$chart" "$v" "${gate[@]}")" || err "$chart: albIngress must be off by default"
         alb=("${gate[@]}" --set control.sessionIngestAudience=https://history.example.com --set albIngress.enabled=true --set albIngress.host=history.example.com --set albIngress.certificateArn=arn:aws:acm:us-west-2:111122223333:certificate/abc)
-        edge_paths() { yq "select(.kind == \"Ingress\") | .spec.rules[] | select(.host == \"$1\") | .http.paths[] | .path + \" \" + .pathType + \" \" + (.backend.service.name | sub(\"^.*relaygate\$\", \"gate\"))" | sed '/^---$/d;/^$/d' | sort; }
-        mine=$(render "$chart" "$v" "${alb[@]}" | edge_paths history.example.com)
-        umbrella=$(render agent-relay charts/agent-relay/ci/gate-sessions-eks-values.yaml | edge_paths "$(render agent-relay charts/agent-relay/ci/gate-sessions-eks-values.yaml | yq 'select(.kind == "Ingress") | .spec.rules[].host' | grep '^history' | head -1)")
-        [ -n "$mine" ] && [ "$mine" = "$umbrella" ] || err "$chart: albIngress paths must equal the umbrella's gated History host"
         expect_render_failure "$chart" "$v" "albIngress without gate-only" "albIngress needs global.relaygate.gateOnly.enabled" "${alb[@]}" --set global.relaygate.gateOnly.enabled=false
         expect_render_failure "$chart" "$v" "albIngress on a host relaygate does not serve" "must be one of proxy.sessionsHosts" "${alb[@]}" --set albIngress.host=other.example.com
         expect_render_failure "$chart" "$v" "albIngress with another audience" "control.sessionIngestAudience must be https://<albIngress.host>" "${alb[@]}" --set control.sessionIngestAudience=https://direct.example.com
@@ -1267,7 +1263,11 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$sw" "session starts without the claim check" 'needs claimCheck "on"' "${sc[@]}" --set claimCheck=off
         expect_render_failure "$chart" "$sw" "session starts without the defaults writer" "needs secrets.sessionDefaultsSecret" "${sc[@]}" --set secrets.sessionDefaultsSecret.name= --set secrets.sessionDefaultsSecretPrevious.name=
         expect_render_failure "$chart" "$sw" "session starts reusing another secret" "must be a different Secret key from secrets.sessionDefaultsSecret" "${sc[@]}" --set secrets.sessionCreatedSecret.name=relaygate-session-defaults --set secrets.sessionCreatedSecret.key=current
-        expect_render_failure "$chart" "$sw" "session starts with another introspection path" "ending in /internal/v1/auth/introspect" "${sc[@]}" --set control.introspectUrl=http://relay-control:8080/introspect
+        expect_render_failure "$chart" "$sw" "session starts reusing the shared admin token" "must be a different Secret key from secrets.adminToken" "${sc[@]}" --set secrets.sessionCreatedSecret.name=shared --set secrets.sessionCreatedSecret.key=admin --set global.relaygate.controlPolicy.enabled=true --set global.relaygate.controlPolicy.adminToken.name=shared --set global.relaygate.controlPolicy.adminToken.key=admin --set global.relaygate.controlPolicy.policySecret.name=shared --set global.relaygate.controlPolicy.policySecret.key=policy
+        expect_render_failure "$chart" "$sw" "session starts reusing the policy secret" "must be a different Secret key from controlPolicy.policySecret" "${sc[@]}" --set secrets.sessionCreatedSecret.name=shared --set secrets.sessionCreatedSecret.key=policy --set global.relaygate.controlPolicy.enabled=true --set global.relaygate.controlPolicy.pull=true --set global.relaygate.controlPolicy.adminToken.name=shared --set global.relaygate.controlPolicy.adminToken.key=admin --set global.relaygate.controlPolicy.policySecret.name=shared --set global.relaygate.controlPolicy.policySecret.key=policy
+        expect_render_failure "$chart" "$sw" "session starts reusing the upstream signing key" "must be a different Secret key from upstreamAuth.privateKey" "${sc[@]}" --set secrets.sessionCreatedSecret.name=signer --set secrets.sessionCreatedSecret.key=der --set global.relaygate.upstreamAuth.enabled=true --set global.relaygate.upstreamAuth.kid=k1 --set global.relaygate.upstreamAuth.privateKey.name=signer --set global.relaygate.upstreamAuth.privateKey.key=der
+        expect_render_failure "$chart" "$sw" "session starts behind a path prefix" "with no path prefix" "${sc[@]}" --set control.introspectUrl=http://relay-control:8080/control/internal/v1/auth/introspect
+        expect_render_failure "$chart" "$sw" "session starts with another introspection path" "with no path prefix" "${sc[@]}" --set control.introspectUrl=http://relay-control:8080/introspect
         expect_render_failure "$chart" "$sw" "writer secret reusing the internal secret" "must be a different Secret key from secrets.sessionsInternalSecret" --set secrets.sessionDefaultsSecret.name=relaygate-sessions-internal --set secrets.sessionDefaultsSecret.key=secret
         ;;
       agent-relay)
@@ -1629,6 +1629,15 @@ for chart in "${charts[@]}"; do
           ! yq 'select(.kind == "Ingress") | .. | select(. == "ci-relaygate")' <<<"$(render "$chart" "charts/agent-relay/ci/$f-values.yaml")" | grep -q . || err "$chart: $f without the gate must not route to relaygate"
         done
         s=charts/agent-relay/ci/gate-sessions-eks-values.yaml
+        # relaygate's own edge (its albIngress) serves the same History paths as this one, relayfactsRoutes on or off.
+        edge_paths() { yq "select(.kind == \"Ingress\") | .spec.rules[] | select(.host == \"$1\") | .http.paths[] | .path + \" \" + .pathType + \" \" + (.backend.service.name | sub(\"^.*relaygate\$\", \"gate\"))" | sed '/^---$/d;/^$/d' | sort; }
+        host=$(render "$chart" "$s" | yq 'select(.kind == "Ingress") | .spec.rules[].host' | grep '^history' | head -1)
+        own=(--set proxy.sessionsUploadUrl=http://session-ingest-api:8080 --set proxy.sessionsReadUrl=http://session-read-api:8080 --set 'proxy.sessionsHosts={history.example.com}' --set control.introspectUrl=http://relay-control:8080/internal/v1/auth/introspect --set control.sessionIngestAudience=https://history.example.com --set secrets.relaycontrolIntrospectSecret.name=control-introspect --set global.relaygate.gateOnly.enabled=true --set global.relaygate.gateOnly.sessionsPort=8081 --set albIngress.enabled=true --set albIngress.host=history.example.com --set albIngress.certificateArn=arn:aws:acm:us-west-2:111122223333:certificate/abc)
+        for facts in true false; do
+          mine=$(render relaygate charts/relaygate/ci/proxy-values.yaml "${own[@]}" --set global.relaygate.gateOnly.relayfactsRoutes=$facts | edge_paths history.example.com)
+          umbrella=$(render "$chart" "$s" --set global.relaygate.gateOnly.relayfactsRoutes=$facts | edge_paths "$host")
+          [ -n "$mine" ] && [ "$mine" = "$umbrella" ] || err "relaygate: albIngress paths must equal the umbrella's gated History host (relayfactsRoutes $facts)"
+        done
         expect_render_failure "$chart" "$s" "gate scope not all or sessions" "global.relaygate.gateOnly.scope must be all" --set global.relaygate.gateOnly.scope=cast
         expect_render_failure "$chart" "$s" "sessions-only without relaygate" "requires components.relaygate" --set components.relaygate=false
         expect_render_failure "$chart" "$s" "sessions-only without a relaygate image" "relaygate: image.digest is required" --set relaygate.image.digest=
