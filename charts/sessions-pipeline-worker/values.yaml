@@ -762,3 +762,24 @@ externalSecrets:
   # Secret key -> remote reference, e.g.
   # HOOPDB_URL: { key: sessions-pipeline-hoopdb, property: url }
   data: {}
+
+# Optional first-party Linear plugin. The runner gets a dedicated HoopDb login
+# and a tenant-bound Control bearer. The provider credential belongs to Control.
+pluginRunner:
+  enabled: false
+  enqueueCompleted: false
+  liveWrites: false
+  imageDigest: ""
+  orgId: ""
+  workspaceId: ""
+  controlOrigin: ""
+  existingSecret: "" # Keys: databaseUrl, controlBearer.
+  egress:
+    dnsTo: []
+    databaseTo: []
+    controlTo: []
+    databasePort: 5432
+    controlPort: 443
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {memory: 256Mi}

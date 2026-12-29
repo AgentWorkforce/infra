@@ -494,9 +494,38 @@ compatibility:
       images:
         session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
       notes: 'Defaults READ_API_COMPLETE_SINCE to epoch for a new self-host store populated only by its own ingest. Partial legacy imports must retain an explicit real coverage floor matching the indexer. Image, auth, routing and enabled defaults are unchanged; this does not assert coverage for an imported store or qualify a runtime.'
-    - id: sessions-pipeline-0.8.102
+    - id: sessions-pipeline-0.8.103
       status: unreleased
       current: true
+      charts: { sessions-pipeline: 0.8.103, sessions-pipeline-worker: 0.7.27, session-ingest-api: 0.4.6, session-read-api: 0.2.25 }
+      depends:
+        sessions-pipeline: { worker: 0.7.27, alleyoop: 0.4.6, sessionReadApi: 0.2.25, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
+      images:
+        sessions-pipeline-worker: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-ingest-api: { repository: agentworkforce/96bulls-services, digest: sha256:6f22ea17dff336e1431664542759fd27958649388b90a0b2f0881883caa7c6b2 }
+        session-read-api: { repository: ghcr.io/agentworkforce/96bulls-services, digest_required: true }
+      images_note: "Carries session-read-api 0.2.25. A Share reader with ordinary reads above 32 MiB needs a services image that caps Share reads at 32 MiB; the reader remains default off. Existing chart/profile image pins remain unchanged."
+      services:
+        source_commit: 7d7229bb31c121ecb98cd4e35c248fc2cf5669ad
+        migration_generation: eff8b3be46565b57ad8fa5e4a066dbb6d1fe608313d9c1680bfbcd484add259b
+      db_combos:
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: cnpg, status: shipped, profiles: [selfhost-postgres, migration, aws-cnpg], notes: chart Jobs install the runtime role and the function default }
+        - { db_mode: selfhosted, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-selfhosted], notes: operator runs the bootstrap files as a superuser }
+        - { db_mode: rds, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [external-rds, aws-rds-native], notes: fresh PG16+ installs use the membership-free separate-database owner graph; legacy and PG15 installs remain master-owner }
+        - { db_mode: cloudsql, boundary: global-default-revoke, hoopdb: external, status: shipped, profiles: [gcp-cloudsql], notes: the administrator runs the one-time bootstrap and the migration Job uses hoopdb_owner; roleBootstrap false }
+        - { db_mode: supabase, boundary: event-trigger, hoopdb: external, status: held, profiles: [external-supabase], notes: supabaseActivation.hold; migrate refuses until the reviewed event trigger is installed and --activation-check passes }
+        - { db_mode: supabase, boundary: null, hoopdb: external, status: fails closed, profiles: [aws-supabase], notes: renders; migrate refuses with function_boundary_unproven }
+        - { db_mode: local, boundary: null, hoopdb: any, status: dev only, profiles: [], notes: local stack only; never a self-host install }
+      sources:
+        - "charts/sessions-pipeline/Chart.yaml:4"
+        - "charts/sessions-pipeline/profiles/aws-rds-native.yaml"
+        - "ci/sessions-pipeline-profiles/matrix.sh"
+        - "charts/sessions-pipeline-worker/templates/session-analysis.yaml:1"
+        - "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"
+      notes: 'Carries 0.8.102 and sessions-pipeline-worker 0.7.27. Adds the default-off Linear plugin runner with its own HoopDb login, tenant-bound Control bearer and explicit egress. Activation requires a separately pinned services image. Default image pins are unchanged.'
+    - id: sessions-pipeline-0.8.102
+      status: shipped
+      current: false
       charts: { sessions-pipeline: 0.8.102, sessions-pipeline-worker: 0.7.26, session-ingest-api: 0.4.6, session-read-api: 0.2.25 }
       depends:
         sessions-pipeline: { worker: 0.7.26, alleyoop: 0.4.6, sessionReadApi: 0.2.25, hoopdb: 0.9.0, session-object-storage: 5.4.0, otel: 0.178.0 }
@@ -3483,9 +3512,24 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.166
+    - id: agent-relay-0.7.167
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.167, relay-control: 0.4.44, relay-webapp: 0.2.12 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.20, relayauth: 0.1.5, sessions-pipeline: 0.8.103, relay-control: 0.4.44, relay-webapp: 0.2.12, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.25 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Carries 0.7.166 with sessions-pipeline 0.8.103 and the default-off Linear plugin runner. Default image pins are unchanged.'
+    - id: agent-relay-0.7.166
+      status: planned
+      current: false
       charts: { agent-relay: 0.7.166, relay-control: 0.4.44, relay-webapp: 0.2.12 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -8555,6 +8599,36 @@ entries:
           - { key: COORDINATION_ADVISOR_RELAY_TOKEN, key_path: worker.coordinationAdvisor.relayDm.tokenSecret.key }
     verify: Render nothing by default; render the dormant Deployment with COORDINATION_ADVISOR_ENABLED=false; render run=true with the workspace list, backend and DM settings; refuse replicas above 1, an unknown backend, clickhouse without its Secret, a non-https or query-bearing relay URL, DM without a token Secret, non-positive intervals, an empty egress list and reserved names in components env.
     sources: ["charts/sessions-pipeline-worker/templates/_advisor-analysis.tpl:1", "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py:1"]
+
+  - id: opt.sessions-pipeline-worker.linear-plugin
+    kind: option
+    status: shipped
+    title: Linear plugin runner
+    chart: sessions-pipeline-worker
+    description: |
+      Set worker.pluginRunner.enabled on sessions-pipeline or pluginRunner.enabled
+      on a standalone sessions-pipeline-worker install. The runner uses a dedicated
+      bulls96_plugin_runner HoopDb login, a tenant-bound relay-control bearer,
+      and explicit DNS, database and Control egress. Control owns the Linear
+      credential. A pinned services image must contain the runner entry point.
+      Completion intake and live writes are separate options and default off.
+    values: [pluginRunner.*]
+    values_prefix: { selfhost-postgres: worker, external-selfhosted: worker, aws-rds-native: worker, external-rds: worker }
+    env: [LINEAR_PLUGIN_RUNNER_ENABLED, LINEAR_PLUGIN_LIVE_WRITES, LINEAR_PLUGIN_ORG_ID, LINEAR_PLUGIN_WORKSPACE_ID, LINEAR_PLUGIN_CONTROL_ORIGIN, LINEAR_PLUGIN_DATABASE_URL, LINEAR_PLUGIN_CONTROL_BEARER, PIPELINE_PLUGIN_LINEAR_ENABLED]
+    profiles: [selfhost-postgres, external-selfhosted, aws-rds-native, external-rds]
+    provided_by: operator
+    default: false
+    choices:
+      - { value: false }
+      - { value: true, note: "Requires a pinned services image, an installed opt-in schema, tenant IDs, a Control HTTPS origin, and the dedicated Secret and egress destinations." }
+    secrets:
+      - name: "<Linear runner Secret>"
+        name_paths: [pluginRunner.existingSecret]
+        keys:
+          - { key: databaseUrl }
+          - { key: controlBearer }
+    verify: Render a dormant default and an enabled worker with only the dedicated Secret references and three egress destinations.
+    sources: ["charts/sessions-pipeline-worker/templates/plugin-runner.yaml", "charts/sessions-pipeline-worker/values.yaml", "ci/sessions-pipeline-worker-advisor-analysis/test_chart.py"]
 
   - id: opt.sessions-pipeline.session-analysis
     kind: option

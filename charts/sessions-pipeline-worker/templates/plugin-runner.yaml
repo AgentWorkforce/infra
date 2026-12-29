@@ -1,0 +1,132 @@
+{{- $p := include "sessions-pipeline-worker.pluginRunner" . | fromJson -}}
+{{- if and $p.enqueueCompleted (not (and $p.enabled .Values.sessionAnalysis.enabled)) -}}
+{{- fail "sessions-pipeline-worker: pluginRunner.enqueueCompleted requires the plugin runner and session analysis" -}}
+{{- end -}}
+{{- if and $p.liveWrites (not $p.enabled) -}}
+{{- fail "sessions-pipeline-worker: pluginRunner.liveWrites requires the plugin runner" -}}
+{{- end -}}
+{{- if $p.enabled -}}
+{{- if not (regexMatch "^https://([a-zA-Z0-9.-]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?/?$" $p.controlOrigin) -}}
+{{- fail "sessions-pipeline-worker: pluginRunner.controlOrigin requires a bare HTTPS origin" -}}
+{{- end -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $p.imageDigest) -}}
+{{- fail "sessions-pipeline-worker: pluginRunner.imageDigest requires a pinned services image with plugin-runner" -}}
+{{- end -}}
+{{- range $rule := list "dnsTo" "databaseTo" "controlTo" -}}
+{{- $peers := get ($p.egress | default dict) $rule -}}
+{{- $error := printf "sessions-pipeline-worker: pluginRunner.egress.%s must list explicit destinations" $rule -}}
+{{- if or (not (kindIs "slice" $peers)) (empty $peers) -}}
+{{- fail $error -}}
+{{- end -}}
+{{- range $peer := $peers -}}
+{{- include "sessions-pipeline-worker.pluginRunnerEgressPeer" (dict "peer" $peer "error" $error) -}}
+{{- end -}}
+{{- end -}}
+{{- range $port := list "databasePort" "controlPort" -}}
+{{- $value := get $p.egress $port -}}
+{{- if or (not (regexMatch "^[0-9]+$" (toString $value))) (lt (int $value) 1) (gt (int $value) 65535) -}}
+{{- fail (printf "sessions-pipeline-worker: pluginRunner.egress.%s must be a TCP port" $port) -}}
+{{- end -}}
+{{- end -}}
+{{- $name := include "sessions-pipeline-worker.componentName" (dict "context" . "component" "plugin-runner") -}}
+{{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "plugin-runner" -}}
+{{- $image := deepCopy .Values.image -}}
+{{- $_ := set $image "digest" $p.imageDigest -}}
+{{- $ca := include "sessions-pipeline-worker.postgresCa" . | fromJson -}}
+{{- if and $ca.enabled (not (regexMatch "^[a-f0-9]{64}$" $ca.sha256)) -}}
+{{- fail "sessions-pipeline-worker: pluginRunner requires postgresCa.sha256 when using a custom database CA" -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels: {{ toYaml $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{ toYaml $labels | nindent 6 }}
+  template:
+    metadata:
+      labels: {{ toYaml $labels | nindent 8 }}
+      {{- with include "sessions-pipeline-worker.rdsCa.podAnnotations" (dict "root" . "ca" $ca) | fromJson }}
+      annotations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      {{- include "sessions-pipeline-worker.pullSecrets" . | nindent 6 }}
+      {{- with .Values.podSecurityContext }}
+      securityContext: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: plugin-runner
+          image: {{ include "sessions-pipeline-worker.imageRef" (dict "root" . "image" $image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - { name: SERVICE, value: plugin-runner }
+            - { name: LINEAR_PLUGIN_RUNNER_ENABLED, value: "true" }
+            - { name: LINEAR_PLUGIN_LIVE_WRITES, value: {{ $p.liveWrites | quote }} }
+            - { name: LINEAR_PLUGIN_ORG_ID, value: {{ required "pluginRunner.orgId is required" $p.orgId | quote }} }
+            - { name: LINEAR_PLUGIN_WORKSPACE_ID, value: {{ required "pluginRunner.workspaceId is required" $p.workspaceId | quote }} }
+            - { name: LINEAR_PLUGIN_CONTROL_ORIGIN, value: {{ $p.controlOrigin | quote }} }
+            - name: LINEAR_PLUGIN_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "pluginRunner.existingSecret is required" $p.existingSecret | quote }}
+                  key: databaseUrl
+            - name: LINEAR_PLUGIN_CONTROL_BEARER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $p.existingSecret | quote }}
+                  key: controlBearer
+            {{- if $ca.enabled }}
+            - { name: SESSION_POSTGRES_TLS_PROFILE, value: custom-ca }
+            - { name: SESSION_POSTGRES_CA_FILE, value: /etc/postgres-ca/ca.crt }
+            - { name: SESSION_POSTGRES_CA_SHA256, value: {{ $ca.sha256 | quote }} }
+            {{- end }}
+          {{- with .Values.containerSecurityContext }}
+          securityContext: {{ toYaml . | nindent 12 }}
+          {{- end }}
+          resources: {{ toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if $ca.enabled }}
+            - { name: postgres-ca, mountPath: /etc/postgres-ca, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 32Mi }
+        {{- if $ca.enabled }}
+        {{- include "sessions-pipeline-worker.postgresCaVolume" . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  podSelector:
+    matchLabels: {{ toYaml $labels | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: {{ toYaml $p.egress.dnsTo | nindent 8 }}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to: {{ toYaml $p.egress.databaseTo | nindent 8 }}
+      ports: [{protocol: TCP, port: {{ $p.egress.databasePort | int }} }]
+    - to: {{ toYaml $p.egress.controlTo | nindent 8 }}
+      ports: [{protocol: TCP, port: {{ $p.egress.controlPort | int }} }]
+{{- end }}

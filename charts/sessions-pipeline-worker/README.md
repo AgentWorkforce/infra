@@ -129,3 +129,17 @@ works. To roll back, set `locker.azure.auth` back to `""` and restore
 
 The full guide for the umbrella (ingest edge, search indexer):
 [charts/sessions-pipeline/docs/azure-entra-auth.md](https://github.com/AgentWorkforce/infra/blob/main/charts/sessions-pipeline/docs/azure-entra-auth.md).
+
+### Linear plugin runner
+
+`pluginRunner.enabled=false` renders no runner or network policy. An enabled
+runner requires a pinned services image containing `SERVICE=plugin-runner`, a
+tenant, an HTTPS Control origin, a dedicated Secret, and explicit DNS, HoopDb
+and Control egress destinations. The Secret contains only `databaseUrl` for the
+`bulls96_plugin_runner` login and `controlBearer` for the same tenant. Control
+holds the provider credential.
+
+`pluginRunner.enqueueCompleted` enables the completion outbox in this chart's
+session analysis pod. `pluginRunner.liveWrites` defaults to false. Keep the
+runner deployed while draining pending external erasure receipts even if
+completion enqueueing or live posting has been disabled.
