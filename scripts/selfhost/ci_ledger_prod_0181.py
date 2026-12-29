@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from typing import Optional
 
 import ci_connection_preflight as t
 import ci_connection_prod as c
@@ -68,7 +69,7 @@ class Policy:
     job_sha: str
     entry: str
     expected_state: str
-    wrapper: str | None = None
+    wrapper: Optional[str] = None
 
 
 # Only the fixed Python entry points select a policy. No descriptor,
