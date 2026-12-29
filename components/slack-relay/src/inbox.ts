@@ -2,7 +2,7 @@
 // on restart the operator must reconcile it, even if the first send failed.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { SlackEventEnvelope } from "./slack.ts";
+import { normalizeSlackEvent, type SlackEventEnvelope } from "./slack.ts";
 
 type Options = {
   db: DatabaseSync;
@@ -28,6 +28,7 @@ export class SlackInbox {
   #started = false;
   #scheduled = false;
   #workers = 0;
+  #scanned = 0;
   #fault = false;
 
   constructor(o: Options) {
@@ -47,7 +48,10 @@ export class SlackInbox {
         body BLOB
       );
       CREATE INDEX IF NOT EXISTS slack_inbox_state ON slack_inbox(state, seq);
-      CREATE INDEX IF NOT EXISTS slack_inbox_blocking ON slack_inbox(channel, thread_ts, seq) WHERE state IN ('started','held')
+      CREATE TEMP TABLE IF NOT EXISTS slack_routing_blocks (
+        channel TEXT NOT NULL, thread_ts TEXT NOT NULL, seq INTEGER PRIMARY KEY,
+        UNIQUE(channel,thread_ts,seq)
+      )
     `);
     o.db.prepare("INSERT OR IGNORE INTO slack_inbox_identity VALUES(1,?)").run(this.#identity);
     if (o.db.prepare("SELECT identity FROM slack_inbox_identity").get()?.identity !== this.#identity) {
@@ -58,7 +62,13 @@ export class SlackInbox {
   /** Start only after the health server binds and Socket Mode confirms the connection. */
   start(): void {
     if (this.#started) return;
-    this.#o.db.exec("UPDATE slack_inbox SET state='held' WHERE state='started'");
+    const { db } = this.#o;
+    db.exec("UPDATE slack_inbox SET state='held' WHERE state='started'; DELETE FROM temp.slack_routing_blocks");
+    // Rebuild from authenticated events on every restart, including databases
+    // created before routing and ingest-only messages were distinguished.
+    for (const row of db.prepare("SELECT seq,event_id,body FROM slack_inbox WHERE state='held'").iterate()) {
+      this.#trackRoute(Number(row.seq), this.#decrypt(String(row.event_id), row.body as Uint8Array));
+    }
     this.#started = true;
     if (!this.ready()) this.#o.log("Slack inbox requires reconciliation");
     this.#schedule();
@@ -121,27 +131,45 @@ export class SlackInbox {
     });
   }
 
+  #decrypt(id: string, body: Uint8Array): Record<string, unknown> {
+    const data = Buffer.from(body);
+    const decipher = createDecipheriv("aes-256-gcm", this.#key, data.subarray(0, 12));
+    decipher.setAAD(Buffer.from(this.#identity + id));
+    decipher.setAuthTag(data.subarray(12, 28));
+    return JSON.parse(Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString());
+  }
+
+  #trackRoute(seq: number, event: Record<string, unknown>): boolean {
+    // Treat all possible thread replies as routable. The predecessor might
+    // still be creating the thread. A mention's plain message twin never routes.
+    const m = normalizeSlackEvent(event, { botUserId: this.#o.bot, isTrackedThread: () => true });
+    if (!m) return false;
+    this.#o.db.prepare("INSERT INTO temp.slack_routing_blocks VALUES(?,?,?)").run(m.channel, m.threadTs, seq);
+    return true;
+  }
+
   async #drain(): Promise<void> {
     const { db, team, handle, log } = this.#o;
     while (!this.#fault) {
-      // A held mention may have failed before the routing ledger learned the
-      // thread. Do not classify later replies as untracked or lose their text.
+      // Advance past blocked prefixes once. A completing predecessor rewinds
+      // to its own position to reconsider any replies skipped while it ran.
       const row = db.prepare(`
-        SELECT q.event_id, q.body FROM slack_inbox q
-        WHERE q.state='queued' AND NOT EXISTS (
-          SELECT 1 FROM slack_inbox h WHERE h.state IN ('started','held') AND h.channel=q.channel
+        SELECT q.seq, q.event_id, q.body FROM slack_inbox q
+        WHERE q.state='queued' AND q.seq>? AND NOT EXISTS (
+          SELECT 1 FROM temp.slack_routing_blocks h WHERE h.channel=q.channel
             AND h.thread_ts=q.thread_ts AND h.seq<q.seq
         )
         ORDER BY q.seq LIMIT 1
-      `).get();
-      if (!row) return;
+      `).get(this.#scanned);
+      if (!row) {
+        this.#scanned = Number(db.prepare("SELECT max(seq) AS last FROM slack_inbox").get()?.last ?? 0);
+        return;
+      }
+      const seq = this.#scanned = Number(row.seq);
       const id = String(row.event_id);
-      const data = Buffer.from(row.body as Uint8Array);
-      const decipher = createDecipheriv("aes-256-gcm", this.#key, data.subarray(0, 12));
-      decipher.setAAD(Buffer.from(this.#identity + id));
-      decipher.setAuthTag(data.subarray(12, 28));
-      const event = JSON.parse(Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString());
+      const event = this.#decrypt(id, row.body as Uint8Array);
       if (!db.prepare("UPDATE slack_inbox SET state='started' WHERE event_id=? AND state='queued'").run(id).changes) continue;
+      const routing = this.#trackRoute(seq, event);
       try {
         await handle({ type: "event_callback", team_id: team, event_id: id, event });
       } catch {
@@ -150,6 +178,10 @@ export class SlackInbox {
         continue;
       }
       db.prepare("UPDATE slack_inbox SET state='handled', body=NULL WHERE event_id=? AND state='started'").run(id);
+      if (routing) {
+        db.prepare("DELETE FROM temp.slack_routing_blocks WHERE seq=?").run(seq);
+        this.#scanned = Math.min(this.#scanned, seq);
+      }
     }
   }
 }

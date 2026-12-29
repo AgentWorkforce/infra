@@ -84,7 +84,8 @@ ignored. Interactions and HTTP callbacks are outside this mode.
 * `queued` events resume in order per thread, up to four threads at once.
   Durable mode bounds each Slack or brain HTTP request to 20 seconds. A committed `started` record precedes
   any effect. A restart or handler error puts uncertain work in `held`.
-  Redelivery cannot restart it. Later events in its thread remain queued.
+  Redelivery cannot restart it. Later replies wait behind held routing
+  events. An ingest-only message does not block its mention.
   Other threads continue. A successful handler clears the encrypted
   body and keeps a `handled` tombstone. That records router completion
   or policy filtering, without promising a downstream agent answered.
@@ -96,7 +97,7 @@ ignored. Interactions and HTTP callbacks are outside this mode.
   slack_inbox WHERE state != 'handled'` privately. Match held records to
   Slack, the routing ledger, Relaycast message receipts and brain write
   request IDs. Durable ingest requires a receipt-capable brain that
-  reports committed writes. A final gate denial skips the write, while
+  reports committed writes with the matching request ID. A final gate denial skips the write, while
   missing or failed receipts require investigation. Preserve unknown
   outcomes and never reset them to queued.
 * A committed first Relaycast send may lack its local parent link. Keep

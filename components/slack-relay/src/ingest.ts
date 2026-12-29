@@ -62,7 +62,7 @@ function durableReceiptState(value: unknown, requestId: string): string {
   function accept(receipt: unknown) {
     if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) throw invalid();
     const r = receipt as Record<string, unknown>;
-    if ("request_id" in r && r.request_id !== requestId) throw invalid();
+    if (r.request_id !== requestId) throw invalid();
     if (typeof r.state !== "string" || !/^[a-z_]+$/.test(r.state)) throw invalid();
     states.add(r.state);
   }

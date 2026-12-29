@@ -256,7 +256,7 @@ for (const outcome of ["committed", "failed", "missing", "unavailable"]) {
         if (args.request_id !== append) throw toolError("not_found");
         await paused;
         if (outcome === "unavailable") throw new Error("unknown tool");
-        return outcome === "missing" ? {} : { state: outcome };
+        return outcome === "missing" ? {} : { request_id: append, state: outcome };
       } },
     });
     const inbox = new SlackInbox({ ...base, db, handle: async () => { await ingest.add(message); } });
@@ -320,6 +320,9 @@ test("durable ingest rejects conflicting, unrelated and nested receipts", async 
   const good = { request_id, state: "committed" };
   const text = (value: unknown) => [{ type: "text", text: JSON.stringify(value) }];
   for (const receipt of [
+    { state: "committed" },
+    { structuredContent: { state: "committed" } },
+    { content: text({ state: "committed" }) },
     { ...good, request_id: "wrong" },
     { structuredContent: { ...good, request_id: "wrong" } },
     { content: text({ history: good, state: "failed" }) },
@@ -334,4 +337,78 @@ test("durable ingest rejects conflicting, unrelated and nested receipts", async 
     callTool: async () => ({ structuredContent: good, content: text(good) }),
   } });
   assert.ok(await ingest.add(message));
+});
+
+test("a held ingest-only message never blocks its mention, including after restart", async t => {
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const { db } = ledger;
+  const event = { ...msg.event, channel_type: "channel", channel: "C", text: "<@UB> help" };
+  const seen: string[] = [];
+  const opts = { ...base, db, handle: async (p: SlackEventEnvelope) => {
+    seen.push(p.event_id!);
+    if (p.event?.type === "message") throw new Error("ingest unavailable");
+  } };
+  const inbox = new SlackInbox(opts);
+  inbox.start();
+  inbox.accept({ ...msg, event });
+  await tick();
+  inbox.accept({ ...msg, event_id: "mention", event: { ...event, type: "app_mention" } });
+  await tick();
+  assert.deepEqual(seen, ["Ev1", "mention"]);
+  const restored = new SlackInbox(opts);
+  restored.accept({ ...msg, event_id: "later", event: { ...event, type: "app_mention", ts: "2.3", thread_ts: event.ts } });
+  restored.start();
+  await tick();
+  assert.deepEqual(seen, ["Ev1", "mention", "later"]);
+  assert.equal(db.prepare("SELECT state FROM slack_inbox WHERE event_id='Ev1'").get()?.state, "held");
+});
+
+test("successful routing reconsiders skipped replies after unrelated work", async t => {
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const seen: string[] = [];
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const inbox = new SlackInbox({ ...base, db: ledger.db, handle: async p => {
+    seen.push(p.event_id!);
+    if (p.event_id === "Ev1") await pause;
+  } });
+  inbox.start();
+  inbox.accept(msg);
+  inbox.accept({ ...msg, event_id: "reply", event: { ...msg.event, ts: "1.3", thread_ts: msg.event.ts } });
+  inbox.accept({ ...msg, event_id: "other", event: { ...msg.event, ts: "1.4" } });
+  await tick();
+  assert.deepEqual(seen, ["Ev1", "other"]);
+  release();
+  await tick();
+  assert.deepEqual(seen, ["Ev1", "other", "reply"]);
+});
+
+test("failed Socket Mode recovery stays disconnected and stops intake without leaking details", async t => {
+  let socket!: Fake;
+  let closed = false;
+  class Fake {
+    constructor() { socket = this; }
+    onmessage!: (message: { data: string }) => void;
+    close() { closed = true; }
+    send() { assert.fail("no ACK"); }
+  }
+  const old = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = old; });
+  globalThis.WebSocket = Fake as unknown as typeof WebSocket;
+  const logs: string[] = [];
+  const client = new SocketModeClient({
+    web: { openSocketUrl: async () => "mock" } as unknown as SlackWeb,
+    appToken: "fixture", log: line => logs.push(line),
+    onConnected: () => { throw new Error("private detail"); },
+    onEnvelope: () => assert.fail("no dispatch"),
+  });
+  await client.start();
+  socket.onmessage({ data: JSON.stringify({ type: "hello" }) });
+  assert.equal(client.connected, false);
+  assert.equal(closed, true);
+  assert.equal(logs.length, 1);
+  assert.doesNotMatch(logs.join(""), /private detail/);
+  socket.onmessage({ data: JSON.stringify({ type: "events_api", envelope_id: "ignored", payload: msg }) });
 });

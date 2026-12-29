@@ -361,6 +361,7 @@ export class SocketModeClient {
       this.#attempt = 0;
     };
     ws.onmessage = (ev: MessageEvent) => {
+      if (this.#stopped || this.#ws !== ws) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -368,8 +369,14 @@ export class SocketModeClient {
         return;
       }
       if (msg.type === "hello") {
-        if (this.#stopped || this.#ws !== ws) return;
-        this.#onConnected?.();
+        try {
+          this.#onConnected?.();
+        } catch {
+          this.connected = false;
+          this.#log("Socket Mode recovery failed. Repair storage and restart the router.");
+          this.stop();
+          return;
+        }
         this.connected = true;
         this.#log("socket mode connected");
         return;
