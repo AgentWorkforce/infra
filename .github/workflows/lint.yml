@@ -182,6 +182,9 @@ jobs:
       - name: Fixed ledger observation transport tests
         run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_preflight.py' -v
 
+      - name: Direct staging ledger observation tests
+        run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_staging_four.py' -v
+
       # scripts/selfhost/ci-terraform.sh (Terraform state from CI): the real saved-plan runner with fake aws and
       # terraform; exact-digest, single-use and stale-plan refusals, nothing secret in the summary.
       - name: CI Terraform script tests
