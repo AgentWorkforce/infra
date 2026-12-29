@@ -163,6 +163,32 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- end }}
 {{- end }}
 
+{{- /* control.sessionCreatedOrganizations: the session.created.v1 URL, on the introspection origin (relaygate
+refuses any other with a client certificate). Empty when off. */ -}}
+{{- define "relaygate.sessionCreatedUrl" -}}
+{{- if .Values.control.sessionCreatedOrganizations }}{{ trimSuffix "/internal/v1/auth/introspect" (trim .Values.control.introspectUrl) }}/internal/v1/events/session-created{{ end -}}
+{{- end }}
+{{- define "relaygate.validateSessionCreated" -}}
+{{- $orgs := .Values.control.sessionCreatedOrganizations | default list -}}
+{{- if not (kindIs "slice" $orgs) }}{{ fail "relaygate: control.sessionCreatedOrganizations must be a list of organization UUIDs" }}{{ end -}}
+{{- $ref := .Values.secrets.sessionCreatedSecret | default dict -}}
+{{- if not (kindIs "map" $ref) }}{{ fail "relaygate: secrets.sessionCreatedSecret must be {name, key}" }}{{ end -}}
+{{- if and (dig "name" "" $ref) (not $orgs) }}{{ fail "relaygate: secrets.sessionCreatedSecret needs control.sessionCreatedOrganizations" }}{{ end -}}
+{{- if $orgs }}
+{{- range $orgs }}{{ if not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString .)) }}{{ fail "relaygate: control.sessionCreatedOrganizations must be lowercase organization UUIDs" }}{{ end }}{{ end -}}
+{{- if not (hasSuffix "/internal/v1/auth/introspect" (trim .Values.control.introspectUrl)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs control.introspectUrl ending in /internal/v1/auth/introspect" }}{{ end -}}
+{{- if or (not (dig "name" "" $ref)) (not (dig "key" "" $ref)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionCreatedSecret.name and key" }}{{ end -}}
+{{- if ne (include "relaygate.claimCheck" . | trim) "on" }}{{ fail "relaygate: control.sessionCreatedOrganizations needs claimCheck \"on\": without it no session start is ever sent" }}{{ end -}}
+{{- $writers := include "relaygate.sessionAccessWriters" . | fromJson -}}
+{{- if not (index $writers "RELAYGATE_SESSION_DEFAULTS_SECRET").name }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionDefaultsSecret, with which relay-control writes the default" }}{{ end -}}
+{{- $id := printf "%s/%s" (toString $ref.name) (toString $ref.key) -}}
+{{- $values := .Values -}}
+{{- range $name, $other := $values.secrets }}
+{{- if and (ne $name "sessionCreatedSecret") (kindIs "map" $other) (dig "name" "" $other) (eq $id (printf "%s/%s" (toString $other.name) (toString (dig "key" "" $other)))) }}{{ fail (printf "relaygate: secrets.sessionCreatedSecret must be a different Secret key from secrets.%s" $name) }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- /* "on" or "off". Unquoted YAML on/off arrive as booleans; anything else is refused, never defaulted. */ -}}
 {{- define "relaygate.claimCheck" -}}
 {{- $c := .Values.claimCheck -}}
@@ -224,6 +250,7 @@ the Sessions proxy, and no two relaygate secrets may share a Secret key
 {{- end }}
 {{- include "relaygate.validateUpstreamAuth" . -}}
 {{- include "relaygate.validateSessionAccessWriters" . -}}
+{{- include "relaygate.validateSessionCreated" . -}}
 {{- $cp := include "relaygate.controlPolicy" . | fromJson -}}
 {{- if dig "enabled" false $cp }}
 {{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: global.relaygate.controlPolicy.enabled needs global.relaygate.gateOnly.enabled (relay-control manages the policy only on gate-only installs)" }}{{ end }}

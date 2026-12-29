@@ -190,6 +190,16 @@ control:
   # The audience device tokens are introspected for: the Sessions ingest origin
   # relay-control accepts, e.g. https://history.example.com
   sessionIngestAudience: ""
+  # Tell relay-control when a session just started, so its workspace's default
+  # audience can apply (relaygate v0.1.9 or later, docs/session-starts.md
+  # there). Lists the organizations, by UUID; empty is off. Needs
+  # secrets.sessionCreatedSecret, secrets.sessionDefaultsSecret, claimCheck
+  # "on" and an introspectUrl ending in /internal/v1/auth/introspect: the event
+  # goes to the same origin, at /internal/v1/events/session-created.
+  # relay-control needs SESSION_AUDIENCE_FENCES_ENABLED and
+  # SESSION_CREATED_INTAKE_ENABLED. With clientTLSSecret, its private HTTPS
+  # listener must serve that path (relay-control #757).
+  sessionCreatedOrganizations: []
 
 # Gate-only: the pods that may reach the internal Sessions listener (and its
 # internal mint). Nothing else is admitted to that port. Must not be empty:
@@ -257,6 +267,9 @@ secrets:
   sessionRecoverySecretPrevious: { name: "", key: secret }
   sessionDefaultsSecret: { name: "", key: secret }
   sessionDefaultsSecretPrevious: { name: "", key: secret }
+  # Required with control.sessionCreatedOrganizations: relay-control's
+  # SESSION_CREATED_INTAKE_SECRET, at least 32 characters, used for nothing else.
+  sessionCreatedSecret: { name: "", key: secret }
   # REQUIRED when policy.classifier.model.enabled: an Anthropic API key (use a
   # zero-data-retention key where regulated data may be classified).
   anthropicApiKey: { name: "", key: api-key }

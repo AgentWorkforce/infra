@@ -1252,6 +1252,22 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$sw" "writer secrets without gate-only" "need global.relaygate.gateOnly.enabled" --set global.relaygate.gateOnly.enabled=false
         expect_render_failure "$chart" charts/relaygate/ci/default-values.yaml "writer secrets without the Sessions proxy" "need proxy.sessionsUrl" --set secrets.sessionRecoverySecret.name=relaygate-session-recovery
         expect_render_failure "$chart" "$sw" "writer secrets sharing a Secret key" "secrets.sessionRecoverySecret must be a different Secret key from secrets.sessionDefaultsSecret" --set secrets.sessionRecoverySecret.name=relaygate-session-defaults
+        # Session starts (control.sessionCreatedOrganizations): off renders nothing; on renders the three settings,
+        # to the introspection origin; every missing half is refused.
+        for f in charts/relaygate/ci/*-values.yaml; do
+          ! grep -q 'SESSION_CREATED' <<<"$(render "$chart" "$f")" || err "$chart: $(basename "$f") must render no session start setting"
+        done
+        sc=(--set-json 'control.sessionCreatedOrganizations=["11111111-2222-4333-8444-555555555555","22222222-2222-4333-8444-555555555555"]' --set secrets.sessionCreatedSecret.name=relaygate-session-created)
+        out=$(render "$chart" "$sw" "${sc[@]}") || err "$chart: session starts did not render"
+        [ "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].env[] | select(.name | test("SESSION_CREATED")) | (.value // (.valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key))]' <<<"$out" | sed '/^\[\]$/d;/^$/d')" = '["http://relay-control:8080/internal/v1/events/session-created","relaygate-session-created/secret","11111111-2222-4333-8444-555555555555,22222222-2222-4333-8444-555555555555"]' ] \
+          || err "$chart: session starts must render the URL, Secret and organizations"
+        expect_render_failure "$chart" "$sw" "session starts without their secret" "needs secrets.sessionCreatedSecret.name and key" --set-json 'control.sessionCreatedOrganizations=["11111111-2222-4333-8444-555555555555"]'
+        expect_render_failure "$chart" "$sw" "session start secret without organizations" "needs control.sessionCreatedOrganizations" --set secrets.sessionCreatedSecret.name=relaygate-session-created
+        expect_render_failure "$chart" "$sw" "session starts with a malformed organization" "must be lowercase organization UUIDs" --set-json 'control.sessionCreatedOrganizations=["org_example"]' --set secrets.sessionCreatedSecret.name=relaygate-session-created
+        expect_render_failure "$chart" "$sw" "session starts without the claim check" 'needs claimCheck "on"' "${sc[@]}" --set claimCheck=off
+        expect_render_failure "$chart" "$sw" "session starts without the defaults writer" "needs secrets.sessionDefaultsSecret" "${sc[@]}" --set secrets.sessionDefaultsSecret.name= --set secrets.sessionDefaultsSecretPrevious.name=
+        expect_render_failure "$chart" "$sw" "session starts reusing another secret" "must be a different Secret key from secrets.sessionDefaultsSecret" "${sc[@]}" --set secrets.sessionCreatedSecret.name=relaygate-session-defaults --set secrets.sessionCreatedSecret.key=current
+        expect_render_failure "$chart" "$sw" "session starts with another introspection path" "ending in /internal/v1/auth/introspect" "${sc[@]}" --set control.introspectUrl=http://relay-control:8080/introspect
         expect_render_failure "$chart" "$sw" "writer secret reusing the internal secret" "must be a different Secret key from secrets.sessionsInternalSecret" --set secrets.sessionDefaultsSecret.name=relaygate-sessions-internal --set secrets.sessionDefaultsSecret.key=secret
         ;;
       agent-relay)

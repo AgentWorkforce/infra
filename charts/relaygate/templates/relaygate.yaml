@@ -211,6 +211,15 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $ref.name | quote }}, key: {{ $ref.key | quote }} } }
             {{- end }}
             {{- end }}
+            {{- with include "relaygate.sessionCreatedUrl" . }}
+            # Session starts (relaygate v0.1.9 or later).
+            - name: RELAYCONTROL_SESSION_CREATED_URL
+              value: {{ . | quote }}
+            - name: RELAYCONTROL_SESSION_CREATED_SECRET
+              valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.sessionCreatedSecret.name | quote }}, key: {{ $.Values.secrets.sessionCreatedSecret.key | quote }} } }
+            - name: RELAYGATE_SESSION_CREATED_ORGANIZATIONS
+              value: {{ join "," $.Values.control.sessionCreatedOrganizations | quote }}
+            {{- end }}
             {{- with include "relaygate.adminToken" . | fromJson }}
             - name: RELAYGATE_ADMIN_TOKEN
               valueFrom: { secretKeyRef: { name: {{ .name }}, key: {{ .key }} } }
