@@ -26,7 +26,8 @@ export class SlackInbox {
   readonly #key: Buffer;
   readonly #identity: string;
   #started = false;
-  #running = false;
+  #scheduled = false;
+  #workers = 0;
   #fault = false;
 
   constructor(o: Options) {
@@ -46,7 +47,7 @@ export class SlackInbox {
         body BLOB
       );
       CREATE INDEX IF NOT EXISTS slack_inbox_state ON slack_inbox(state, seq);
-      CREATE INDEX IF NOT EXISTS slack_inbox_held ON slack_inbox(channel, thread_ts, seq) WHERE state='held'
+      CREATE INDEX IF NOT EXISTS slack_inbox_blocking ON slack_inbox(channel, thread_ts, seq) WHERE state IN ('started','held')
     `);
     o.db.prepare("INSERT OR IGNORE INTO slack_inbox_identity VALUES(1,?)").run(this.#identity);
     if (o.db.prepare("SELECT identity FROM slack_inbox_identity").get()?.identity !== this.#identity) {
@@ -105,13 +106,18 @@ export class SlackInbox {
   }
 
   #schedule(): void {
-    if (!this.#started || this.#running || this.#fault) return;
-    this.#running = true;
+    if (!this.#started || this.#scheduled || this.#fault) return;
+    this.#scheduled = true;
     setImmediate(() => {
-      void this.#drain().catch(() => {
-        this.#fault = true;
-        this.#o.log("Slack inbox unavailable. Check storage and restart after fencing the router.");
-      });
+      this.#scheduled = false;
+      // Work across threads, never overtake a predecessor in the same thread.
+      while (this.#workers < 4 && !this.#fault) {
+        this.#workers++;
+        void this.#drain().catch(() => {
+          this.#fault = true;
+          this.#o.log("Slack inbox unavailable. Check storage and restart after fencing the router.");
+        }).finally(() => { this.#workers--; });
+      }
     });
   }
 
@@ -123,15 +129,12 @@ export class SlackInbox {
       const row = db.prepare(`
         SELECT q.event_id, q.body FROM slack_inbox q
         WHERE q.state='queued' AND NOT EXISTS (
-          SELECT 1 FROM slack_inbox h WHERE h.state='held' AND h.channel=q.channel
+          SELECT 1 FROM slack_inbox h WHERE h.state IN ('started','held') AND h.channel=q.channel
             AND h.thread_ts=q.thread_ts AND h.seq<q.seq
         )
         ORDER BY q.seq LIMIT 1
       `).get();
-      if (!row) {
-        this.#running = false;
-        return;
-      }
+      if (!row) return;
       const id = String(row.event_id);
       const data = Buffer.from(row.body as Uint8Array);
       const decipher = createDecipheriv("aes-256-gcm", this.#key, data.subarray(0, 12));

@@ -81,7 +81,8 @@ excluded. The normal ledger, identifiers, WAL and snapshots still need
 private access and encryption at rest. Previously ignored messages stay
 ignored. Interactions and HTTP callbacks are outside this mode.
 
-* `queued` events resume in order. A committed `started` record precedes
+* `queued` events resume in order per thread, up to four threads at once.
+  Durable mode bounds each Slack or brain HTTP request to 20 seconds. A committed `started` record precedes
   any effect. A restart or handler error puts uncertain work in `held`.
   Redelivery cannot restart it. Later events in its thread remain queued.
   Other threads continue. A successful handler clears the encrypted
@@ -94,7 +95,18 @@ ignored. Interactions and HTTP callbacks are outside this mode.
   including WAL. Inspect `SELECT event_id,channel,slack_ts,state FROM
   slack_inbox WHERE state != 'handled'` privately. Match held records to
   Slack, the routing ledger, Relaycast message receipts and brain write
-  request IDs. Preserve unknown outcomes and never reset them to queued.
+  request IDs. Durable ingest requires a receipt-capable brain that
+  reports committed writes. A final gate denial skips the write, while
+  missing or failed receipts require investigation. Preserve unknown
+  outcomes and never reset them to queued.
+* A committed first Relaycast send may lack its local parent link. Keep
+  the router stopped. Verify the parent from the original idempotency
+  key, team, channel, thread timestamp and assigned agent. Under a single
+  SQLite write transaction, check that no other thread owns that parent
+  and restore a missing `threads.relay_parent_id` for that exact thread.
+  Check that the reverse lookup returns only that thread. Stop on any
+  conflict or missing proof. Reconcile replies already received against
+  Slack post receipts before releasing queued work. Do not send a new root.
   With explicit operational approval and verified final receipts only,
   record the evidence privately and mark the corresponding held row
   handled, clearing its body. Keep the event ID for duplicate suppression.

@@ -229,7 +229,10 @@ export class SlackWeb implements SlackWebLike {
   readonly #token: string;
   readonly #baseUrl: string;
 
-  constructor(token: string, baseUrl = "https://slack.com/api") {
+  readonly #timeoutMs?: number;
+
+  constructor(token: string, baseUrl = "https://slack.com/api", timeoutMs?: number) {
+    this.#timeoutMs = timeoutMs;
     this.#token = token;
     this.#baseUrl = baseUrl.replace(/\/$/, "");
   }
@@ -241,6 +244,7 @@ export class SlackWeb implements SlackWebLike {
   async call(method: string, body: Record<string, unknown>, token = this.#token, opts: SlackCallOptions = {}): Promise<Record<string, unknown>> {
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(`${this.#baseUrl}/${method}`, {
+        signal: this.#timeoutMs ? AbortSignal.timeout(this.#timeoutMs) : undefined,
         method: "POST",
         // Form-encoded: every Web API method accepts it, while read methods
         // (conversations.info/history/replies) ignore JSON bodies.

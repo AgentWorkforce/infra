@@ -8,6 +8,9 @@ import { createServer } from "node:http";
 import { serve } from "../src/main.ts";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
+import { GateDenied, GateUnavailable } from "../src/gate.ts";
+import { requestId, SlackIngest } from "../src/ingest.ts";
+import { McpToolError } from "../src/mcp.ts";
 import { requireInboxAbsent, SlackInbox } from "../src/inbox.ts";
 import { DeterministicOrchestrator } from "../src/orchestrator.ts";
 import { Router } from "../src/router.ts";
@@ -188,6 +191,7 @@ test("lost relay response retains inbound record and never solicits a resend", a
   const ledger = new Ledger(":memory:");
   t.after(() => ledger.close());
   const committed: string[] = [];
+  const replies: string[] = [];
   const posts: string[] = [];
   const router = new Router({
     ledger, durableInbox: true, ackReaction: "", retryDelaysMs: [1],
@@ -196,7 +200,7 @@ test("lost relay response retains inbound record and never solicits a resend", a
         committed.push(opts!.idempotencyKey!);
         throw new Error("response lost");
       },
-      reply: async () => assert.fail("unexpected reply"),
+      reply: async id => { replies.push(id); return { id: "response" }; },
     },
     slack: { postMessage: async p => { posts.push(p.text); return {}; } },
     orchestrator: new DeterministicOrchestrator(), channel: "slack", selfName: "router",
@@ -212,4 +216,100 @@ test("lost relay response retains inbound record and never solicits a resend", a
   assert.deepEqual(posts, []);
   assert.equal(ledger.db.prepare("SELECT state FROM slack_inbox").get()?.state, "held");
   assert.equal(ledger.recordInbound(inbound), null);
+  // Rehearse offline reconciliation with a verified original parent receipt.
+  const parent = "verified-root";
+  assert.equal(ledger.thread(inbound)?.relayParentId, null);
+  assert.equal(ledger.threadByRelayParent(parent), null);
+  ledger.db.exec("BEGIN IMMEDIATE");
+  ledger.setRelayParent(inbound, parent);
+  assert.equal(ledger.threadByRelayParent(parent)?.threadTs, inbound.threadTs);
+  ledger.db.exec("UPDATE slack_inbox SET state='handled', body=NULL WHERE event_id='Ev1' AND state='held'; COMMIT");
+  await router.fromSlack({ ...inbound, ts: "2.3" });
+  assert.deepEqual(replies, [parent]);
+  assert.equal(committed.length, 1);
+});
+
+test("durable ingest skips a final policy denial but holds an unavailable gate", async () => {
+  const message = { ...msg.event, channelName: "general" };
+  const brain = { callTool: async () => assert.fail("policy refusal must precede writes") };
+  for (const denial of [new GateDenied("blocked"), new GateUnavailable("timeout")]) {
+    const ingest = new SlackIngest({ brain, durableInbox: true, beforeWrite: async () => { throw denial; } });
+    if (denial instanceof GateDenied) assert.equal(await ingest.add(message), null);
+    else await assert.rejects(ingest.add(message), GateUnavailable);
+  }
+});
+
+for (const outcome of ["committed", "failed", "missing", "unavailable"]) {
+  test("durable append requires a final receipt: " + outcome, async t => {
+    const ledger = new Ledger(":memory:");
+    t.after(() => ledger.close());
+    const { db } = ledger;
+    const message = { ...msg.event, channelName: "general" };
+    const append = requestId("append", message.channel, message.ts);
+    const toolError = (code: string) => new McpToolError(JSON.stringify({ code }), "fixture");
+    let writes = 0;
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    const ingest = new SlackIngest({ durableInbox: true, pollMs: 1, commitTimeoutMs: 100,
+      brain: { async callTool(tool, args) {
+        if (tool === "append_page") { writes++; throw toolError("write_pending"); }
+        if (args.request_id !== append) throw toolError("not_found");
+        await paused;
+        if (outcome === "unavailable") throw new Error("unknown tool");
+        return outcome === "missing" ? {} : { state: outcome };
+      } },
+    });
+    const inbox = new SlackInbox({ ...base, db, handle: async () => { await ingest.add(message); } });
+    inbox.start();
+    inbox.accept(msg);
+    await tick();
+    const row = () => db.prepare("SELECT state, body FROM slack_inbox WHERE event_id='Ev1'").get()!;
+    assert.equal(row().state, "started");
+    assert.ok(row().body);
+    resume();
+    for (let i = 0; i < 100 && row().state === "started"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(writes, 1);
+    assert.equal(row().state, outcome === "committed" ? "handled" : "held");
+    assert.equal(row().body === null, outcome === "committed");
+  });
+}
+
+test("a stalled MCP stream is cancelled, other threads progress and same-thread replies wait", { timeout: 6000 }, async t => {
+  const { McpClient } = await import("../src/mcp.ts");
+  let cancelled!: () => void;
+  const closed = new Promise<void>(resolve => { cancelled = resolve; });
+  const server = createServer(async (req, res) => {
+    if (req.url === "/token") return void res.end(JSON.stringify({ access_token: "fixture" }));
+    let data = "";
+    for await (const part of req) data += part;
+    const { method, id } = JSON.parse(data);
+    if (method === "initialize") return void res.end(JSON.stringify({ id, result: {} }));
+    if (!id) return void res.writeHead(202).end();
+    res.on("close", cancelled);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: {}\n\n");
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = "http://127.0.0.1:" + address.port;
+  const client = new McpClient({ name: "fixture", url, tokenUrl: url + "/token", clientId: "fixture", clientSecret: "fixture" },
+    undefined, 500);
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const { db } = ledger;
+  const inbox = new SlackInbox({ ...base, db, handle: async p => {
+    if (p.event_id === "Ev1") await client.callTool("append_page", {});
+  } });
+  inbox.start();
+  inbox.accept(msg);
+  inbox.accept({ ...msg, event_id: "reply", event: { ...msg.event, thread_ts: msg.event.ts, ts: "2.2" } });
+  inbox.accept({ ...msg, event_id: "other", event: { ...msg.event, ts: "3.3" } });
+  const states = () => db.prepare("SELECT state FROM slack_inbox ORDER BY seq").all().map(r => r.state);
+  await tick();
+  assert.deepEqual(states(), ["started", "queued", "handled"]);
+  await closed;
+  await tick();
+  assert.deepEqual(states(), ["held", "queued", "handled"]);
 });

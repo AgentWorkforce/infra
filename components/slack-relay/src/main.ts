@@ -90,7 +90,7 @@ async function runRouter(): Promise<void> {
     throw new Error("Durable Slack intake requires Socket Mode, a persistent ledger and mirrors off");
   }
   if (!durable) requireInboxAbsent(ledger.db);
-  const slack = new SlackWeb(botToken, env.SLACK_API_URL);
+  const slack = new SlackWeb(botToken, env.SLACK_API_URL, durable ? 20_000 : undefined);
   const me = await slack.authTest();
   log(`slack bot ${me.userId} in team ${me.teamId}; mode ${mode}; channels ${allowed.size ? [...allowed].join(",") : "(any the bot is in)"}`);
 
@@ -140,6 +140,7 @@ async function runRouter(): Promise<void> {
   if (mirror) await mirror.start();
   // Continuous ingest of channel messages into a knowledge base over MCP.
   const ingestCfg = ingestFromEnv(env, {
+    durableInbox: durable,
     log,
     // Knowledge-base writes are egress relaygate can't see either.
     beforeWrite: gate

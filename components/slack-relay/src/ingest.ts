@@ -4,6 +4,7 @@
 // append_page is idempotent by request_id (derived from the Slack message), so
 // Slack retries and router restarts never duplicate a line.
 import { createHash } from "node:crypto";
+import { GateDenied } from "./gate.ts";
 import { McpToolError } from "./mcp.ts";
 
 export interface IngestMessage {
@@ -89,6 +90,7 @@ export class SlackIngest {
   readonly #prefix: string;
   readonly #log: (m: string) => void;
   readonly #chains = new Map<string, Promise<unknown>>();
+  readonly #durableInbox: boolean;
   readonly #commitTimeoutMs: number;
   readonly #pollMs: number;
 
@@ -111,8 +113,11 @@ export class SlackIngest {
     beforeWrite?: (slug: string, text: string, sourceId: string | undefined) => Promise<void>;
     /** How long to wait for a page create to commit before appending to it. */
     commitTimeoutMs?: number;
+    /** Require a committed receipt before releasing a durable Slack message. */
+    durableInbox?: boolean;
     pollMs?: number;
   }) {
+    this.#durableInbox = opts.durableInbox === true;
     this.#commitTimeoutMs = opts.commitTimeoutMs ?? 60_000;
     this.#pollMs = opts.pollMs ?? 1_000;
     this.#beforeWrite = opts.beforeWrite;
@@ -134,7 +139,15 @@ export class SlackIngest {
     }
     const slug = pageSlug(this.#prefix, m.channelName, m.ts, m.channel);
     const prior = this.#chains.get(slug) ?? Promise.resolve();
-    const run = prior.catch(() => undefined).then(() => this.#append(slug, m));
+    const run = prior.catch(() => undefined).then(() => this.#append(slug, m)).catch(err => {
+      // A final pre-write policy denial is an intentional skip. An unavailable
+      // gate or any uncertain transport result still requires reconciliation.
+      if (this.#durableInbox && err instanceof GateDenied) {
+        this.#log("ingest: withheld by policy");
+        return null;
+      }
+      throw err;
+    });
     this.#chains.set(slug, run);
     const cleanup = () => {
       if (this.#chains.get(slug) === run) this.#chains.delete(slug);
@@ -156,7 +169,8 @@ export class SlackIngest {
     const id = requestId("create", m.channel, m.ts);
     try {
       await brain.callTool("get_write_request", { request_id: id });
-    } catch {
+    } catch (err) {
+      if (this.#durableInbox && toolCode(err) !== "not_found") throw err;
       // not_found, a server without receipts (unknown tool) or a failed lookup:
       // treat it as not created and append. The append itself still fails loudly
       // if the server is unreachable; at worst a replayed first line repeats.
@@ -181,6 +195,7 @@ export class SlackIngest {
     try {
       await write(brain, "append_page", { slug, text: line, request_id: appendId, ...source });
     } catch (err) {
+      if (this.#durableInbox && toolCode(err) !== "page_not_found") throw err;
       if (!(err instanceof McpToolError) || !/not.?found|no such page|does not exist|unknown page/i.test(err.message)) throw err;
       // First message of the day in this channel: create the page with it.
       const day = slug.split("/").pop();
@@ -192,15 +207,18 @@ export class SlackIngest {
         await write(brain, "put_page", { slug, content, request_id: createId, ...source });
       } catch (e) {
         // Another writer created it first: append after all.
-        if (!(e instanceof McpToolError)) throw e;
+        if (!(e instanceof McpToolError) || (this.#durableInbox && toolCode(e) !== "already_exists")) throw e;
         await write(brain, "append_page", { slug, text: line, request_id: appendId, ...source });
+        if (this.#durableInbox) await this.#committed(brain, appendId);
         return slug;
       }
       // gbrain applies writes asynchronously: the page exists only once the
       // create commits, so the next append to it (serialized behind this one)
       // waits for that.
       await this.#committed(brain, createId);
+      return slug;
     }
+    if (this.#durableInbox) await this.#committed(brain, appendId);
     return slug;
   }
 
@@ -210,12 +228,15 @@ export class SlackIngest {
     for (;;) {
       let state = "pending";
       try {
-        // A receipt that reports no state at all: nothing to wait for.
-        state = receiptState(await brain.callTool("get_write_request", { request_id: id })) || "committed";
+        // Only legacy ingest tolerates servers without verifiable receipts.
+        state = receiptState(await brain.callTool("get_write_request", { request_id: id })) || (this.#durableInbox ? "pending" : "committed");
       } catch (err) {
         // Only a server that has no receipt tool ends the wait; not_found
         // (the receipt isn't visible yet) and transient failures keep polling.
-        if (noReceipts(err)) return;
+        if (noReceipts(err)) {
+          if (this.#durableInbox) throw new Error("brain receipt lookup unavailable");
+          return;
+        }
       }
       if (state === "committed") return;
       if (/conflict|failed|refused|rejected|cancel/.test(state)) throw new Error(`brain write ${id} ended ${state}`);

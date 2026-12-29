@@ -23,6 +23,7 @@ export function ingestFromEnv(
     log: (m: string) => void;
     /** Asked before each write with the server it goes through (relaygate /v1/check). */
     beforeWrite?: (server: string, slug: string, text: string) => Promise<void>;
+    durableInbox?: boolean;
     client?: (server: OAuthMcpServer) => ToolCaller;
   },
 ): IngestConfig | null {
@@ -33,7 +34,7 @@ export function ingestFromEnv(
     if (!s) throw new Error(`${what} ${name} is not in MCP_OAUTH_SERVERS_JSON`);
     return s;
   };
-  const client = opts.client ?? ((s: OAuthMcpServer) => new McpClient(s));
+  const client = opts.client ?? ((s: OAuthMcpServer) => new McpClient(s, undefined, opts.durableInbox ? 20_000 : undefined));
   const main = byName(env.INGEST_MCP_SERVER, "INGEST_MCP_SERVER");
   const perSource = env.INGEST_SOURCE_SERVERS ? (JSON.parse(env.INGEST_SOURCE_SERVERS) as Record<string, string>) : {};
   const brains: Record<string, ToolCaller> = {};
@@ -42,6 +43,7 @@ export function ingestFromEnv(
 
   const ingest = new SlackIngest({
     brain: client(main),
+    durableInbox: opts.durableInbox,
     brains,
     sourceId: env.INGEST_SOURCE_ID,
     privateSourceId: env.INGEST_PRIVATE_SOURCE_ID,

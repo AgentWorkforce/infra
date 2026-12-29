@@ -25,9 +25,10 @@ export class TokenSource {
     this.#s = s;
   }
 
-  async get(now = Date.now()): Promise<string> {
+  async get(now = Date.now(), signal?: AbortSignal): Promise<string> {
     if (this.#token && now < this.#expiresAt - 60_000) return this.#token;
     const res = await fetch(this.#s.tokenUrl, {
+      signal,
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -61,8 +62,10 @@ export class McpClient {
   #session: string | null = null;
   #protocolVersion: string | null = null;
   #id = 0;
+  readonly #timeoutMs?: number;
 
-  constructor(s: OAuthMcpServer, tokens = new TokenSource(s)) {
+  constructor(s: OAuthMcpServer, tokens = new TokenSource(s), timeoutMs?: number) {
+    this.#timeoutMs = timeoutMs;
     this.#s = s;
     this.#tokens = tokens;
   }
@@ -95,7 +98,8 @@ export class McpClient {
   }
 
   async #notify(method: string): Promise<void> {
-    await this.#post({ jsonrpc: "2.0", method });
+    const res = await this.#post({ jsonrpc: "2.0", method });
+    await res.body?.cancel();
   }
 
   async #rpc(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -109,8 +113,11 @@ export class McpClient {
   }
 
   async #post(payload: Record<string, unknown>): Promise<Response> {
-    const token = await this.#tokens.get();
+    // The fetch signal also interrupts body reads on an open SSE stream.
+    const signal = this.#timeoutMs ? AbortSignal.timeout(this.#timeoutMs) : undefined;
+    const token = await this.#tokens.get(Date.now(), signal);
     const res = await fetch(this.#s.url, {
+      signal,
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
