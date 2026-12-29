@@ -830,7 +830,7 @@ jobs:
       run: |
         python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ci_deploy.py' -v
     - name: Fixed connection preflight transport tests
-      run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_connection_preflight.py' -v
+      run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_connection*.py' -v
     - name: Fixed ledger observation transport tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_preflight.py' -v
     - name: Direct staging ledger observation tests

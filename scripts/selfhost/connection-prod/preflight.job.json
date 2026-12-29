@@ -1,0 +1,113 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "relay-control-prod-connection-v1",
+    "namespace": "example-namespace",
+    "labels": {
+      "app.kubernetes.io/name": "relay-control",
+      "app.kubernetes.io/instance": "agent-relay",
+      "app.kubernetes.io/component": "connection-check"
+    },
+    "annotations": {
+      "agentrelay.com/fixed-runner-sha256": "1a32292cdf46c34561cd86688c4be1d04643ad3aaefdad2b6e5a1bd354c91427"
+    }
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 45,
+    "ttlSecondsAfterFinished": 300,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "relay-control",
+          "app.kubernetes.io/instance": "agent-relay",
+          "app.kubernetes.io/component": "migration"
+        }
+      },
+      "spec": {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "securityContext": {
+          "runAsUser": 1000,
+          "runAsGroup": 1000,
+          "fsGroup": 1000,
+          "runAsNonRoot": true,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "containers": [
+          {
+            "name": "connection-check",
+            "image": "ghcr.io/agentworkforce/relay-control@sha256:1e8067526d8ea4415a955ff8ad63cb660185b04b371cfc9bf9cf29bf6a2e58bf",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "node",
+              "-e",
+              "\"use strict\";\n// Only static categories ever leave this process, including driver startup errors.\nconst fs = require(\"node:fs\");\nconst crypto = require(\"node:crypto\");\nconst {createRequire} = require(\"node:module\");\nlet stage = \"driver_load\", finished = false;\n\nfunction finish(category) {\n  if (finished) return;\n  finished = true;\n  const ok = category === \"complete\";\n  const result = {check: \"control_connection\", ok, stage: category,\n    retry_authorized: false, api_promotion_authorized: false};\n  fs.writeSync(1, JSON.stringify(result) + \"\\n\");\n  process.exit(ok ? 0 : 1);\n}\n\nfunction failure(error) {\n  let reason = stage;\n  if (stage === \"connect\") {\n    const code = error?.code;\n    if ([\"ENOTFOUND\", \"EAI_AGAIN\", \"ENODATA\"].includes(code)) reason = \"dns\";\n    else if ([\"ECONNREFUSED\", \"EHOSTUNREACH\", \"ENETUNREACH\", \"ECONNRESET\", \"EPIPE\"].includes(code)) reason = \"network\";\n    else if (code === \"ETIMEDOUT\" || error?.message === \"timeout expired\") reason = \"timeout\";\n    else if ([\"28P01\", \"28000\"].includes(code)) reason = \"authentication\";\n    else if (code === \"3D000\") reason = \"database\";\n    else if (typeof code === \"string\" && /^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_)/.test(code)) reason = \"tls\";\n  }\n  finish(reason);\n}\n\nprocess.on(\"uncaughtException\", failure);\nprocess.on(\"unhandledRejection\", failure);\nsetTimeout(() => finish(\"timeout\"), 20000);\n\nasync function probe() {\n  const {Client} = createRequire(\"/app/node_modules/relay-control/package.json\")(\"pg\");\n  stage = \"credential_mount\";\n  const raw = fs.readFileSync(\"/var/run/agent-relay/secrets/database-migrations-url\", \"utf8\");\n  stage = \"ca_mount\";\n  const ca = fs.readFileSync(\"/etc/postgres-ca/ca.crt\", \"utf8\");\n  stage = \"ca_format\";\n  new crypto.X509Certificate(ca);\n  stage = \"uri_format\";\n  const u = new URL(raw.trim());\n  const host = u.hostname.toLowerCase();\n  const user = decodeURIComponent(u.username), password = decodeURIComponent(u.password);\n  if (![\"postgres:\", \"postgresql:\"].includes(u.protocol) || !user || !password || u.hash ||\n      user.includes(\"\\0\") || password.includes(\"\\0\")) return finish(stage);\n  stage = \"target_mismatch\";\n  if (!/^db[.][a-z0-9]{20}[.]supabase[.]co$/.test(host) ||\n      crypto.createHash(\"sha256\").update(host).digest(\"hex\") !== \"34e352584eea6899dd1e754072cac5b607e75c405cf22d3229c0714b16847321\" ||\n      (u.port && u.port !== \"5432\") || u.pathname !== \"/relaycontrol\") return finish(stage);\n\n  // Never pass the URI or its query parameters to the driver.\n  stage = \"connect\";\n  const client = new Client({host, port: 5432, database: \"relaycontrol\", user, password,\n    ssl: {ca, rejectUnauthorized: true, servername: host, minVersion: \"TLSv1.2\"},\n    application_name: \"control-connection-check\", connectionTimeoutMillis: 3000, query_timeout: 6000,\n    options: \"-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=5000\"});\n  client.on(\"error\", failure);\n  await client.connect();\n  stage = \"tls\";\n  const socket = client.connection.stream;\n  if (socket.encrypted !== true || socket.authorized !== true) return finish(stage);\n  stage = \"identity_query\";\n  const {rows} = await client.query(\"SELECT current_database() AS database,current_user AS db_user,current_setting('transaction_read_only') AS read_only,current_setting('default_transaction_read_only') AS default_read_only,pg_is_in_recovery() AS in_recovery,current_setting('server_version_num') AS version_num\");\n  if (rows.length !== 1 || rows[0].database !== \"relaycontrol\" || rows[0].db_user !== user) return finish(\"identity_mismatch\");\n  if (rows[0].read_only !== \"on\" || rows[0].default_read_only !== \"on\") return finish(\"read_only\");\n  if (rows[0].in_recovery !== false) return finish(\"primary\");\n  if (typeof rows[0].version_num !== \"string\" || !/^17[0-9]{4}$/.test(rows[0].version_num)) return finish(\"server_version\");\n  stage = \"disconnect\";\n  await client.end();\n  finish(\"complete\");\n}\nprobe().catch(failure);\n"
+            ],
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "resources": {
+              "requests": {
+                "cpu": "25m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "250m",
+                "memory": "128Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "database",
+                "mountPath": "/var/run/agent-relay/secrets",
+                "readOnly": true
+              },
+              {
+                "name": "postgres-ca",
+                "mountPath": "/etc/postgres-ca",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "database",
+            "secret": {
+              "secretName": "example-secret",
+              "defaultMode": 288,
+              "items": [
+                {
+                  "key": "database-migrations-url",
+                  "path": "database-migrations-url"
+                }
+              ]
+            }
+          },
+          {
+            "name": "postgres-ca",
+            "configMap": {
+              "name": "example-ca",
+              "items": [
+                {
+                  "key": "ca.crt",
+                  "path": "ca.crt"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
