@@ -1,0 +1,113 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "relay-control-prod-ledger-0181-v1",
+    "namespace": "example-namespace",
+    "labels": {
+      "app.kubernetes.io/name": "relay-control",
+      "app.kubernetes.io/instance": "agent-relay",
+      "app.kubernetes.io/component": "ledger-check"
+    },
+    "annotations": {
+      "agentrelay.com/fixed-runner-sha256": "@@RUNNER_SHA@@"
+    }
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "activeDeadlineSeconds": 45,
+    "ttlSecondsAfterFinished": 300,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "relay-control",
+          "app.kubernetes.io/instance": "agent-relay",
+          "app.kubernetes.io/component": "migration"
+        }
+      },
+      "spec": {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "securityContext": {
+          "runAsUser": 1000,
+          "runAsGroup": 1000,
+          "fsGroup": 1000,
+          "runAsNonRoot": true,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "containers": [
+          {
+            "name": "ledger-check",
+            "image": "@@IMAGE@@",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "node",
+              "-e",
+              "@@RUNNER@@"
+            ],
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "readOnlyRootFilesystem": true,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "resources": {
+              "requests": {
+                "cpu": "25m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "250m",
+                "memory": "128Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "database",
+                "mountPath": "/var/run/agent-relay/secrets",
+                "readOnly": true
+              },
+              {
+                "name": "postgres-ca",
+                "mountPath": "/etc/postgres-ca",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "database",
+            "secret": {
+              "secretName": "example-secret",
+              "defaultMode": 288,
+              "items": [
+                {
+                  "key": "database-migrations-url",
+                  "path": "database-migrations-url"
+                }
+              ]
+            }
+          },
+          {
+            "name": "postgres-ca",
+            "configMap": {
+              "name": "example-ca",
+              "items": [
+                {
+                  "key": "ca.crt",
+                  "path": "ca.crt"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
