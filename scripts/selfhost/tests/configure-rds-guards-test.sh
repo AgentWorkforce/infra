@@ -319,6 +319,55 @@ out="$(lib "WORK=$work; mkdir -p \"\$WORK\"; printf synthetic >\"\$WORK/admin.js
 [[ "$rc" == 23 && ! -e "$work/admin.json" ]] \
   || fail "rekey EXIT: exiting Secret delete retained the master login: rc=$rc $out"
 rm -rf "$work"
+# T3746: every local password copy (admin.json, admin.pw and the master,
+# re-key and verify Secret scratch directories) is gone before EXIT starts any
+# cluster cleanup, which can exit (23 here) or be interrupted. The exit status
+# is the one that ended the run (or the helper's own exit), and an owned lock is
+# either released or left for dead-owner recovery, never removed half-way.
+creds() { # <work>: synthetic credential material in every scratch location
+  mkdir -p "$1/master-secret" "$1/rekey-secret" "$1/verify-secret"
+  printf synthetic >"$1/admin.json"; printf synthetic >"$1/admin.pw"
+  printf synthetic >"$1/master-secret/PGPASSWORD"; printf synthetic >"$1/rekey-secret/PGPASSWORD"
+  printf synthetic >"$1/rekey-secret/pw-role_a"; printf synthetic >"$1/verify-secret/pw-role_a"
+}
+nocreds='for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$WORK/$f" ]] || echo "credential-present:$f"; done'
+for helper in master_secret_delete login_secret_delete; do
+  work="$tmp/work/t3746-$helper"; rm -rf "$work" "$lock"; creds "$work"
+  out="$(lib "rekey_lock_acquire; WORK=$work; $helper() { $nocreds; exit 23; }; trap 'rekey_exit_cleanup' EXIT; exit 0" 2>&1)" && rc=0 || rc=$?
+  [[ "$rc" == 23 && "$out" != *credential-present* ]] \
+    || fail "T3746 ($helper exits 23): a password copy was still on disk when it ran, or the status changed: rc=$rc $out"
+  for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$work/$f" ]] || fail "T3746 ($helper exits 23): $f left behind"; done
+  [[ -d "$lock" && "$(cut -d' ' -f2 "$lock/owner")" == "$host" ]] \
+    || fail "T3746 ($helper exits 23): the owned lock was not left whole for dead-owner recovery"
+  rm -rf "$lock" "$work"
+done
+# Interrupted: the run is killed while a Secret delete hangs. Nothing local is left.
+work="$tmp/work/t3746-killed"; rm -rf "$work" "$lock"; creds "$work"
+( lib "rekey_lock_acquire; WORK=$work; master_secret_delete() { $nocreds >\"\$WORK/../t3746-killed.seen\"; echo \$\$ >\"\$WORK/../t3746-killed.hang\"; sleep 60; }; trap 'rekey_exit_cleanup' EXIT; exit 9" >/dev/null 2>&1 ) & kpid=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/work/t3746-killed.hang" ]] && break; sleep 0.05; done
+[[ -e "$tmp/work/t3746-killed.hang" ]] || fail "T3746 (interrupted): cleanup did not reach the Secret delete"
+sleep 0.1; hpid="$(cat "$tmp/work/t3746-killed.hang")"
+pkill -KILL -P "$hpid" 2>/dev/null; kill -KILL "$hpid" 2>/dev/null; wait "$kpid" 2>/dev/null || true
+[[ ! -s "$tmp/work/t3746-killed.seen" ]] || fail "T3746 (interrupted): a password copy existed when the Secret delete started: $(cat "$tmp/work/t3746-killed.seen")"
+for f in admin.json admin.pw master-secret rekey-secret verify-secret; do [[ ! -e "$work/$f" ]] || fail "T3746 (interrupted): $f left behind"; done
+[[ -d "$lock" ]] || fail "T3746 (interrupted): the owned lock vanished instead of staying for dead-owner recovery"
+rm -rf "$lock" "$work" "$tmp/work/t3746-killed".*
+# Normal exit: the run's status is kept and its lock released.
+for expected in 0 7; do
+  work="$tmp/work/t3746-normal-$expected"; rm -rf "$work"; creds "$work"
+  out="$(lib "rekey_lock_acquire; WORK=$work; master_secret_delete() { $nocreds; }; login_secret_delete() { $nocreds; }; trap 'rekey_exit_cleanup' EXIT; exit $expected" 2>&1)" && rc=0 || rc=$?
+  [[ "$rc" == "$expected" && "$out" != *credential-present* && ! -e "$work" && ! -e "$lock" ]] \
+    || fail "T3746 (exit $expected): status, scrub order or lock release wrong: rc=$rc $out"
+done
+# --check-databases has its own EXIT trap: it scrubs before its Secret delete too.
+trapline="$(sed -n 's/^  WORK="$(mktemp -d)"; trap '\''\(.*\)'\'' EXIT$/\1/p' "$SCRIPT")"
+[[ "$trapline" == "scrub_local_credentials; master_secret_delete; "* ]] || fail "T3746 (check-only): trap does not scrub first: $trapline"
+work="$tmp/work/t3746-check"; rm -rf "$work"; creds "$work"
+out="$(lib "WORK=$work; master_secret_delete() { $nocreds; exit 23; }; trap '$trapline' EXIT; exit 0" 2>&1)" && rc=0 || rc=$?
+[[ "$rc" == 23 && "$out" != *credential-present* && ! -e "$work/admin.json" && ! -e "$work/master-secret" ]] \
+  || fail "T3746 (check-only): password copy present during the Secret delete: rc=$rc $out"
+rm -rf "$work"
+pass "T3746: every local password copy is removed before EXIT's Secret deletes; a delete that exits 23 or is killed leaves none, keeps the status and leaves the owned lock for recovery"
 # A guard path replaced after flock is rejected, closed, and reopened at the
 # new inode. The helper keeps the old inode locked only until that retry.
 out="$(lib 'python3() { unset -f python3; mv "$STATE_DIR/rekey.lock.guard" "$STATE_DIR/rekey.lock.guard.old"; : >"$STATE_DIR/rekey.lock.guard"; command python3 "$@"; }; rekey_guard_acquire 0 && rekey_guard_release' 2>&1)" \
@@ -395,6 +444,86 @@ for round in fresh stale-1 stale-2 stale-3; do
   [[ "$r" == "1 1" ]] || fail "rekey lock race ($round): winners and journal writers '$r': $(cat "$tmp/lock-race-$round"/out-*)"
   [[ ! -e "$lock" && ! -e "$lock.takeover" ]] || fail "rekey lock race ($round): a lock was left behind"
 done
+# Mixed versions (T2057, #792 review 4948200000): an installer from before the
+# guard (tests/fixtures/configure-rds-legacy-rekey-lock.sh, verbatim) shares this
+# STATE_DIR. It recovers a dead owner only under $lock.takeover and never takes
+# the guard. A takeover here must hold that gate from before its final owner
+# check until its replacement is published; a gate it did not create is
+# ambiguous and refused; a live replacement lock is never removed.
+LEGACY="$TEST_DIR/fixtures/configure-rds-legacy-rekey-lock.sh"
+[[ -f "$LEGACY" ]] && grep -q 'mkdir "$lock.takeover"' "$LEGACY" || fail "mixed lock: legacy fixture missing"
+legacy() { lib 'source "'"$LEGACY"'"; '"$1"; }
+dead_lock() { # a lock left by a run on this host that is gone
+  rm -rf "$lock" "$lock.takeover" "$lock".stale.*; sleep 0 & DEAD=$!; wait "$DEAD"
+  mkdir -p "$lock"; printf '%s %s dead\n' "$DEAD" "$host" >"$lock/owner"
+}
+m="$tmp/mixed"; rm -rf "$m"; mkdir -p "$m"
+# 1. Legacy pauses after rereading the dead owner, holding its gate (its next
+#    step deletes $lock by path). The current run must refuse, not publish a
+#    lock the legacy run would then delete.
+dead_lock; dead_owner="$(cat "$lock/owner")"
+( legacy 'info() { touch "$WORK/../mixed/legacy-paused"; for _ in $(seq 1 300); do [[ -e "$WORK/../mixed/legacy-go" ]] && break; sleep 0.1; done; }
+          rekey_lock_acquire && cat "$STATE_DIR/rekey.lock/owner" >"$WORK/../mixed/legacy-owner"' >"$m/legacy.out" 2>&1; echo "$?" >"$m/legacy.rc" ) &
+lpid=$!
+for _ in $(seq 1 100); do [[ -e "$m/legacy-paused" ]] && break; sleep 0.05; done
+[[ -e "$m/legacy-paused" && -d "$lock.takeover" ]] || fail "mixed lock: legacy did not pause holding its gate"
+out="$(lib 'rekey_lock_acquire && echo current-acquired' 2>&1)" && rc=0 || rc=$?
+[[ "$rc" != 0 && "$out" != *current-acquired* && "$out" == *"$lock.takeover exists"* ]] \
+  || fail "mixed lock: current run proceeded during a legacy takeover: rc=$rc $out"
+[[ "$(cat "$lock/owner")" == "$dead_owner" && -d "$lock.takeover" ]] \
+  || fail "mixed lock: current refusal changed the lock or removed the legacy gate"
+touch "$m/legacy-go"; wait "$lpid" || true
+[[ "$(cat "$m/legacy.rc")" == 0 && -s "$m/legacy-owner" && "$(cat "$lock/owner")" == "$(cat "$m/legacy-owner")" && ! -e "$lock.takeover" ]] \
+  || fail "mixed lock: legacy takeover did not finish as the single owner: $(cat "$m/legacy.out")"
+pass "mixed lock: a current run refuses while an older installer holds its takeover gate; the older owner is the only one"
+# 2. Current pauses after taking the gate and rereading the dead owner (its
+#    next step retires $lock). The legacy run must be refused by the gate and
+#    never delete the lock the current run then publishes.
+rm -rf "$m"; mkdir -p "$m"; dead_lock
+( lib 'info() { touch "$WORK/../mixed/current-paused"; for _ in $(seq 1 300); do [[ -e "$WORK/../mixed/current-go" ]] && break; sleep 0.1; done; }
+       rekey_lock_acquire && cat "$STATE_DIR/rekey.lock/owner" >"$WORK/../mixed/current-owner"
+       touch "$WORK/../mixed/current-held"; for _ in $(seq 1 300); do [[ -e "$WORK/../mixed/current-release" ]] && break; sleep 0.1; done
+       rekey_lock_release' >"$m/current.out" 2>&1; echo "$?" >"$m/current.rc" ) &
+cpid=$!
+for _ in $(seq 1 100); do [[ -e "$m/current-paused" ]] && break; sleep 0.05; done
+[[ -e "$m/current-paused" && -d "$lock.takeover" ]] || fail "mixed lock: current takeover did not hold the legacy gate before its final owner check"
+out="$(legacy 'rekey_lock_acquire && echo legacy-acquired' 2>&1)" && rc=0 || rc=$?
+[[ "$rc" != 0 && "$out" != *legacy-acquired* && "$out" == *"another run is recovering the re-key lock"* ]] \
+  || fail "mixed lock: legacy proceeded during a current takeover: rc=$rc $out"
+touch "$m/current-go"
+for _ in $(seq 1 100); do [[ -e "$m/current-held" ]] && break; sleep 0.05; done
+[[ -e "$m/current-held" && "$(cat "$lock/owner")" == "$(cat "$m/current-owner")" && ! -e "$lock.takeover" ]] \
+  || fail "mixed lock: current replacement not published, or its gate kept after publishing: $(cat "$m/current.out")"
+# The published replacement is live: a legacy run now neither deletes nor
+# replaces it, and leaves no gate behind.
+out="$(legacy 'rekey_lock_acquire && echo legacy-acquired' 2>&1)" && rc=0 || rc=$?
+[[ "$rc" != 0 && "$out" == *"holds the re-key lock"* && "$(cat "$lock/owner")" == "$(cat "$m/current-owner")" && ! -e "$lock.takeover" ]] \
+  || fail "mixed lock: legacy disturbed a live replacement lock: rc=$rc $out"
+touch "$m/current-release"; wait "$cpid" || true
+[[ "$(cat "$m/current.rc")" == 0 && ! -e "$lock" ]] || fail "mixed lock: current owner did not release cleanly: $(cat "$m/current.out")"
+pass "mixed lock: an older installer is refused while a current takeover holds the gate, and a published replacement survives it"
+# 3. Ambiguous ownership fails closed: an abandoned gate with a dead owner is
+#    refused with recovery guidance and nothing is changed; a gate that cannot
+#    be created (not EEXIST) is refused too.
+dead_lock; dead_owner="$(cat "$lock/owner")"; mkdir -p "$lock.takeover"
+out="$(lib 'rekey_lock_acquire && echo current-acquired' 2>&1)" && rc=0 || rc=$?
+[[ "$rc" != 0 && "$out" == *"remove $lock.takeover, and rerun"* && "$(cat "$lock/owner")" == "$dead_owner" && -d "$lock.takeover" ]] \
+  || fail "mixed lock: abandoned gate was not refused unchanged: rc=$rc $out"
+rmdir "$lock.takeover"
+out="$(lib 'rekey_lock_mkdir() { if [[ "$1" == *.takeover ]]; then return 2; fi; command python3 - "$1" <<<"import os,sys; os.mkdir(sys.argv[1], 0o700)"; }; rekey_lock_acquire && echo current-acquired' 2>&1)" && rc=0 || rc=$?
+[[ "$rc" != 0 && "$out" == *"could not create the takeover gate"* && "$(cat "$lock/owner")" == "$dead_owner" && ! -e "$lock.takeover" ]] \
+  || fail "mixed lock: an unusable gate was not refused: rc=$rc $out"
+pass "mixed lock: an existing or unusable takeover gate fails closed and changes nothing"
+# 4. Current-only: dead-owner recovery still succeeds, releases the gate on
+#    publish, and an abandoned gate does not block a fresh (no lock) start.
+dead_lock
+lib 'rekey_lock_acquire && [[ ! -e "$STATE_DIR/rekey.lock.takeover" ]] && rekey_lock_release' \
+  && [[ ! -e "$lock" && ! -e "$lock.takeover" ]] || fail "current lock: dead-owner recovery left a lock or gate"
+rm -rf "$lock"; mkdir -p "$lock.takeover"
+lib 'rekey_lock_acquire && rekey_lock_release' && [[ ! -e "$lock" && -d "$lock.takeover" ]] \
+  || fail "current lock: a fresh start was blocked by, or removed, a gate it did not create"
+rmdir "$lock.takeover"
+pass "current lock: dead-owner recovery releases its gate once published; a fresh start ignores a foreign gate"
 # Each Job status request is bounded by the time left.
 out="$(lib 'k() { printf "%s\n" "$*" >>"$WORK/k-args"; echo "{\"status\":{\"conditions\":[{\"type\":\"Complete\",\"status\":\"True\"}]}}"; }; rm -f "$WORK/k-args"; wait_job agent-relay-db-reset 7 && cat "$WORK/k-args"' 2>&1)" || fail "wait_job: $out"
 [[ "$out" == *"get job agent-relay-db-reset -o json --request-timeout=7s"* || "$out" == *"--request-timeout=6s"* ]] || fail "wait_job: the request is not bounded by the time left: $out"
