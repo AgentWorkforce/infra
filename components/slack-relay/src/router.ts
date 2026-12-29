@@ -36,6 +36,7 @@ export class Router {
   readonly #self: string;
   readonly #log: (m: string) => void;
   readonly #chains = new Map<string, Promise<unknown>>();
+  readonly #durableInbox: boolean;
   readonly #retryDelaysMs: number[];
   readonly #egress: ((ref: { team: string; channel: string; thread_ts: string }, text: string) => Promise<void>) | undefined;
   /** Reaction name for step 0; empty when off (or after Slack said the token lacks reactions:write). */
@@ -51,6 +52,8 @@ export class Router {
     log?: (m: string) => void;
     /** Waits between relay delivery attempts. */
     retryDelaysMs?: number[];
+    /** The durable inbox holds ambiguous delivery failures for receipt reconciliation. */
+    durableInbox?: boolean;
     /**
      * Asked before every Slack post (relaygate /v1/check). Resolves to post;
      * rejects to withhold. Absent: posts go straight out.
@@ -66,7 +69,8 @@ export class Router {
     this.#channel = opts.channel.replace(/^#/, "");
     this.#self = opts.selfName;
     this.#log = opts.log ?? (() => {});
-    this.#retryDelaysMs = opts.retryDelaysMs ?? [500, 2000, 5000];
+    this.#durableInbox = opts.durableInbox === true;
+    this.#retryDelaysMs = this.#durableInbox ? [] : opts.retryDelaysMs ?? [500, 2000, 5000];
     this.#egress = opts.egress;
     this.#ackReaction = (opts.ackReaction ?? "eyes").trim().replace(/^:|:$/g, "");
   }
@@ -151,6 +155,9 @@ export class Router {
         return id;
       }, this.#retryDelaysMs);
     } catch (err) {
+      // A provider may have committed before the response was lost. Preserve
+      // the inbound receipt and never ask for a second message with a new ID.
+      if (this.#durableInbox) throw err;
       // Undelivered: forget it, so the same Slack message can be routed again,
       // and say so in the thread rather than leave it unanswered.
       this.#ledger.forgetInbound(key, m.ts);

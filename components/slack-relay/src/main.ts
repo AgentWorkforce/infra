@@ -108,6 +108,7 @@ async function runRouter(): Promise<void> {
   log(`routing: one agent per thread${allowReuse ? " (reuse allowed)" : ""}; pinned agents: ${known.map((k) => k.name).join(", ") || "none"}`);
 
   const router = new Router({
+    durableInbox: durable,
     ledger,
     relay: agent,
     slack,

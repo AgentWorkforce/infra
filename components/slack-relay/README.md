@@ -83,7 +83,8 @@ ignored. Interactions and HTTP callbacks are outside this mode.
 
 * `queued` events resume in order. A committed `started` record precedes
   any effect. A restart or handler error puts uncertain work in `held`.
-  Redelivery cannot restart it. A successful handler clears the encrypted
+  Redelivery cannot restart it. Later events in its thread remain queued.
+  Other threads continue. A successful handler clears the encrypted
   body and keeps a `handled` tombstone. That records router completion
   or policy filtering, without promising a downstream agent answered.
 * Monitor disk growth, connection status and `/readyz`. A held event, a
@@ -97,6 +98,7 @@ ignored. Interactions and HTTP callbacks are outside this mode.
   With explicit operational approval and verified final receipts only,
   record the evidence privately and mark the corresponding held row
   handled, clearing its body. Keep the event ID for duplicate suppression.
+  Restart the fenced single router after reconciliation to drain queued replies.
 * Roll back to the same inbox-aware build and key after fencing the
   replacement, reconciling effects and restoring the latest state. A
   legacy build ignores these tables and must stay stopped. A suspended

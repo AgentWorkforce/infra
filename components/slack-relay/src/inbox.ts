@@ -41,11 +41,12 @@ export class SlackInbox {
       );
       CREATE TABLE IF NOT EXISTS slack_inbox (
         seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, received INTEGER NOT NULL,
-        channel TEXT NOT NULL, slack_ts TEXT NOT NULL,
+        channel TEXT NOT NULL, slack_ts TEXT NOT NULL, thread_ts TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('queued','started','held','handled')),
         body BLOB
       );
-      CREATE INDEX IF NOT EXISTS slack_inbox_state ON slack_inbox(state, seq)
+      CREATE INDEX IF NOT EXISTS slack_inbox_state ON slack_inbox(state, seq);
+      CREATE INDEX IF NOT EXISTS slack_inbox_held ON slack_inbox(channel, thread_ts, seq) WHERE state='held'
     `);
     o.db.prepare("INSERT OR IGNORE INTO slack_inbox_identity VALUES(1,?)").run(this.#identity);
     if (o.db.prepare("SELECT identity FROM slack_inbox_identity").get()?.identity !== this.#identity) {
@@ -93,9 +94,9 @@ export class SlackInbox {
     cipher.setAAD(Buffer.from(this.#identity + id));
     const payload = Buffer.concat([cipher.update(JSON.stringify(event)), cipher.final()]);
     try {
-      db.prepare(`INSERT INTO slack_inbox(event_id,received,channel,slack_ts,state,body)
-                  VALUES(?,?,?,?,'queued',?) ON CONFLICT(event_id) DO NOTHING`)
-        .run(id, Date.now(), e.channel, e.ts, Buffer.concat([iv, cipher.getAuthTag(), payload]));
+      db.prepare(`INSERT INTO slack_inbox(event_id,received,channel,slack_ts,thread_ts,state,body)
+                  VALUES(?,?,?,?,?,'queued',?) ON CONFLICT(event_id) DO NOTHING`)
+        .run(id, Date.now(), e.channel, e.ts, event.thread_ts || e.ts, Buffer.concat([iv, cipher.getAuthTag(), payload]));
     } catch (err) {
       this.#fault = true;
       throw err;
@@ -117,7 +118,16 @@ export class SlackInbox {
   async #drain(): Promise<void> {
     const { db, team, handle, log } = this.#o;
     while (!this.#fault) {
-      const row = db.prepare("SELECT event_id,body FROM slack_inbox WHERE state='queued' ORDER BY seq LIMIT 1").get();
+      // A held mention may have failed before the routing ledger learned the
+      // thread. Do not classify later replies as untracked or lose their text.
+      const row = db.prepare(`
+        SELECT q.event_id, q.body FROM slack_inbox q
+        WHERE q.state='queued' AND NOT EXISTS (
+          SELECT 1 FROM slack_inbox h WHERE h.state='held' AND h.channel=q.channel
+            AND h.thread_ts=q.thread_ts AND h.seq<q.seq
+        )
+        ORDER BY q.seq LIMIT 1
+      `).get();
       if (!row) {
         this.#running = false;
         return;

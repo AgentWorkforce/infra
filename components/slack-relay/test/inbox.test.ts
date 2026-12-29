@@ -9,6 +9,8 @@ import { serve } from "../src/main.ts";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { requireInboxAbsent, SlackInbox } from "../src/inbox.ts";
+import { DeterministicOrchestrator } from "../src/orchestrator.ts";
+import { Router } from "../src/router.ts";
 import { Ledger } from "../src/ledger.ts";
 import { SocketModeClient, type SlackEventEnvelope, type SlackWeb } from "../src/slack.ts";
 
@@ -34,7 +36,7 @@ for (const phase of ["queued", "started"]) test("abrupt exit with " + phase + " 
     });
     inbox.start();
     inbox.accept(${JSON.stringify(msg)});
-    inbox.accept({... ${JSON.stringify(msg)}, event_id: "Ev2"});
+    inbox.accept(${JSON.stringify({ ...msg, event_id: "Ev2", event: { ...msg.event, ts: "2.3" } })});
     if ("${phase}" === "queued") process.exit(75);
   `], { encoding: "utf8" });
   assert.equal(child.status, phase === "queued" ? 75 : 76, child.stderr);
@@ -159,4 +161,55 @@ test("failed health bind leaves pending deliveries untouched", async t => {
   assert.equal(effects, 0);
   assert.equal(db.prepare("SELECT state FROM slack_inbox").get()?.state, "queued");
   assert.equal(inbox.ready(), false);
+});
+
+test("failed mention before thread creation blocks its replies while unrelated messages progress", async t => {
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const { db } = ledger;
+  const handled: string[] = [];
+  const inbox = new SlackInbox({ ...base, db, handle: async p => {
+    handled.push(p.event_id!);
+    if (p.event_id === "Ev1") throw new Error("channel lookup failed");
+  } });
+  const event = { ...msg.event, channel_type: "channel", channel: "C" };
+  inbox.start();
+  inbox.accept({ ...msg, event: { ...event, type: "app_mention" } });
+  inbox.accept({ ...msg, event_id: "reply", event: { ...event, thread_ts: event.ts, ts: "2.2" } });
+  inbox.accept({ ...msg, event_id: "other", event: { ...event, ts: "3.3" } });
+  await tick();
+  assert.deepEqual(handled, ["Ev1", "other"]);
+  assert.deepEqual(db.prepare("SELECT state FROM slack_inbox ORDER BY seq").all().map(r => r.state),
+    ["held", "queued", "handled"]);
+  assert.ok(db.prepare("SELECT body FROM slack_inbox WHERE event_id='reply'").get()?.body);
+});
+
+test("lost relay response retains inbound record and never solicits a resend", async t => {
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const committed: string[] = [];
+  const posts: string[] = [];
+  const router = new Router({
+    ledger, durableInbox: true, ackReaction: "", retryDelaysMs: [1],
+    relay: {
+      send: async (_channel, _body, opts) => {
+        committed.push(opts!.idempotencyKey!);
+        throw new Error("response lost");
+      },
+      reply: async () => assert.fail("unexpected reply"),
+    },
+    slack: { postMessage: async p => { posts.push(p.text); return {}; } },
+    orchestrator: new DeterministicOrchestrator(), channel: "slack", selfName: "router",
+  });
+  const inbound = { ...msg.event, team: "T1", threadTs: msg.event.ts, kind: "dm" as const };
+  const inbox = new SlackInbox({ ...base, db: ledger.db, handle: async () => { await router.fromSlack(inbound); } });
+  inbox.start();
+  inbox.accept(msg);
+  await tick();
+  inbox.accept(msg);
+  await tick();
+  assert.deepEqual(committed, ["slack:T1:D:1.2"]);
+  assert.deepEqual(posts, []);
+  assert.equal(ledger.db.prepare("SELECT state FROM slack_inbox").get()?.state, "held");
+  assert.equal(ledger.recordInbound(inbound), null);
 });
