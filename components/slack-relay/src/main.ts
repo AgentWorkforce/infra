@@ -1,6 +1,7 @@
 // Entrypoint. ROLE=router runs the Slack app + ledger + orchestrator;
 // ROLE=host runs the per-thread agents. Both are long-running relay agents.
 import { readFileSync } from "node:fs";
+import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { mkdirSync } from "node:fs";
@@ -59,13 +60,16 @@ export const toEvent = toRelayEvent;
 
 type Health = { ready: () => boolean; extra?: (req: IncomingMessage, res: ServerResponse) => boolean };
 
-function serve(port: number, h: Health): void {
-  createServer((req, res) => {
+export async function serve(port: number, h: Health, afterBind?: () => Promise<void>): Promise<void> {
+  const server = createServer((req, res) => {
     if (h.extra?.(req, res)) return;
     if (req.url === "/healthz") return void res.writeHead(200).end("ok");
     if (req.url === "/readyz") return void res.writeHead(h.ready() ? 200 : 503).end(h.ready() ? "ready" : "not ready");
     res.writeHead(404).end();
-  }).listen(port, () => log(`listening on :${port}`));
+  });
+  await once(server.listen(port), "listening");
+  log(`listening on :${port}`);
+  await afterBind?.();
 }
 
 async function runRouter(): Promise<void> {
@@ -231,13 +235,14 @@ async function runRouter(): Promise<void> {
   if (mode === "socket") {
     socket = new SocketModeClient({
       web: slack, appToken, onEnvelope, onInteractive, log,
+      onConnected: () => inbox?.start(),
       ...(inbox ? { beforeAck: (p: SlackEventEnvelope) => {
         // Revoke cached access immediately, even if a prior turn is waiting on Slack.
         if (p.event?.type === "channel_shared" && typeof p.event.channel === "string") directory.forget(p.event.channel);
         inbox.accept(p);
       } } : {}),
     });
-    await socket.start();
+    if (!inbox) await socket.start();
   }
   const signingSecret = mode === "http" ? secret("SLACK_SIGNING_SECRET") : "";
 
@@ -247,7 +252,7 @@ async function runRouter(): Promise<void> {
     if (released.length) log(`ledger: released ${released.join(", ")}`);
   }, 60_000).unref();
 
-  serve(int("PORT", 8080), {
+  await serve(int("PORT", 8080), {
     ready: () => (socket ? socket.connected : true) && (!inbox || inbox.ready()),
     extra: (req, res) => {
       if (req.method === "GET" && req.url === "/ledger/roster") {
@@ -301,7 +306,7 @@ async function runRouter(): Promise<void> {
       }
       return false;
     },
-  });
+  }, inbox && socket ? () => socket.start() : undefined);
 }
 
 /**
@@ -627,7 +632,7 @@ async function runHost(): Promise<void> {
   // Health first, then re-join known agents in the background (retrying the
   // ones that fail), so a slow relay can't hold the pod unready.
   void host.rejoinKnown().then((names) => names.length && log(`rejoined ${names.length} agent(s): ${names.join(", ")}`));
-  serve(int("PORT", 8080), {
+  await serve(int("PORT", 8080), {
     ready: () => true,
     extra: (req, res) => {
       if (req.method === "GET" && req.url === "/agents") {

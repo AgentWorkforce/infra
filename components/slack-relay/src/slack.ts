@@ -296,6 +296,7 @@ export class SlackWeb implements SlackWebLike {
 export class SocketModeClient {
   readonly #web: SlackWeb;
   readonly #appToken: string;
+  readonly #onConnected?: () => void;
   readonly #beforeAck: ((payload: SlackEventEnvelope) => void) | undefined;
   readonly #onEnvelope: (payload: SlackEventEnvelope) => void;
   readonly #onInteractive: ((payload: Record<string, unknown>) => void) | undefined;
@@ -310,6 +311,7 @@ export class SocketModeClient {
     appToken: string;
     /** Replaces onEnvelope with synchronous durable admission. Throw to withhold the ACK. */
     beforeAck?: (p: SlackEventEnvelope) => void;
+    onConnected?: () => void;
     onEnvelope: (p: SlackEventEnvelope) => void;
     /** Block Kit actions (App Home buttons and the like). */
     onInteractive?: (p: Record<string, unknown>) => void;
@@ -318,6 +320,7 @@ export class SocketModeClient {
     this.#web = opts.web;
     this.#appToken = opts.appToken;
     this.#beforeAck = opts.beforeAck;
+    this.#onConnected = opts.onConnected;
     this.#onEnvelope = opts.onEnvelope;
     this.#onInteractive = opts.onInteractive;
     this.#log = opts.log ?? (() => {});
@@ -361,6 +364,8 @@ export class SocketModeClient {
         return;
       }
       if (msg.type === "hello") {
+        if (this.#stopped || this.#ws !== ws) return;
+        this.#onConnected?.();
         this.connected = true;
         this.#log("socket mode connected");
         return;

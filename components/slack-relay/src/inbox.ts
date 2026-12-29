@@ -25,6 +25,7 @@ export class SlackInbox {
   readonly #o: Options;
   readonly #key: Buffer;
   readonly #identity: string;
+  #started = false;
   #running = false;
   #fault = false;
 
@@ -50,14 +51,20 @@ export class SlackInbox {
     if (o.db.prepare("SELECT identity FROM slack_inbox_identity").get()?.identity !== this.#identity) {
       throw new Error("Slack inbox identity or key changed");
     }
-    o.db.exec("UPDATE slack_inbox SET state='held' WHERE state='started'");
-    if (!this.ready()) o.log("Slack inbox requires reconciliation");
+  }
+
+  /** Start only after the health server binds and Socket Mode confirms the connection. */
+  start(): void {
+    if (this.#started) return;
+    this.#o.db.exec("UPDATE slack_inbox SET state='held' WHERE state='started'");
+    this.#started = true;
+    if (!this.ready()) this.#o.log("Slack inbox requires reconciliation");
     this.#schedule();
   }
 
   ready(): boolean {
     try {
-      return !this.#fault && !this.#o.db.prepare(
+      return this.#started && !this.#fault && !this.#o.db.prepare(
         "SELECT 1 FROM slack_inbox WHERE state='held' OR (state IN ('queued','started') AND received<?) LIMIT 1",
       ).get(Date.now() - 180_000);
     } catch {
@@ -97,7 +104,7 @@ export class SlackInbox {
   }
 
   #schedule(): void {
-    if (this.#running || this.#fault) return;
+    if (!this.#started || this.#running || this.#fault) return;
     this.#running = true;
     setImmediate(() => {
       void this.#drain().catch(() => {

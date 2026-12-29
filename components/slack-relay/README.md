@@ -71,8 +71,8 @@ with mirrors off, a persistent local `LEDGER_PATH`, and an independently
 provisioned `SLACK_INBOX_KEY_FILE` containing 32 random bytes encoded as
 64 hex digits. Keep the same secret across restores, separate from the
 ledger. Key and bot identity changes fail closed. Only start a router
-after fencing the previous instance. Startup immediately drains queued
-work and can send messages. Never point a standby at the active ledger.
+after fencing the previous instance. Queued work can send messages once
+the health server binds and Slack confirms the connection. Never point a standby at the active ledger.
 
 Message and mention callbacks are committed by event ID before the Socket
 Mode ACK. Eligible message fields are encrypted in the queue, including

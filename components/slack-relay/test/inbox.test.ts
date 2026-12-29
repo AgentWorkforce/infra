@@ -3,6 +3,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { serve } from "../src/main.ts";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { requireInboxAbsent, SlackInbox } from "../src/inbox.ts";
@@ -29,6 +32,7 @@ for (const phase of ["queued", "started"]) test("abrupt exit with " + phase + " 
         process.exit(76);
       }
     });
+    inbox.start();
     inbox.accept(${JSON.stringify(msg)});
     inbox.accept({... ${JSON.stringify(msg)}, event_id: "Ev2"});
     if ("${phase}" === "queued") process.exit(75);
@@ -44,6 +48,10 @@ for (const phase of ["queued", "started"]) test("abrupt exit with " + phase + " 
     assert.equal(p.event?.text, msg.event.text);
     db.prepare("INSERT INTO transport VALUES(?)").run(p.event_id!);
   } });
+  await tick();
+  assert.equal(inbox.ready(), false);
+  assert.equal(db.prepare("SELECT state FROM slack_inbox WHERE event_id='Ev1'").get()?.state, phase);
+  inbox.start();
   inbox.accept(msg);
   await tick();
   inbox.accept(msg);
@@ -84,11 +92,14 @@ test("Socket ACK follows commit, retry is idempotent and storage failure withhol
   t.after(() => { globalThis.WebSocket = old; });
   globalThis.WebSocket = Fake as unknown as typeof WebSocket;
   const client = new SocketModeClient({ web: { openSocketUrl: async () => "mock" } as unknown as SlackWeb,
+    onConnected: () => inbox.start(),
     appToken: "fixture", onEnvelope: () => assert.fail("legacy path"), beforeAck: p => inbox.accept(p) });
   await client.start();
   socket.receive("a", msg);
   socket.receive("b", msg);
+  await tick();
   assert.equal(attempts, 0);
+  socket.onmessage({ data: JSON.stringify({ type: "hello" }) });
   await tick();
   socket.receive("c", msg);
   socket.receive("bad-team", { ...msg, team_id: "other" });
@@ -113,6 +124,7 @@ test("allowed channels only, no DMs or bot messages, aging and corrupted queues 
   requireInboxAbsent(db);
   const inbox = new SlackInbox({ ...base, db, allowDms: false, allowed: new Set(["C"]),
     handle: async () => assert.fail("no effect expected") });
+  inbox.start();
   inbox.accept(msg);
   const event = { ...msg.event, channel_type: "channel", channel: "C" };
   for (const patch of [{ channel: "D" }, { user: "UB" }, { bot_id: "B" }, { hidden: true }, { subtype: "edit" }]) {
@@ -127,4 +139,24 @@ test("allowed channels only, no DMs or bot messages, aging and corrupted queues 
   await tick();
   assert.equal(db.prepare("SELECT state FROM slack_inbox").get()?.state, "queued");
   assert.throws(() => inbox.accept({ ...msg, event }));
+});
+
+test("failed health bind leaves pending deliveries untouched", async t => {
+  const blocker = createServer();
+  t.after(() => blocker.close());
+  await once(blocker.listen(0), "listening");
+  const address = blocker.address();
+  assert.ok(address && typeof address !== "string");
+  const ledger = new Ledger(":memory:");
+  t.after(() => ledger.close());
+  const { db } = ledger;
+  let effects = 0;
+  const inbox = new SlackInbox({ ...base, db, handle: async () => { effects++; } });
+  inbox.accept(msg);
+  await assert.rejects(serve(address.port, { ready: () => inbox.ready() }, async () => inbox.start()),
+    { code: "EADDRINUSE" });
+  await tick();
+  assert.equal(effects, 0);
+  assert.equal(db.prepare("SELECT state FROM slack_inbox").get()?.state, "queued");
+  assert.equal(inbox.ready(), false);
 });
