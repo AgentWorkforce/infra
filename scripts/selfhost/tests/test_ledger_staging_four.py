@@ -90,14 +90,25 @@ assert.throws(()=>classifyRows([baseline,pending,{...pending,state:"already_appl
         rows = re.findall(r"\('([^']+)','([0-9a-f]{64})',(true|false)\)", sql)
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             data = str(Path(d) / "data")
-            subprocess.run(["initdb", "-U", "postgres", "-D", data, "--auth-local=trust", "--auth-host=reject"],
+            # The CI service supplies PG17 binaries. Create an isolated cluster
+            # with a private Unix socket, separate from the service database.
+            container = os.getenv("POSTGRES_CONTAINER")
+            prefix = []
+            if container:
+                self.assertRegex(container, r"^[0-9a-f]{64}$")
+                prefix = ["docker", "exec", "--user", "postgres", container]
+                d = subprocess.check_output(prefix + ["mktemp", "-d"], text=True).strip()
+                self.assertRegex(d, r"^/tmp/tmp[.][A-Za-z0-9]+$")
+                data = d + "/data"
+            subprocess.run(prefix + ["initdb", "-U", "postgres", "-D", data, "--auth-local=trust", "--auth-host=reject"],
                            check=True, stdout=subprocess.DEVNULL)
-            ctl = ["pg_ctl", "-D", data, "-w"]
+            ctl = prefix + ["pg_ctl", "-D", data, "-w"]
             subprocess.run(ctl + ["-l", d+"/pg.log", "-o", "-k "+d+" -c listen_addresses=''", "start"], check=True)
             try:
                 def query(statement):
-                    return subprocess.check_output(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                    return subprocess.check_output(prefix + ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
                                                     "-h", d, "-d", "postgres", "-c", statement], text=True)
+                self.assertEqual(int(query("SHOW server_version_num")) // 10000, 17)
                 query("CREATE TABLE control_schema_migrations(name text PRIMARY KEY, checksum text)")
                 for name, checksum, baseline in rows:
                     self.assertRegex(name, r"^[a-zA-Z0-9_.-]+$")
