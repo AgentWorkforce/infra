@@ -58,6 +58,59 @@ class LedgerTest(unittest.TestCase):
             encoded = re.search(r'const SQL=Buffer.from\("([A-Za-z0-9+/=]+)","base64"\)', runner)[1]
             self.assertEqual(hashlib.sha256(base64.b64decode(encoded)).hexdigest(), m.SQL_SHA)
 
+    def test_embedded_classifier(self):
+        # Only run the pure classifier. Never read a pod credential or open a connection.
+        for purpose in m.POLICIES:
+            runner = json.loads(canonical(purpose).read_text())["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            body = runner[runner.index("const EXPECTED_NEW_FILES"):runner.index("module.exports={EXPECTED_NEW_FILES")]
+            subprocess.run(["node", "-e", body + """
+const assert = require("node:assert/strict");
+const baseline = {state:"baseline_match",files:"170",exceptions:null};
+const pending = {state:"pending",files:"1",exceptions:["0179_approval_preference_shadow.sql"]};
+assert.equal(classifyRows([baseline,pending]).completion, "not_applied");
+assert.equal(classifyRows([{...pending,state:"already_applied"},baseline]).completion, "fully_applied");
+for (const state of ["missing_baseline","extra","checksum_drift"]) {
+  assert.throws(()=>classifyRows([baseline,{...pending,state}]));
+  assert.throws(()=>classifyRows([baseline,pending,{...pending,state}]));
+}
+assert.throws(()=>classifyRows([{...baseline,files:"169"},pending]));
+assert.throws(()=>classifyRows([baseline,{...pending,exceptions:["other.sql"]}]));
+assert.throws(()=>classifyRows([pending,pending]));
+"""], check=True, timeout=10)
+
+    @unittest.skipUnless(os.getenv("RUN_DISPOSABLE_LEDGER_PG") == "1", "requires local initdb, pg_ctl and psql")
+    def test_disposable_ledger_sql(self):
+        import base64, re
+        runner = json.loads(canonical("preflight").read_text())["spec"]["template"]["spec"]["containers"][0]["command"][2]
+        sql = base64.b64decode(re.search(r'const SQL=Buffer.from\("([^"]+)"', runner)[1]).decode()
+        rows = re.findall(r"\('([^']+)','([0-9a-f]{64})',(true|false)\)", sql)
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            data = str(Path(d) / "data")
+            subprocess.run(["initdb", "-U", "postgres", "-D", data, "--auth-local=trust", "--auth-host=reject"],
+                           check=True, stdout=subprocess.DEVNULL)
+            ctl = ["pg_ctl", "-D", data, "-w"]
+            subprocess.run(ctl + ["-l", d+"/pg.log", "-o", "-k "+d+" -c listen_addresses=''", "start"], check=True)
+            try:
+                def query(statement):
+                    return subprocess.check_output(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                                                    "-h", d, "-d", "postgres", "-c", statement], text=True)
+                query("CREATE TABLE control_schema_migrations(name text PRIMARY KEY, checksum text)")
+                for name, checksum, baseline in rows:
+                    self.assertRegex(name, r"^[a-zA-Z0-9_.-]+$")
+                query("INSERT INTO control_schema_migrations VALUES " + ",".join(
+                    "('%s','%s')" % (name, checksum) for name, checksum, baseline in rows if baseline == "true"))
+                self.assertEqual(query(sql).splitlines(), ["baseline_match|170|", "pending|1|{0179_approval_preference_shadow.sql}"])
+                new, = [(name, checksum) for name, checksum, baseline in rows if baseline == "false"]
+                query("INSERT INTO control_schema_migrations VALUES ('%s','%s')" % new)
+                self.assertEqual(query(sql).splitlines(), ["already_applied|1|{0179_approval_preference_shadow.sql}", "baseline_match|170|"])
+                query("DELETE FROM control_schema_migrations WHERE name='0177_relay_task_loop_closure.sql'; "
+                      "UPDATE control_schema_migrations SET checksum='wrong' WHERE name LIKE '0179%'; "
+                      "INSERT INTO control_schema_migrations VALUES ('other.sql','extra')")
+                self.assertEqual(query(sql).splitlines(), ["baseline_match|169|", "checksum_drift|1|{0179_approval_preference_shadow.sql}",
+                                                          "extra|1|{other.sql}", "missing_baseline|1|{0177_relay_task_loop_closure.sql}"])
+            finally:
+                subprocess.run(ctl + ["-m", "fast", "stop"], check=True)
+
     def test_only_the_reviewed_transition_is_observable(self):
         import base64, re
         job = json.loads(canonical("preflight").read_bytes())
