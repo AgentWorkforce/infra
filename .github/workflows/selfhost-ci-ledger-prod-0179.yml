@@ -1,0 +1,137 @@
+# Fixed ledger classification only, never a migration or Helm apply.
+# The caller pins this workflow and tools-ref together and supplies a committed
+# diagnostic.json. The Job/runner comes ONLY from this pinned tools checkout.
+name: Production Control ledger observation for 0179
+
+on:
+  workflow_call:
+    inputs:
+      diagnostic-directory: { type: string, required: true }
+      tools-ref: { type: string, required: true }
+      approval-environment: { type: string, required: true }
+      aws-region: { type: string, required: true }
+      apply-role-arn: { type: string, required: true }
+      project: { type: string, required: true }
+      bucket: { type: string, required: true }
+      log-group: { type: string, required: true }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-caller:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Require immutable approved caller and exact main workflow pair
+        env:
+          CALLER_IDS: ${{ github.repository_owner_id }}:${{ github.repository_id }}
+          CALLER_REPO: ${{ github.repository }}
+          CALLER_REF: ${{ github.workflow_ref }}
+          CALLER_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          TOOLS_REF: ${{ inputs.tools-ref }}
+          DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
+          APPROVAL_ENV: ${{ inputs.approval-environment }}
+          AWS_REGION_INPUT: ${{ inputs.aws-region }}
+          PROJECT: ${{ inputs.project }}
+          ROLE: ${{ inputs.apply-role-arn }}
+          BUCKET: ${{ inputs.bucket }}
+          LOG_GROUP_INPUT: ${{ inputs.log-group }}
+        run: |
+          set -euo pipefail
+          sha256() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
+          [ "$(sha256 "$CALLER_IDS")" = 81b87e252bac6bd59043c284d9fce8b4c7689914fe6294614e74589a2fb11332 ]
+          [ "$(sha256 "$CALLER_REPO")" = 795a3443aeda3fa29620383be6f8953ca3e90cff48f6a35bcaf39a5883e80fa2 ]
+          [ "$CALLER_SHA" = "$GITHUB_SHA" ]
+          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [ "$TOOLS_REF" = "$WORKFLOW_SHA" ]
+          [ "$WORKFLOW_REF" = "AgentWorkforce/infra/.github/workflows/selfhost-ci-ledger-prod-0179.yml@$TOOLS_REF" ]
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          fields = ("APPROVAL_ENV", "AWS_REGION_INPUT", "PROJECT", "ROLE", "BUCKET", "LOG_GROUP_INPUT")
+          data = json.dumps([os.environ[k] for k in fields], separators=(",", ":")).encode()
+          if hashlib.sha256(data).hexdigest() != "5056df696bd614f118d53e059ae99309dcdcbb2e0031bbe994757540bf64dfa7":
+              raise SystemExit("unrecognized deployment binding")
+          PYTHON
+          case "$DIAGNOSTIC_DIR" in
+            environments/"$APPROVAL_ENV"/diagnostics/control-ledger-0179/preflight) purpose=preflight ;;
+            environments/"$APPROVAL_ENV"/diagnostics/control-ledger-0179/reconciliation) purpose=reconciliation ;;
+            *) exit 2 ;;
+          esac
+          [ "$CALLER_REF" = "$CALLER_REPO/.github/workflows/prod-control-ledger-0179-$purpose.yml@refs/heads/main" ]
+
+  ledger-preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: verify-caller
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.approval-environment }}
+    # Serialize with normal apply/rollback on this exact project.
+    concurrency: { group: "ci-deploy-${{ inputs.project }}", cancel-in-progress: false }
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { path: site, ref: "${{ github.sha }}", persist-credentials: false }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: AgentWorkforce/infra
+          ref: ${{ job.workflow_sha }}
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts/selfhost
+      - name: Validate pinned inputs and build diagnostic-only bundle
+        id: bundle
+        env:
+          TOOLS_REF: ${{ inputs.tools-ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
+        run: |
+          set -euo pipefail
+          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]]
+          [ "$TOOLS_REF" = "$WORKFLOW_SHA" ]
+          [ "$(git -C tools rev-parse HEAD)" = "$TOOLS_REF" ]
+          [ "$(git -C site rev-parse HEAD)" = "$GITHUB_SHA" ]
+          [ "$(realpath "site/$DIAGNOSTIC_DIR")" = "$GITHUB_WORKSPACE/site/$DIAGNOSTIC_DIR" ]
+          [ ! -L "site/$DIAGNOSTIC_DIR/diagnostic.json" ]
+          [ "$(realpath "site/$DIAGNOSTIC_DIR/diagnostic.json")" = "$GITHUB_WORKSPACE/site/$DIAGNOSTIC_DIR/diagnostic.json" ]
+          sha=$(python3 tools/scripts/selfhost/ci_ledger_prod_0179.py bundle \
+            "site/$DIAGNOSTIC_DIR" tools "$RUNNER_TEMP/ledger-preflight.tgz")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "diagnostic bundle sha256 $sha"
+      - name: Existing production CodeBuild trigger role
+        uses: aws-actions/configure-aws-credentials@b47578312673ae6fa5b5096b330d9fbac3d116df
+        with:
+          role-to-assume: ${{ inputs.apply-role-arn }}
+          role-session-name: ledger-preflight-${{ github.run_id }}
+          aws-region: ${{ inputs.aws-region }}
+      - name: Execute exactly one diagnostic build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_MAX_ATTEMPTS: "1"
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          LOG_GROUP: ${{ inputs.log-group }}
+          PROJECT: ${{ inputs.project }}
+          BUCKET: ${{ inputs.bucket }}
+          DIAGNOSTIC_DIR: ${{ inputs.diagnostic-directory }}
+        run: |
+          set -euo pipefail
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          unset GH_TOKEN
+          [ "$main_sha" = "$GITHUB_SHA" ]
+          tools/scripts/selfhost/ci-deploy-run.sh start "$PROJECT" "$BUCKET" \
+            "apply-bundles/$RUN_ID.tgz" "$RUNNER_TEMP/ledger-preflight.tgz" \
+            "$RUNNER_TEMP/report" MODE=prod-ledger-preflight
+          python3 tools/scripts/selfhost/ci_ledger_prod_0179.py verify-report \
+            "site/$DIAGNOSTIC_DIR" "$RUNNER_TEMP/report"
+      - name: Retain sanitized diagnostic report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ledger-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: ignore
+          retention-days: 90
