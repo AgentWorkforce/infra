@@ -39,7 +39,8 @@ function failure(error) {
 
 process.on("uncaughtException", failure);
 process.on("unhandledRejection", failure);
-setTimeout(() => finish("timeout"), 20000);
+// After the connection, name the step that hung instead of blaming the network.
+setTimeout(() => finish(stage === "connect" ? "timeout" : stage), 20000);
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 

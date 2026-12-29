@@ -55,8 +55,9 @@ After a change to `TARGET`, the SQL or the program:
 
 Actions keeps only `ledger-receipt.json`. A pass has `ok`, `probe_stage:
 complete` and `metadata_revalidated: true`. If `metadata_revalidated` is
-false, the Secret or CA changed or could not be read, and the result is
-inconclusive.
+false, the result is inconclusive: the controller did not finish comparing the
+Secret and CA after the check. They changed or could not be read, or the run
+failed earlier. `controller_stage` names the step.
 
 | `probe_stage` | Meaning |
 | --- | --- |

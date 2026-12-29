@@ -14,11 +14,14 @@ const make = ({h = host, p = port, u = user, d = "relaycontrol"} = {}) =>
 const good = [{state: "baseline_match", files: String(files.baseline), exceptions: null},
   {state: "pending", files: "6", exceptions: files.pending}];
 
-async function test(stage, {code, message = secret, raw = make(), identity = {}, tls = true, ledger = good, facts, at} = {}) {
+async function test(stage, {code, message = secret, raw = make(), identity = {}, tls = true, ledger = good, facts, at, hang} = {}) {
   let output = "", connections = 0;
   const statements = [];
+  let expire;
+  // A step that never answers, ended by the 20-second timer.
+  const stall = (where) => hang === where && (setImmediate(expire), new Promise(() => {}));
   const exit = await new Promise((resolve, reject) => {
-    const fail = (where) => { if (stage === where || at === where) throw Object.assign(Error(message), {code}); };
+    const fail = (where) => { if (at ? at === where : stage === where) throw Object.assign(Error(message), {code}); };
     const fs = {
       readFileSync(name) {
         fail(name.includes("secrets") ? "credential_mount" : "ca_mount");
@@ -44,6 +47,7 @@ async function test(stage, {code, message = secret, raw = make(), identity = {},
       on() {}
       async connect() {
         connections++;
+        if (hang === "connect") await stall("connect");
         if (code && !at) throw Object.assign(Error(message), {code});
       }
       async query(sql) {
@@ -58,12 +62,13 @@ async function test(stage, {code, message = secret, raw = make(), identity = {},
         }
         if (!sql.includes("public.control_schema_migrations")) reject(Error("unexpected statement"));
         fail("ledger_query");
+        if (hang === "ledger_query") await stall("ledger_query");
         return {rows: ledger};
       }
       async end() { fail("disconnect"); }
     }
     vm.runInNewContext(runner, {
-      process: {on() {}, exit: resolve}, setTimeout() {}, URL,
+      process: {on() {}, exit: resolve}, setTimeout(callback, ms) { assert.equal(ms, 20000); expire = callback; }, URL,
       require(name) {
         if (name === "node:fs") return fs;
         if (name === "node:crypto") return {...crypto, createHash: crypto.createHash, X509Certificate: class {
@@ -107,6 +112,9 @@ async function test(stage, {code, message = secret, raw = make(), identity = {},
     "28P01": "authentication", "3D000": "database", ETIMEDOUT: "timeout", [secret]: "connect"})) await test(stage, {code});
   for (const [code, stage] of Object.entries({"42P01": "ledger_missing", "42501": "ledger_permission", "55P03": "ledger_timeout"}))
     await test(stage, {code, at: "ledger_query"});
+
+  await test("timeout", {hang: "connect"});
+  await test("ledger_query", {hang: "ledger_query", at: "none"});
 
   // Each part of a wrong target is reported by itself.
   const other = "z".repeat(20);

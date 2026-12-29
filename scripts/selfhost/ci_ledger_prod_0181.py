@@ -46,8 +46,8 @@ FILES = {
     ],
 }
 # Hashes of the rendered program and of the rendered public Job. `pins` prints both.
-RUNNER_SHA = "7e30aa5b0ce5fe3d5a95f2b34bbafa4ec56c5b9ba4de123ddc5bd699de494815"
-JOB_SHA = "c8cd8e1a1a18c065e6b157165b1a8a34a174890b26c34d805aadbd97f1a01431"
+RUNNER_SHA = "574a1eff98e79b11bb04133d90b0437c4901b4da88c74a858bab2e73378c2600"
+JOB_SHA = "7ce90e1414ef3d37388a5d7eeb88c068739b3516ce0d536ff1f3abf8dcae920a"
 FAILURES = c.FAILURES | frozenset("""
     begin session_settings ledger_query ledger_missing ledger_permission ledger_timeout ledger_shape
     ledger_mismatch
