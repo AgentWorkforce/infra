@@ -1,6 +1,6 @@
-"""One fixed, read-only check of the production Control ledger for 0.5.102, using the protected apply project.
+"""One fixed, read-only check of the production Control ledger for 0181 and 0182, using the protected apply project.
 
-Everything reviewed is in TARGET and in ledger-prod-0181/. After a change there, run `pins` and copy the two hashes.
+Everything reviewed is in TARGET and in ledger-prod-0181/ and ledger-prod-0182/. After a change there, run `pins` and copy the two hashes.
 """
 import argparse
 from dataclasses import dataclass
@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from typing import Optional
 
 import ci_connection_preflight as t
 import ci_connection_prod as c
@@ -68,9 +69,10 @@ class Policy:
     job_sha: str
     entry: str
     expected_state: str
+    wrapper: Optional[str] = None
 
 
-# Only the two fixed Python entry points select a policy. No descriptor,
+# Only the fixed Python entry points select a policy. No descriptor,
 # environment variable or workflow input can change the success criterion.
 PREFLIGHT = Policy(PURPOSE, MODE, KIND, "control_ledger_0181", JOB_NAME, RUNNER_SHA,
                    JOB_SHA, "ledger-prod-0181-entry.sh", "pending")
@@ -78,7 +80,26 @@ APPLIED = Policy("applied", "prod-ledger-0181-applied", "control-fixed-prod-ledg
                  "control_ledger_0181_applied", "relay-control-prod-ledger-0181-applied-v1",
                  "72ae620935b1f8615ae288a26014d2cbdfdb97e74b13fe416e448b4101c2bade",
                  "f0de1a2a14bc48b1cb74883b81a5c64fd18d11bef27b44af7aa7f2fc9934c153",
-                 "ledger-prod-0181-applied-entry.sh", "already_applied")
+                 "ledger-prod-0181-applied-entry.sh", "already_applied", "ci_ledger_prod_0181_applied.py")
+PREFLIGHT_0182 = Policy("preflight", "prod-ledger-0182-preflight", "control-fixed-prod-ledger-0182-v1",
+                        "control_ledger_0182", "relay-control-prod-ledger-0182-v1",
+                        "0fb0b823e9eeadf896cd417a9349cb991c25820c29010b74b4c91a80d7994a79",
+                        "47a155801bb056e9e8ccbac824975f1bb88ed1e14dd263d094d5c4f577097964",
+                        "ledger-prod-0182-entry.sh", "pending", "ci_ledger_prod_0182.py")
+APPLIED_0182 = Policy("applied", "prod-ledger-0182-applied", "control-fixed-prod-ledger-0182-applied-v1",
+                      "control_ledger_0182_applied", "relay-control-prod-ledger-0182-applied-v1",
+                      "3ca3676f5aba5da4c27569a79c2f0293f56b082f69b553441021136f2bd90cdd",
+                      "7bcc5d11dfcc4be7ec42a9b3d4a5dbbbdc58922eb403b51ea00ea1872185a2f2",
+                      "ledger-prod-0182-applied-entry.sh", "already_applied", "ci_ledger_prod_0182_applied.py")
+SOURCE_0182 = Path("scripts/selfhost/ledger-prod-0182")
+FILES_0182 = {"baseline": 173, "pending": ["0182_mcp_chat_callback_timing.sql"]}
+
+
+def inventory(policy):
+    if policy is PREFLIGHT or policy is APPLIED:
+        return SOURCE, FILES
+    require(policy is PREFLIGHT_0182 or policy is APPLIED_0182, "unknown_policy")
+    return SOURCE_0182, FILES_0182
 
 
 def sha256(value):
@@ -88,24 +109,28 @@ def sha256(value):
 def render(tools, policy=PREFLIGHT):
     """The program and the public Job, from their reviewed sources and the constants above."""
     require(TARGET["connection"] in CONNECTIONS, "target_connection")
+    sql_source, files = inventory(policy)
     source = tools / SOURCE
     runner = (source / "probe.cjs").read_text()
     for name, value in (
             ("CHECK", policy.check),
             ("TARGET", {k: TARGET[k] for k in
                         ("connection", "database_host_sha256", "project_host_sha256", "database")}),
-            ("FILES", FILES), ("SQL", (source / "ledger.sql").read_text())):
+            ("FILES", files), ("SQL", (tools / sql_source / "ledger.sql").read_text())):
         mark = '"@@' + name + '@@"'
         require(runner.count(mark) == 1, "runner_template")
         runner = runner.replace(mark, json.dumps(value))
-    # Preserve the reviewed preflight bytes. The post-check requires all
-    # six names in the matching-checksum group and no other exceptions.
+    # Applied checks require every reviewed name under already_applied.
     require(runner.count('"@@VERDICT@@"') == 1, "verdict_template")
-    if policy is PREFLIGHT:
+    if policy is PREFLIGHT_0182:
+        verdict = ('counts.baseline_match === FILES.baseline && counts.pending === FILES.pending.length &&\n'
+                   '    JSON.stringify(pending) === JSON.stringify(FILES.pending) &&\n'
+                   '    states.slice(2).every((state) => counts[state] === 0)')
+    elif policy is PREFLIGHT:
         verdict = ('counts.baseline_match === FILES.baseline && JSON.stringify(pending) === JSON.stringify(FILES.pending) &&\n'
                    '    states.slice(2).every((state) => counts[state] === 0)')
     else:
-        require(policy is APPLIED, "unknown_policy")
+        require(policy.expected_state == "already_applied", "unknown_verdict")
         verdict = ('counts.baseline_match === FILES.baseline && counts.already_applied === FILES.pending.length &&\n'
                    '    JSON.stringify(applied) === JSON.stringify(FILES.pending) &&\n'
                    '    counts.pending === 0 && states.slice(3).every((state) => counts[state] === 0)')
@@ -156,14 +181,15 @@ def valid_target(value):
 
 def valid_ledger(value, exact, policy=PREFLIGHT):
     require(isinstance(value, dict) and set(value) == {"counts", "pending", "already_applied"}, "ledger_shape")
+    _, files = inventory(policy)
     counts = value["counts"]
     require(isinstance(counts, dict) and set(counts) == set(STATES) and
             all(type(n) is int and 0 <= n < 100000 for n in counts.values()), "ledger_counts")
     for state in ("pending", "already_applied"):
         names = value[state]
-        require(isinstance(names, list) and names == [n for n in FILES["pending"] if n in names] and
+        require(isinstance(names, list) and names == [n for n in files["pending"] if n in names] and
                 len(names) == counts[state], "ledger_names")
-    expected = {**dict.fromkeys(STATES, 0), "baseline_match": FILES["baseline"], policy.expected_state: len(FILES["pending"])}
+    expected = {**dict.fromkeys(STATES, 0), "baseline_match": files["baseline"], policy.expected_state: len(files["pending"])}
     require((counts == expected) is exact, "ledger_verdict")
 
 
@@ -201,8 +227,8 @@ def bundle(directory, tools, destination, policy=PREFLIGHT):
         **{"infra/scripts/selfhost/" + name: (scripts / name).read_bytes() for name in
            ("ci_ledger_prod_0181.py", "ci_connection_prod.py", "ci_connection_preflight.py")},
     }
-    if policy is APPLIED:
-        wrapper = "ci_ledger_prod_0181_applied.py"
+    if policy.wrapper:
+        wrapper = policy.wrapper
         contents["infra/scripts/selfhost/" + wrapper] = (scripts / wrapper).read_bytes()
     with destination.open("wb") as output:
         with gzip.GzipFile(fileobj=output, mode="wb", mtime=0, filename="") as compressed:

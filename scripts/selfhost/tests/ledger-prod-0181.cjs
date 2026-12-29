@@ -12,7 +12,7 @@ const user = direct ? "reader" : "reader." + project;
 const make = ({h = host, p = port, u = user, d = "relaycontrol"} = {}) =>
   `postgres://${u}:${secret}@${h}:${p}/${d}?sslmode=disable&options=unsafe`;
 const good = [{state: "baseline_match", files: String(files.baseline), exceptions: null},
-  {state: applied ? "already_applied" : "pending", files: "6", exceptions: files.pending}];
+  {state: applied ? "already_applied" : "pending", files: String(files.pending.length), exceptions: files.pending}];
 
 async function test(stage, {code, message = secret, raw = make(), identity = {}, tls = true, ledger = good, facts, at, hang} = {}) {
   let output = "", connections = 0;
@@ -107,7 +107,8 @@ async function test(stage, {code, message = secret, raw = make(), identity = {},
   const done = await test("complete");
   assert.deepEqual(done.ledger[applied ? "already_applied" : "pending"], files.pending);
   assert.deepEqual(done.ledger[applied ? "pending" : "already_applied"], []);
-  assert.equal(done.check, applied ? "control_ledger_0181_applied" : "control_ledger_0181");
+  const version = files.baseline === 173 ? "0182" : "0181";
+  assert.equal(done.check, "control_ledger_" + version + (applied ? "_applied" : ""));
   for (const stage of ["driver_load", "credential_mount", "ca_mount", "ca_format", "begin", "identity_query", "ledger_query", "disconnect"])
     await test(stage);
   for (const [code, stage] of Object.entries({ENOTFOUND: "dns", EHOSTUNREACH: "network", CERT_HAS_EXPIRED: "tls",
@@ -154,10 +155,10 @@ async function test(stage, {code, message = secret, raw = make(), identity = {},
   const row = (state, count, exceptions = null) => ({state, files: String(count), exceptions});
   for (const ledger of [
     [row("already_applied", 1, files.pending.slice(0, 1)), good[0], row("pending", 5, files.pending.slice(1))],
-    [good[0], row(applied ? "pending" : "already_applied", 6, files.pending)],
+    [good[0], row(applied ? "pending" : "already_applied", files.pending.length, files.pending)],
     [good[0], row(good[1].state, 6, [...files.pending].reverse())],
-    [row("baseline_match", 166), row("missing_baseline", 1), good[1]],
-    [row("baseline_match", 166), row("checksum_drift", 1), good[1]],
+    [row("baseline_match", files.baseline - 1), row("missing_baseline", 1), good[1]],
+    [row("baseline_match", files.baseline - 1), row("checksum_drift", 1), good[1]],
     [...good, row("extra", 1)],
     [row("extra", 3)],
   ]) await test("ledger_mismatch", {ledger});
