@@ -1195,6 +1195,18 @@ for chart in "${charts[@]}"; do
         expect_render_failure "$chart" "$v" "gate-only with an ipBlock listener peer" "never an ipBlock" "${gate[@]}" --set-json 'sessionsListener.controlFrom=[{"ipBlock":{"cidr":"0.0.0.0/0"}}]'
 
         render "$chart" "$v" "${gate[@]}" --set fullnameOverride=gate --set global.relaygate.gateOnly.serviceName=gate >/dev/null || err "$chart: gate-only with a matching serviceName must render"
+        # albIngress: off by default; standalone gate-only only; the same History
+        # paths as the umbrella's EKS edge, never the internal listener.
+        ! grep -q '^kind: Ingress' <<<"$(render "$chart" "$v" "${gate[@]}")" || err "$chart: albIngress must be off by default"
+        alb=("${gate[@]}" --set control.sessionIngestAudience=https://history.example.com --set albIngress.enabled=true --set albIngress.host=history.example.com --set albIngress.certificateArn=arn:aws:acm:us-west-2:111122223333:certificate/abc)
+        edge_paths() { yq "select(.kind == \"Ingress\") | .spec.rules[] | select(.host == \"$1\") | .http.paths[] | .path + \" \" + .pathType + \" \" + (.backend.service.name | sub(\"^.*relaygate\$\", \"gate\"))" | sed '/^---$/d;/^$/d' | sort; }
+        mine=$(render "$chart" "$v" "${alb[@]}" | edge_paths history.example.com)
+        umbrella=$(render agent-relay charts/agent-relay/ci/gate-sessions-eks-values.yaml | edge_paths "$(render agent-relay charts/agent-relay/ci/gate-sessions-eks-values.yaml | yq 'select(.kind == "Ingress") | .spec.rules[].host' | grep '^history' | head -1)")
+        [ -n "$mine" ] && [ "$mine" = "$umbrella" ] || err "$chart: albIngress paths must equal the umbrella's gated History host"
+        expect_render_failure "$chart" "$v" "albIngress without gate-only" "albIngress needs global.relaygate.gateOnly.enabled" "${alb[@]}" --set global.relaygate.gateOnly.enabled=false
+        expect_render_failure "$chart" "$v" "albIngress on a host relaygate does not serve" "must be one of proxy.sessionsHosts" "${alb[@]}" --set albIngress.host=other.example.com
+        expect_render_failure "$chart" "$v" "albIngress with another audience" "control.sessionIngestAudience must be https://<albIngress.host>" "${alb[@]}" --set control.sessionIngestAudience=https://direct.example.com
+        expect_render_failure "$chart" "$v" "albIngress without a certificate" "albIngress.certificateArn must be an ACM certificate ARN" "${alb[@]}" --set albIngress.certificateArn=
         # Upstream verification signer (global.relaygate.upstreamAuth): off renders
         # nothing; on renders the Ed25519 private key Secret, the kid and the TTL;
         # refused without the key or kid, with a bad kid or TTL, or without the

@@ -1,0 +1,68 @@
+{{- $e := .Values.albIngress | default dict -}}
+{{- $on := dig "enabled" false $e -}}
+{{- if not (kindIs "bool" $on) }}{{ fail "relaygate: albIngress.enabled must be true or false" }}{{ end -}}
+{{- if $on -}}
+{{- if not .Chart.IsRoot }}{{ fail "relaygate: albIngress is for a standalone relaygate release; in the agent-relay umbrella use eksIngress" }}{{ end -}}
+{{- if not (include "relaygate.gateOnly" .) }}{{ fail "relaygate: albIngress needs global.relaygate.gateOnly.enabled, whose NetworkPolicy keeps the internal Sessions listener off the edge" }}{{ end -}}
+{{- $host := dig "host" "" $e | toString -}}
+{{- if or (gt (len $host) 253) (not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$" $host)) }}{{ fail "relaygate: albIngress.host must be a DNS name" }}{{ end -}}
+{{- if not (has $host .Values.proxy.sessionsHosts) }}{{ fail "relaygate: albIngress.host must be one of proxy.sessionsHosts, or relaygate would not serve Sessions on it" }}{{ end -}}
+{{- if ne (printf "https://%s" $host) (trim .Values.control.sessionIngestAudience) }}{{ fail "relaygate: control.sessionIngestAudience must be https://<albIngress.host>, the origin relay-control mints this gate's tokens for" }}{{ end -}}
+{{- $cert := dig "certificateArn" "" $e | toString -}}
+{{- if not (regexMatch "^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[A-Za-z0-9-]+$" $cert) }}{{ fail "relaygate: albIngress.certificateArn must be an ACM certificate ARN" }}{{ end -}}
+{{- $scheme := dig "scheme" "internet-facing" $e | toString -}}
+{{- if not (has $scheme (list "internet-facing" "internal")) }}{{ fail "relaygate: albIngress.scheme must be internet-facing or internal" }}{{ end -}}
+{{- $gate := printf "backend: { service: { name: %s, port: { number: %d } } }" (include "relaygate.fullname" .) (int .Values.service.port) -}}
+{{- $deny := "backend: { service: { name: edge-deny, port: { name: use-annotation } } }" -}}
+{{- /* The History routes of agent-relay.gate.historyExact and historyPrefix (agent-relay umbrella); scripts/ci/charts.sh
+holds the two edges equal. Everything else, /internal and /admin included, is a fixed 404. The internal Sessions
+listener is never a backend. */ -}}
+{{- $exact := list "/v1/events" "/v1/ingest" "/v1/auth/token/refresh" "/v1/auth/token/revoke" "/v1/onboarding/heartbeat" "/v1/upload-consent" "/v1/session-intel/work-groups" -}}
+{{- $prefix := list "/v1/sessions" "/v1/delivery" "/v1/digest" "/v1/relayfacts" "/v1/coordination" -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "relaygate.fullname" . }}
+  labels:
+    {{- include "relaygate.labels" . | nindent 4 }}
+  annotations:
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/scheme: {{ $scheme }}
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: {{ $cert | quote }}
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+    alb.ingress.kubernetes.io/actions.edge-deny: >-
+      {"type":"fixed-response","fixedResponseConfig":{"contentType":"text/plain","statusCode":"404","messageBody":"not found"}}
+spec:
+  ingressClassName: {{ dig "className" "alb" $e }}
+  tls:
+    - hosts: [{{ $host }}]
+  rules:
+    - host: {{ $host }}
+      http:
+        paths:
+          {{- range $exact }}
+          - path: {{ . }}
+            pathType: Exact
+            {{ $gate }}
+          {{- end }}
+          {{- range $prefix }}
+          - path: {{ . }}
+            pathType: Prefix
+            {{ $gate }}
+          {{- end }}
+          {{- range list "/internal" "/admin" }}
+          - path: {{ . }}
+            pathType: Prefix
+            {{ $deny }}
+          - path: "/{{ . }}*"
+            pathType: ImplementationSpecific
+            {{ $deny }}
+          {{- end }}
+          - path: "/*"
+            pathType: ImplementationSpecific
+            {{ $deny }}
+{{- end }}
