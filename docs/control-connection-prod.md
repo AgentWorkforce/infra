@@ -38,6 +38,9 @@ controller inspects the original UID even if waiting for Complete timed
 out. It checks the terminal Job, admitted pod, exit status and bounded
 result before recording a stage. The build stores a progress receipt before
 metadata revalidation. A failed probe always fails the workflow.
+Only a successful comparison of both metadata snapshots sets
+`metadata_revalidated` to true. A false value leaves the probe category
+inconclusive, including when an input rotated or a metadata read failed.
 
 Actions retains only the filtered connection receipt. It contains a Job UID
 when known, a controller stage, a probe category and explicit negative

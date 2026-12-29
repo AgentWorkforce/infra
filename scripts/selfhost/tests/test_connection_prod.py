@@ -117,7 +117,7 @@ class ConnectionTest(unittest.TestCase):
                                env={**os.environ, "MODE": m.MODE}, capture_output=True)
         self.assertEqual(child.returncode, 2)
 
-    def drive(self, root, purpose, completion="complete", uncertain=False):
+    def drive(self, root, purpose, completion="complete", uncertain=False, rotate=False):
 
         job = json.loads(canonical(purpose).read_text())
         calls = []
@@ -159,8 +159,10 @@ class ConnectionTest(unittest.TestCase):
             raise AssertionError("unexpected operation")
 
         progress = m.t.Progress(root / "report", kind=m.KIND, prefix="connection-preflight")
+        before = {"uid": "resource-uid", "resourceVersion": "1"}
+        after = dict(before, resourceVersion="2") if rotate else before
         with patch.object(m.t, "invoke", side_effect=invoke), patch.object(m, "metadata",
-                return_value={"uid": "resource-uid", "resourceVersion": "1"}), patch.dict(
+                side_effect=[before, before, before, after]), patch.dict(
                     os.environ, BUILD), patch.dict(m.TARGET, {"account_sha256": ACCOUNT_SHA}):
             try:
                 return m.run(root, progress), calls
@@ -192,9 +194,26 @@ class ConnectionTest(unittest.TestCase):
                 receipt = json.loads((root / "connection-receipt.json").read_text())
                 self.assertEqual(receipt["probe_stage"], "unclassified" if uncertain or stage == "private" else stage)
                 self.assertEqual(receipt["ok"], stage == "complete")
+                self.assertEqual(receipt["metadata_revalidated"], not uncertain and stage != "private")
                 self.assertFalse(receipt["retry_authorized"])
                 self.assertNotIn("private", json.dumps(receipt))
                 self.assertEqual(receipt["job_uid"], None if uncertain else UID)
+
+    def test_failed_probe_requires_matching_metadata_for_attribution(self):
+        for rotate in (True, False):
+            with self.subTest(rotate=rotate), tempfile.TemporaryDirectory() as tmp, patch.dict(
+                    m.TARGET, {"account_sha256": ACCOUNT_SHA}):
+                root = Path(tmp)
+                env = fixture(root, "preflight")
+                report, _ = self.drive(root, "preflight", "authentication", rotate=rotate)
+                self.assertIsInstance(report, ValueError)
+                with self.assertRaises(ValueError):
+                    m.receipt(env, root / "report")
+                receipt = json.loads((root / "connection-receipt.json").read_text())
+                self.assertEqual(receipt["probe_stage"], "authentication")
+                self.assertEqual(receipt["controller_stage"], "metadata_after" if rotate else "probe_result")
+                self.assertEqual(receipt["metadata_revalidated"], not rotate)
+                self.assertFalse(receipt["ok"])
 
     def test_wrong_identity_and_non_production_metadata_never_contact_cluster(self):
         good = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/example-deploy-build-apply/test"}

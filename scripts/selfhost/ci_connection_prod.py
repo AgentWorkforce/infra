@@ -263,7 +263,13 @@ def run(root, progress=None):
     after = {"secret": metadata(manifest, "secret"),
              "ca": metadata(manifest, "configmap")}
     require(before == after, "inputs_changed_invalidate")
-    require(succeeded, "failed_connection")
+    if not succeeded:
+        # Record a confirmed comparison only after both metadata reads match.
+        # An interrupted read, rotation or comparison failure stays inconclusive.
+        if progress:
+            progress.value["metadata_revalidated"] = True
+        mark("probe_result")
+        raise ValueError("failed_connection")
     # Metadata stability is conditional on no rotation; it cannot prove a
     # projected volume's exact revision during a concurrent rotation.
     report = {"kind": KIND, "ok": True, "job_uid": uid, "inputs": after, "diagnostic": manifest,
@@ -295,7 +301,9 @@ def receipt(directory, report_directory):
                 uid == t.read_json(report_directory / "connection-preflight.json")["job_uid"], "uid_match")
     stage = "complete" if ok else state.get("probe_stage", "unclassified")
     require(ok or stage in FAILURES or stage == "unclassified", "unknown_stage")
-    safe = {"kind": KIND, "ok": ok, "job_uid": uid, "controller_stage": state["stage"],
+    confirmed = ok or (state["stage"] == "probe_result" and stage in FAILURES and
+                       state.get("metadata_revalidated") is True)
+    safe = {"kind": KIND, "ok": ok, "metadata_revalidated": confirmed, "job_uid": uid, "controller_stage": state["stage"],
             "probe_stage": stage, "retry_authorized": False, "future_migration_authorized": False}
     data = json.dumps(safe)
     (report_directory.parent / "connection-receipt.json").write_text(data + "\n")
