@@ -284,6 +284,13 @@ assert.throws(()=>classifyRows([pending,pending]));
         self.assertEqual(job["concurrency"], {"group": "ci-deploy-" + "$" + "{{ inputs.project }}",
                                             "cancel-in-progress": False})
         commands = "\n".join(step.get("run", "") for step in job["steps"])
+        checkout, = [step for step in job["steps"] if step.get("with", {}).get("path") == "tools"]
+        self.assertEqual(checkout["with"]["ref"], "${{ job.workflow_sha }}")
+        bundle, = [step for step in job["steps"] if step.get("id") == "bundle"]
+        self.assertEqual(bundle["env"]["WORKFLOW_SHA"], "${{ job.workflow_sha }}")
+        self.assertEqual(bundle["env"]["TOOLS_REF"], "${{ inputs.tools-ref }}")
+        self.assertLess(commands.index('[ "$TOOLS_REF" = "$WORKFLOW_SHA" ]'),
+                        commands.index("ci_ledger_0179.py bundle"))
         self.assertIn("MODE=ledger-preflight", commands)
         self.assertIn("ci_ledger_0179.py verify-report", commands)
         self.assertIn("diagnostics/control-ledger-0179/preflight", commands)
