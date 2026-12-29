@@ -296,6 +296,7 @@ export class SlackWeb implements SlackWebLike {
 export class SocketModeClient {
   readonly #web: SlackWeb;
   readonly #appToken: string;
+  readonly #beforeAck: ((payload: SlackEventEnvelope) => void) | undefined;
   readonly #onEnvelope: (payload: SlackEventEnvelope) => void;
   readonly #onInteractive: ((payload: Record<string, unknown>) => void) | undefined;
   readonly #log: (msg: string) => void;
@@ -307,6 +308,8 @@ export class SocketModeClient {
   constructor(opts: {
     web: SlackWeb;
     appToken: string;
+    /** Replaces onEnvelope with synchronous durable admission. Throw to withhold the ACK. */
+    beforeAck?: (p: SlackEventEnvelope) => void;
     onEnvelope: (p: SlackEventEnvelope) => void;
     /** Block Kit actions (App Home buttons and the like). */
     onInteractive?: (p: Record<string, unknown>) => void;
@@ -314,6 +317,7 @@ export class SocketModeClient {
   }) {
     this.#web = opts.web;
     this.#appToken = opts.appToken;
+    this.#beforeAck = opts.beforeAck;
     this.#onEnvelope = opts.onEnvelope;
     this.#onInteractive = opts.onInteractive;
     this.#log = opts.log ?? (() => {});
@@ -364,6 +368,16 @@ export class SocketModeClient {
       if (msg.type === "disconnect") {
         this.#log(`socket mode disconnect requested (${String(msg.reason ?? "")})`);
         ws.close();
+        return;
+      }
+      if (msg.type === "events_api" && this.#beforeAck) {
+        if (!msg.payload || typeof msg.payload !== "object" || typeof msg.envelope_id !== "string") return;
+        try {
+          this.#beforeAck(msg.payload as SlackEventEnvelope);
+          ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
+        } catch {
+          this.#log("Slack inbox admission or ACK failed");
+        }
         return;
       }
       if (typeof msg.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
