@@ -412,3 +412,43 @@ test("failed Socket Mode recovery stays disconnected and stops intake without le
   assert.doesNotMatch(logs.join(""), /private detail/);
   socket.onmessage({ data: JSON.stringify({ type: "events_api", envelope_id: "ignored", payload: msg }) });
 });
+
+test("durable gbrain errors outlive the display clip, notices do not replace receipt evidence", async () => {
+  const message = { ...msg.event, channelName: "general" };
+  const append = requestId("append", message.channel, message.ts);
+  const missing = new McpToolError(JSON.stringify({ code: "not_found", fix: { why: "x".repeat(700) } }), "get_write_request");
+  assert.equal(missing.message.length, 500);
+  const calls: string[] = [];
+  const ingest = new SlackIngest({ durableInbox: true, brain: {
+    async callTool(tool, args) {
+      calls.push(tool);
+      if (args.request_id !== append) throw missing;
+      if (tool === "append_page") return {};
+      return {
+        content: [
+          { type: "text", text: JSON.stringify({ request_id: append, state: "committed" }) },
+          { type: "text", text: "[gbrain notice example kind=info]\nwhy: fixture" },
+        ],
+        _meta: { gbrain_notices: [{ code: "example", kind: "info" }] },
+      };
+    },
+  } });
+  assert.ok(await ingest.add(message));
+  assert.deepEqual(calls, ["get_write_request", "append_page", "get_write_request"]);
+});
+
+test("durable ingest confirms running and recovering create receipts without another write", async () => {
+  const message = { ...msg.event, channelName: "general" };
+  const id = requestId("create", message.channel, message.ts);
+  for (const first of ["running", "recovering"]) {
+    const calls: string[] = [];
+    const ingest = new SlackIngest({ durableInbox: true, brain: {
+      async callTool(tool) {
+        calls.push(tool);
+        return { request_id: id, state: calls.length === 1 ? first : "committed" };
+      },
+    } });
+    assert.ok(await ingest.add(message));
+    assert.deepEqual(calls, ["get_write_request", "get_write_request"]);
+  }
+});

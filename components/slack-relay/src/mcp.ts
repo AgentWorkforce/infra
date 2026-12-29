@@ -49,9 +49,18 @@ export class TokenSource {
 
 export class McpToolError extends Error {
   readonly tool: string;
+  readonly envelopeCode?: string;
   constructor(message: string, tool: string) {
-    super(message);
+    // A gbrain error includes fix suggestions and may be considerably longer
+    // than our display limit. Parse the code first, retain no unbounded text.
+    super(message.slice(0, 500));
     this.tool = tool;
+    try {
+      const code = JSON.parse(message)?.code;
+      if (typeof code === "string" && /^[a-z_]{1,80}$/.test(code)) this.envelopeCode = code;
+    } catch {
+      // Plain-text tool errors have no verified machine code.
+    }
   }
 }
 
@@ -88,7 +97,7 @@ export class McpClient {
 
   async #toolCall(name: string, args: Record<string, unknown>, preserveEnvelope: boolean): Promise<unknown> {
     const r = (await this.#rpc("tools/call", { name, arguments: args })) as { isError?: boolean; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
-    if (r?.isError) throw new McpToolError(r.content?.map((c) => c.text ?? "").join(" ").slice(0, 500) || "tool error", name);
+    if (r?.isError) throw new McpToolError(r.content?.map((c) => c.text ?? "").join(" ") || "tool error", name);
     return preserveEnvelope ? r : r?.structuredContent ?? r;
   }
 

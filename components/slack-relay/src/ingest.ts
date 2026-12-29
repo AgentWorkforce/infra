@@ -71,8 +71,14 @@ function durableReceiptState(value: unknown, requestId: string): string {
   if ("structuredContent" in envelope) accept(envelope.structuredContent);
   if ("content" in envelope) {
     if (!Array.isArray(envelope.content)) throw invalid();
-    for (const item of envelope.content) {
+    for (const [index, item] of envelope.content.entries()) {
       if (typeof item?.text !== "string") throw invalid();
+      // gbrain v0.60.542.0 emits the JSON result first, followed by
+      // human-readable notices. Only skip notices matching their metadata.
+      const metadata = envelope._meta as { gbrain_notices?: unknown[] } | undefined;
+      const notice = metadata?.gbrain_notices?.[index - 1] as { code?: string; kind?: string } | undefined;
+      if (index > 0 && notice?.code && notice.kind &&
+          item.text.startsWith(`[gbrain notice ${notice.code} kind=${notice.kind}]\n`)) continue;
       accept(JSON.parse(item.text));
     }
   }
@@ -81,9 +87,7 @@ function durableReceiptState(value: unknown, requestId: string): string {
 }
 
 function durableErrorCode(err: unknown): string | undefined {
-  if (!(err instanceof McpToolError)) return;
-  try { return JSON.parse(err.message)?.code; }
-  catch { return; }
+  return err instanceof McpToolError ? err.envelopeCode : undefined;
 }
 
 /** The server has no get_write_request tool at all (JSON-RPC method/tool unknown). */
@@ -97,7 +101,7 @@ async function write(brain: ToolCaller, name: string, args: Record<string, unkno
   try {
     await brain.callTool(name, args);
   } catch (err) {
-    if (toolCode(err) === "write_pending") return;
+    if (err instanceof McpToolError && (err.envelopeCode ?? toolCode(err)) === "write_pending") return;
     throw err;
   }
 }
@@ -214,7 +218,7 @@ export class SlackIngest {
     if (this.#durableInbox) {
       const state = durableReceiptState(receipt, id);
       if (state === "committed") return true;
-      if (state !== "pending" && state !== "queued" && state !== "processing") throw new Error("unverified create receipt");
+      if (!["pending", "queued", "processing", "running", "recovering"].includes(state)) throw new Error("unverified create receipt");
     }
     // Created by this message before (maybe still pending): its page must
     // exist before anything after it is appended.
@@ -236,7 +240,7 @@ export class SlackIngest {
       await write(brain, "append_page", { slug, text: line, request_id: appendId, ...source });
     } catch (err) {
       if (this.#durableInbox && durableErrorCode(err) !== "page_not_found") throw err;
-      if (!(err instanceof McpToolError) || !/not.?found|no such page|does not exist|unknown page/i.test(err.message)) throw err;
+      if (!this.#durableInbox && (!(err instanceof McpToolError) || !/not.?found|no such page|does not exist|unknown page/i.test(err.message))) throw err;
       // First message of the day in this channel: create the page with it.
       const day = slug.split("/").pop();
       const content = `# #${m.channelName}: ${day}\n\nSlack messages in #${m.channelName} (${m.channel}) on ${day}, ingested as they were posted.\n\n${line}\n`;
