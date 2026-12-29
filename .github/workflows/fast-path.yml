@@ -694,6 +694,7 @@ jobs:
       run: |
         set -euo pipefail
         test -n "$POSTGRES_CONTAINER"
+        python3 -B scripts/selfhost/tests/test_ledger_staging_0182.py LedgerTest.test_disposable_ledger_sql -v
         python3 -B scripts/selfhost/tests/test_ledger_staging_four.py LedgerTest.test_disposable_ledger_sql -v
         python3 -B scripts/selfhost/tests/test_ledger_prod_0181.py LedgerTest.test_disposable_ledger_sql -v
     env:
@@ -834,6 +835,8 @@ jobs:
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_connection*.py' -v
     - name: Fixed ledger observation transport tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_preflight.py' -v
+    - name: Direct staging 0182 ledger observation tests
+      run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_staging_0182.py' -v
     - name: Direct staging ledger observation tests
       run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_staging_four.py' -v
     - name: Production ledger check tests
