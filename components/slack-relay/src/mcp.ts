@@ -25,9 +25,10 @@ export class TokenSource {
     this.#s = s;
   }
 
-  async get(now = Date.now()): Promise<string> {
+  async get(now = Date.now(), signal?: AbortSignal): Promise<string> {
     if (this.#token && now < this.#expiresAt - 60_000) return this.#token;
     const res = await fetch(this.#s.tokenUrl, {
+      signal,
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -48,9 +49,18 @@ export class TokenSource {
 
 export class McpToolError extends Error {
   readonly tool: string;
+  readonly envelopeCode?: string;
   constructor(message: string, tool: string) {
-    super(message);
+    // A gbrain error includes fix suggestions and may be considerably longer
+    // than our display limit. Parse the code first, retain no unbounded text.
+    super(message.slice(0, 500));
     this.tool = tool;
+    try {
+      const code = JSON.parse(message)?.code;
+      if (typeof code === "string" && /^[a-z_]{1,80}$/.test(code)) this.envelopeCode = code;
+    } catch {
+      // Plain-text tool errors have no verified machine code.
+    }
   }
 }
 
@@ -61,32 +71,34 @@ export class McpClient {
   #session: string | null = null;
   #protocolVersion: string | null = null;
   #id = 0;
+  readonly #timeoutMs?: number;
 
-  constructor(s: OAuthMcpServer, tokens = new TokenSource(s)) {
+  constructor(s: OAuthMcpServer, tokens = new TokenSource(s), timeoutMs?: number) {
+    this.#timeoutMs = timeoutMs;
     this.#s = s;
     this.#tokens = tokens;
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async callTool(name: string, args: Record<string, unknown>, preserveEnvelope = false): Promise<unknown> {
     if (!this.#session) await this.#initialize();
     try {
-      return await this.#toolCall(name, args);
+      return await this.#toolCall(name, args, preserveEnvelope);
     } catch (err) {
       // Session expired on the server: start a new one once.
       if ((err as { status?: number }).status === 404 || (err as { status?: number }).status === 400) {
         this.#session = null;
         this.#protocolVersion = null;
         await this.#initialize();
-        return this.#toolCall(name, args);
+        return this.#toolCall(name, args, preserveEnvelope);
       }
       throw err;
     }
   }
 
-  async #toolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
+  async #toolCall(name: string, args: Record<string, unknown>, preserveEnvelope: boolean): Promise<unknown> {
     const r = (await this.#rpc("tools/call", { name, arguments: args })) as { isError?: boolean; content?: Array<{ type: string; text?: string }>; structuredContent?: unknown };
-    if (r?.isError) throw new McpToolError(r.content?.map((c) => c.text ?? "").join(" ").slice(0, 500) || "tool error", name);
-    return r?.structuredContent ?? r;
+    if (r?.isError) throw new McpToolError(r.content?.map((c) => c.text ?? "").join(" ") || "tool error", name);
+    return preserveEnvelope ? r : r?.structuredContent ?? r;
   }
 
   async #initialize(): Promise<void> {
@@ -95,7 +107,8 @@ export class McpClient {
   }
 
   async #notify(method: string): Promise<void> {
-    await this.#post({ jsonrpc: "2.0", method });
+    const res = await this.#post({ jsonrpc: "2.0", method });
+    await res.body?.cancel();
   }
 
   async #rpc(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -109,8 +122,11 @@ export class McpClient {
   }
 
   async #post(payload: Record<string, unknown>): Promise<Response> {
-    const token = await this.#tokens.get();
+    // The fetch signal also interrupts body reads on an open SSE stream.
+    const signal = this.#timeoutMs ? AbortSignal.timeout(this.#timeoutMs) : undefined;
+    const token = await this.#tokens.get(Date.now(), signal);
     const res = await fetch(this.#s.url, {
+      signal,
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,

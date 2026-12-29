@@ -63,3 +63,57 @@ gh workflow run fast-path.yml -R AgentWorkforce/infra \
 `ref` may be any branch or commit. It pushes `:fast-<sha>` and
 `:sha-<short sha>` with the same provenance and SBOM, never `:main`, and prints
 the digest to pin (`image.digest`) in the run summary.
+
+## Durable message intake for a single Socket Mode router
+
+This is opt-in. Approved deployments can set `SLACK_DURABLE_INBOX=true`
+with mirrors off, a persistent local `LEDGER_PATH`, and an independently
+provisioned `SLACK_INBOX_KEY_FILE` containing 32 random bytes encoded as
+64 hex digits. Keep the same secret across restores, separate from the
+ledger. Key and bot identity changes fail closed. Only start a router
+after fencing the previous instance. Queued work can send messages once
+the health server binds and Slack confirms the connection. Never point a standby at the active ledger.
+
+Message and mention callbacks are committed by event ID before the Socket
+Mode ACK. Eligible message fields are encrypted in the queue, including
+while awaiting channel access checks. Slack tokens and attachments are
+excluded. The normal ledger, identifiers, WAL and snapshots still need
+private access and encryption at rest. Previously ignored messages stay
+ignored. Interactions and HTTP callbacks are outside this mode.
+
+* `queued` events resume in order per thread, up to four threads at once.
+  Durable mode bounds each Slack or brain HTTP request to 20 seconds. A committed `started` record precedes
+  any effect. A restart or handler error puts uncertain work in `held`.
+  Redelivery cannot restart it. Later replies wait behind held routing
+  events. An ingest-only message does not block its mention.
+  Other threads continue. A successful handler clears the encrypted
+  body and keeps a `handled` tombstone. That records router completion
+  or policy filtering, without promising a downstream agent answered.
+* Monitor disk growth, connection status and `/readyz`. A held event, a
+  storage fault or work older than three minutes fails readiness. This
+  is a signal to investigate. It does not disconnect the consumer.
+* Before handoff, fence intake, drain and take a consistent SQLite backup
+  including WAL. Inspect `SELECT event_id,channel,slack_ts,state FROM
+  slack_inbox WHERE state != 'handled'` privately. Match held records to
+  Slack, the routing ledger, Relaycast message receipts and brain write
+  request IDs. Durable ingest requires a receipt-capable brain that
+  reports committed writes with the matching request ID. A final gate denial skips the write, while
+  missing or failed receipts require investigation. Preserve unknown
+  outcomes and never reset them to queued.
+* A committed first Relaycast send may lack its local parent link. Keep
+  the router stopped. Verify the parent from the original idempotency
+  key, team, channel, thread timestamp and assigned agent. Under a single
+  SQLite write transaction, check that no other thread owns that parent
+  and restore a missing `threads.relay_parent_id` for that exact thread.
+  Check that the reverse lookup returns only that thread. Stop on any
+  conflict or missing proof. Reconcile replies already received against
+  Slack post receipts before releasing queued work. Do not send a new root.
+  With explicit operational approval and verified final receipts only,
+  record the evidence privately and mark the corresponding held row
+  handled, clearing its body. Keep the event ID for duplicate suppression.
+  Restart the fenced single router after reconciliation to drain queued replies.
+* Roll back to the same inbox-aware build and key after fencing the
+  replacement, reconciling effects and restoring the latest state. A
+  legacy build ignores these tables and must stay stopped. A suspended
+  or disconnected router cannot receive new Slack events. Continuous
+  intake still requires an always-on receiver.

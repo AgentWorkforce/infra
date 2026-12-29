@@ -1,11 +1,13 @@
 // Entrypoint. ROLE=router runs the Slack app + ledger + orchestrator;
 // ROLE=host runs the per-thread agents. Both are long-running relay agents.
 import { readFileSync } from "node:fs";
+import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AgentHost, claudeTurn } from "./host.ts";
+import { requireInboxAbsent, SlackInbox } from "./inbox.ts";
 import { Ledger } from "./ledger.ts";
 import { ClaudeOrchestrator, DeterministicOrchestrator, ThreadPolicy, type KnownAgent, type Orchestrator } from "./orchestrator.ts";
 import { connectAgent, ensureChannel, scopedSecret } from "./relay.ts";
@@ -58,13 +60,16 @@ export const toEvent = toRelayEvent;
 
 type Health = { ready: () => boolean; extra?: (req: IncomingMessage, res: ServerResponse) => boolean };
 
-function serve(port: number, h: Health): void {
-  createServer((req, res) => {
+export async function serve(port: number, h: Health, afterBind?: () => Promise<void>): Promise<void> {
+  const server = createServer((req, res) => {
     if (h.extra?.(req, res)) return;
     if (req.url === "/healthz") return void res.writeHead(200).end("ok");
     if (req.url === "/readyz") return void res.writeHead(h.ready() ? 200 : 503).end(h.ready() ? "ready" : "not ready");
     res.writeHead(404).end();
-  }).listen(port, () => log(`listening on :${port}`));
+  });
+  await once(server.listen(port), "listening");
+  log(`listening on :${port}`);
+  await afterBind?.();
 }
 
 async function runRouter(): Promise<void> {
@@ -79,7 +84,13 @@ async function runRouter(): Promise<void> {
   const ledgerPath = env.LEDGER_PATH ?? "/data/ledger.sqlite";
   mkdirSync(dirname(ledgerPath), { recursive: true });
   const ledger = new Ledger(ledgerPath);
-  const slack = new SlackWeb(botToken, env.SLACK_API_URL);
+  if (!["true", "false"].includes(env.SLACK_DURABLE_INBOX ?? "false")) throw new Error("Invalid SLACK_DURABLE_INBOX");
+  const durable = env.SLACK_DURABLE_INBOX === "true";
+  if (durable && (mode !== "socket" || env.MIRROR_ENABLED === "true" || ledgerPath === ":memory:" || !ledgerPath)) {
+    throw new Error("Durable Slack intake requires Socket Mode, a persistent ledger and mirrors off");
+  }
+  if (!durable) requireInboxAbsent(ledger.db);
+  const slack = new SlackWeb(botToken, env.SLACK_API_URL, durable ? 20_000 : undefined);
   const me = await slack.authTest();
   log(`slack bot ${me.userId} in team ${me.teamId}; mode ${mode}; channels ${allowed.size ? [...allowed].join(",") : "(any the bot is in)"}`);
 
@@ -97,6 +108,7 @@ async function runRouter(): Promise<void> {
   log(`routing: one agent per thread${allowReuse ? " (reuse allowed)" : ""}; pinned agents: ${known.map((k) => k.name).join(", ") || "none"}`);
 
   const router = new Router({
+    durableInbox: durable,
     ledger,
     relay: agent,
     slack,
@@ -128,6 +140,7 @@ async function runRouter(): Promise<void> {
   if (mirror) await mirror.start();
   // Continuous ingest of channel messages into a knowledge base over MCP.
   const ingestCfg = ingestFromEnv(env, {
+    durableInbox: durable,
     log,
     // Knowledge-base writes are egress relaygate can't see either.
     beforeWrite: gate
@@ -149,68 +162,89 @@ async function runRouter(): Promise<void> {
       const info = await directory.get(id);
       return { ok: !refuseShared || !info.isShared, name: info.name, isPrivate: info.isPrivate, known: true };
     } catch (err) {
+      if (durable) throw new Error("Slack channel details unavailable");
       log(`channel ${id}: info unavailable (${(err as Error).message}); ${refuseShared ? "refusing" : "answering without ingest"}`);
       return { ok: !refuseShared, name: id, isPrivate: true, known: false };
     }
   };
 
-  const onEnvelope = (p: SlackEventEnvelope) => {
-    void (async () => {
-      const team = p.team_id ?? me.teamId;
-      // A channel was just shared outside the workspace: stop trusting its cached "not shared".
-      if (p.event?.type === "channel_shared" && typeof p.event.channel === "string") directory.forget(p.event.channel);
-      if (mirror && p.event) {
-        const ev = p.event;
-        if (ev.type === "app_home_opened" && ev.tab === "home" && typeof ev.user === "string") return void (await mirror.publishHome(team, ev.user));
-        if (ev.type === "member_joined_channel" && ev.user === me.userId && typeof ev.channel === "string") {
-          if (await mirrorChannelOk(ev.channel)) await mirror.onBotJoined(team, ev.channel);
-          return;
-        }
-        // A mirrored channel's messages belong to the mirror, not the thread router.
-        if (typeof ev.channel === "string" && mirror.isMirrored(team, ev.channel)) {
-          if (!(await mirrorChannelOk(ev.channel))) return void log(`ignored message in mirrored ${ev.channel} (shared outside the workspace)`);
-          // Ingest still sees it, on the same terms as any other channel (slack.allowedChannels included).
-          const cm = ingest ? channelMessageOf(ev, me.userId) : null;
-          if (cm && ingest) {
-            const g = await channelOk(ev.channel);
-            if (g.ok && g.known && (!g.isPrivate || ingestPrivate)) {
-              void ingest.add({ ...cm, channelName: g.name, isPrivate: g.isPrivate }).catch((err) => log(`ingest failed in #${g.name}: ${(err as Error).message}`));
-            }
+  const handle = async (p: SlackEventEnvelope) => {
+    const team = p.team_id ?? me.teamId;
+    // A channel was just shared outside the workspace: stop trusting its cached "not shared".
+    if (p.event?.type === "channel_shared" && typeof p.event.channel === "string") directory.forget(p.event.channel);
+    if (mirror && p.event) {
+      const ev = p.event;
+      if (ev.type === "app_home_opened" && ev.tab === "home" && typeof ev.user === "string") return void (await mirror.publishHome(team, ev.user));
+      if (ev.type === "member_joined_channel" && ev.user === me.userId && typeof ev.channel === "string") {
+        if (await mirrorChannelOk(ev.channel)) await mirror.onBotJoined(team, ev.channel);
+        return;
+      }
+      // A mirrored channel's messages belong to the mirror, not the thread router.
+      if (typeof ev.channel === "string" && mirror.isMirrored(team, ev.channel)) {
+        if (!(await mirrorChannelOk(ev.channel))) return void log(`ignored message in mirrored ${ev.channel} (shared outside the workspace)`);
+        // Ingest still sees it, on the same terms as any other channel (slack.allowedChannels included).
+        const cm = ingest ? channelMessageOf(ev, me.userId) : null;
+        if (cm && ingest) {
+          const g = await channelOk(ev.channel);
+          if (g.ok && g.known && (!g.isPrivate || ingestPrivate)) {
+            void ingest.add({ ...cm, channelName: g.name, isPrivate: g.isPrivate }).catch((err) => log(`ingest failed in #${g.name}: ${(err as Error).message}`));
           }
-          await mirror.fromSlack(team, ev);
-          return;
         }
+        await mirror.fromSlack(team, ev);
+        return;
       }
-      const cm = ingest ? channelMessageOf(p.event, me.userId) : null;
-      const m = normalizeSlackEvent(p.event, {
-        botUserId: me.userId,
-        teamId: team,
-        isTrackedThread: (ch, ts) => router.isTrackedThread(team, ch, ts),
-      });
-      if (!m && !cm) return;
-      if (m?.kind === "dm") {
-        if (!allowDms) return void log(`ignored dm (DMs off)`);
-        return void (await router.fromSlack({ ...m, team }));
-      }
-      const id = (m ?? cm)!.channel;
-      const gate = await channelOk(id);
-      if (!gate.ok) return void log(`ignored message in ${id} (not allowed or shared)`);
-      // Ingest only with real channel details: its source depends on them.
-      if (cm && ingest && gate.known && (!gate.isPrivate || ingestPrivate)) {
-        void ingest.add({ ...cm, channelName: gate.name, isPrivate: gate.isPrivate }).catch((err) => log(`ingest failed in #${gate.name}: ${(err as Error).message}`));
-      }
+    }
+    const cm = ingest ? channelMessageOf(p.event, me.userId) : null;
+    const m = normalizeSlackEvent(p.event, {
+      botUserId: me.userId,
+      teamId: team,
+      isTrackedThread: (ch, ts) => router.isTrackedThread(team, ch, ts),
+    });
+    if (!m && !cm) return;
+    if (m?.kind === "dm") {
+      if (!allowDms) return void log(`ignored dm (DMs off)`);
+      return void (await router.fromSlack({ ...m, team }));
+    }
+    const id = (m ?? cm)!.channel;
+    const gate = await channelOk(id);
+    if (!gate.ok) return void log(`ignored message in ${id} (not allowed or shared)`);
+    // In durable mode, settle both independent effects before retiring the envelope.
+    const write = cm && ingest && gate.known && (!gate.isPrivate || ingestPrivate)
+      ? ingest.add({ ...cm, channelName: gate.name, isPrivate: gate.isPrivate })
+      : undefined;
+    if (durable) {
+      const results = await Promise.allSettled([write, m && router.fromSlack({ ...m, team })]);
+      if (results.some(r => r.status === "rejected")) throw new Error("Incomplete Slack delivery");
+    } else {
+      void write?.catch((err) => log(`ingest failed in #${gate.name}: ${(err as Error).message}`));
       if (m) await router.fromSlack({ ...m, team });
-    })().catch((err) => log(`slack -> relay failed: ${(err as Error).message}`));
+    }
+  };
+  const onEnvelope = (p: SlackEventEnvelope) => {
+    void handle(p).catch((err) => log(`slack -> relay failed: ${(err as Error).message}`));
   };
 
   const onInteractive = (p: Record<string, unknown>) => {
     void mirror?.onAction(p).catch((err) => log(`mirror action failed: ${(err as Error).message}`));
   };
 
+  const appToken = mode === "socket" ? secret("SLACK_APP_TOKEN") : "";
+  const inbox = durable ? new SlackInbox({
+    db: ledger.db, team: me.teamId, bot: me.userId, keyHex: secret("SLACK_INBOX_KEY"),
+    allowed, allowDms, handle, log,
+  }) : null;
   let socket: SocketModeClient | null = null;
   if (mode === "socket") {
-    socket = new SocketModeClient({ web: slack, appToken: secret("SLACK_APP_TOKEN"), onEnvelope, onInteractive, log });
-    await socket.start();
+    socket = new SocketModeClient({
+      web: slack, appToken, onEnvelope, onInteractive, log,
+      onConnected: () => inbox?.start(),
+      ...(inbox ? { beforeAck: (p: SlackEventEnvelope) => {
+        // Revoke cached access immediately, even if a prior turn is waiting on Slack.
+        if (p.event?.type === "channel_shared" && typeof p.event.channel === "string") directory.forget(p.event.channel);
+        inbox.accept(p);
+      } } : {}),
+    });
+    if (!inbox) await socket.start();
   }
   const signingSecret = mode === "http" ? secret("SLACK_SIGNING_SECRET") : "";
 
@@ -220,8 +254,8 @@ async function runRouter(): Promise<void> {
     if (released.length) log(`ledger: released ${released.join(", ")}`);
   }, 60_000).unref();
 
-  serve(int("PORT", 8080), {
-    ready: () => (socket ? socket.connected : true),
+  await serve(int("PORT", 8080), {
+    ready: () => (socket ? socket.connected : true) && (!inbox || inbox.ready()),
     extra: (req, res) => {
       if (req.method === "GET" && req.url === "/ledger/roster") {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ledger.roster(), null, 2));
@@ -274,7 +308,7 @@ async function runRouter(): Promise<void> {
       }
       return false;
     },
-  });
+  }, inbox && socket ? () => socket.start() : undefined);
 }
 
 /**
@@ -600,7 +634,7 @@ async function runHost(): Promise<void> {
   // Health first, then re-join known agents in the background (retrying the
   // ones that fail), so a slow relay can't hold the pod unready.
   void host.rejoinKnown().then((names) => names.length && log(`rejoined ${names.length} agent(s): ${names.join(", ")}`));
-  serve(int("PORT", 8080), {
+  await serve(int("PORT", 8080), {
     ready: () => true,
     extra: (req, res) => {
       if (req.method === "GET" && req.url === "/agents") {

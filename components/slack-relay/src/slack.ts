@@ -229,7 +229,10 @@ export class SlackWeb implements SlackWebLike {
   readonly #token: string;
   readonly #baseUrl: string;
 
-  constructor(token: string, baseUrl = "https://slack.com/api") {
+  readonly #timeoutMs?: number;
+
+  constructor(token: string, baseUrl = "https://slack.com/api", timeoutMs?: number) {
+    this.#timeoutMs = timeoutMs;
     this.#token = token;
     this.#baseUrl = baseUrl.replace(/\/$/, "");
   }
@@ -241,6 +244,7 @@ export class SlackWeb implements SlackWebLike {
   async call(method: string, body: Record<string, unknown>, token = this.#token, opts: SlackCallOptions = {}): Promise<Record<string, unknown>> {
     for (let attempt = 0; ; attempt++) {
       const res = await fetch(`${this.#baseUrl}/${method}`, {
+        signal: this.#timeoutMs ? AbortSignal.timeout(this.#timeoutMs) : undefined,
         method: "POST",
         // Form-encoded: every Web API method accepts it, while read methods
         // (conversations.info/history/replies) ignore JSON bodies.
@@ -296,6 +300,8 @@ export class SlackWeb implements SlackWebLike {
 export class SocketModeClient {
   readonly #web: SlackWeb;
   readonly #appToken: string;
+  readonly #onConnected?: () => void;
+  readonly #beforeAck: ((payload: SlackEventEnvelope) => void) | undefined;
   readonly #onEnvelope: (payload: SlackEventEnvelope) => void;
   readonly #onInteractive: ((payload: Record<string, unknown>) => void) | undefined;
   readonly #log: (msg: string) => void;
@@ -307,6 +313,9 @@ export class SocketModeClient {
   constructor(opts: {
     web: SlackWeb;
     appToken: string;
+    /** Replaces onEnvelope with synchronous durable admission. Throw to withhold the ACK. */
+    beforeAck?: (p: SlackEventEnvelope) => void;
+    onConnected?: () => void;
     onEnvelope: (p: SlackEventEnvelope) => void;
     /** Block Kit actions (App Home buttons and the like). */
     onInteractive?: (p: Record<string, unknown>) => void;
@@ -314,6 +323,8 @@ export class SocketModeClient {
   }) {
     this.#web = opts.web;
     this.#appToken = opts.appToken;
+    this.#beforeAck = opts.beforeAck;
+    this.#onConnected = opts.onConnected;
     this.#onEnvelope = opts.onEnvelope;
     this.#onInteractive = opts.onInteractive;
     this.#log = opts.log ?? (() => {});
@@ -350,6 +361,7 @@ export class SocketModeClient {
       this.#attempt = 0;
     };
     ws.onmessage = (ev: MessageEvent) => {
+      if (this.#stopped || this.#ws !== ws) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -357,6 +369,14 @@ export class SocketModeClient {
         return;
       }
       if (msg.type === "hello") {
+        try {
+          this.#onConnected?.();
+        } catch {
+          this.connected = false;
+          this.#log("Socket Mode recovery failed. Repair storage and restart the router.");
+          this.stop();
+          return;
+        }
         this.connected = true;
         this.#log("socket mode connected");
         return;
@@ -364,6 +384,16 @@ export class SocketModeClient {
       if (msg.type === "disconnect") {
         this.#log(`socket mode disconnect requested (${String(msg.reason ?? "")})`);
         ws.close();
+        return;
+      }
+      if (msg.type === "events_api" && this.#beforeAck) {
+        if (!msg.payload || typeof msg.payload !== "object" || typeof msg.envelope_id !== "string") return;
+        try {
+          this.#beforeAck(msg.payload as SlackEventEnvelope);
+          ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
+        } catch {
+          this.#log("Slack inbox admission or ACK failed");
+        }
         return;
       }
       if (typeof msg.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: msg.envelope_id }));
