@@ -41,6 +41,15 @@ jobs:
           # Each case emits its numbered receipt only after its assertion and rollback.
           diff -u <(seq 1 24) <(sed -nE 's/^ok ([0-9]+) - .+$/\1/p' "$RUNNER_TEMP/classifier-results")
 
+      - name: Exercise direct staging ledger SQL on a separate disposable PG17 cluster
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          RUN_DISPOSABLE_LEDGER_PG: '1'
+        run: |
+          set -euo pipefail
+          test -n "$POSTGRES_CONTAINER"
+          python3 -B scripts/selfhost/tests/test_ledger_staging_four.py LedgerTest.test_disposable_ledger_sql -v
+
   # One stable required check for both PRs and the reusable release workflow.
   # A skipped dependent job would otherwise satisfy a required status check.
   static:
@@ -181,6 +190,9 @@ jobs:
 
       - name: Fixed ledger observation transport tests
         run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_preflight.py' -v
+
+      - name: Direct staging ledger observation tests
+        run: python3 -m unittest discover -s scripts/selfhost/tests -p 'test_ledger_staging_four.py' -v
 
       # scripts/selfhost/ci-terraform.sh (Terraform state from CI): the real saved-plan runner with fake aws and
       # terraform; exact-digest, single-use and stale-plan refusals, nothing secret in the summary.
