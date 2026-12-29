@@ -909,6 +909,22 @@ relay-control gets `RELAYGATE_SESSION_RECOVERY_SECRET` and `RELAYGATE_SESSION_DE
 
 Rendering fails when a `*Previous` is set without its current secret, when the writer secrets are set without gate-only or `proxy.sessionsUrl`, when two relaygate secrets share one Secret key, when relay-control's reference is neither relaygate's current nor its `*Previous` for that writer, when relay-control's reference is its `secretKeys.sessionReadApiSecret`, and when relay-control has no `SESSION_READ_API_URL`.
 
+### Beside a direct reader (one organization)
+
+relay-control can send named organizations through relaygate while everyone else
+keeps the direct reader (relay-control `docs/gated-organizations.md`). Run the gate
+as its own release, with its own reader and ingest edge:
+
+- **relaygate** (`charts/relaygate`): gate-only, `scope: sessions`. `albIngress`
+  gives it a public host on EKS. It serves only the History paths; `/internal`,
+  `/admin` and everything else are a fixed 404.
+  `control.sessionIngestAudience` must be `https://<albIngress.host>`.
+- **Reader and ingest edge** (a second `charts/sessions-pipeline` release on the
+  same bucket and database): `origin` is the gate's origin, and
+  `networkPolicy` admits only the relaygate pods. Keep `admission.mode: sync` and
+  `uploadDirect.mode: "off"` on this edge, so only the direct edge consumes the
+  shared inboxes. Both must use `ledger: s3`, which is safe with several writers.
+
 ### Existing sessions: adopt them once
 
 Sessions uploaded before relaygate was in front of Sessions have no relaygate
