@@ -101,7 +101,7 @@ class LedgerTest(unittest.TestCase):
             m.render(ROOT)
 
     def test_changed_target_needs_new_pins(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(m.TARGET, {"connection": "session_pooler"}):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(m.TARGET, {"database": "changed"}):
             with self.assertRaises(ValueError):
                 m.bundle(fixture(Path(tmp), "preflight"), ROOT, Path(tmp) / "probe.tgz")
             self.assertFalse((Path(tmp) / "probe.tgz").exists())

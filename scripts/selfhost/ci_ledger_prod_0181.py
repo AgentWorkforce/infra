@@ -30,8 +30,8 @@ SOURCE = Path("scripts/selfhost/ledger-prod-0181")
 TARGET = {
     "account_sha256": "16fa78b74f120d38ea48a028ef9b0b5229a5881122632e8c24fcc848ac20a210",
     "region": "us-west-2",
-    "connection": "direct",
-    "database_host_sha256": "34e352584eea6899dd1e754072cac5b607e75c405cf22d3229c0714b16847321",
+    "connection": "session_pooler",
+    "database_host_sha256": "d8c18462d7d8c1dac426309a891ebab2b8e4c20ee8fd5ab1e249abaf580eb58e",
     "project_host_sha256": "34e352584eea6899dd1e754072cac5b607e75c405cf22d3229c0714b16847321",
     "database": "relaycontrol",
     "image": "ghcr.io/agentworkforce/relay-control@sha256:1e8067526d8ea4415a955ff8ad63cb660185b04b371cfc9bf9cf29bf6a2e58bf",
@@ -46,8 +46,8 @@ FILES = {
     ],
 }
 # Hashes of the rendered program and of the rendered public Job. `pins` prints both.
-RUNNER_SHA = "574a1eff98e79b11bb04133d90b0437c4901b4da88c74a858bab2e73378c2600"
-JOB_SHA = "7ce90e1414ef3d37388a5d7eeb88c068739b3516ce0d536ff1f3abf8dcae920a"
+RUNNER_SHA = "3e319d0f4f70a7ac28727dabd74f68c10a565dbe172e40099d743972b06eadb4"
+JOB_SHA = "289b225c0a2b4164f4f975862cee7117fca3aa21b7d42f7acd179a8b95599990"
 FAILURES = c.FAILURES | frozenset("""
     begin session_settings ledger_query ledger_missing ledger_permission ledger_timeout ledger_shape
     ledger_mismatch
