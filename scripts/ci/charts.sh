@@ -1257,6 +1257,14 @@ for chart in "${charts[@]}"; do
         out=$(render "$chart" "$sw" "${sc[@]}") || err "$chart: session starts did not render"
         [ "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].env[] | select(.name | test("SESSION_CREATED")) | (.value // (.valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key))]' <<<"$out" | sed '/^\[\]$/d;/^$/d')" = '["http://relay-control:8080/internal/v1/events/session-created","relaygate-session-created/secret","11111111-2222-4333-8444-555555555555,22222222-2222-4333-8444-555555555555"]' ] \
           || err "$chart: session starts must render the URL, Secret and organizations"
+        out=$(render "$chart" "$sw" "${sc[@]}" --set-json 'control.sessionCreatedOrganizations=["*"]' --set claimCheckMint=true) || err "$chart: every organization did not render"
+        [ "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].env[] | select(.name == "RELAYGATE_SESSION_CREATED_ORGANIZATIONS" or .name == "SESSIONS_CLAIM_CHECK_MINT") | .value]' <<<"$out" | sed '/^\[\]$/d;/^$/d')" = '["on","*"]' ] \
+          || err "$chart: every organization must render * and claimCheckMint"
+        ! grep -q 'SESSIONS_CLAIM_CHECK_MINT' <<<"$(render "$chart" "$sw")" || err "$chart: claimCheckMint must be off by default"
+        expect_render_failure "$chart" "$sw" "session starts with * beside a UUID" "must be lowercase organization UUIDs" "${sc[@]}" --set-json 'control.sessionCreatedOrganizations=["*","11111111-2222-4333-8444-555555555555"]'
+        expect_render_failure "$chart" "$sw" "issued claim tokens without the internal secret" "claimCheckMint needs proxy.sessionsUrl" --set claimCheckMint=true --set secrets.sessionsInternalSecret.name=
+        expect_render_failure "$chart" "$sw" "issued claim tokens without the claim check" 'claimCheckMint needs claimCheck "on"' --set claimCheckMint=true --set claimCheck=off
+        expect_render_failure "$chart" "$sw" "issued claim tokens as a string" "claimCheckMint must be a boolean" --set-string claimCheckMint=true
         expect_render_failure "$chart" "$sw" "session starts without their secret" "needs secrets.sessionCreatedSecret.name and key" --set-json 'control.sessionCreatedOrganizations=["11111111-2222-4333-8444-555555555555"]'
         expect_render_failure "$chart" "$sw" "session start secret without organizations" "needs control.sessionCreatedOrganizations" --set secrets.sessionCreatedSecret.name=relaygate-session-created
         expect_render_failure "$chart" "$sw" "session starts with a malformed organization" "must be lowercase organization UUIDs" --set-json 'control.sessionCreatedOrganizations=["org_example"]' --set secrets.sessionCreatedSecret.name=relaygate-session-created
