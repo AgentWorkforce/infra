@@ -1493,6 +1493,11 @@ for chart in "${charts[@]}"; do
           || err "$chart: gate-only with a renamed Control and matching peers must render"
         render "$chart" "$g" --set-json 'relaygate.sessionsListener.controlFrom=[{"podSelector":{"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["relay-control"]}]}}]' >/dev/null \
           || err "$chart: gate-only peers selecting Control by matchExpressions must render"
+        # claimCheckMint stands in for the first-claim token Secret; without it that Secret stays required.
+        expect_render_failure "$chart" "$g" "gate-only without a first-claim token" "requires relaygate.secrets.claimCheckToken" --set relaygate.secrets.claimCheckToken.name=
+        out=$(render "$chart" "$g" --set relaygate.secrets.claimCheckToken.name= --set relaygate.claimCheckMint=true) || err "$chart: gate-only with claimCheckMint and no first-claim token must render"
+        grep -q 'SESSIONS_CLAIM_CHECK_MINT' <<<"$out" || err "$chart: gate-only with claimCheckMint must render SESSIONS_CLAIM_CHECK_MINT"
+        ! grep -q 'SESSIONS_CLAIM_CHECK_TOKEN' <<<"$out" || err "$chart: gate-only with claimCheckMint must not need SESSIONS_CLAIM_CHECK_TOKEN"
         expect_render_failure "$chart" "$g" "gate-only without the sessions port" "needs global.relaygate.gateOnly.sessionsPort" --set global.relaygate.gateOnly.sessionsPort=0
         expect_render_failure "$chart" "$g" "gate-only sessions port on the main port" "needs global.relaygate.gateOnly.sessionsPort" --set global.relaygate.gateOnly.sessionsPort=8080
         expect_render_failure "$chart" "$g" "gate-only with relaycastPublicUrl off the cast host" "requires relay-control.services.relaycastPublicUrl=https://cast.gcp-proof.agentrelay.com" --set relay-control.services.relaycastPublicUrl=https://relay.gcp-proof.agentrelay.com
