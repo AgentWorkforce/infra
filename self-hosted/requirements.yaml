@@ -3512,9 +3512,23 @@ compatibility:
       images:
         relayauth: { repository: ghcr.io/agentworkforce/relayauth, digest: sha256:eb71daa28e30eb7305f666d0bccc5a4002e53e8a574e3c4c32163d907a1b71df }
       notes: superseded by 0.1.1.
-    - id: agent-relay-0.7.170
+    - id: agent-relay-0.7.171
       status: unreleased
       current: true
+      charts: { agent-relay: 0.7.171, relay-control: 0.4.44, relay-webapp: 0.2.12 }
+      app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
+      depends:
+        agent-relay: { relaycast: 0.3.20, relayauth: 0.1.5, sessions-pipeline: 0.8.103, relay-control: 0.4.44, relay-webapp: 0.2.12, relayflows: 0.2.5, durable-actors: 0.14.6-awf.4, relayfile: 0.2.2, telemetry-collector: 0.1.7, relay-chief: 0.1.0, slack-relay: 0.3.13, relaygate: 0.1.29 }
+      images:
+        relaycast: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        relaycast-postgres: { repository: ghcr.io/agentworkforce/relaycast-self-host, digest: sha256:33ada5ffc7984c5d3d145d8b8758f91ef8e126fe76f33d89de21c11775a9bd4d }
+        sessions-pipeline-worker: { repository: ghcr.io/agentworkforce/sessions-pipeline, digest: sha256:de41e3197abbdd86122349ca650ccfe7a9afa16077371505effcf403ed1a9b78 }
+        relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
+        relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
+      images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
+      notes: 'Use hybrid post-quantum TLS on primary, extra and readiness EKS ALBs. Carries relaygate 0.1.29. TLS 1.2 clients need ECDHE with AES-GCM.'
+    - id: agent-relay-0.7.170
+      status: planned
       charts: { agent-relay: 0.7.170, relay-control: 0.4.44, relay-webapp: 0.2.12 }
       app_versions: { agent-relay: 0.1.0, relay-control: 0.1.0, relay-webapp: 0.1.0 }
       depends:
@@ -3526,7 +3540,7 @@ compatibility:
         relay-control: { repository: ghcr.io/agentworkforce/relay-control, digest: sha256:a0d6e0f9fe18e0a51de80522a56c71e13727ffe67428742f86edea5fd32478da }
         relay-webapp: { repository: ghcr.io/agentworkforce/relay-webapp, digest: sha256:bd295ccb7d1323965dce890f19d0b7f857d706c00d7756f719c713763fdb49f3 }
       images_note: "relay-webapp above is the relay-webapp chart default. The customer profiles (values-eks.yaml, values-eks-rds-native.yaml, values-gcp.yaml) pin relay-webapp ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996 (00d5db54, run 48676183450): mirror that digest. They also pin the services image above for worker, ingest edge, read API, search indexer and SQL Jobs, and run relay-control at the chart default above."
-      notes: 'Use hybrid post-quantum TLS on primary, extra and readiness EKS ALBs. Carries relaygate 0.1.28. TLS 1.2 clients need ECDHE with AES-GCM.'
+      notes: 'Carries 0.7.169 with relaygate 0.1.28. claimCheckMint, default off, may replace the first-claim token Secret of a gate-only relaygate. No image, value, migration or route change. No deployment or release is implied.'
     - id: agent-relay-0.7.169
       status: planned
       charts: { agent-relay: 0.7.169, relay-control: 0.4.44, relay-webapp: 0.2.12 }
@@ -6503,14 +6517,21 @@ compatibility:
       charts: { relay-chief: 0.1.0 }
       app_versions: { relay-chief: 0.1.0 }
       notes: First chart, rendered only. No Relay Chief image is published and the digest is operator-supplied until one exists.
-    - id: relaygate-0.1.28
+    - id: relaygate-0.1.29
       status: unreleased
       current: true
-      charts: { relaygate: 0.1.28 }
+      charts: { relaygate: 0.1.29 }
       app_versions: { relaygate: 0.1.0 }
       images:
         relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest: sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568 }
       notes: 'Use hybrid post-quantum TLS for the optional standalone ALB. TLS 1.2 clients need ECDHE with AES-GCM.'
+    - id: relaygate-0.1.28
+      status: planned
+      charts: { relaygate: 0.1.28 }
+      app_versions: { relaygate: 0.1.0 }
+      images:
+        relaygate: { repository: ghcr.io/agentworkforce/relaygate, digest: sha256:b259a279579213143a7fca3677203cad6c64143e73bf44088f97724d31f9e568 }
+      notes: 'Carries 0.1.27. Adds claimCheckMint, default off, and lets control.sessionCreatedOrganizations be ["*"]: both need a relaygate newer than v0.1.11. Same image. No deployment, customer release or live adoption is implied.'
     - id: relaygate-0.1.27
       status: planned
       charts: { relaygate: 0.1.27 }
@@ -11867,10 +11888,10 @@ entries:
   - id: opt.relaygate.sessions-proxy
     kind: option
     title: relaygate Sessions proxy
-    description: Off by default. With proxy.sessionsUrl the gate serves Sessions at /sessions, filtered by the policy's sessionDefaults and sessionOverrides; uploaders and readers use https://<gate>/sessions. The gate forwards each caller's own Sessions credential (rg_ token in X-Relaygate-Token, the Sessions token in Authorization) and uses secrets.claimCheckToken for first claims. relaygate v0.1.6 and later (the pinned v0.1.7 included) check who owns a session before its first upload, and where the reader refuses the uploader's credential a new session's first upload answers 503 relaygate_unavailable unless that Secret holds a read service token for the workspace (the agent-relay umbrella requires it with gate-only). claimCheck off renders SESSIONS_CLAIM_CHECK=off instead and does not mount the token. For privateAdoption, verify CNI enforcement, absence of other matching ingress grants and denial from an unrelated pod as described in the private adoption guide. proxy.sessionsUploadUrl and proxy.sessionsReadUrl split the upstreams, and proxy.sessionsHosts serves the history origin's host at the root (then both split upstreams are required, so requests can't loop back to the gate).
+    description: Off by default. With proxy.sessionsUrl the gate serves Sessions at /sessions, filtered by the policy's sessionDefaults and sessionOverrides; uploaders and readers use https://<gate>/sessions. The gate forwards each caller's own Sessions credential (rg_ token in X-Relaygate-Token, the Sessions token in Authorization) and uses secrets.claimCheckToken for first claims. relaygate v0.1.6 and later (the pinned v0.1.7 included) check who owns a session before its first upload, and where the reader refuses the uploader's credential a new session's first upload answers 503 relaygate_unavailable unless that Secret holds a read service token for the workspace (the agent-relay umbrella requires it with gate-only, unless claimCheckMint is on). claimCheck off renders SESSIONS_CLAIM_CHECK=off instead and does not mount the token. claimCheckMint, on a relaygate newer than v0.1.11, lets the gate issue its own one-day read token for each workspace relay-control names, so no per-workspace token is needed; it requires claimCheck "on", proxy.sessionsUrl, secrets.sessionsInternalSecret, control.introspectUrl and control.sessionIngestAudience. For privateAdoption, verify CNI enforcement, absence of other matching ingress grants and denial from an unrelated pod as described in the private adoption guide. proxy.sessionsUploadUrl and proxy.sessionsReadUrl split the upstreams, and proxy.sessionsHosts serves the history origin's host at the root (then both split upstreams are required, so requests can't loop back to the gate).
     chart: relaygate
-    values: [proxy.sessionsUrl, proxy.sessionsUploadUrl, proxy.sessionsReadUrl, proxy.sessionsHosts, "secrets.sessionsToken.*", "secrets.claimCheckToken.*", claimCheck, privateAdoption, "policy.sessionDefaults", "policy.sessionOverrides"]
-    env: [SESSIONS_URL, SESSIONS_UPLOAD_URL, SESSIONS_READ_URL, SESSIONS_HOSTS, SESSIONS_TOKEN, SESSIONS_CLAIM_CHECK_TOKEN, SESSIONS_CLAIM_CHECK]
+    values: [proxy.sessionsUrl, proxy.sessionsUploadUrl, proxy.sessionsReadUrl, proxy.sessionsHosts, "secrets.sessionsToken.*", "secrets.claimCheckToken.*", claimCheck, claimCheckMint, privateAdoption, "policy.sessionDefaults", "policy.sessionOverrides"]
+    env: [SESSIONS_URL, SESSIONS_UPLOAD_URL, SESSIONS_READ_URL, SESSIONS_HOSTS, SESSIONS_TOKEN, SESSIONS_CLAIM_CHECK_TOKEN, SESSIONS_CLAIM_CHECK, SESSIONS_CLAIM_CHECK_MINT]
     profiles: [relaygate]
     status: shipped
     provided_by: operator
@@ -12108,7 +12129,7 @@ entries:
   - id: opt.relaygate.session-starts
     kind: option
     title: relaygate tells relay-control when a session starts
-    description: 'Off by default; needs relaygate v0.1.9 or later (newer than the pinned v0.1.8), the defaults writer and claimCheck "on". control.sessionCreatedOrganizations lists the organizations; secrets.sessionCreatedSecret is relay-control''s SESSION_CREATED_INTAKE_SECRET. The event goes to the origin of control.introspectUrl.'
+    description: 'Off by default; needs relaygate v0.1.9 or later (newer than the pinned v0.1.8), the defaults writer and claimCheck "on". control.sessionCreatedOrganizations lists the organizations, or is ["*"] for every organization on a relaygate newer than v0.1.11; secrets.sessionCreatedSecret is relay-control''s SESSION_CREATED_INTAKE_SECRET. The event goes to the origin of control.introspectUrl.'
     chart: relaygate
     values: ["control.sessionCreatedOrganizations", "secrets.sessionCreatedSecret.*"]
     env: [RELAYCONTROL_SESSION_CREATED_URL, RELAYCONTROL_SESSION_CREATED_SECRET, RELAYGATE_SESSION_CREATED_ORGANIZATIONS]

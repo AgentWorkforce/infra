@@ -175,7 +175,7 @@ refuses any other with a client certificate). Empty when off. */ -}}
 {{- if not (kindIs "map" $ref) }}{{ fail "relaygate: secrets.sessionCreatedSecret must be {name, key}" }}{{ end -}}
 {{- if and (dig "name" "" $ref) (not $orgs) }}{{ fail "relaygate: secrets.sessionCreatedSecret needs control.sessionCreatedOrganizations" }}{{ end -}}
 {{- if $orgs }}
-{{- range $orgs }}{{ if not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString .)) }}{{ fail "relaygate: control.sessionCreatedOrganizations must be lowercase organization UUIDs" }}{{ end }}{{ end -}}
+{{- if not (and (eq (len $orgs) 1) (eq (toString (first $orgs)) "*")) }}{{ range $orgs }}{{ if not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString .)) }}{{ fail "relaygate: control.sessionCreatedOrganizations must be lowercase organization UUIDs, or \"*\" alone" }}{{ end }}{{ end }}{{ end -}}
 {{- if not (regexMatch "^https?://[^/?#]+/internal/v1/auth/introspect$" (trim .Values.control.introspectUrl)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs control.introspectUrl to be http(s)://<host>/internal/v1/auth/introspect, with no path prefix" }}{{ end -}}
 {{- if or (not (dig "name" "" $ref)) (not (dig "key" "" $ref)) }}{{ fail "relaygate: control.sessionCreatedOrganizations needs secrets.sessionCreatedSecret.name and key" }}{{ end -}}
 {{- if ne (include "relaygate.claimCheck" . | trim) "on" }}{{ fail "relaygate: control.sessionCreatedOrganizations needs claimCheck \"on\": without it no session start is ever sent" }}{{ end -}}
@@ -248,6 +248,15 @@ refuses any other with a client certificate). Empty when off. */ -}}
 {{- fail "relaygate: privateAdoption requires direct reads with gateOnly disabled" }}
 {{- end }}
 {{- $_ := include "relaygate.claimCheck" . -}}
+{{- if and (hasKey .Values "claimCheckMint") (not (kindIs "invalid" .Values.claimCheckMint)) (not (kindIs "bool" .Values.claimCheckMint)) }}
+{{- fail "relaygate: claimCheckMint must be a boolean" }}
+{{- end }}
+{{- if .Values.claimCheckMint }}
+{{- if ne (include "relaygate.claimCheck" . | trim) "on" }}{{ fail "relaygate: claimCheckMint needs claimCheck \"on\"" }}{{ end }}
+{{- if or (not (trim .Values.proxy.sessionsUrl)) (not .Values.secrets.sessionsInternalSecret.name) (not (trim .Values.control.introspectUrl)) (not (trim .Values.control.sessionIngestAudience)) }}
+{{- fail "relaygate: claimCheckMint needs proxy.sessionsUrl, secrets.sessionsInternalSecret, control.introspectUrl and control.sessionIngestAudience" }}
+{{- end }}
+{{- end }}
 {{- with .Values.secrets.claimCheckToken }}
 {{- if and .name (or (not (trim $.Values.proxy.sessionsUrl)) (not (trim (default "" .key)))) }}
 {{- fail "relaygate: claimCheckToken needs proxy.sessionsUrl and a Secret key" }}

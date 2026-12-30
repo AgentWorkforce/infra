@@ -1260,6 +1260,14 @@ for chart in "${charts[@]}"; do
         out=$(render "$chart" "$sw" "${sc[@]}") || err "$chart: session starts did not render"
         [ "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].env[] | select(.name | test("SESSION_CREATED")) | (.value // (.valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key))]' <<<"$out" | sed '/^\[\]$/d;/^$/d')" = '["http://relay-control:8080/internal/v1/events/session-created","relaygate-session-created/secret","11111111-2222-4333-8444-555555555555,22222222-2222-4333-8444-555555555555"]' ] \
           || err "$chart: session starts must render the URL, Secret and organizations"
+        out=$(render "$chart" "$sw" "${sc[@]}" --set-json 'control.sessionCreatedOrganizations=["*"]' --set claimCheckMint=true) || err "$chart: every organization did not render"
+        [ "$(yq -o=json -I=0 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].env[] | select(.name == "RELAYGATE_SESSION_CREATED_ORGANIZATIONS" or .name == "SESSIONS_CLAIM_CHECK_MINT") | .value]' <<<"$out" | sed '/^\[\]$/d;/^$/d')" = '["on","*"]' ] \
+          || err "$chart: every organization must render * and claimCheckMint"
+        ! grep -q 'SESSIONS_CLAIM_CHECK_MINT' <<<"$(render "$chart" "$sw")" || err "$chart: claimCheckMint must be off by default"
+        expect_render_failure "$chart" "$sw" "session starts with * beside a UUID" "must be lowercase organization UUIDs" "${sc[@]}" --set-json 'control.sessionCreatedOrganizations=["*","11111111-2222-4333-8444-555555555555"]'
+        expect_render_failure "$chart" "$sw" "issued claim tokens without the internal secret" "claimCheckMint needs proxy.sessionsUrl" --set claimCheckMint=true --set secrets.sessionsInternalSecret.name=
+        expect_render_failure "$chart" "$sw" "issued claim tokens without the claim check" 'claimCheckMint needs claimCheck "on"' --set claimCheckMint=true --set claimCheck=off
+        expect_render_failure "$chart" "$sw" "issued claim tokens as a string" "claimCheckMint must be a boolean" --set-string claimCheckMint=true
         expect_render_failure "$chart" "$sw" "session starts without their secret" "needs secrets.sessionCreatedSecret.name and key" --set-json 'control.sessionCreatedOrganizations=["11111111-2222-4333-8444-555555555555"]'
         expect_render_failure "$chart" "$sw" "session start secret without organizations" "needs control.sessionCreatedOrganizations" --set secrets.sessionCreatedSecret.name=relaygate-session-created
         expect_render_failure "$chart" "$sw" "session starts with a malformed organization" "must be lowercase organization UUIDs" --set-json 'control.sessionCreatedOrganizations=["org_example"]' --set secrets.sessionCreatedSecret.name=relaygate-session-created
@@ -1488,6 +1496,11 @@ for chart in "${charts[@]}"; do
           || err "$chart: gate-only with a renamed Control and matching peers must render"
         render "$chart" "$g" --set-json 'relaygate.sessionsListener.controlFrom=[{"podSelector":{"matchExpressions":[{"key":"app.kubernetes.io/name","operator":"In","values":["relay-control"]}]}}]' >/dev/null \
           || err "$chart: gate-only peers selecting Control by matchExpressions must render"
+        # claimCheckMint stands in for the first-claim token Secret; without it that Secret stays required.
+        expect_render_failure "$chart" "$g" "gate-only without a first-claim token" "requires relaygate.secrets.claimCheckToken" --set relaygate.secrets.claimCheckToken.name=
+        out=$(render "$chart" "$g" --set relaygate.secrets.claimCheckToken.name= --set relaygate.claimCheckMint=true) || err "$chart: gate-only with claimCheckMint and no first-claim token must render"
+        grep -q 'SESSIONS_CLAIM_CHECK_MINT' <<<"$out" || err "$chart: gate-only with claimCheckMint must render SESSIONS_CLAIM_CHECK_MINT"
+        ! grep -q 'SESSIONS_CLAIM_CHECK_TOKEN' <<<"$out" || err "$chart: gate-only with claimCheckMint must not need SESSIONS_CLAIM_CHECK_TOKEN"
         expect_render_failure "$chart" "$g" "gate-only without the sessions port" "needs global.relaygate.gateOnly.sessionsPort" --set global.relaygate.gateOnly.sessionsPort=0
         expect_render_failure "$chart" "$g" "gate-only sessions port on the main port" "needs global.relaygate.gateOnly.sessionsPort" --set global.relaygate.gateOnly.sessionsPort=8080
         expect_render_failure "$chart" "$g" "gate-only with relaycastPublicUrl off the cast host" "requires relay-control.services.relaycastPublicUrl=https://cast.gcp-proof.agentrelay.com" --set relay-control.services.relaycastPublicUrl=https://relay.gcp-proof.agentrelay.com
