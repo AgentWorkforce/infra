@@ -160,6 +160,9 @@ spec:
             {{- if eq $claimCheck "off" }}
             - { name: SESSIONS_CLAIM_CHECK, value: "off" }
             {{- end }}
+            {{- if $.Values.claimCheckMint }}
+            - { name: SESSIONS_CLAIM_CHECK_MINT, value: "on" }
+            {{- end }}
             {{- with $.Values.secrets.claimCheckToken }}
             {{- if and .name (eq $claimCheck "on") }}
             - name: SESSIONS_CLAIM_CHECK_TOKEN

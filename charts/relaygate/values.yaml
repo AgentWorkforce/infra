@@ -192,7 +192,8 @@ control:
   sessionIngestAudience: ""
   # Tell relay-control when a session just started, so its workspace's default
   # audience can apply (relaygate v0.1.9 or later, docs/session-starts.md
-  # there). Lists the organizations, by UUID; empty is off. Needs
+  # there). Lists the organizations, by UUID; ["*"] alone is every organization
+  # (a relaygate after v0.1.11); empty is off. Needs
   # secrets.sessionCreatedSecret, secrets.sessionDefaultsSecret, claimCheck
   # "on" and an introspectUrl ending in /internal/v1/auth/introspect: the event
   # goes to the same origin, at /internal/v1/events/session-created.
@@ -216,6 +217,12 @@ sessionsListener:
 # secrets.claimCheckToken is not mounted even if it is named. Unquoted on/off
 # (YAML booleans) are accepted; any other value is refused.
 claimCheck: "on"
+# true: relaygate issues its own one-day lookup tokens, one per workspace, with
+# secrets.sessionsInternalSecret, so an organization that signs up later needs
+# no token in secrets.claimCheckToken. Needs a relaygate that knows
+# SESSIONS_CLAIM_CHECK_MINT (after v0.1.11): an older one ignores it, and new
+# sessions in a workspace without a token then answer 503.
+claimCheckMint: false
 
 secrets:
   # With proxy.relaycastUrl: the rk_live_ workspace key relaygate registers agents with upstream.
