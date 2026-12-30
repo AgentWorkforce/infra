@@ -173,6 +173,8 @@ case "$*" in
     sleep "${FAKE_APPLY_SLEEP:-0}"
     doc=$(cat); rm -f "$FAKE/inflight/$$"
     [ -n "${FAKE_APPLY_FAIL:-}" ] && [ "$m" = "field-manager=ci-deploy-secret-$FAKE_APPLY_FAIL" ] && { echo "error: apply refused" >&2; exit 1; }
+    # FAKE_APPLY_KILL=<key>: kill the worker that writes it, so it leaves no marker of any kind.
+    [ -n "${FAKE_APPLY_KILL:-}" ] && [ "$m" = "field-manager=ci-deploy-secret-$FAKE_APPLY_KILL" ] && { kill -9 "$PPID"; exit 0; }
     # One line per document, written by one jq write, so documents written at once never interleave.
     echo "$m" >> "$FAKE/managers"; jq -c . <<<"$doc" >> "$FAKE/applied-secrets" ;;
   *"get configmap"*) jq -n '{data: {"ca.crt": "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"}}' ;;
@@ -1533,6 +1535,28 @@ if [ "$1" = secretsmanager'''))
         self.assertIn("nothing upgraded", p.stderr)
         self.assertEqual(self.upgraded(), [])
         self.assertNotIn("plan RBAC", (report / "log.txt").read_text())
+
+    def test_a_killed_secret_writer_counts_as_a_failure(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(4)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_APPLY_KILL="k2-0")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("nothing upgraded", p.stderr)
+        self.assertEqual(self.upgraded(), [])
+
+    def test_a_key_named_by_two_sources_gets_the_last_value_once(self):
+        self.render({"a": 2}, DEPLOY)
+        (self.fake / "sm-env_old").write_text("old-value")
+        (self.fake / "sm-env_new").write_text("new-value")
+        cfg = json.loads((self.bundle / "env/deploy.json").read_text())
+        target = {"namespace": "ns", "name": "runtime", "key": "token"}
+        cfg["secrets"] = [{"source": "env/old", "targets": [target]}, {"source": "env/new", "targets": [target]}]
+        (self.bundle / "env/deploy.json").write_text(json.dumps(cfg))
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_APPLY_SLEEP="0.2")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.applied(), {"token": "new-value"})
+        self.assertEqual((self.fake / "managers").read_text().split(), ["field-manager=ci-deploy-secret-token"])
+        self.assertIn("ns/runtime[token] is named by more than one source; the last, env/new, is written", p.stderr)
 
     def test_a_failed_secret_read_writes_no_key_and_stops_before_helm(self):
         self.render({"a": 2}, DEPLOY)

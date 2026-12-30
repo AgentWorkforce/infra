@@ -625,12 +625,12 @@ write_secret_key(){ # <value file> <source> <ns> <name> <key>
 }
 
 sync_secrets(){
-  local n i j m k src gen ns name key d="$WORK/secrets" failed=0
-  local -a srcs=() gens=() writes=()
-  local -A idx=()
+  local n i j m k t src gen ns name key d="$WORK/secrets" failed=0
+  local -a srcs=() gens=() targets=()
+  local -A idx=() from=()
   n=$(jq '(.secrets // []) | length' "$CFG")
   [ "$n" -gt 0 ] || return 0
-  # 1. check every entry; collect the distinct sources and the writes (source index, namespace, name, key)
+  # 1. check every entry; collect the distinct sources and, per target key, the source it gets
   for ((i = 0; i < n; i++)); do
     src=$(jq -r ".secrets[$i].source" "$CFG"); gen=$(jq -r ".secrets[$i].generate // empty" "$CFG")
     [[ "$src" =~ ^[A-Za-z0-9/_+=.@-]+$ ]] || die "secrets[$i].source is not a Secrets Manager name"
@@ -639,31 +639,39 @@ sync_secrets(){
     for ((j = 0; j < m; j++)); do
       read -r ns name key < <(jq -r ".secrets[$i].targets[$j] | \"\\(.namespace) \\(.name) \\(.key)\"" "$CFG")
       [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || die "secrets[$i].targets[$j].key is not a Secret data key"
-      writes+=("${idx[$src]} $ns $name $key")
+      t="$ns $name $key"
+      # A key named by several entries gets the last one's value, as when they were written in turn.
+      if [ -n "${from[$t]:-}" ]; then
+        [ "${from[$t]}" = "${idx[$src]}" ] || log "secrets: ${ns}/${name}[${key}] is named by more than one source; the last, $src, is written"
+      else
+        targets+=("$t")
+      fi
+      from[$t]=${idx[$src]}
     done
   done
-  # 2. read each source once, in its own directory (sm.json, sm.err, new, value are never shared)
+  # 2. read each source once, in its own directory (sm.json, sm.err, new, value are never shared). Only an ok
+  # marker, written after the value, counts as success: a worker that dies without one is a failure.
   for ((k = 0; k < ${#srcs[@]}; k++)); do
     mkdir -p "$d/$k"
     [ -z "$(find "$d" -maxdepth 2 -name failed -print -quit)" ] || break  # a read failed: start no more
     throttle
-    ( read_secret "${srcs[$k]}" "${gens[$k]}" "$d/$k" || : > "$d/$k/failed" ) &
+    ( if read_secret "${srcs[$k]}" "${gens[$k]}" "$d/$k"; then : > "$d/$k/ok"; else : > "$d/$k/failed"; fi ) &
   done
   wait
   for ((k = 0; k < ${#srcs[@]}; k++)); do
-    [ -s "$d/$k/value" ] && [ ! -e "$d/$k/failed" ] || failed=1
+    [ -e "$d/$k/ok" ] && [ -s "$d/$k/value" ] || failed=1
   done
   if [ $failed = 1 ]; then rm -rf "$d"; die "secrets: a Secrets Manager read failed (see above); no Kubernetes Secret was written"; fi
-  # 3. write each target key
-  mkdir -p "$d/w"
-  for ((i = 0; i < ${#writes[@]}; i++)); do
+  # 3. write each target key, again counting only ok markers
+  mkdir -p "$d/w" "$d/ok"
+  for ((i = 0; i < ${#targets[@]}; i++)); do
     [ -z "$(ls -A "$d/w")" ] || break  # a write failed: start no more
     throttle
-    read -r k ns name key <<<"${writes[$i]}"
-    ( write_secret_key "$d/$k/value" "${srcs[$k]}" "$ns" "$name" "$key" || : > "$d/w/failed-$i" ) &
+    t=${targets[$i]}; k=${from[$t]}; read -r ns name key <<<"$t"
+    ( if write_secret_key "$d/$k/value" "${srcs[$k]}" "$ns" "$name" "$key"; then : > "$d/ok/$i"; else : > "$d/w/failed-$i"; fi ) &
   done
   wait
-  [ -z "$(ls -A "$d/w")" ] || failed=1
+  [ "$(find "$d/ok" -type f | wc -l)" -eq "${#targets[@]}" ] || failed=1
   rm -rf "$d"
   [ $failed = 0 ] || die "secrets: writing a Kubernetes Secret key failed (see above); nothing upgraded"
 }
