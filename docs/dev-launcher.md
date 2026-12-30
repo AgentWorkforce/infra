@@ -1,5 +1,8 @@
 # Local application development
 
+For dashboard-only work, local Control or a Mac build from `relay-app`, start
+with [How to develop](how-to-develop.md).
+
 Run `./dev.sh` from infra. It starts the native local Kind stack, builds backend
 services from sibling source, runs the Next site and Vite dashboard, and builds
 and launches Agent Relay Dev against `http://localhost:3100`.
@@ -16,6 +19,9 @@ agentworkforce/
   relaycast/
   relayhistory-pipeline/
 ```
+
+With `--no-desktop` you can omit `relay-desktop`. Clone
+[relay-web](https://github.com/AgentWorkforce/relay-web) into `relay-webapp`.
 
 Missing repositories and incomplete checkouts fail with their exact paths.
 Relaycast is a TypeScript repository. Desktop includes Rust and Swift projects.
@@ -182,5 +188,5 @@ Launcher regression checks run with the following commands.
 
 ```sh
 python3 -B -m unittest discover -s scripts/dev -p 'test_*.py'
-node --test scripts/dev/gateway.test.mjs
+node --test scripts/dev/*.test.mjs
 ```
