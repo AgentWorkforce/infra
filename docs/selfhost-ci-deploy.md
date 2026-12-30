@@ -134,12 +134,17 @@ Secrets are synced only when an apply runs, that is when the plan has changes (o
 read a value when they start: the upgrade that first references a secret restarts its consumers, but after
 rotating a value in Secrets Manager, restart the consumers (or ship the rotation with a values change).
 Each data key is written with its own field manager, so mappings that share a Secret never remove each other's
-keys, and an existing Secret keeps its type.
+keys, and an existing Secret keeps its type. The apply reads every source before it writes any key, then writes
+the keys. Both steps run up to `CI_DEPLOY_JOBS` (default 6) at a time, so the `secrets:` log lines can appear in any
+order. A source named by several mappings is read, or generated, once. Any failed read or write stops the apply
+before Helm runs.
 
 ## What each mode does
 
-**plan** (read-only; from the protected branch only): builds chart dependencies, reads each live release
-(`helm get values/manifest/hooks`), renders the upgrade with `helm upgrade --dry-run=client`, and compares.
+**plan** (read-only; from the protected branch only): builds chart dependencies one chart at a time, then for every
+release at once (up to `CI_DEPLOY_JOBS`, default 6) reads the live release (`helm get values/manifest/hooks`),
+renders the upgrade with `helm upgrade --dry-run=server`, and compares. Each release's output is printed in
+`deploy.json` order.
 The report (`plan.md` in the job summary, `diff.txt` and per-release JSON as an artifact) lists added,
 changed and dropped values and resources. Secret data and secret-looking values appear only as digests.
 

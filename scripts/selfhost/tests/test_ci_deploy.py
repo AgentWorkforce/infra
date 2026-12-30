@@ -119,7 +119,13 @@ case "$1" in
   get)
     case "$2" in values) jq .values "$st" ;; manifest) jq -r .manifest "$st" ;; hooks) echo "" ;; esac ;;
   upgrade)
-    if [[ " $* " == *" --dry-run=server "* ]]; then jq '{config: .values, manifest: .manifest, hooks: []}' "$FAKE/render.json"; exit 0; fi
+    if [[ " $* " == *" --dry-run=server "* ]]; then
+      # FAKE_SLOW_RELEASE renders that release 1s late; FAKE_RENDER_FAIL_RELEASE fails its render.
+      [ "${FAKE_SLOW_RELEASE:-}" = "$3" ] && sleep 1
+      [ "${FAKE_RENDER_FAIL_RELEASE:-}" = "$3" ] && { echo "Error: render of $3 failed" >&2; exit 1; }
+      echo "$3" >> "$FAKE/rendered"  # finish order
+      jq '{config: .values, manifest: .manifest, hooks: []}' "$FAKE/render.json"; exit 0
+    fi
     [ "${FAKE_UPGRADE_FAIL:-0}" = 1 ] && { echo "${FAKE_UPGRADE_OUTPUT:-upgrade failed}"; exit 1; }
     jq --slurpfile r "$FAKE/render.json" '.revision += 1 | .values = $r[0].values | .manifest = $r[0].manifest' "$st" > "$st.new" && mv "$st.new" "$st" ;;
   rollback) jq --arg v "$3" '.revision += 1' "$st" > "$st.new" && mv "$st.new" "$st" ;;
@@ -138,6 +144,13 @@ case "$*" in
   *"get jobs"*)
     n=$(cat "$FAKE/jobs-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/jobs-calls"
     f="$FAKE/jobs-$n.json"; [ -f "$f" ] || f="$FAKE/jobs.json"; [ -f "$f" ] && cat "$f" || echo '{"items": []}' ;;
+  *"get pods -l job-name"*)
+    # Job pods: $FAKE/job-pods.json, or one pod per Job in the jobs*.json files; FAKE_JOB_PODS_FAIL fails the list.
+    [ -n "${FAKE_JOB_PODS_FAIL:-}" ] && { echo "error: pods unavailable" >&2; exit 1; }
+    if [ -f "$FAKE/job-pods.json" ]; then cat "$FAKE/job-pods.json"
+    elif compgen -G "$FAKE/jobs*.json" >/dev/null; then
+      jq -s '{items: [.[].items[] | {metadata: {name: (.metadata.name + "-x"), labels: {"job-name": .metadata.name}}}]}' "$FAKE"/jobs*.json
+    else echo '{"items": []}'; fi ;;
   *"logs job/"*) [ -f "$FAKE/logs-fail" ] && { echo "error: logs unavailable" >&2; exit 1; }
     printf 'applied 0049_x\n{"applied":["0074_exchange_tokens.sql"]}\nconnecting postgresql://u:JOBSECRET@h/db\nDB_PASSWORD=JOBPW2\nDB_PASSWORD = JOBPW3\ntoken : JOBPW4\n"secret": "JOBPW5"\nmigrations done, exit 0\n' ;;
   *"get pods"*) echo '{"items": [{"metadata": {"name": "web-1"}, "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}], "containerStatuses": [{"restartCount": 2, "imageID": "img@sha256:abc"}]}}]}' ;;
@@ -153,7 +166,15 @@ case "$*" in
       *) echo '{"kind": "Deployment", "spec": {"replicas": 2}, "status": {}}' ;; esac ;;
   *"get deploy,statefulset"*) echo '{"items": [{"kind": "Deployment", "metadata": {"name": "web"}, "spec": {"template": {"spec": {"containers": [{"image": "img:1"}]}}}}]}' ;;
   *"apply --server-side --field-manager=ci-deploy-secret-"*)
-    echo "$*" | grep -o 'field-manager=[^ ]*' >> "$FAKE/managers"; cat >> "$FAKE/applied-secrets" ;;
+    # FAKE_APPLY_FAIL=<key> fails that key's write; FAKE_APPLY_SLEEP holds each write so overlapping ones are
+    # counted: every write appends how many writes were in flight when it started to $FAKE/inflight-max.
+    m=$(echo "$*" | grep -o 'field-manager=[^ ]*')
+    mkdir -p "$FAKE/inflight"; : > "$FAKE/inflight/$$"; ls "$FAKE/inflight" | wc -l >> "$FAKE/inflight-max"
+    sleep "${FAKE_APPLY_SLEEP:-0}"
+    doc=$(cat); rm -f "$FAKE/inflight/$$"
+    [ -n "${FAKE_APPLY_FAIL:-}" ] && [ "$m" = "field-manager=ci-deploy-secret-$FAKE_APPLY_FAIL" ] && { echo "error: apply refused" >&2; exit 1; }
+    # One line per document, written by one jq write, so documents written at once never interleave.
+    echo "$m" >> "$FAKE/managers"; jq -c . <<<"$doc" >> "$FAKE/applied-secrets" ;;
   *"get configmap"*) jq -n '{data: {"ca.crt": "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"}}' ;;
   *"get secret"*) echo '{"data": {"url": "cG9zdGdyZXNxbDovL3U6U0VDUkVUUFdAaC9kYg=="}}' ;;
   *) exit 0 ;;
@@ -166,10 +187,15 @@ echo "aws $*" >> "$FAKE/log"
 if [ "$1" = secretsmanager ]; then
   case "$2" in
     get-secret-value)
+      # FAKE_SM_FAIL=<source> fails its read (not a missing secret); FAKE_SM_SLEEP delays every read.
+      [ "${FAKE_SM_FAIL:-}" = "$4" ] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }
+      sleep "${FAKE_SM_SLEEP:-0}"
       f="$FAKE/sm-$(printf %s "$4" | tr / _)"
       [ -f "$f" ] || { echo "An error occurred (ResourceNotFoundException)" >&2; exit 254; }
       jq -Rs '{SecretString: .}' < "$f" ;;
     create-secret)
+      # A real create fails when the secret exists: generating it twice would be caught.
+      [ -f "$FAKE/sm-$(printf %s "$4" | tr / _)" ] && { echo "An error occurred (ResourceExistsException)" >&2; exit 254; }
       for a in "$@"; do case "$a" in file://*) cp "${a#file://}" "$FAKE/sm-$(printf %s "$4" | tr / _)" ;; esac; done ;;
   esac
 fi
@@ -425,6 +451,70 @@ if [ "$1" = secretsmanager'''))
         self.assertEqual(json.loads((report / "changes.json").read_text()), {"agent-relay": False})
         self.assertIn("| agent-relay | 7 | none |", (report / "plan.md").read_text())
         self.assertFalse(list(report.rglob("manifest.yaml")))  # live copies removed
+
+    def three_releases(self):
+        # Three releases; b and c share chart d, which has a local dependency on chart c.
+        for name, dep in (("d", "c"),):
+            chart = self.bundle / f"infra/charts/{name}"
+            chart.mkdir()
+            (chart / "Chart.yaml").write_text(f"apiVersion: v2\nname: {name}\nversion: 1.0.0\n"
+                                              f"dependencies: [{{name: {dep}, repository: 'file://../{dep}'}}]\n")
+        cfg = json.loads((self.bundle / "env/deploy.json").read_text())
+        base = cfg["releases"][0]
+        cfg["releases"] = [dict(base, name="r1"), dict(base, name="r2", chart="infra/charts/d"),
+                           dict(base, name="r3", chart="infra/charts/d")]
+        (self.bundle / "env/deploy.json").write_text(json.dumps(cfg))
+
+    def test_plan_builds_dependencies_in_turn_then_plans_releases_in_parallel_in_order(self):
+        self.three_releases()
+        p, report = self.run_script("plan", FAKE_SLOW_RELEASE="r1")  # r1 finishes last
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.log().splitlines()
+        deps = [i for i, l in enumerate(log) if l.startswith("helm dependency build")]
+        renders = [i for i, l in enumerate(log) if "--dry-run=server" in l]
+        self.assertEqual([log[i].split("/")[-1] for i in deps], ["c", "d"])  # each chart once, its dependency first
+        self.assertLess(max(deps), min(renders))  # every build before any render
+        self.assertEqual((report / "revisions").read_text().split(), ["r1=7", "r2=7", "r3=7"])
+        rows = [l.split("|")[1].strip() for l in (report / "plan.md").read_text().splitlines() if l.startswith("| r")]
+        self.assertEqual(rows, ["r1", "r2", "r3"])
+        self.assertEqual([l.split(":")[0] for l in p.stdout.splitlines()], ["r1", "r2", "r3"])  # output in release order
+        planned = [l.split()[-1] for l in (report / "log.txt").read_text().splitlines() if " plan r" in l]
+        self.assertEqual(planned, ["r1", "r2", "r3"])
+        # r1 finished rendering last (it started first): the plans ran at the same time
+        self.assertEqual((self.fake / "rendered").read_text().split()[-1], "r1")
+
+    def test_a_refused_drop_in_any_release_still_exits_3_with_every_row(self):
+        self.three_releases()
+        self.state({"a": 1, "feature": {"on": True}}, DEPLOY)
+        (self.bundle / "env/allow-drop.txt").write_text("value r1 feature\nvalue r3 feature\n")
+        p, report = self.run_script("plan", FAKE_SLOW_RELEASE="r3")
+        self.assertEqual(p.returncode, 3, p.stderr)
+        rows = [l for l in (report / "plan.md").read_text().splitlines() if l.startswith("| r")]
+        self.assertEqual([r.split("|")[1].strip() for r in rows], ["r1", "r2", "r3"])
+        self.assertIn("feature.on", rows[1])
+        self.assertIn("REFUSED: drops live value feature.on (allow with: value r2 feature.on)", p.stderr)
+        self.assertEqual((report / "revisions").read_text().split(), ["r1=7", "r2=7", "r3=7"])
+        # apply: the refused plan stops before anything is written
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="r1=7 r2=7 r3=7")
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertEqual([l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l], [])
+
+    def test_a_failed_release_plan_fails_the_run_after_a_refusal_as_before(self):
+        self.three_releases()
+        self.state({"a": 1, "feature": {"on": True}}, DEPLOY)  # r1 refuses, r2 fails: the failure wins, exit 1
+        p, report = self.run_script("plan", FAKE_RENDER_FAIL_RELEASE="r2")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("rendering r2 failed", p.stderr)
+        self.assertIn("ERROR: plan failed for r2", p.stderr)
+        self.assertEqual((report / "revisions").read_text().split(), ["r1=7"])  # stops at r2, as before
+        self.assertIn("rendering r2 failed", (report / "log.txt").read_text())
+
+    def test_a_status_error_in_a_worker_fails_the_plan(self):
+        self.three_releases()
+        p, _ = self.run_script("plan", FAKE_STATUS_ERROR="Kubernetes cluster unreachable")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("helm status r1 failed: Error: Kubernetes cluster unreachable", p.stderr)
+        self.assertIn("plan failed for r1", p.stderr)
 
     def test_plan_refuses_a_drop(self):
         self.state({"a": 1, "feature": {"on": True}}, DEPLOY)
@@ -1235,6 +1325,62 @@ if [ "$1" = secretsmanager'''))
         self.assertIn("logs of job migrate-done unavailable", p.stderr)
         self.assertIn("[log unavailable: kubectl logs failed]", (report / "jobs.txt").read_text())
 
+    def cron_job(self, name, state="done"):
+        j = self.job(state)
+        j["metadata"].update(name=name, ownerReferences=[{"kind": "CronJob", "name": "sweeper"}])
+        return j
+
+    def test_a_finished_job_with_no_pod_is_recorded_without_waiting_for_its_log(self):
+        # Finished CronJob Jobs whose pods are gone: kubectl logs would wait --pod-running-timeout (20s) on each.
+        self.render({"a": 2}, DEPLOY)
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [
+            self.job("done"), self.cron_job("sweeper-1"), self.cron_job("sweeper-2", "failed")]}))
+        (self.fake / "job-pods.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": "migrate-done-x", "labels": {"job-name": "migrate-done"}}}]}))
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", JOB_TIMEOUT_SECONDS="60")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        jobs = (report / "jobs.txt").read_text()
+        for name, state in (("sweeper-1", "Complete"), ("sweeper-2", "Failed")):
+            self.assertIn(f"### job {name} {state}\n[log unavailable: no pod left]\n", jobs)
+            self.assertIn(f"evidence: logs of job {name} unavailable: no pod left (not fatal)", p.stderr)
+            self.assertNotIn(f"logs job/{name}", self.log())
+        self.assertIn("migrations done, exit 0", jobs)  # the Job with a pod keeps its log
+        self.assertEqual(self.log().count("get pods -l job-name"), 1)  # listed once per release
+        self.assertIn("logs job/migrate-done --all-containers --tail=40 --pod-running-timeout=5s", self.log())
+        lines = [json.loads(l) for l in (report / "state.jsonl").read_text().splitlines()]
+        self.assertEqual({l["job"] for l in lines if "job" in l}, {"migrate-done", "sweeper-1", "sweeper-2"})
+
+    def test_newer_job_name_label_and_an_active_job_without_a_pod(self):
+        self.render({"a": 2}, DEPLOY)
+        active = self.cron_job("sweeper-3", "running")  # may be starting its pod: its log is still read
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("done"), active]}))
+        (self.fake / "job-pods.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": "p", "labels": {"batch.kubernetes.io/job-name": "migrate-done", "job-name": "migrate-done"}}}]}))
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", JOB_TIMEOUT_SECONDS="60")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("logs job/migrate-done", self.log())
+        self.assertIn("logs job/sweeper-3", self.log())
+        self.assertNotIn("no pod left", (report / "jobs.txt").read_text())
+
+    def test_when_the_pod_list_fails_every_log_is_still_read(self):
+        self.render({"a": 2}, DEPLOY)
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("done"), self.cron_job("sweeper-1")]}))
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", JOB_TIMEOUT_SECONDS="60",
+                                    FAKE_JOB_PODS_FAIL="1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("could not list Job pods of agent-relay", p.stderr)
+        self.assertIn("logs job/migrate-done", self.log())
+        self.assertIn("logs job/sweeper-1", self.log())
+        self.assertNotIn("no pod left", (report / "jobs.txt").read_text())
+
+    def test_a_failed_job_without_a_pod_still_fails_the_apply(self):
+        self.render({"a": 2}, DEPLOY)
+        (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("failed")]}))
+        (self.fake / "job-pods.json").write_text(json.dumps({"items": []}))
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("migrate-failed", p.stderr)
+
     def test_apply_fails_on_failed_release_job(self):
         self.render({"a": 2}, DEPLOY)
         (self.fake / "jobs.json").write_text(json.dumps({"items": [self.job("failed")]}))
@@ -1312,7 +1458,7 @@ if [ "$1" = secretsmanager'''))
         (self.bundle / "env/deploy.json").write_text(json.dumps(cfg))
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual((self.fake / "managers").read_text().split(),
+        self.assertEqual(sorted((self.fake / "managers").read_text().split()),  # written in parallel: any order
                          ["field-manager=ci-deploy-secret-a", "field-manager=ci-deploy-secret-b"])
         self.assertIn(base64.b64encode(b"token-a\n").decode(), (self.fake / "applied-secrets").read_text())
 
@@ -1330,6 +1476,101 @@ if [ "$1" = secretsmanager'''))
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("no generate rule", p.stderr)
         self.assertNotIn("--wait", self.log())  # stopped before the upgrade
+
+    def many_secrets(self, n, generate=False, keys_per_source=1):
+        cfg = json.loads((self.bundle / "env/deploy.json").read_text())
+        cfg["secrets"] = []
+        for i in range(n):
+            entry = {"source": f"env/s{i}", "targets": [
+                {"namespace": "ns", "name": "runtime", "key": f"k{i}-{t}"} for t in range(keys_per_source)]}
+            if generate:
+                entry["generate"] = "base64url-32"
+            else:
+                (self.fake / f"sm-env_s{i}").write_text(f"value-{i}")
+            cfg["secrets"].append(entry)
+        (self.bundle / "env/deploy.json").write_text(json.dumps(cfg))
+
+    def upgraded(self):
+        return [l for l in self.log().splitlines() if l.startswith("helm upgrade") and "--dry-run" not in l]
+
+    def applied(self):
+        dec, text, docs, i = json.JSONDecoder(), (self.fake / "applied-secrets").read_text(), [], 0
+        while text[i:].strip():
+            i += len(text[i:]) - len(text[i:].lstrip())
+            doc, i = dec.raw_decode(text, i)
+            docs.append(doc)
+        return {k: base64.b64decode(v).decode() for d in docs for k, v in d["data"].items()}
+
+    def test_secret_writes_run_at_most_the_limit_at_once(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(4, keys_per_source=2)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", CI_DEPLOY_JOBS="3", FAKE_APPLY_SLEEP="0.5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        inflight = [int(x) for x in (self.fake / "inflight-max").read_text().split()]
+        self.assertEqual(len(inflight), 8)
+        self.assertLessEqual(max(inflight), 3)
+        self.assertGreaterEqual(max(inflight), 2)  # they did overlap
+        self.assertEqual(self.applied(), {f"k{i}-{t}": f"value-{i}" for i in range(4) for t in range(2)})
+        self.assertEqual(len(set((self.fake / "managers").read_text().split())), 8)  # one field manager per key
+        # CI_DEPLOY_JOBS=1: one at a time
+        (self.fake / "inflight-max").unlink()
+        self.state({"a": 1}, DEPLOY, revision=7)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", CI_DEPLOY_JOBS="1", FAKE_APPLY_SLEEP="0.1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(max(int(x) for x in (self.fake / "inflight-max").read_text().split()), 1)
+
+    def test_a_bad_parallelism_setting_is_refused(self):
+        p, _ = self.run_script("plan", CI_DEPLOY_JOBS="0")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("CI_DEPLOY_JOBS must be a number", p.stderr)
+
+    def test_a_failed_secret_write_stops_the_deploy_before_helm(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(8)
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_APPLY_FAIL="k5-0")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("writing ns/runtime/k5-0 failed", p.stderr)
+        self.assertIn("nothing upgraded", p.stderr)
+        self.assertEqual(self.upgraded(), [])
+        self.assertNotIn("plan RBAC", (report / "log.txt").read_text())
+
+    def test_a_failed_secret_read_writes_no_key_and_stops_before_helm(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(8)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_SM_FAIL="env/s6")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("reading env/s6 failed", p.stderr)
+        self.assertIn("AccessDeniedException", p.stderr)
+        self.assertFalse((self.fake / "applied-secrets").exists())  # every read finishes before any write
+        self.assertEqual(self.upgraded(), [])
+
+    def test_parallel_generated_secrets_keep_their_own_values(self):
+        # Each read has its own temp files: six sources generated at once each land in their own targets.
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(6, generate=True)
+        p, report = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_SM_SLEEP="0.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        stored = {i: (self.fake / f"sm-env_s{i}").read_text() for i in range(6)}
+        self.assertEqual(len(set(stored.values())), 6)
+        self.assertEqual(self.applied(), {f"k{i}-0": stored[i] for i in range(6)})
+        self.assertEqual(self.log().count("create-secret"), 6)
+        for text in (p.stderr, p.stdout, self.log(), (report / "log.txt").read_text()):  # argv and logs
+            for v in stored.values():
+                self.assertNotIn(v, text)
+
+    def test_a_source_named_twice_is_generated_once(self):
+        self.render({"a": 2}, DEPLOY)
+        cfg = json.loads((self.bundle / "env/deploy.json").read_text())
+        cfg["secrets"] = [{"source": "env/shared", "generate": "base64url-32",
+                           "targets": [{"namespace": "ns", "name": "a", "key": "one"}]},
+                          {"source": "env/shared", "targets": [{"namespace": "ns", "name": "b", "key": "two"}]}]
+        (self.bundle / "env/deploy.json").write_text(json.dumps(cfg))
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.log().count("create-secret"), 1)
+        self.assertEqual(self.log().count("get-secret-value --secret-id env/shared"), 2)  # the miss, then the read back
+        value = (self.fake / "sm-env_shared").read_text()
+        self.assertEqual(self.applied(), {"one": value, "two": value})
 
     def test_plan_lists_secrets_without_values(self):
         self.secrets_config()
