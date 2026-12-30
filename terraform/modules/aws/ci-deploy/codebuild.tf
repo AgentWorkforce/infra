@@ -34,21 +34,37 @@ locals {
             fi
             export CI_DEPLOY_INSTALL="$want "
             echo "installing:$${CI_DEPLOY_INSTALL}"
+          # One shell, so it can wait for its own background installs. The slow ones (the PostgreSQL client from
+          # dnf, then pyyaml from pip) start first and run while helm and kubectl download. Each writes its output
+          # to its own file, shown after it finishes, and any failure stops the build before the build phase.
           - |
             set -euo pipefail
+            pg_pid=""; py_pid=""
+            if [[ "$${CI_DEPLOY_INSTALL:?}" = *" postgresql "* ]]; then
+              { dnf install -y -q postgresql18 >/dev/null || dnf install -y -q --releasever=latest postgresql18 >/dev/null; } 2>/tmp/install-postgresql.log &
+              pg_pid=$!
+            fi
+            if [[ "$${CI_DEPLOY_INSTALL:?}" = *" pyyaml "* ]]; then
+              python3 -m pip install --quiet "pyyaml==6.0.2" >/tmp/install-pyyaml.log 2>&1 &
+              py_pid=$!
+            fi
             if [[ "$${CI_DEPLOY_INSTALL:?}" = *" helm "* ]]; then
               curl -fsSL -o /tmp/helm.tgz "https://get.helm.sh/helm-$${HELM_VERSION}-linux-amd64.tar.gz"
               echo "$${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
               tar -xzf /tmp/helm.tgz -C /tmp && install -m 0755 /tmp/linux-amd64/helm "$HOME/bin/helm"
             fi
-          - |
-            set -euo pipefail
             if [[ "$${CI_DEPLOY_INSTALL:?}" = *" kubectl "* ]]; then
               curl -fsSL -o "$HOME/bin/kubectl" "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
               echo "$${KUBECTL_SHA256}  $HOME/bin/kubectl" | sha256sum -c - && chmod 0755 "$HOME/bin/kubectl"
             fi
-          - if [[ "$${CI_DEPLOY_INSTALL:?}" = *" pyyaml "* ]]; then python3 -m pip install --quiet "pyyaml==6.0.2"; fi
-          - if [[ "$${CI_DEPLOY_INSTALL:?}" = *" postgresql "* ]]; then dnf install -y -q postgresql18 >/dev/null || dnf install -y -q --releasever=latest postgresql18 >/dev/null; fi
+            failed=""
+            if [ -n "$py_pid" ]; then
+              wait "$py_pid" || failed="$failed pyyaml"; cat /tmp/install-pyyaml.log >&2
+            fi
+            if [ -n "$pg_pid" ]; then
+              wait "$pg_pid" || failed="$failed postgresql"; cat /tmp/install-postgresql.log >&2
+            fi
+            if [ -n "$failed" ]; then echo "install failed:$failed"; exit 1; fi
       build:
         commands:
           - set -euo pipefail

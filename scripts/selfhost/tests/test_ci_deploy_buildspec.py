@@ -27,8 +27,11 @@ def buildspec():
     return yaml.safe_load(textwrap.dedent(body).replace("$${", "${"))
 
 
-def run_install(project, mode=None, tools=None):
-    """Runs the install phase; returns (exit code, output, installed tool set)."""
+def run_install(project, mode=None, tools=None, extra=None, calls_out=None):
+    """Runs the install phase; returns (exit code, output, installed tool set).
+
+    extra: {stub name: bash lines run after the call is recorded} (e.g. a sleep, a message, a failing exit).
+    calls_out: a list that receives every recorded call, in order."""
     commands = buildspec()["phases"]["install"]["commands"]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -37,7 +40,7 @@ def run_install(project, mode=None, tools=None):
         home.mkdir()
         for name in STUBS:
             stub = bin_dir / name
-            stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "{log}"\n')
+            stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "{log}"\n' + (extra or {}).get(name, ""))
             stub.chmod(0o755)
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "CI_DEPLOY_PROJECT_MODE": project,
                "HELM_VERSION": "v0", "HELM_SHA256": "h", "KUBECTL_VERSION": "v0", "KUBECTL_SHA256": "k"}
@@ -47,6 +50,8 @@ def run_install(project, mode=None, tools=None):
             env["CI_DEPLOY_TOOLS"] = tools
         done = subprocess.run(["bash", "-c", "\n".join(commands)], env=env, capture_output=True, text=True, timeout=30)
         calls = log.read_text().splitlines() if log.exists() else []
+    if calls_out is not None:
+        calls_out.extend(calls)
     installed = set()
     for call in calls:
         if call.startswith("curl ") and "helm-v0" in call:
@@ -100,6 +105,48 @@ class InstallPhaseTest(unittest.TestCase):
     def test_postgresql_is_not_offered_to_a_plan_set(self):
         code, out, installed = run_install("apply", mode="custom-step", tools="kubectl\tpostgresql\nhelm")
         self.assertEqual((code, installed), (0, {"kubectl", "postgresql", "helm"}))
+
+    def test_dnf_and_pip_run_while_helm_and_kubectl_download(self):
+        calls = []
+        # dnf and pip each run until kubectl has been fetched (at most 10s), then record that they ended. Run one
+        # after another, as before, they would start only after kubectl.
+        slow = lambda name: (f'c="$(dirname "$0")/../calls"; for _ in $(seq 100); do grep -q "^curl.*/kubectl" "$c" && break; '
+                             f'sleep 0.1; done; printf "%s\\n" "{name}-done" >> "$c"\n')
+        code, out, installed = run_install("apply", extra={"dnf": slow("dnf"), "python3": slow("pip")}, calls_out=calls)
+        self.assertEqual((code, installed), (0, ALL_APPLY), out)
+        first = lambda prefix, text="": next(i for i, c in enumerate(calls) if c.startswith(prefix) and text in c)
+        kubectl = first("curl", "/kubectl")
+        self.assertLess(first("dnf install"), kubectl)
+        self.assertLess(first("python3 -m pip"), kubectl)
+        self.assertLess(kubectl, first("dnf-done"))
+        self.assertLess(kubectl, first("pip-done"))
+
+    def test_a_failed_postgresql_install_stops_the_build(self):
+        code, out, installed = run_install("apply", extra={"dnf": 'echo "dnf: no match" >&2; exit 1\n'})
+        self.assertNotEqual(code, 0)
+        self.assertIn("install failed: postgresql", out)
+        self.assertIn("dnf: no match", out)  # its output is shown
+        calls = []
+        run_install("apply", extra={"dnf": "exit 1\n"}, calls_out=calls)
+        self.assertEqual(len([c for c in calls if c.startswith("dnf install")]), 2)  # the latest-release fallback ran too
+
+    def test_the_postgresql_fallback_still_succeeds(self):
+        calls = []
+        fallback = 'case " $* " in *" --releasever=latest "*) exit 0 ;; *) exit 1 ;; esac\n'
+        code, out, installed = run_install("apply", extra={"dnf": fallback}, calls_out=calls)
+        self.assertEqual((code, installed), (0, ALL_APPLY), out)
+        self.assertIn("dnf install -y -q --releasever=latest postgresql18", calls)
+
+    def test_a_failed_pyyaml_install_stops_the_build(self):
+        for project in ("plan", "apply"):
+            code, out, _ = run_install(project, extra={"python3": 'echo "pip: resolver error" >&2; exit 1\n'})
+            self.assertNotEqual(code, 0, project)
+            self.assertIn("install failed: pyyaml", out)
+            self.assertIn("pip: resolver error", out)
+
+    def test_a_failed_helm_checksum_still_stops_the_build(self):
+        code, out, _ = run_install("apply", extra={"sha256sum": "exit 1\n"})
+        self.assertNotEqual(code, 0)
 
     def test_pins_are_unchanged(self):
         text = MODULE.read_text()
