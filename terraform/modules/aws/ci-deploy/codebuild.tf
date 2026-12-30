@@ -48,14 +48,17 @@ locals {
               python3 -m pip install --quiet "pyyaml==6.0.2" >/tmp/install-pyyaml.log 2>&1 &
               py_pid=$!
             fi
+            # One step per line: set -e stops at any of them (a command left of && would not stop it).
             if [[ "$${CI_DEPLOY_INSTALL:?}" = *" helm "* ]]; then
               curl -fsSL -o /tmp/helm.tgz "https://get.helm.sh/helm-$${HELM_VERSION}-linux-amd64.tar.gz"
               echo "$${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
-              tar -xzf /tmp/helm.tgz -C /tmp && install -m 0755 /tmp/linux-amd64/helm "$HOME/bin/helm"
+              tar -xzf /tmp/helm.tgz -C /tmp
+              install -m 0755 /tmp/linux-amd64/helm "$HOME/bin/helm"
             fi
             if [[ "$${CI_DEPLOY_INSTALL:?}" = *" kubectl "* ]]; then
               curl -fsSL -o "$HOME/bin/kubectl" "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-              echo "$${KUBECTL_SHA256}  $HOME/bin/kubectl" | sha256sum -c - && chmod 0755 "$HOME/bin/kubectl"
+              echo "$${KUBECTL_SHA256}  $HOME/bin/kubectl" | sha256sum -c -
+              chmod 0755 "$HOME/bin/kubectl"
             fi
             failed=""
             if [ -n "$py_pid" ]; then

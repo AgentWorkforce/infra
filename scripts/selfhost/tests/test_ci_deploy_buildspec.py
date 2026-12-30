@@ -108,18 +108,24 @@ class InstallPhaseTest(unittest.TestCase):
 
     def test_dnf_and_pip_run_while_helm_and_kubectl_download(self):
         calls = []
-        # dnf and pip each run until kubectl has been fetched (at most 10s), then record that they ended. Run one
-        # after another, as before, they would start only after kubectl.
-        slow = lambda name: (f'c="$(dirname "$0")/../calls"; for _ in $(seq 100); do grep -q "^curl.*/kubectl" "$c" && break; '
-                             f'sleep 0.1; done; printf "%s\\n" "{name}-done" >> "$c"\n')
-        code, out, installed = run_install("apply", extra={"dnf": slow("dnf"), "python3": slow("pip")}, calls_out=calls)
+        # The kubectl download waits (at most 10s) until dnf and pip have both started, and records whether they
+        # did, while dnf and pip wait until it has recorded. No start order is assumed. Run one after another, as
+        # before, dnf and pip would start only after kubectl, which would record "kubectl-alone".
+        c = 'c="$(dirname "$0")/../calls"'
+        curl = (f'{c}; case "$*" in *"/kubectl"*) r=kubectl-alone; for _ in $(seq 100); do '
+                'grep -q "^dnf install" "$c" && grep -q "^python3 -m pip" "$c" && { r=kubectl-overlapped; break; }; '
+                'sleep 0.1; done; printf "%s\\n" "$r" >> "$c" ;; esac\n')
+        slow = (f'{c}; for _ in $(seq 100); do grep -q "^kubectl-" "$c" && break; sleep 0.1; done\n')
+        code, out, installed = run_install("apply", extra={"curl": curl, "dnf": slow, "python3": slow}, calls_out=calls)
         self.assertEqual((code, installed), (0, ALL_APPLY), out)
-        first = lambda prefix, text="": next(i for i, c in enumerate(calls) if c.startswith(prefix) and text in c)
-        kubectl = first("curl", "/kubectl")
-        self.assertLess(first("dnf install"), kubectl)
-        self.assertLess(first("python3 -m pip"), kubectl)
-        self.assertLess(kubectl, first("dnf-done"))
-        self.assertLess(kubectl, first("pip-done"))
+        self.assertIn("kubectl-overlapped", calls)
+
+    def test_a_failed_foreground_step_stops_the_build_even_with_background_installs(self):
+        # A failed kubectl checksum (the second sha256sum call) or helm unpack stops the build.
+        second_check = ('n="$(dirname "$0")/../n"; echo x >> "$n"; [ "$(wc -l < "$n")" -lt 2 ] || exit 1\n')
+        for stub, body in (("sha256sum", second_check), ("tar", "exit 1\n"), ("install", "exit 1\n"), ("chmod", "exit 1\n")):
+            code, out, _ = run_install("apply", extra={stub: body})
+            self.assertNotEqual(code, 0, stub)
 
     def test_a_failed_postgresql_install_stops_the_build(self):
         code, out, installed = run_install("apply", extra={"dnf": 'echo "dnf: no match" >&2; exit 1\n'})
