@@ -10,6 +10,13 @@ workflow, the bundle and the first run.
   read that project's log and report.
 - **CodeBuild projects** in the cluster's private subnets run `scripts/selfhost/ci-deploy.sh` from the bundle,
   with pinned, checksummed helm and kubectl. One build at a time per project.
+- **Tools per build.** Every build installs helm, kubectl and PyYAML, and the apply project also installs the
+  PostgreSQL 18 client. An apply-project build with a custom `MODE` (a bundle that replaces `ci-deploy.sh`)
+  can pass `CI_DEPLOY_TOOLS` with it to install only what it uses: a comma- or space-separated list of `helm`,
+  `kubectl`, `pyyaml`, `postgresql`, or `none`. For example, `ci-deploy-run.sh start ... MODE=<custom>
+  CI_DEPLOY_TOOLS=kubectl`. Unset or empty installs everything. The plan project and `MODE` `plan`, `apply`
+  and `rollback` always install everything. An unknown name stops the build. The list can only leave tools
+  out; versions and checksums stay pinned in the module.
 - **Kubernetes access.** plan: `AmazonEKSViewPolicy` in `namespaces` plus get/list on Secrets there (Helm
   release state), from `plan_rbac_manifest`. apply: cluster admin. Access entries need the cluster's
   authentication mode to be `API` or `API_AND_CONFIG_MAP` (the foundation module uses `API`).

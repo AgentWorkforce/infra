@@ -5,6 +5,11 @@ locals {
   # approval environment. The PostgreSQL client is the newest supported major (18): pg_dump refuses a server
   # newer than itself and dumps every older one, so it covers 16, 17 and 18. AL2023 added postgresql18 in
   # 2026, so an image pinned to an older release falls back to the latest repository.
+  #
+  # CI_DEPLOY_TOOLS (optional, passed per build like MODE) lists the tools a custom apply-project MODE needs:
+  # any of helm, kubectl, pyyaml, postgresql, or none. Unset or empty installs everything, as before. The plan
+  # project and the plan, apply and rollback modes always install everything, whatever it says: ci-deploy.sh
+  # needs every tool. An unknown name stops the build. It can only leave tools out, never change their pins.
   buildspec = <<-EOT
     version: 0.2
     env:
@@ -14,13 +19,36 @@ locals {
         commands:
           - set -euo pipefail
           - mkdir -p "$HOME/bin" && export PATH="$HOME/bin:$PATH"
-          - curl -fsSL -o /tmp/helm.tgz "https://get.helm.sh/helm-$${HELM_VERSION}-linux-amd64.tar.gz"
-          - echo "$${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
-          - tar -xzf /tmp/helm.tgz -C /tmp && install -m 0755 /tmp/linux-amd64/helm "$HOME/bin/helm"
-          - curl -fsSL -o "$HOME/bin/kubectl" "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          - echo "$${KUBECTL_SHA256}  $HOME/bin/kubectl" | sha256sum -c - && chmod 0755 "$HOME/bin/kubectl"
-          - python3 -m pip install --quiet "pyyaml==6.0.2"
-          - if [ "$${CI_DEPLOY_PROJECT_MODE}" = apply ]; then dnf install -y -q postgresql18 >/dev/null || dnf install -y -q --releasever=latest postgresql18 >/dev/null; fi
+          - |
+            set -euo pipefail
+            mode="$${CI_DEPLOY_PROJECT_MODE}"; if [ "$mode" = apply ]; then mode="$${MODE:-apply}"; fi
+            all="helm kubectl pyyaml"; if [ "$${CI_DEPLOY_PROJECT_MODE}" = apply ]; then all="$all postgresql"; fi
+            want=" $all"
+            if [ "$mode" != plan ] && [ "$mode" != apply ] && [ "$mode" != rollback ]; then
+              set -f; set -- $(printf '%s' "$${CI_DEPLOY_TOOLS:-}" | tr ', \t\n' '    '); set +f
+              if [ "$#" -gt 0 ]; then want=""; fi
+              for t in "$@"; do
+                case " $all none " in *" $t "*) ;; *) echo "CI_DEPLOY_TOOLS: unknown tool $t (allowed: $all none)"; exit 2 ;; esac
+                [ "$t" = none ] || want="$want $t"
+              done
+            fi
+            export CI_DEPLOY_INSTALL="$want "
+            echo "installing:$${CI_DEPLOY_INSTALL}"
+          - |
+            set -euo pipefail
+            if [[ "$${CI_DEPLOY_INSTALL:?}" = *" helm "* ]]; then
+              curl -fsSL -o /tmp/helm.tgz "https://get.helm.sh/helm-$${HELM_VERSION}-linux-amd64.tar.gz"
+              echo "$${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c -
+              tar -xzf /tmp/helm.tgz -C /tmp && install -m 0755 /tmp/linux-amd64/helm "$HOME/bin/helm"
+            fi
+          - |
+            set -euo pipefail
+            if [[ "$${CI_DEPLOY_INSTALL:?}" = *" kubectl "* ]]; then
+              curl -fsSL -o "$HOME/bin/kubectl" "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+              echo "$${KUBECTL_SHA256}  $HOME/bin/kubectl" | sha256sum -c - && chmod 0755 "$HOME/bin/kubectl"
+            fi
+          - if [[ "$${CI_DEPLOY_INSTALL:?}" = *" pyyaml "* ]]; then python3 -m pip install --quiet "pyyaml==6.0.2"; fi
+          - if [[ "$${CI_DEPLOY_INSTALL:?}" = *" postgresql "* ]]; then dnf install -y -q postgresql18 >/dev/null || dnf install -y -q --releasever=latest postgresql18 >/dev/null; fi
       build:
         commands:
           - set -euo pipefail
