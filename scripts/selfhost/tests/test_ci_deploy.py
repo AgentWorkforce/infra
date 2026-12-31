@@ -125,7 +125,7 @@ case "$1" in
   upgrade)
     if [[ " $* " == *" --dry-run=server "* ]]; then
       # FAKE_SLOW_RELEASE renders that release 1s late; FAKE_RENDER_FAIL_RELEASE fails its render.
-      [ "${FAKE_SLOW_RELEASE:-}" = "$3" ] && sleep 1
+      [ "${FAKE_SLOW_RELEASE:-}" = "$3" ] && sleep "${FAKE_SLOW_RENDER_SECONDS:-1}"
       [ "${FAKE_RENDER_FAIL_RELEASE:-}" = "$3" ] && { echo "Error: render of $3 failed" >&2; exit 1; }
       echo "$3" >> "$FAKE/rendered"  # finish order
       jq '{config: .values, manifest: .manifest, hooks: []}' "$FAKE/render.json"; exit 0
@@ -536,30 +536,47 @@ if [ "$1" = secretsmanager'''))
         self.assertEqual((report / "revisions").read_text().split(), ["r1=7"])
 
     def test_an_interrupted_plan_leaves_no_live_state_on_disk(self):
-        # Workers still reading the live release when the main shell is stopped must not recreate its work
-        # directory: they never create directories, so their writes fail once the exit trap has removed it.
+        # An interrupt while workers read the live release or render: the exit trap stops and waits for every worker
+        # before removing $WORK, so no worker is left to write into it, and nothing is left on disk.
         self.three_releases()
         self.state({"db": {"pw": "LIVEPW"}}, SECRET)
         tmp = Path(self.tmp.name) / "tmpdir"
         tmp.mkdir()
         report = Path(self.tmp.name) / "report-int"
         e = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE": str(self.fake), "TMPDIR": str(tmp),
-             "REPORT_DIR": str(report), "RUN_ID": "1-1", "FAKE_SLOW_STATUS": "2"}
+             "REPORT_DIR": str(report), "RUN_ID": "1-1"}
+        probe = subprocess.run(["mktemp", "-d"], env=e, capture_output=True, text=True).stdout.strip()
+        if not probe.startswith(str(tmp)):
+            self.skipTest("this mktemp -d ignores TMPDIR (macOS system mktemp), so the work directory cannot be watched")
+        os.rmdir(probe)
         import signal, time
-        (self.fake / "log").write_text("")
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            proc = subprocess.Popen(["bash", str(SELFHOST / "ci-deploy.sh"), "plan", str(self.bundle)], env=e,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            deadline = time.time() + 20
-            while time.time() < deadline and "helm status" not in (self.fake / "log").read_text(errors="ignore"):
-                time.sleep(0.05)
-            time.sleep(0.3)
-            proc.send_signal(sig)
-            proc.wait(timeout=20)
-            time.sleep(3.5)  # the workers' slow status calls end, then they try to write the live release
-            left = [str(f) for f in tmp.rglob("*")]
-            self.assertEqual(left, [], (sig, left))
-            (self.fake / "log").write_text("")
+        phases = {"reading the live release": ("helm status", {"FAKE_SLOW_STATUS": "3"}),
+                  "rendering": ("--dry-run=server", {"FAKE_SLOW_RELEASE": "r2", "FAKE_SLOW_RENDER_SECONDS": "3"})}
+        for phase, (marker, extra) in phases.items():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                (self.fake / "log").write_text("")
+                proc = subprocess.Popen(["bash", str(SELFHOST / "ci-deploy.sh"), "plan", str(self.bundle)], env={**e, **extra},
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.time() + 20
+                while time.time() < deadline and marker not in (self.fake / "log").read_text(errors="ignore"):
+                    time.sleep(0.05)
+                time.sleep(0.3)
+                proc.send_signal(sig)
+                proc.wait(timeout=20)
+                if phase == "rendering":
+                    # The trap stopped and waited for the workers: none is still running this bundle's plan once the
+                    # script has exited. (While reading, a worker's $(helm status) subshell outlives it until helm
+                    # returns; it writes no file.)
+                    alive = subprocess.run(["pgrep", "-f", f"ci-deploy.sh plan {self.bundle}"], capture_output=True,
+                                           text=True).stdout.split()
+                    self.assertEqual(alive, [], (phase, sig))
+                time.sleep(3.5)  # anything a stray worker would still write
+                left = [str(f) for f in tmp.rglob("*")]
+                self.assertEqual(left, [], (phase, sig, left))
+
+    def test_the_exit_trap_stops_and_waits_for_workers_before_removing_the_work_directory(self):
+        line = next(l for l in (SELFHOST / "ci-deploy.sh").read_text().splitlines() if l.startswith("WORK=$(mktemp -d)"))
+        self.assertIn("""trap 'kill $(jobs -p) 2>/dev/null || true; wait || true; rm -rf "$WORK"' EXIT""", line)
 
     def test_plan_has_no_directory_creation_in_the_worker(self):
         body = re.search(r"^plan_release\(\)\{\n(.*?)^\}", (SELFHOST / "ci-deploy.sh").read_text(), re.S | re.M)[1]

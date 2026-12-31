@@ -25,7 +25,9 @@ REPORT_DIR=${REPORT_DIR:-$B/report}
 RUN_ID=${RUN_ID:-local}
 mkdir -p "$REPORT_DIR"
 # Live release state (values, manifests with Secrets) and dry-run renders stay here, never in the report.
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+# Stop and wait for any plan or secret worker before removing $WORK: a worker that creates a file while rm runs makes
+# rm fail and leave the rest, rendered releases with Secrets included. The || true parts keep the trap going.
+WORK=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; wait || true; rm -rf "$WORK"' EXIT
 # worker_log: a parallel worker logs to its own file, which the main shell appends to log.txt in a fixed order.
 # Set only inside a worker (never from the caller's environment).
 worker_log=""
