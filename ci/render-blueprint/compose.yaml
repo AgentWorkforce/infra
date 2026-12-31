@@ -1,0 +1,51 @@
+# Docker Compose rehearsal of the Render Blueprint (../../render.yaml), driven
+# by ci/render-blueprint/smoke.sh. The same Dockerfiles and pinned images run
+# with the environment blueprint_env.py resolves from render.yaml; `db` stands
+# in for Render Postgres with a non-superuser owner. Nothing here is a Render
+# API call, and every secret is generated per run.
+name: agent-relay-render-smoke
+
+x-control: &control
+  build: ../../render/control
+  env_file: ${SMOKE_ENV_DIR:?}/relay-control.env
+  depends_on:
+    db: { condition: service_healthy }
+
+services:
+  db:
+    image: public.ecr.aws/docker/library/postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    environment:
+      POSTGRES_PASSWORD: ${SMOKE_PG_SUPERUSER_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  relaycast:
+    build: ../../render/relaycast
+    env_file: ${SMOKE_ENV_DIR:?}/relaycast.env
+    # Render mounts persistent disks root-owned; so does this tmpfs.
+    tmpfs:
+      - /data:mode=0755,uid=0,gid=0
+    ports:
+      - 127.0.0.1:${SMOKE_CAST_PORT:-18787}:8787
+
+  control-migrate:
+    <<: *control
+    command: [migrate]
+    restart: "no"
+    profiles: [migrate]
+
+  control:
+    <<: *control
+
+  webapp:
+    image: ghcr.io/agentworkforce/relay-webapp@sha256:26a88b8645f481874bb93a6bed8d1f05d5713bfb1ee8e02a72d26711256f1996
+    env_file: ${SMOKE_ENV_DIR:?}/relay-webapp.env
+
+  edge:
+    build: ../../render/edge
+    env_file: ${SMOKE_ENV_DIR:?}/agent-relay.env
+    ports:
+      - 127.0.0.1:${SMOKE_EDGE_PORT:-18080}:10000

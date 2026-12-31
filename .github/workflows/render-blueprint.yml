@@ -1,0 +1,88 @@
+# The one-click Render Blueprint (render.yaml, render/, docs/render-install.md).
+#   static  -> render.yaml against Render's published Blueprint JSON Schema,
+#              the offline contract (image digests = customer-images.yaml, edge
+#              routes = the relay-webapp single-host chart, Blueprint
+#              invariants) and shellcheck
+#   smoke   -> Docker Compose rehearsal: builds render/ images and walks the
+#              documented first run on a non-superuser Postgres owner
+# No Render account, API key or deploy is involved.
+name: Render Blueprint
+
+on:
+  pull_request:
+    paths:
+      - render.yaml
+      - render/**
+      - ci/render-blueprint/**
+      - self-hosted/customer-images.yaml
+      - charts/relay-webapp/**
+      - .github/workflows/render-blueprint.yml
+  push:
+    branches: [main]
+    paths:
+      - render.yaml
+      - render/**
+      - ci/render-blueprint/**
+      - self-hosted/customer-images.yaml
+      - charts/relay-webapp/**
+      - .github/workflows/render-blueprint.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-blueprint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  HELM_VERSION: v4.3.1
+  CHECK_JSONSCHEMA_VERSION: "0.40.0"
+  # https://render.com/docs/blueprint-spec publishes this schema.
+  RENDER_BLUEPRINT_SCHEMA: https://render.com/schema/render.yaml.json
+
+jobs:
+  static:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install validators
+        run: python3 -m pip install "check-jsonschema==${CHECK_JSONSCHEMA_VERSION}" "PyYAML==6.0.3"
+
+      - name: render.yaml matches Render's Blueprint schema
+        run: check-jsonschema --schemafile "$RENDER_BLUEPRINT_SCHEMA" render.yaml
+
+      - name: Blueprint contract (images, edge routes, invariants)
+        env:
+          REQUIRE_HELM: "1"
+        run: python3 ci/render-blueprint/test_render_blueprint.py -v
+
+      - name: shellcheck
+        run: shellcheck render/*/*.sh ci/render-blueprint/smoke.sh
+
+  smoke:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) && 'ubuntu-latest' || vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python3 -m pip install "PyYAML==6.0.3"
+
+      - name: Compose rehearsal of the Blueprint
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: ci/render-blueprint/smoke.sh

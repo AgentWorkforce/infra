@@ -1,0 +1,51 @@
+# Agent Relay dashboard edge for the Render Blueprint (../../render.yaml).
+#
+# Render has no path routing between services, so this one public web service
+# serves the dashboard and the Control API on one origin, like the Helm
+# single-host ingress (charts/relay-webapp controlPaths with
+# global.singleHost.host set). Each Control path is a whole-segment prefix:
+# /cloud/api and /cloud/api/... match, /cloud/apix does not.
+# ci/render/test_render_blueprint.py checks this list against the chart.
+#
+# Render terminates TLS and forwards plain HTTP with X-Forwarded-For/-Proto.
+# Only Render's proxy reaches this service from the internet, so its headers
+# are trusted and Caddy appends the proxy's address: relay-control then sees
+# "<client>, <render proxy>" and SELFHOST_TRUSTED_PROXIES=2 picks the client.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+:{$PORT:10000} {
+	# Edge liveness for Render's health check (not proxied).
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# BEGIN control paths
+	@control path /cloud/api /cloud/api/* /api /api/* /login /login/* /relay-node /relay-node/* /mcp /mcp/* /cloud/mcp /cloud/mcp/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/* /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/* /.well-known/openid-configuration /.well-known/openid-configuration/* /cloud/.well-known /cloud/.well-known/* /cloud/oauth /cloud/oauth/* /cloud/shared /cloud/shared/* /connect /connect/* /cloud/connect /cloud/connect/*
+	# END control paths
+	handle @control {
+		reverse_proxy {$CONTROL_HOSTPORT} {
+			# Server-sent events (flows queue, MCP) must not be buffered.
+			flush_interval -1
+		}
+	}
+
+	# The core tier has no Sessions pipeline. relay-control still needs a read
+	# API origin and is given this one; answer its paths with a clear refusal
+	# instead of the dashboard shell.
+	@sessions path /v1 /v1/*
+	handle @sessions {
+		header Content-Type application/json
+		respond `{"ok":false,"error":{"code":"sessions_pipeline_not_configured","message":"This Agent Relay install has no Sessions pipeline. See docs/render-install.md in AgentWorkforce/infra."}}` 503
+	}
+
+	handle {
+		reverse_proxy {$WEBAPP_HOSTPORT}
+	}
+}
