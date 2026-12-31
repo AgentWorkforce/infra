@@ -993,10 +993,13 @@ if [ "$1" = secretsmanager'''))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("rds create-db-snapshot --db-instance-identifier pg --db-snapshot-identifier env-deploy-123-1", self.log())
 
-    def rds_snapshots(self, snaps, keep=5, page_size=3):
+    def rds_snapshots(self, snaps, keep=5, page_size=3, listed=(), retag=None):
         """An RDS snapshot config and fake listing. Each snap is (id, minute created or None, status, tags): tags is
         "ci" (agent-relay/run=<the run in the id>), "keep" (that and agent-relay/keep=true), "none" (no tags) or a
-        raw string written as the ListTagsForResource response."""
+        raw string written as the ListTagsForResource response. The listing carries no TagList, as an older API
+        answer would, except for the ids in <listed>: their tags ride in the listing as its TagList too (a raw
+        string tags is parsed as JSON there). <retag> maps an id to other tags (same forms) for ListTagsForResource
+        to answer, as when the tags changed after the listing."""
         for f in self.fake.glob("rds-*"):
             f.unlink()
         shutil.rmtree(Path(self.tmp.name) / "report-apply", ignore_errors=True)  # a subtest never sees an older log
@@ -1008,10 +1011,20 @@ if [ "$1" = secretsmanager'''))
         def created(minute):
             return None if minute is None else \
                 f"2026-12-{1 + minute // 1440:02d}T{minute // 60 % 24:02d}:{minute % 60:02d}:00.000Z"
+        def tag_body(i, tags):
+            run = re.sub(r"^env-deploy-", "", i)
+            return {"ci": {"TagList": [{"Key": "agent-relay/run", "Value": run}]},
+                    "keep": {"TagList": [{"Key": "agent-relay/run", "Value": run}, {"Key": "agent-relay/keep", "Value": "true"}]},
+                    "none": {"TagList": []}}.get(tags)
+
+        def listed_tags(i, tags):
+            body = tag_body(i, tags)
+            return (body if body is not None else json.loads(tags)).get("TagList")
         items = [{"DBSnapshotIdentifier": i, "DBSnapshotArn": f"arn:aws:rds:us-west-2:111111111111:snapshot:{i}",
                   "DBInstanceIdentifier": "pg", "SnapshotType": "manual", "Status": status,
-                  **({} if minute is None else {"SnapshotCreateTime": created(minute)})}
-                 for i, minute, status, _ in snaps]
+                  **({} if minute is None else {"SnapshotCreateTime": created(minute)}),
+                  **({"TagList": listed_tags(i, tags)} if i in listed else {})}
+                 for i, minute, status, tags in snaps]
         pages = [items[i:i + page_size] for i in range(0, len(items), page_size)] or [[]]
         for n, page in enumerate(pages):
             body = {"DBSnapshots": page}
@@ -1019,10 +1032,8 @@ if [ "$1" = secretsmanager'''))
                 body["Marker"] = f"m{n + 1}"
             (self.fake / f"rds-page-{0 if n == 0 else f'm{n}'}.json").write_text(json.dumps(body))
         for i, _, _, tags in snaps:
-            run = re.sub(r"^env-deploy-", "", i)
-            body = {"ci": {"TagList": [{"Key": "agent-relay/run", "Value": run}]},
-                    "keep": {"TagList": [{"Key": "agent-relay/run", "Value": run}, {"Key": "agent-relay/keep", "Value": "true"}]},
-                    "none": {"TagList": []}}.get(tags)
+            tags = (retag or {}).get(i, tags)
+            body = tag_body(i, tags)
             (self.fake / f"rds-tags-{i}.json").write_text(json.dumps(body) if body is not None else tags)
 
     @staticmethod
@@ -1195,6 +1206,114 @@ if [ "$1" = secretsmanager'''))
                 self.assertNotIn("env-deploy-1000-1", deleted)
                 self.assertEqual(deleted, ["env-deploy-1001-1", "env-deploy-1002-1"])
                 self.assertIn("env-deploy-1000-1 is tagged agent-relay/keep=true", (report / "log.txt").read_text())
+
+    def test_rds_prune_reads_tags_from_the_listing(self):
+        # Every snapshot listed with its TagList: the same choice as from ListTagsForResource, and the only tag
+        # calls are the re-reads right before each delete.
+        snaps = [self.ci(m, tags="keep" if m == 10 else "ci") for m in [50, 10, 70, 20, 80, 40, 30, 60]]
+        snaps.append(("env-deploy-40-1", 0, "available", "none"))  # the CI shape, untagged: left alone
+        self.rds_snapshots(snaps, listed={s[0] for s in snaps})
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1020-1", "env-deploy-1030-1", "env-deploy-1040-1"])
+        self.assertEqual(re.findall(r"list-tags-for-resource --resource-name \S+:snapshot:(\S+)", self.log()), deleted)
+        log = self.log()
+        for i in deleted:  # each re-read comes right before its delete
+            self.assertLess(log.index(f"snapshot:{i} "), log.index(f"delete-db-snapshot --db-snapshot-identifier {i}"))
+        text = (report / "log.txt").read_text()
+        self.assertIn("env-deploy-1010-1 is tagged agent-relay/keep=true", text)
+        self.assertIn("env-deploy-40-1 has no agent-relay/run=40-1 tag", text)
+
+    def test_rds_prune_reads_tags_only_for_snapshots_listed_without_them(self):
+        snaps = [self.ci(n) for n in range(7)]
+        listed = {"env-deploy-1000-1", "env-deploy-1002-1", "env-deploy-1004-1", "env-deploy-1006-1"}
+        self.rds_snapshots(snaps, listed=listed)
+        p, _, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1000-1", "env-deploy-1001-1", "env-deploy-1002-1"])
+        read = re.findall(r"list-tags-for-resource --resource-name \S+:snapshot:(\S+)", self.log())
+        # Counting reads the three listed without tags; then each of the three deletes re-reads its own.
+        self.assertEqual(sorted(read), sorted(["env-deploy-1001-1", "env-deploy-1003-1", "env-deploy-1005-1"] + deleted))
+
+    def test_rds_prune_listed_tags_with_odd_values(self):
+        # Tag values with a tab, a backslash, a quote and a newline survive the trip through the candidate list.
+        odd = {"Key": "note", "Value": "a\tb\\\\c \"d\"\ne"}
+        snaps = [self.ci(0, tags=json.dumps({"TagList": [odd, {"Key": "agent-relay/run", "Value": "1000-1"},
+                                                         {"Key": "agent-relay/keep", "Value": " True "}]}))]
+        snaps += [self.ci(n) for n in range(1, 7)]
+        self.rds_snapshots(snaps, listed={s[0] for s in snaps})
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1001-1", "env-deploy-1002-1"])
+        self.assertIn("env-deploy-1000-1 is tagged agent-relay/keep=true", (report / "log.txt").read_text())
+
+    def test_rds_prune_unreadable_listed_tags_delete_nothing(self):
+        # A TagList array in the listing that holds something other than tags is a failed read, as from
+        # ListTagsForResource; a TagList that is not an array falls back to ListTagsForResource.
+        for body in ('{"TagList": ["x"]}', '{"TagList": [{"Key": 1}]}'):
+            with self.subTest(body=body):
+                snaps = [self.ci(0, tags=body)] + [self.ci(n) for n in range(1, 8)]
+                self.rds_snapshots(snaps, listed={s[0] for s in snaps})
+                (self.fake / "log").unlink(missing_ok=True)
+                p, report, deleted = self.apply_rds()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(deleted, [])
+                self.assertIn("unreadable tags of env-deploy-1000-1, nothing deleted", (report / "log.txt").read_text())
+                self.assertIn("create-db-snapshot", self.log())
+        snaps = [self.ci(n) for n in range(7)]
+        self.rds_snapshots(snaps, listed={s[0] for s in snaps[1:]})
+        page = json.loads((self.fake / "rds-page-0.json").read_text())
+        page["DBSnapshots"][0]["TagList"] = None
+        (self.fake / "rds-page-0.json").write_text(json.dumps(page))
+        (self.fake / "log").unlink(missing_ok=True)
+        p, _, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1000-1", "env-deploy-1001-1", "env-deploy-1002-1"])
+        self.assertEqual(re.findall(r"list-tags-for-resource --resource-name \S+:snapshot:(\S+)", self.log()),
+                         ["env-deploy-1000-1", "env-deploy-1000-1", "env-deploy-1001-1", "env-deploy-1002-1"])
+
+    def test_rds_prune_rereads_tags_before_each_delete(self):
+        # The listing is stale for the oldest three: one was tagged keep since, one lost its run tag, one now answers
+        # garbage. None of them is deleted; the fourth candidate is, and the apply goes on.
+        snaps = [self.ci(n) for n in range(8)]
+        retag = {"env-deploy-1000-1": "keep", "env-deploy-1001-1": "none", "env-deploy-1002-1": "not json {"}
+        self.rds_snapshots(snaps, listed={s[0] for s in snaps}, retag=retag)
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1003-1"])
+        text = (report / "log.txt").read_text()
+        self.assertIn("env-deploy-1000-1 is now tagged agent-relay/keep=true, not deleted (continuing)", text)
+        self.assertIn("env-deploy-1001-1 no longer has its agent-relay/run tag, not deleted (continuing)", text)
+        self.assertIn("unreadable tags of env-deploy-1002-1 on re-read, not deleted (continuing)", text)
+        self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_reread_failure_skips_only_that_delete(self):
+        snaps = [self.ci(n) for n in range(7)]
+        self.rds_snapshots(snaps, listed={s[0] for s in snaps})
+        p, report, deleted = self.apply_rds(FAKE_TAGS_FAIL_ID="env-deploy-1001-1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(deleted, ["env-deploy-1000-1", "env-deploy-1002-1"])
+        text = (report / "log.txt").read_text()
+        self.assertIn("cannot re-read the tags of env-deploy-1001-1, not deleted (continuing)", text)
+        self.assertIn("Throttling", text)
+        self.assertIn("create-db-snapshot", self.log())
+
+    def test_rds_prune_snapshot_listed_twice_keeps_a_keep_tag_seen_only_on_one_copy(self):
+        # The oldest is listed on two pages: the first copy without the keep tag (counted, chosen for deletion), the
+        # second with it. The re-read sees the keep tag, so it is not deleted.
+        snaps = [self.ci(n) for n in range(6)]
+        self.rds_snapshots(snaps, page_size=3, listed={s[0] for s in snaps}, retag={"env-deploy-1000-1": "keep"})
+        last = json.loads((self.fake / "rds-page-m1.json").read_text())
+        first = json.loads((self.fake / "rds-page-0.json").read_text())["DBSnapshots"][0]
+        copy = {**first, "TagList": [{"Key": "agent-relay/run", "Value": "1000-1"},
+                                     {"Key": "agent-relay/keep", "Value": "true"}]}
+        (self.fake / "rds-page-m1.json").write_text(json.dumps({**last, "DBSnapshots": last["DBSnapshots"] + [copy]}))
+        p, report, deleted = self.apply_rds()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("env-deploy-1000-1", deleted)
+        self.assertEqual(deleted, ["env-deploy-1001-1"])
+        self.assertIn("env-deploy-1000-1 is now tagged agent-relay/keep=true, not deleted (continuing)",
+                      (report / "log.txt").read_text())
 
     def test_rds_prune_unreadable_listing_deletes_nothing(self):
         self.rds_snapshots([self.ci(n) for n in range(7)])
