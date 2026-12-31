@@ -3562,7 +3562,7 @@ variable.
 - Provided by: operator
 - Values: `searchIndexer.searchLanes`
 - Env: `CONSUMER_SEARCH_LANES`
-- Verify: Default and false render no CONSUMER_SEARCH_LANES; true renders it exactly once, "true", on the session-pipeline-consumer Deployment only; a non-boolean value and true with no enabled indexer are refused; bootstrap Job names do not move.
+- Verify: Default and false render no CONSUMER_SEARCH_LANES; true renders exactly one CONSUMER_SEARCH_LANES="true" binding on each enabled runtime search-indexer Deployment (SERVICE=session-pipeline-consumer) and nowhere else, so during a v1/v2 overlap both the v1 and v2 writers get one each, a v2-only install gets one on v2, and v2.bootstrapOnly adds none for v2; a non-boolean value and true with no enabled indexer are refused; bootstrap Jobs and guard ConfigMaps keep their names and content.
 - Sources: [`charts/sessions-pipeline/templates/_search-indexer.tpl`](../charts/sessions-pipeline/templates/_search-indexer.tpl), [`charts/sessions-pipeline/templates/search-indexer.yaml`](../charts/sessions-pipeline/templates/search-indexer.yaml), [`charts/sessions-pipeline/values.yaml`](../charts/sessions-pipeline/values.yaml), [`ci/agent-relay/test_search_lanes.py`](../ci/agent-relay/test_search_lanes.py)
 
 #### opt.sessions-pipeline.native-first-summary-lanes

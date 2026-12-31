@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Render checks for searchIndexer.searchLanes: default off, runtime consumer only, boolean only."""
 import copy
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import yaml
 
@@ -10,6 +13,41 @@ from test_search_streaming import bootstrap_names
 
 NAME = 'CONSUMER_SEARCH_LANES'
 CONSUMER = 'proof-search-indexer'
+ROOT = Path(__file__).resolve().parents[2]
+PIPELINE = ROOT / 'charts/sessions-pipeline'
+# OpenSearch fixture: the only backend that supports the v2 writer.
+INDEXER = yaml.safe_load((PIPELINE / 'ci/search-indexer-values.yaml').read_text())
+V1, V2 = 'proof-search-indexer', 'proof-search-indexer-v2'
+
+
+def render_pipeline(values):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'values.yaml'
+        path.write_text(yaml.safe_dump(values))
+        return subprocess.run(['helm', 'template', 'proof', str(PIPELINE), '-n', 'ci', '--no-hooks', '-f', str(path)],
+                              cwd=ROOT, capture_output=True, text=True)
+
+
+def v2_values(case, lanes):
+    values = copy.deepcopy(INDEXER)
+    indexer = values['searchIndexer']
+    if case == 'v2-only':
+        indexer['enabled'] = False
+        indexer['v2'] = {'enabled': True}
+    elif case == 'overlap':
+        indexer['v2'] = {'enabled': True}
+        indexer['search']['opensearch']['eraseBothVersions'] = True
+    elif case == 'bootstrap-only':
+        indexer['v2'] = {'enabled': True, 'bootstrapOnly': True}
+        indexer['bootstrap'] = {**indexer.get('bootstrap', {}), 'enabled': True}
+        indexer['search']['opensearch']['eraseBothVersions'] = True
+    if lanes is not None:
+        indexer['searchLanes'] = lanes
+    return values
+
+
+def consumer_env(doc):
+    return doc['spec']['template']['spec']['containers'][0]['env']
 
 
 def documents(result):
@@ -49,6 +87,41 @@ class SearchLanes(unittest.TestCase):
                 container['env'].remove(flag[0])
                 self.assertEqual(deployment, baseline[differences[0]])
                 self.assertNotIn('SEARCH_INDEX_LAG_CERTIFY', result.stdout)
+
+    def test_v2_runtime_consumers_each_get_one_binding_and_jobs_do_not_change(self):
+        # Running consumer Deployments per case; bootstrap-only keeps the v1
+        # writer running but renders no v2 consumer Deployment.
+        expected = {'v2-only': [V2], 'overlap': [V1, V2], 'bootstrap-only': [V1]}
+        for case, consumers in expected.items():
+            with self.subTest(case=case):
+                off_result = render_pipeline(v2_values(case, None))
+                off = documents(off_result)
+                self.assertEqual(documents(render_pipeline(v2_values(case, False))), off)
+                self.assertNotIn(NAME, off_result.stdout)
+                on_result = render_pipeline(v2_values(case, True))
+                on = documents(on_result)
+                self.assertEqual(off.keys(), on.keys())
+                running = sorted(name for kind, name in on if kind == 'Deployment'
+                                 and {'name': 'SERVICE', 'value': 'session-pipeline-consumer'} in consumer_env(on[(kind, name)]))
+                self.assertEqual(running, sorted(consumers))
+                if case == 'bootstrap-only':
+                    self.assertNotIn(('Deployment', V2), on)
+                    self.assertTrue(any(kind == 'Job' and name.startswith(V2 + '-bootstrap-') for kind, name in on))
+                self.assertEqual(on_result.stdout.count(NAME), len(consumers))
+                differences = sorted(key for key in off if off[key] != on[key])
+                self.assertEqual(differences, sorted(('Deployment', name) for name in consumers))
+                for name in consumers:
+                    deployment = copy.deepcopy(on[('Deployment', name)])
+                    flag = [e for e in consumer_env(deployment) if e['name'] == NAME]
+                    self.assertEqual(flag, [{'name': NAME, 'value': 'true'}])
+                    consumer_env(deployment).remove(flag[0])
+                    self.assertEqual(deployment, off[('Deployment', name)])
+                # Jobs (bootstrap and output-facts) and the guard/wait ConfigMaps:
+                # same names and same content with the flag on.
+                for key in off:
+                    if key[0] in ('Job', 'ConfigMap'):
+                        self.assertEqual(on[key], off[key], key)
+                        self.assertNotIn(NAME, str(on[key]))
 
     def test_bootstrap_job_names_do_not_move(self):
         base, on = render(), render({'searchIndexer': {'searchLanes': True}})
