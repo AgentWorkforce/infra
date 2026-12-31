@@ -1,0 +1,21 @@
+[Unit]
+Description=Disposable GitHub runner controller for %i
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/relay-ci
+ExecStart=/usr/bin/python3 -I %h/.local/share/relay-ci/vm-controller.py %i
+Restart=always
+RestartSec=10s
+RestartSteps=5
+RestartMaxDelaySec=90s
+TimeoutStopSec=40s
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+Environment=PATH=/usr/bin:/bin
+UnsetEnvironment=SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN
+
+[Install]
+WantedBy=default.target
