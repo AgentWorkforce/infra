@@ -284,10 +284,13 @@ plan_all(){
 # listed twice counts once. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
 # are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best effort: a failure is
 # logged and never fails the run (the create that follows reports the real error); a listing or tag read that fails
-# or cannot be parsed stops the pruning, so nothing unchecked is deleted.
+# or cannot be parsed stops the pruning, so nothing unchecked is deleted. Tags come from the TagList that
+# describe-db-snapshots returns with each snapshot; only a snapshot listed without a TagList array costs a
+# list-tags-for-resource call (each AWS CLI call takes about 0.6 s on the CodeBuild host, so one per candidate
+# added about 20 s to every apply at keep 30).
 prune_rds_snapshots(){
   local db=$1 prefix=$2 keep=$3 page marker="" all="$WORK/rds-snapshots.jsonl" err="$WORK/rds-prune.err"
-  local id arn run tags verdict n i pages=0 cands=() deleted=()
+  local id arn run listed tags verdict n i pages=0 cands=() deleted=()
   # Checked again here: a keep that is not a small integer must never reach the arithmetic (it could wrap around).
   [[ "$keep" =~ ^[0-9]{1,4}$ ]] && [ "$keep" -ge 5 ] && [ "$keep" -le 1000 ] ||
     { log "snapshot prune: keep '$keep' is not an integer from 5 to 1000, nothing deleted"; return 0; }
@@ -305,9 +308,13 @@ prune_rds_snapshots(){
       { log "snapshot prune: unreadable listing of $db, nothing deleted"; return 0; }
     [ -n "$marker" ] || break
   done
-  while IFS=$'\t' read -r id arn run; do
+  # <listed> is the listing's own {"TagList": [...]} as base64 (tag values may hold tabs or backslashes, which
+  # @tsv would escape), or "-" when the listing has no TagList array for that snapshot.
+  while IFS=$'\t' read -r id arn run listed; do
     [ -n "$id" ] || continue
-    if ! tags=$(aws rds list-tags-for-resource --resource-name "$arn" --output json 2>"$err"); then
+    if [ -n "$listed" ] && [ "$listed" != - ]; then
+      tags=$(base64 -d <<<"$listed" 2>/dev/null) || { log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0; }
+    elif ! tags=$(aws rds list-tags-for-resource --resource-name "$arn" --output json 2>"$err"); then
       log "snapshot prune: cannot read the tags of $id, nothing deleted: $(head -c 300 "$err")"; return 0
     fi
     # keep / ci / other; anything but a TagList array of tags (invalid JSON, {}, no output) is a failed read.
@@ -328,7 +335,8 @@ prune_rds_snapshots(){
         and ((.SnapshotCreateTime // "") | type == "string" and length > 0)
         and ((.DBSnapshotIdentifier // "") | ascii_downcase | test("^" + $p + "[0-9]+-[0-9]+$")))]
       | unique_by(.DBSnapshotIdentifier) | sort_by(.SnapshotCreateTime) | .[]
-      | [.DBSnapshotIdentifier, .DBSnapshotArn, (.DBSnapshotIdentifier | ascii_downcase | ltrimstr($p))] | @tsv' "$all")
+      | [.DBSnapshotIdentifier, .DBSnapshotArn, (.DBSnapshotIdentifier | ascii_downcase | ltrimstr($p)),
+         (if (.TagList | type) == "array" then ({TagList} | tojson | @base64) else "-" end)] | @tsv' "$all")
   n=${#cands[@]}
   if [ "$n" -lt "$keep" ]; then log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: nothing to delete"; return 0; fi
   log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: deleting the oldest $((n - keep + 1))"
