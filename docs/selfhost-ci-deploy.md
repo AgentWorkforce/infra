@@ -109,8 +109,10 @@ safe. The apply role also keeps `rds:AddTagsToResource` on `<module name>-*` sna
 creates), so the role itself could retag a snapshot, for example overwrite `agent-relay/keep` or add an
 `agent-relay/run` tag, and then delete it; `ci-deploy.sh` never does.
 
-None of these statements covers the database. Until the module is applied with them, tag reads fail with
-`AccessDenied`: the apply logs that, deletes nothing and creates its snapshot as before.
+None of these statements covers the database. The tags used to count the snapshots normally come from the
+`describe-db-snapshots` listing, so counting works without them. Until the module is applied with them, the tag read
+that `ci-deploy.sh` makes right before each delete fails with `AccessDenied`: that snapshot is skipped and logged,
+nothing is deleted, and the apply creates its snapshot as before.
 
 ## Secrets
 

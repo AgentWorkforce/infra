@@ -275,22 +275,35 @@ plan_all(){
   [ $refused -eq 0 ] || { log "plan REFUSED: a live value or resource would be dropped (see plan.md)"; exit 3; }
 }
 
+# snapshot_tag_verdict <run>: reads a {"TagList": [...]} answer on stdin and prints keep, ci or other. Anything but a
+# TagList array of tags (invalid JSON, {}, no output, a tag that is not an object with a string Key) fails.
+snapshot_tag_verdict(){
+  jq -er --arg run "$1" 'if (.TagList | type) != "array" then error("no TagList array")
+    elif any(.TagList[]; (.Key | ascii_downcase) == "agent-relay/keep" and
+      ((.Value // "") | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "true") then "keep"
+    elif any(.TagList[]; .Key == "agent-relay/run" and .Value == $run) then "ci"
+    else "other" end' 2>/dev/null
+}
+
 # prune_rds_snapshots <instance> <prefix> <keep>: make room for this run's snapshot. Lists the instance's manual
 # snapshots (every page). A candidate is a snapshot this CI deploy made: "available", with a creation time, its id
 # exactly <prefix><run id>-<run attempt> (<prefix> is this deploy's "<name>-"; the workflow's RUN_ID is
 # <run id>-<run attempt>), and tagged agent-relay/run=<that run>. Anything else (a hand-made "<name>-before-x", a
 # sibling deploy's "<name>-2-<run>", an untagged copy) is never deleted. A snapshot tagged agent-relay/keep=true is
-# protected (key and value matched ignoring case and surrounding spaces): never deleted, not counted. A snapshot
-# listed twice counts once. With <keep> or more unprotected candidates, the oldest (SnapshotCreateTime)
-# are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best effort: a failure is
-# logged and never fails the run (the create that follows reports the real error); a listing or tag read that fails
-# or cannot be parsed stops the pruning, so nothing unchecked is deleted. Tags come from the TagList that
-# describe-db-snapshots returns with each snapshot; only a snapshot listed without a TagList array costs a
-# list-tags-for-resource call (each AWS CLI call takes about 0.6 s on the CodeBuild host, so one per candidate
-# added about 20 s to every apply at keep 30).
+# protected (the key matched ignoring case; the value ignoring case and surrounding spaces): never deleted, not
+# counted. A snapshot listed twice counts once. With <keep> or more unprotected candidates, the oldest
+# (SnapshotCreateTime) are deleted until <keep>-1 remain, so <keep> remain once this run's snapshot exists. Best
+# effort: a failure is logged and never fails the run (the create that follows reports the real error); a listing or
+# tag read that fails or cannot be parsed stops the pruning, so nothing unchecked is deleted. Tags come from the
+# TagList that describe-db-snapshots returns with each snapshot; only a snapshot listed without a TagList array costs
+# a list-tags-for-resource call while counting (each AWS CLI call takes about 0.6 s on the CodeBuild host, so one per
+# candidate added about 20 s to every apply at keep 30). Right before each delete, the snapshot's tags are read again
+# with list-tags-for-resource, and it is deleted only if it still counts as this deploy's own and is not protected:
+# a keep tag added after the listing, or a copy of a snapshot listed twice with different tags, is never deleted.
+# A failed re-read skips that delete (logged); the remaining deletes go on.
 prune_rds_snapshots(){
   local db=$1 prefix=$2 keep=$3 page marker="" all="$WORK/rds-snapshots.jsonl" err="$WORK/rds-prune.err"
-  local id arn run listed tags verdict n i pages=0 cands=() deleted=()
+  local id arn run listed tags verdict n i pages=0 cands=() arns=() runs=() deleted=()
   # Checked again here: a keep that is not a small integer must never reach the arithmetic (it could wrap around).
   [[ "$keep" =~ ^[0-9]{1,4}$ ]] && [ "$keep" -ge 5 ] && [ "$keep" -le 1000 ] ||
     { log "snapshot prune: keep '$keep' is not an integer from 5 to 1000, nothing deleted"; return 0; }
@@ -317,17 +330,12 @@ prune_rds_snapshots(){
     elif ! tags=$(aws rds list-tags-for-resource --resource-name "$arn" --output json 2>"$err"); then
       log "snapshot prune: cannot read the tags of $id, nothing deleted: $(head -c 300 "$err")"; return 0
     fi
-    # keep / ci / other; anything but a TagList array of tags (invalid JSON, {}, no output) is a failed read.
-    if ! verdict=$(jq -er --arg run "$run" 'if (.TagList | type) != "array" then error("no TagList array")
-        elif any(.TagList[]; (.Key | ascii_downcase) == "agent-relay/keep" and
-          ((.Value // "") | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "true") then "keep"
-        elif any(.TagList[]; .Key == "agent-relay/run" and .Value == $run) then "ci"
-        else "other" end' <<<"$tags" 2>/dev/null); then
+    if ! verdict=$(snapshot_tag_verdict "$run" <<<"$tags"); then
       log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0
     fi
     case "$verdict" in
       keep) log "snapshot prune: $id is tagged agent-relay/keep=true (protected, not counted)" ;;
-      ci) cands+=("$id") ;;
+      ci) cands+=("$id"); arns+=("$arn"); runs+=("$run") ;;
       other) log "snapshot prune: $id has no agent-relay/run=$run tag: not a CI deploy snapshot, left alone" ;;
       *) log "snapshot prune: unreadable tags of $id, nothing deleted"; return 0 ;;  # e.g. empty output on jq 1.6
     esac
@@ -342,6 +350,17 @@ prune_rds_snapshots(){
   log "snapshot prune: $n unprotected ${prefix}* snapshot(s), keep $keep: deleting the oldest $((n - keep + 1))"
   for ((i = 0; i <= n - keep; i++)); do
     id=${cands[$i]}
+    # Re-read the tags now: the listing may be stale (a keep tag added since) or have held a copy without it.
+    if ! tags=$(aws rds list-tags-for-resource --resource-name "${arns[$i]}" --output json 2>"$err"); then
+      log "snapshot prune: cannot re-read the tags of $id, not deleted (continuing): $(head -c 300 "$err")"; continue
+    fi
+    verdict=$(snapshot_tag_verdict "${runs[$i]}" <<<"$tags") || verdict=unreadable
+    case "$verdict" in
+      ci) ;;
+      keep) log "snapshot prune: $id is now tagged agent-relay/keep=true, not deleted (continuing)"; continue ;;
+      other) log "snapshot prune: $id no longer has its agent-relay/run tag, not deleted (continuing)"; continue ;;
+      *) log "snapshot prune: unreadable tags of $id on re-read, not deleted (continuing)"; continue ;;
+    esac
     if aws rds delete-db-snapshot --db-snapshot-identifier "$id" >/dev/null 2>"$err"; then
       log "snapshot prune: deleted $id"; deleted+=("$id")
     else
