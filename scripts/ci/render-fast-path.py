@@ -3,8 +3,7 @@
 
 The fast path runs infra's release-candidate intake, the release-candidate tag
 and the leaf-chart publish (with every Lint Charts job in front of it) on
-Blacksmith runners, outside the shared GitHub-hosted queue. Its jobs are not
-hand-copied: this script takes them verbatim from
+GitHub-hosted runners. This script takes the jobs from
 
   .github/workflows/release-candidate.yml   (stage: candidate)
   .github/workflows/release-candidate-tag.yml (stage: tag)
@@ -26,8 +25,7 @@ The umbrella chart publish (release-agent-relay.yml) is deliberately NOT part
 of the fast path: customer upgrades verify its release assets with
 `gh attestation verify --signer-workflow .../release-agent-relay.yml
 --source-ref refs/tags/agent-relay-X.Y.Z --deny-self-hosted-runners`
-(scripts/selfhost/agent-relay-upgrade.sh), and Blacksmith runners are
-self-hosted runners to GitHub, so assets attested here would be refused.
+(scripts/selfhost/agent-relay-upgrade.sh).
 """
 
 from __future__ import annotations
@@ -45,7 +43,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
 OUTPUT = WORKFLOWS / "fast-path.yml"
-RUNNER = "blacksmith-4vcpu-ubuntu-2404"
+RUNNER = "ubuntu-24.04"
 SHA = "${{ needs.gate.outputs.sha }}"
 REVIEWER = "Khaliq (khaliqgant)"
 # Stages that build an image from `ref` rather than run main's automation.
@@ -57,9 +55,8 @@ HEADER = f"""\
 # edit by hand:
 # change the source workflow, then run `python3 scripts/ci/render-fast-path.py`.
 #
-# Fast path: infra's release steps on Blacksmith runners, outside the shared
-# GitHub-hosted queue. Anyone with write access (people or agents) may start
-# it; nothing runs until {REVIEWER} approves the `fast-path`
+# Fast path: infra's release steps on GitHub-hosted runners. Anyone with
+# write access may start it. Jobs run after {REVIEWER} approves the `fast-path`
 # environment on the first job. Every later job needs that job. The stages:
 #
 #   candidate  release-candidate.yml: verify a published component image
@@ -86,8 +83,7 @@ HEADER = f"""\
 # Not here, on purpose: release-agent-relay.yml (the umbrella chart and the
 # release assets the agent-relay-X.Y.Z tag triggers). Customer upgrades verify
 # those attestations with --deny-self-hosted-runners and the
-# release-agent-relay.yml signer, and Blacksmith runners count as self-hosted,
-# so that publish stays on GitHub-hosted runners.
+# release-agent-relay.yml signer.
 """
 
 
