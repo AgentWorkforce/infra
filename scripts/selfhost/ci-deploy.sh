@@ -26,14 +26,17 @@ RUN_ID=${RUN_ID:-local}
 mkdir -p "$REPORT_DIR"
 # Live release state (values, manifests with Secrets) and dry-run renders stay here, never in the report.
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-# LOG_FILE: a parallel worker logs to its own file, which the main shell appends to log.txt in a fixed order.
-log(){ printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "${LOG_FILE:-$REPORT_DIR/log.txt}" >&2; }
+# worker_log: a parallel worker logs to its own file, which the main shell appends to log.txt in a fixed order.
+# Set only inside a worker (never from the caller's environment).
+worker_log=""
+log(){ printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "${worker_log:-$REPORT_DIR/log.txt}" >&2; }
 die(){ log "ERROR: $*"; exit 1; }
 # CI_DEPLOY_JOBS: how many release plans or Secret reads and writes run at once (default 6; 1 runs them one by one).
 JOBS=${CI_DEPLOY_JOBS:-6}
 [[ "$JOBS" =~ ^[1-9][0-9]?$ ]] || die "CI_DEPLOY_JOBS must be a number from 1 to 99"
 # throttle: wait until fewer than $JOBS background workers are running.
-throttle(){ while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done; }
+# wait -n (bash 4.3+) returns when any job ends; where it is missing, poll.
+throttle(){ while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.1; done; }
 
 [ -f "$CFG" ] || die "missing env/deploy.json"
 jq -e '.releases | length > 0' "$CFG" >/dev/null || die "deploy.json: no releases"
@@ -93,7 +96,9 @@ build_deps(){
   while IFS=$'\t' read -r _ repo; do
     case "$repo" in
       file://*) build_deps "$(realpath -m "$chart/${repo#file://}")" ;;
-      http*://*) helm repo add "d$(printf %s "$repo" | cksum | cut -d' ' -f1)" "$repo" --force-update >/dev/null ;;
+      # Not fatal, as before: helm dependency build below fails if the repository is really needed.
+      http*://*) helm repo add "d$(printf %s "$repo" | cksum | cut -d' ' -f1)" "$repo" --force-update >/dev/null ||
+        log "helm repo add $repo failed (not fatal; the dependency build reports a missing repository)" ;;
     esac
   done < <(python3 -c 'import sys, yaml
 for d in yaml.safe_load(open(sys.argv[1])).get("dependencies") or []:
@@ -183,7 +188,9 @@ plan_release(){
   local r=$1 ns live new args=()
   ns=$(rel "$r" .namespace)
   while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")
-  live="$WORK/live/$r"; mkdir -p "$live"
+  # plan_all creates $live in the main shell. A worker never creates directories under $WORK: after an interrupt the
+  # exit trap removes $WORK, and a worker still running must not recreate it and leave live values on disk.
+  live="$WORK/live/$r"
   # Called under ||, where set -e does not apply: every step checks its own result.
   if release_exists "$r" "$ns"; then
     helm get values "$r" -n "$ns" -o json > "$live/values.json" &&
@@ -233,8 +240,9 @@ plan_all(){
   mkdir -p "$d"
   for r in $(releases); do
     throttle
+    mkdir -p "$WORK/live/$r"  # here, never in the worker (see plan_release)
     ( rc=0
-      export LOG_FILE="$d/$r.log"; : > "$LOG_FILE"
+      worker_log="$d/$r.log"; : > "$worker_log"
       log "plan $r"
       plan_release "$r" || rc=$?  # under ||, as before: set -e does not apply inside plan_release
       echo "$rc" > "$d/$r.rc"
@@ -243,7 +251,8 @@ plan_all(){
   wait
   for r in $(releases); do
     cat "$d/$r.out"; cat "$d/$r.err" >&2; cat "$d/$r.log" >> "$REPORT_DIR/log.txt"
-    prc=$(cat "$d/$r.rc" 2>/dev/null || echo 1)  # no rc file: the worker exited early (die), a failure
+    prc=$(cat "$d/$r.rc" 2>/dev/null || true)
+    [[ "$prc" =~ ^[0-9]+$ ]] || prc=1  # no or empty rc file: the worker exited early (die, killed), a failure
     case $prc in 0) ;; 3) refused=1 ;; *) die "plan failed for $r" ;; esac
     local j="$REPORT_DIR/plan/$r.json" rev
     rev=$(cat "$REPORT_DIR/revision-$r" 2>/dev/null || echo none)
@@ -590,7 +599,8 @@ field_manager(){
 #   3. each target key is written, $JOBS at a time.
 # A source named by several entries is read once, with the first entry's generate rule, so a generated value is
 # created once. Server-side apply to one Secret from several writers at once is safe: the API server applies each
-# key's patch atomically and retries on a conflicting write.
+# key's patch atomically and retries on a conflicting write. An interrupted apply (TERM, Ctrl-C) stops before Helm,
+# but up to $JOBS key writes already started may still complete, each with its whole value (one at a time, at most one).
 read_secret(){ # <source> <generate rule> <dir>: the value to <dir>/value; exit status 0 on success
   local src=$1 gen=$2 d=$3
   # The value goes AWS JSON -> jq -> file, never through command substitution (it would strip trailing

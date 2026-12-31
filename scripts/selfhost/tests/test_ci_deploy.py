@@ -107,8 +107,10 @@ FAKE_HELM = r"""#!/usr/bin/env bash
 echo "helm $*" >> "$FAKE/log"
 st="$FAKE/state.json"
 case "$1" in
-  repo|dependency) exit 0 ;;
+  repo) [ -n "${FAKE_REPO_ADD_FAIL:-}" ] && { echo "Error: repo unreachable" >&2; exit 1; }; exit 0 ;;
+  dependency) exit 0 ;;
   status)
+    sleep "${FAKE_SLOW_STATUS:-0}"
     [ -n "${FAKE_STATUS_ERROR:-}" ] && { echo "Error: $FAKE_STATUS_ERROR" >&2; exit 1; }
     if [ -n "${FAKE_STATUS_ERROR_FROM:-}" ]; then  # fail from the Nth status call (0-based) on, e.g. only after the plan
       n=$(cat "$FAKE/status-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/status-calls"
@@ -117,6 +119,8 @@ case "$1" in
     [ -f "$st" ] || { echo "Error: release: not found" >&2; exit 1; }
     jq '{name: "agent-relay", version: .revision, info: {status: "deployed"}, chart: {metadata: {name: "agent-relay", version: "1.0.0", appVersion: "1"}}}' "$st" ;;
   get)
+    # FAKE_KILL_PLAN_RELEASE=<r>: kill the plan worker reading that release, so it leaves no exit code.
+    [ "$2" = values ] && [ "${FAKE_KILL_PLAN_RELEASE:-}" = "$3" ] && { kill -9 "$PPID"; exit 1; }
     case "$2" in values) jq .values "$st" ;; manifest) jq -r .manifest "$st" ;; hooks) echo "" ;; esac ;;
   upgrade)
     if [[ " $* " == *" --dry-run=server "* ]]; then
@@ -191,6 +195,10 @@ if [ "$1" = secretsmanager ]; then
     get-secret-value)
       # FAKE_SM_FAIL=<source> fails its read (not a missing secret); FAKE_SM_SLEEP delays every read.
       [ "${FAKE_SM_FAIL:-}" = "$4" ] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }
+      # FAKE_SM_KILL=<source>: kill the read worker, so it leaves no marker. A readback-fail-<source> marker (from
+      # create-secret with FAKE_SM_READBACK_FAIL) fails the read after a create.
+      [ "${FAKE_SM_KILL:-}" = "$4" ] && { kill -9 "$PPID"; exit 1; }
+      [ -f "$FAKE/readback-fail-$(printf %s "$4" | tr / _)" ] && { echo "An error occurred (InternalServiceError)" >&2; exit 254; }
       sleep "${FAKE_SM_SLEEP:-0}"
       f="$FAKE/sm-$(printf %s "$4" | tr / _)"
       [ -f "$f" ] || { echo "An error occurred (ResourceNotFoundException)" >&2; exit 254; }
@@ -198,6 +206,8 @@ if [ "$1" = secretsmanager ]; then
     create-secret)
       # A real create fails when the secret exists: generating it twice would be caught.
       [ -f "$FAKE/sm-$(printf %s "$4" | tr / _)" ] && { echo "An error occurred (ResourceExistsException)" >&2; exit 254; }
+      [ -n "${FAKE_SM_CREATE_FAIL:-}" ] && { echo "An error occurred (AccessDeniedException) creating" >&2; exit 254; }
+      [ -n "${FAKE_SM_READBACK_FAIL:-}" ] && : > "$FAKE/readback-fail-$(printf %s "$4" | tr / _)"
       for a in "$@"; do case "$a" in file://*) cp "${a#file://}" "$FAKE/sm-$(printf %s "$4" | tr / _)" ;; esac; done ;;
   esac
 fi
@@ -517,6 +527,58 @@ if [ "$1" = secretsmanager'''))
         self.assertEqual(p.returncode, 1, p.stderr)
         self.assertIn("helm status r1 failed: Error: Kubernetes cluster unreachable", p.stderr)
         self.assertIn("plan failed for r1", p.stderr)
+
+    def test_a_killed_plan_worker_fails_the_plan(self):
+        self.three_releases()
+        p, report = self.run_script("plan", FAKE_KILL_PLAN_RELEASE="r2")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("ERROR: plan failed for r2", p.stderr)
+        self.assertEqual((report / "revisions").read_text().split(), ["r1=7"])
+
+    def test_an_interrupted_plan_leaves_no_live_state_on_disk(self):
+        # Workers still reading the live release when the main shell is stopped must not recreate its work
+        # directory: they never create directories, so their writes fail once the exit trap has removed it.
+        self.three_releases()
+        self.state({"db": {"pw": "LIVEPW"}}, SECRET)
+        tmp = Path(self.tmp.name) / "tmpdir"
+        tmp.mkdir()
+        report = Path(self.tmp.name) / "report-int"
+        e = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE": str(self.fake), "TMPDIR": str(tmp),
+             "REPORT_DIR": str(report), "RUN_ID": "1-1", "FAKE_SLOW_STATUS": "2"}
+        import signal, time
+        (self.fake / "log").write_text("")
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            proc = subprocess.Popen(["bash", str(SELFHOST / "ci-deploy.sh"), "plan", str(self.bundle)], env=e,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.time() + 20
+            while time.time() < deadline and "helm status" not in (self.fake / "log").read_text(errors="ignore"):
+                time.sleep(0.05)
+            time.sleep(0.3)
+            proc.send_signal(sig)
+            proc.wait(timeout=20)
+            time.sleep(3.5)  # the workers' slow status calls end, then they try to write the live release
+            left = [str(f) for f in tmp.rglob("*")]
+            self.assertEqual(left, [], (sig, left))
+            (self.fake / "log").write_text("")
+
+    def test_plan_has_no_directory_creation_in_the_worker(self):
+        body = re.search(r"^plan_release\(\)\{\n(.*?)^\}", (SELFHOST / "ci-deploy.sh").read_text(), re.S | re.M)[1]
+        self.assertNotIn("mkdir", body)
+
+    def test_a_log_file_in_the_callers_environment_is_ignored(self):
+        stray = Path(self.tmp.name) / "stray.log"
+        p, report = self.run_script("plan", LOG_FILE=str(stray), worker_log=str(stray))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(stray.exists())
+        self.assertIn("plan agent-relay", (report / "log.txt").read_text())
+
+    def test_a_failed_helm_repo_add_is_logged_and_not_fatal(self):
+        (self.bundle / "infra/charts/c/Chart.yaml").write_text(
+            "apiVersion: v2\nname: c\nversion: 1.0.0\ndependencies: [{name: x, repository: 'https://charts.example'}]\n")
+        p, report = self.run_script("plan", FAKE_REPO_ADD_FAIL="1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("helm repo add https://charts.example failed (not fatal", p.stderr)
+        self.assertIn("helm dependency build", self.log())
 
     def test_plan_refuses_a_drop(self):
         self.state({"a": 1, "feature": {"on": True}}, DEPLOY)
@@ -1542,6 +1604,40 @@ if [ "$1" = secretsmanager'''))
         p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_APPLY_KILL="k2-0")
         self.assertEqual(p.returncode, 1, p.stderr)
         self.assertIn("nothing upgraded", p.stderr)
+        self.assertEqual(self.upgraded(), [])
+
+    def test_a_killed_secret_reader_counts_as_a_failure(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(4)
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", FAKE_SM_KILL="env/s1")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("no Kubernetes Secret was written", p.stderr)
+        self.assertFalse((self.fake / "applied-secrets").exists())
+        self.assertEqual(self.upgraded(), [])
+
+    def test_a_failed_create_or_read_back_stops_before_any_write(self):
+        self.render({"a": 2}, DEPLOY)
+        for env, message in (({"FAKE_SM_CREATE_FAIL": "1"}, "creating env/s0 failed"),
+                             ({"FAKE_SM_READBACK_FAIL": "1"}, "reading env/s0 after creating it failed")):
+            for f in self.fake.glob("sm-*"):
+                f.unlink()
+            for f in self.fake.glob("readback-fail-*"):
+                f.unlink()
+            self.many_secrets(1, generate=True)
+            p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7", **env)
+            self.assertEqual(p.returncode, 1, (env, p.stderr))
+            self.assertIn(message, p.stderr)
+            self.assertFalse((self.fake / "applied-secrets").exists())
+            self.assertEqual(self.upgraded(), [])
+
+    def test_an_empty_secret_value_is_refused(self):
+        self.render({"a": 2}, DEPLOY)
+        self.many_secrets(2)
+        (self.fake / "sm-env_s1").write_text("")
+        p, _ = self.run_script("apply", EXPECT_REVISIONS="agent-relay=7")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("env/s1 has no string value", p.stderr)
+        self.assertFalse((self.fake / "applied-secrets").exists())
         self.assertEqual(self.upgraded(), [])
 
     def test_a_key_named_by_two_sources_gets_the_last_value_once(self):
