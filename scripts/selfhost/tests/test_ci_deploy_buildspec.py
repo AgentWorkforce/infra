@@ -27,7 +27,7 @@ def buildspec():
     return yaml.safe_load(textwrap.dedent(body).replace("$${", "${"))
 
 
-def run_install(project, mode=None, tools=None, extra=None, calls_out=None):
+def run_install(project, mode=None, tools=None, extra=None, calls_out=None, timeout=30):
     """Runs the install phase; returns (exit code, output, installed tool set).
 
     extra: {stub name: bash lines run after the call is recorded} (e.g. a sleep, a message, a failing exit).
@@ -48,7 +48,7 @@ def run_install(project, mode=None, tools=None, extra=None, calls_out=None):
             env["MODE"] = mode
         if tools is not None:
             env["CI_DEPLOY_TOOLS"] = tools
-        done = subprocess.run(["bash", "-c", "\n".join(commands)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", "-c", "\n".join(commands)], env=env, capture_output=True, text=True, timeout=timeout)
         calls = log.read_text().splitlines() if log.exists() else []
     if calls_out is not None:
         calls_out.extend(calls)
@@ -109,23 +109,29 @@ class InstallPhaseTest(unittest.TestCase):
     def test_dnf_and_pip_run_while_helm_and_kubectl_download(self):
         calls = []
         # The kubectl download waits (at most 10s) until dnf and pip have both started, and records whether they
-        # did, while dnf and pip wait until it has recorded. No start order is assumed. Run one after another, as
-        # before, dnf and pip would start only after kubectl, which would record "kubectl-alone".
+        # had. dnf and pip each wait (at most 10s) until that record exists, then record whether they saw it. All
+        # three overlap only if they ran at the same time: after the downloads (as before) kubectl records
+        # "kubectl-alone"; one after the other before the downloads, dnf times out before pip even starts.
         c = 'c="$(dirname "$0")/../calls"'
         curl = (f'{c}; case "$*" in *"/kubectl"*) r=kubectl-alone; for _ in $(seq 100); do '
                 'grep -q "^dnf install" "$c" && grep -q "^python3 -m pip" "$c" && { r=kubectl-overlapped; break; }; '
                 'sleep 0.1; done; printf "%s\\n" "$r" >> "$c" ;; esac\n')
-        slow = (f'{c}; for _ in $(seq 100); do grep -q "^kubectl-" "$c" && break; sleep 0.1; done\n')
-        code, out, installed = run_install("apply", extra={"curl": curl, "dnf": slow, "python3": slow}, calls_out=calls)
+        slow = lambda name: (f'{c}; r={name}-timeout; for _ in $(seq 100); do grep -q "^kubectl-" "$c" && '
+                             f'{{ r={name}-saw-kubectl; break; }}; sleep 0.1; done; printf "%s\\n" "$r" >> "$c"\n')
+        code, out, installed = run_install("apply", extra={"curl": curl, "dnf": slow("dnf"), "python3": slow("pip")},
+                                           calls_out=calls, timeout=120)  # its waits add up to 20 s on a slow host
         self.assertEqual((code, installed), (0, ALL_APPLY), out)
         self.assertIn("kubectl-overlapped", calls)
+        self.assertIn("dnf-saw-kubectl", calls)
+        self.assertIn("pip-saw-kubectl", calls)
 
     def test_a_failed_foreground_step_stops_the_build_even_with_background_installs(self):
-        # A failed kubectl checksum (the second sha256sum call) or helm unpack stops the build.
-        second_check = ('n="$(dirname "$0")/../n"; echo x >> "$n"; [ "$(wc -l < "$n")" -lt 2 ] || exit 1\n')
-        for stub, body in (("sha256sum", second_check), ("tar", "exit 1\n"), ("install", "exit 1\n"), ("chmod", "exit 1\n")):
+        # Each check fails alone: sha256sum reads the "<sum>  <file>" line on stdin and fails only for that file.
+        only = lambda f: f'grep -q "{f}" && exit 1; exit 0\n'
+        for stub, body in (("sha256sum", only("helm.tgz")), ("sha256sum", only("/kubectl")), ("tar", "exit 1\n"),
+                           ("install", "exit 1\n"), ("chmod", "exit 1\n")):
             code, out, _ = run_install("apply", extra={stub: body})
-            self.assertNotEqual(code, 0, stub)
+            self.assertNotEqual(code, 0, (stub, body))
 
     def test_a_failed_postgresql_install_stops_the_build(self):
         code, out, installed = run_install("apply", extra={"dnf": 'echo "dnf: no match" >&2; exit 1\n'})
@@ -151,8 +157,10 @@ class InstallPhaseTest(unittest.TestCase):
             self.assertIn("pip: resolver error", out)
 
     def test_a_failed_helm_checksum_still_stops_the_build(self):
-        code, out, _ = run_install("apply", extra={"sha256sum": "exit 1\n"})
+        calls = []
+        code, out, _ = run_install("apply", extra={"sha256sum": 'grep -q "helm.tgz" && exit 1; exit 0\n'}, calls_out=calls)
         self.assertNotEqual(code, 0)
+        self.assertFalse(any(c.startswith("tar ") for c in calls))  # it stops at the helm checksum
 
     def test_pins_are_unchanged(self):
         text = MODULE.read_text()
