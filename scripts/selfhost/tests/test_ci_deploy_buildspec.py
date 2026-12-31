@@ -27,8 +27,11 @@ def buildspec():
     return yaml.safe_load(textwrap.dedent(body).replace("$${", "${"))
 
 
-def run_install(project, mode=None, tools=None):
-    """Runs the install phase; returns (exit code, output, installed tool set)."""
+def run_install(project, mode=None, tools=None, extra=None, calls_out=None, timeout=30):
+    """Runs the install phase; returns (exit code, output, installed tool set).
+
+    extra: {stub name: bash lines run after the call is recorded} (e.g. a sleep, a message, a failing exit).
+    calls_out: a list that receives every recorded call, in order."""
     commands = buildspec()["phases"]["install"]["commands"]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -37,7 +40,7 @@ def run_install(project, mode=None, tools=None):
         home.mkdir()
         for name in STUBS:
             stub = bin_dir / name
-            stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "{log}"\n')
+            stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "{log}"\n' + (extra or {}).get(name, ""))
             stub.chmod(0o755)
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home), "CI_DEPLOY_PROJECT_MODE": project,
                "HELM_VERSION": "v0", "HELM_SHA256": "h", "KUBECTL_VERSION": "v0", "KUBECTL_SHA256": "k"}
@@ -45,8 +48,10 @@ def run_install(project, mode=None, tools=None):
             env["MODE"] = mode
         if tools is not None:
             env["CI_DEPLOY_TOOLS"] = tools
-        done = subprocess.run(["bash", "-c", "\n".join(commands)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", "-c", "\n".join(commands)], env=env, capture_output=True, text=True, timeout=timeout)
         calls = log.read_text().splitlines() if log.exists() else []
+    if calls_out is not None:
+        calls_out.extend(calls)
     installed = set()
     for call in calls:
         if call.startswith("curl ") and "helm-v0" in call:
@@ -100,6 +105,62 @@ class InstallPhaseTest(unittest.TestCase):
     def test_postgresql_is_not_offered_to_a_plan_set(self):
         code, out, installed = run_install("apply", mode="custom-step", tools="kubectl\tpostgresql\nhelm")
         self.assertEqual((code, installed), (0, {"kubectl", "postgresql", "helm"}))
+
+    def test_dnf_and_pip_run_while_helm_and_kubectl_download(self):
+        calls = []
+        # The kubectl download waits (at most 10s) until dnf and pip have both started, and records whether they
+        # had. dnf and pip each wait (at most 10s) until that record exists, then record whether they saw it. All
+        # three overlap only if they ran at the same time: after the downloads (as before) kubectl records
+        # "kubectl-alone"; one after the other before the downloads, dnf times out before pip even starts.
+        c = 'c="$(dirname "$0")/../calls"'
+        curl = (f'{c}; case "$*" in *"/kubectl"*) r=kubectl-alone; for _ in $(seq 100); do '
+                'grep -q "^dnf install" "$c" && grep -q "^python3 -m pip" "$c" && { r=kubectl-overlapped; break; }; '
+                'sleep 0.1; done; printf "%s\\n" "$r" >> "$c" ;; esac\n')
+        slow = lambda name: (f'{c}; r={name}-timeout; for _ in $(seq 100); do grep -q "^kubectl-" "$c" && '
+                             f'{{ r={name}-saw-kubectl; break; }}; sleep 0.1; done; printf "%s\\n" "$r" >> "$c"\n')
+        code, out, installed = run_install("apply", extra={"curl": curl, "dnf": slow("dnf"), "python3": slow("pip")},
+                                           calls_out=calls, timeout=120)  # its waits add up to 20 s on a slow host
+        self.assertEqual((code, installed), (0, ALL_APPLY), out)
+        self.assertIn("kubectl-overlapped", calls)
+        self.assertIn("dnf-saw-kubectl", calls)
+        self.assertIn("pip-saw-kubectl", calls)
+
+    def test_a_failed_foreground_step_stops_the_build_even_with_background_installs(self):
+        # Each check fails alone: sha256sum reads the "<sum>  <file>" line on stdin and fails only for that file.
+        only = lambda f: f'grep -q "{f}" && exit 1; exit 0\n'
+        for stub, body in (("sha256sum", only("helm.tgz")), ("sha256sum", only("/kubectl")), ("tar", "exit 1\n"),
+                           ("install", "exit 1\n"), ("chmod", "exit 1\n")):
+            code, out, _ = run_install("apply", extra={stub: body})
+            self.assertNotEqual(code, 0, (stub, body))
+
+    def test_a_failed_postgresql_install_stops_the_build(self):
+        code, out, installed = run_install("apply", extra={"dnf": 'echo "dnf: no match" >&2; exit 1\n'})
+        self.assertNotEqual(code, 0)
+        self.assertIn("install failed: postgresql", out)
+        self.assertIn("dnf: no match", out)  # its output is shown
+        calls = []
+        run_install("apply", extra={"dnf": "exit 1\n"}, calls_out=calls)
+        self.assertEqual(len([c for c in calls if c.startswith("dnf install")]), 2)  # the latest-release fallback ran too
+
+    def test_the_postgresql_fallback_still_succeeds(self):
+        calls = []
+        fallback = 'case " $* " in *" --releasever=latest "*) exit 0 ;; *) exit 1 ;; esac\n'
+        code, out, installed = run_install("apply", extra={"dnf": fallback}, calls_out=calls)
+        self.assertEqual((code, installed), (0, ALL_APPLY), out)
+        self.assertIn("dnf install -y -q --releasever=latest postgresql18", calls)
+
+    def test_a_failed_pyyaml_install_stops_the_build(self):
+        for project in ("plan", "apply"):
+            code, out, _ = run_install(project, extra={"python3": 'echo "pip: resolver error" >&2; exit 1\n'})
+            self.assertNotEqual(code, 0, project)
+            self.assertIn("install failed: pyyaml", out)
+            self.assertIn("pip: resolver error", out)
+
+    def test_a_failed_helm_checksum_still_stops_the_build(self):
+        calls = []
+        code, out, _ = run_install("apply", extra={"sha256sum": 'grep -q "helm.tgz" && exit 1; exit 0\n'}, calls_out=calls)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(any(c.startswith("tar ") for c in calls))  # it stops at the helm checksum
 
     def test_pins_are_unchanged(self):
         text = MODULE.read_text()

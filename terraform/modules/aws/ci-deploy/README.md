@@ -16,7 +16,9 @@ workflow, the bundle and the first run.
   `kubectl`, `pyyaml`, `postgresql`, or `none`. For example, `ci-deploy-run.sh start ... MODE=<custom>
   CI_DEPLOY_TOOLS=kubectl`. Unset or empty installs everything. The plan project and `MODE` `plan`, `apply`
   and `rollback` always install everything. An unknown name stops the build. The list can only leave tools
-  out; versions and checksums stay pinned in the module.
+  out; versions and checksums stay pinned in the module. The PostgreSQL client (dnf) and PyYAML (pip) install
+  in the background while helm and kubectl download, and their output is printed when each finishes. A failed
+  install of any of them still stops the build before the bundle is fetched.
 - **Kubernetes access.** plan: `AmazonEKSViewPolicy` in `namespaces` plus get/list on Secrets there (Helm
   release state), from `plan_rbac_manifest`. apply: cluster admin. Access entries need the cluster's
   authentication mode to be `API` or `API_AND_CONFIG_MAP` (the foundation module uses `API`).
