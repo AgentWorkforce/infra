@@ -37,6 +37,8 @@
 {{- if not (kindIs "map" $c.boundedRepair) }}{{ fail "searchIndexer.boundedRepair must be a map" }}{{ end -}}
 {{- if not (kindIs "bool" $c.boundedRepair.enabled) }}{{ fail "searchIndexer.boundedRepair.enabled must be a boolean" }}{{ end -}}
 {{- if and $c.boundedRepair.enabled (not (or $c.enabled $v2.enabled)) }}{{ fail "searchIndexer.boundedRepair requires searchIndexer.enabled=true or v2.enabled=true" }}{{ end -}}
+{{- if not (or (kindIs "invalid" $c.searchLanes) (kindIs "bool" $c.searchLanes)) }}{{ fail (printf "searchIndexer.searchLanes must be a boolean (true or false), got %s %v" (kindOf $c.searchLanes) $c.searchLanes) }}{{ end -}}
+{{- if and (eq $c.searchLanes true) (not (or $c.enabled $v2.enabled)) }}{{ fail "searchIndexer.searchLanes requires searchIndexer.enabled=true or v2.enabled=true" }}{{ end -}}
 {{- if and (not (kindIs "invalid" $c.readerMaxRuleset)) (not (has (toString $c.readerMaxRuleset) (list "8" "9" "10"))) }}{{ fail "searchIndexer.readerMaxRuleset must be one of 8, 9, or 10" }}{{ end -}}
 {{- if $c.enabled -}}
 {{- $reconcile := $c.reconcile -}}
@@ -333,7 +335,7 @@ spec:
 {{- $bootstrapGuardName := printf "%s-bootstrap-guard-%s" ($name | trunc 35 | trimSuffix "-") ($bootstrapGuard | sha256sum | trunc 8) }}
 {{- /* The shared scrub contract renders into this Job outside $c. Keep it in
       the content address so each rollout phase creates a new immutable Job. */}}
-{{- $bootstrapConfig := omit (deepCopy $c) "reconcile" "boundedRepair" "outputFacts" "limits" "streaming" "stagedReconcile" "v2" "v2Mode" -}}
+{{- $bootstrapConfig := omit (deepCopy $c) "reconcile" "boundedRepair" "searchLanes" "outputFacts" "limits" "streaming" "stagedReconcile" "v2" "v2Mode" -}}
 {{- $osInputs := $bootstrapConfig.search.opensearch -}}
 {{- range $key := list "indexVersion" "numberOfShards" "eraseBothVersions" -}}
 {{- if kindIs "invalid" (get $osInputs $key) }}{{- $_ := unset $osInputs $key }}{{- end -}}

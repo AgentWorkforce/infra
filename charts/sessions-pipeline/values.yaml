@@ -420,6 +420,16 @@ searchIndexer:
   # This does not enable committed discovery or qualify native latency.
   boundedRepair:
     enabled: false
+  # Runtime consumer only: true renders CONSUMER_SEARCH_LANES="true", which
+  # splits search work by size. A scope the whole read admits is indexed where
+  # it is found; a scope that would stream or stage goes to one large-scope
+  # lane, so no session waits behind a large one and a tick no longer waits on
+  # stale or large sessions. Without it, a few very large partial sessions
+  # re-reconciled serially inside each tick can stall discovery of new sessions
+  # for hours. Needs a services image from relayhistory-pipeline cebe1826 or
+  # later (older images ignore the variable). false (default) or unset renders
+  # nothing; any non-boolean value fails the render. No bootstrap Job rotation.
+  searchLanes: false
   # Requires a qualified services image that supports seconds cadence.
   # Null preserves its legacy five-minute default. Runtime only: no bootstrap
   # Job rotation. The unchanged 30-minute lookback must exceed this interval.

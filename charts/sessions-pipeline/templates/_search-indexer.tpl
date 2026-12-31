@@ -19,6 +19,9 @@
 {{- if $c.boundedRepair.enabled }}
 - { name: CONSUMER_BOUNDED_REPAIR_ENABLED, value: "true" }
 {{- end }}
+{{- if eq $c.searchLanes true }}
+- { name: CONSUMER_SEARCH_LANES, value: "true" }
+{{- end }}
 {{- if not (kindIs "invalid" $reconcile.intervalSeconds) }}
 - { name: CONSUMER_RECONCILE_EVERY_SECONDS, value: {{ $reconcile.intervalSeconds | int64 | toString | quote }} }
 {{- end }}

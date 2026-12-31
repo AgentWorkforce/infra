@@ -691,6 +691,24 @@ image and backend separately; do not run a legacy consumer against the same
 backend while opting into bounded repair. Roll back by disabling the flag;
 retain existing retry/dead-letter state.
 
+## Search lanes
+
+`searchIndexer.searchLanes=true` renders `CONSUMER_SEARCH_LANES="true"` only on
+the runtime search indexer (`SERVICE=session-pipeline-consumer`). The consumer
+then splits search work by size: a scope the whole read admits is indexed where
+it is found, and a scope that would stream or stage goes to one large-scope
+lane. No session waits behind a large one, and a tick's completion no longer
+waits on stale or large sessions. Without it, a few very large partial sessions
+re-reconciled serially inside each tick can stall discovery of new sessions for
+hours.
+
+It needs a services image built from relayhistory-pipeline cebe1826 or later;
+older images ignore the variable. It requires `searchIndexer.enabled=true` or
+`searchIndexer.v2.enabled=true`. Default `false` (or unset) renders nothing, so
+existing installs are unchanged; any non-boolean value (for example the string
+`"true"`) fails the render. Bootstrap Jobs and their names are unchanged. Roll
+back by setting it to `false`.
+
 ## Reserved first-summary capacity
 
 `worker.nativeBrief.firstSummary.enabled=true` pairs the existing brief worker
