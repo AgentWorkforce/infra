@@ -14,6 +14,7 @@
 # apply with no changes does nothing unless FORCE_UPGRADE=1 (every release) or FORCE_UPGRADE_RELEASE=<name>
 # (that release only, which must be in deploy.json). CI_DEPLOY_KEEP_SNAPSHOT=1 tags the apply's RDS snapshot
 # agent-relay/keep=true, so the pruning of old snapshots (snapshot.keep) never deletes it. Secret values are never printed.
+# CI_DEPLOY_JOBS (default 6) caps the release plans and Secret reads and writes that run at once; 1 runs them in turn.
 set -euo pipefail
 
 MODE=${1:?usage: ci-deploy.sh plan|apply|rollback <bundle>}
@@ -24,9 +25,20 @@ REPORT_DIR=${REPORT_DIR:-$B/report}
 RUN_ID=${RUN_ID:-local}
 mkdir -p "$REPORT_DIR"
 # Live release state (values, manifests with Secrets) and dry-run renders stay here, never in the report.
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-log(){ printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "$REPORT_DIR/log.txt" >&2; }
+# Stop and wait for any plan or secret worker before removing $WORK: a worker that creates a file while rm runs makes
+# rm fail and leave the rest, rendered releases with Secrets included. The || true parts keep the trap going.
+WORK=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; wait || true; rm -rf "$WORK"' EXIT
+# worker_log: a parallel worker logs to its own file, which the main shell appends to log.txt in a fixed order.
+# Set only inside a worker (never from the caller's environment).
+worker_log=""
+log(){ printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" | tee -a "${worker_log:-$REPORT_DIR/log.txt}" >&2; }
 die(){ log "ERROR: $*"; exit 1; }
+# CI_DEPLOY_JOBS: how many release plans or Secret reads and writes run at once (default 6; 1 runs them one by one).
+JOBS=${CI_DEPLOY_JOBS:-6}
+[[ "$JOBS" =~ ^[1-9][0-9]?$ ]] || die "CI_DEPLOY_JOBS must be a number from 1 to 99"
+# throttle: wait until fewer than $JOBS background workers are running.
+# wait -n (bash 4.3+) returns when any job ends; where it is missing, poll.
+throttle(){ while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.1; done; }
 
 [ -f "$CFG" ] || die "missing env/deploy.json"
 jq -e '.releases | length > 0' "$CFG" >/dev/null || die "deploy.json: no releases"
@@ -86,7 +98,9 @@ build_deps(){
   while IFS=$'\t' read -r _ repo; do
     case "$repo" in
       file://*) build_deps "$(realpath -m "$chart/${repo#file://}")" ;;
-      http*://*) helm repo add "d$(printf %s "$repo" | cksum | cut -d' ' -f1)" "$repo" --force-update >/dev/null ;;
+      # Not fatal, as before: helm dependency build below fails if the repository is really needed.
+      http*://*) helm repo add "d$(printf %s "$repo" | cksum | cut -d' ' -f1)" "$repo" --force-update >/dev/null ||
+        log "helm repo add $repo failed (not fatal; the dependency build reports a missing repository)" ;;
     esac
   done < <(python3 -c 'import sys, yaml
 for d in yaml.safe_load(open(sys.argv[1])).get("dependencies") or []:
@@ -170,12 +184,15 @@ release_exists(){
   die "helm status $1 failed: $(printf '%s' "$err" | head -1)"
 }
 
+# plan_release <release>: runs in a background worker (plan_all builds every chart's dependencies first, one at a
+# time, because charts share local dependencies). Writes only files named after the release.
 plan_release(){
   local r=$1 ns live new args=()
   ns=$(rel "$r" .namespace)
   while IFS= read -r -d '' a; do args+=("$a"); done < <(helm_args "$r")
-  build_deps "${args[0]}"
-  live="$WORK/live/$r"; mkdir -p "$live"
+  # plan_all creates $live in the main shell. A worker never creates directories under $WORK: after an interrupt the
+  # exit trap removes $WORK, and a worker still running must not recreate it and leave live values on disk.
+  live="$WORK/live/$r"
   # Called under ||, where set -e does not apply: every step checks its own result.
   if release_exists "$r" "$ns"; then
     helm get values "$r" -n "$ns" -o json > "$live/values.json" &&
@@ -216,9 +233,28 @@ plan_all(){
     echo "| Release | Live revision | Changes | Values +/~/- | Resources +/~/- | Refused drops |"
     echo "|---|---|---|---|---|---|"
   } > "$summary"
+  # Chart dependencies one at a time, in release order: charts share local file:// dependencies, which a
+  # concurrent helm dependency build would rebuild under each other.
+  for r in $(releases); do build_deps "$(inside "$(rel "$r" .chart)")"; done
+  # Then every release's read, render and diff in its own worker ($JOBS at a time). A worker's stdout, stderr and
+  # log lines go to its own files; below they are replayed in release order, so the output keeps its order.
+  local d="$WORK/plan-workers"
+  mkdir -p "$d"
   for r in $(releases); do
-    log "plan $r"
-    prc=0; plan_release "$r" || prc=$?
+    throttle
+    mkdir -p "$WORK/live/$r"  # here, never in the worker (see plan_release)
+    ( rc=0
+      worker_log="$d/$r.log"; : > "$worker_log"
+      log "plan $r"
+      plan_release "$r" || rc=$?  # under ||, as before: set -e does not apply inside plan_release
+      echo "$rc" > "$d/$r.rc"
+      exit 0 ) > "$d/$r.out" 2> "$d/$r.err" &
+  done
+  wait
+  for r in $(releases); do
+    cat "$d/$r.out"; cat "$d/$r.err" >&2; cat "$d/$r.log" >> "$REPORT_DIR/log.txt"
+    prc=$(cat "$d/$r.rc" 2>/dev/null || true)
+    [[ "$prc" =~ ^[0-9]+$ ]] || prc=1  # no or empty rc file: the worker exited early (die, killed), a failure
     case $prc in 0) ;; 3) refused=1 ;; *) die "plan failed for $r" ;; esac
     local j="$REPORT_DIR/plan/$r.json" rev
     rev=$(cat "$REPORT_DIR/revision-$r" 2>/dev/null || echo none)
@@ -396,13 +432,25 @@ job_log_filter(){
 # completionTime on stdout (state.jsonl), and the last JOB_LOG_LINES (40) lines of its log in jobs.txt, filtered by
 # job_log_filter. Evidence only: a failed read is logged and recorded, never fails the run. Each release is
 # recorded once per run (right after its Jobs finish, so a later release's failure cannot lose it).
+# The namespace's Job pods are listed once. A Job with no pod left (a finished CronJob Job whose pod was garbage
+# collected) is recorded as having no log, without calling kubectl logs, which would wait --pod-running-timeout
+# (20s by default) for a pod that cannot appear. A Job with a pod is read with a 5s --pod-running-timeout. When the
+# pod list fails, every Job's log is still tried.
 RECORDED_JOBS=" "
 record_jobs(){
-  local r=$1 ns=$2 name jobs
+  local r=$1 ns=$2 name state jobs pods="" with_pod
   case "$RECORDED_JOBS" in *" $r "*) return 0 ;; esac
   RECORDED_JOBS="$RECORDED_JOBS$r "
   if ! jobs=$(kubectl -n "$ns" get jobs -o json 2>/dev/null); then
     log "evidence: could not list Jobs of $r (not fatal)"; echo "### jobs of $r: list failed" >> "$REPORT_DIR/jobs.txt"; return 0
+  fi
+  # " name name ... ": the Jobs with at least one pod (job-name is set on every Job pod; batch.kubernetes.io/job-name
+  # too since Kubernetes 1.27). Empty when the list fails: then no Job is skipped.
+  if with_pod=$(kubectl -n "$ns" get pods -l job-name -o json 2>/dev/null |
+      jq -r '[.items[] | .metadata.labels["batch.kubernetes.io/job-name"] // .metadata.labels["job-name"] // empty] | unique | join(" ")'); then
+    pods=" $with_pod "
+  else
+    log "evidence: could not list Job pods of $r; reading every Job's log (not fatal)"
   fi
   jq -c --arg r "$r" '.items[]
     | select(.metadata.annotations["meta.helm.sh/release-name"] == $r or .metadata.labels["app.kubernetes.io/instance"] == $r)
@@ -410,9 +458,12 @@ record_jobs(){
        state: (if ((.status.conditions // []) | any(.type == "Failed" and .status == "True")) then "Failed"
                elif ((.status.conditions // []) | any(.type == "Complete" and .status == "True")) then "Complete" else "Active" end)}' <<<"$jobs" |
     while read -r j; do
-      echo "$j"; name=$(jq -r .job <<<"$j")
-      { echo "### job $name $(jq -r .state <<<"$j")"
-        if out=$(kubectl -n "$ns" logs "job/$name" --all-containers --tail="${JOB_LOG_LINES:-40}" 2>&1); then
+      echo "$j"; name=$(jq -r .job <<<"$j"); state=$(jq -r .state <<<"$j")
+      { echo "### job $name $state"
+        # Only a finished Job is skipped: an Active one may be starting its pod after the list.
+        if [ -n "$pods" ] && [ "$state" != Active ] && [[ "$pods" != *" $name "* ]]; then
+          log "evidence: logs of job $name unavailable: no pod left (not fatal)"; echo "[log unavailable: no pod left]"
+        elif out=$(kubectl -n "$ns" logs "job/$name" --all-containers --tail="${JOB_LOG_LINES:-40}" --pod-running-timeout=5s 2>&1); then
           printf '%s\n' "$out" | job_log_filter
         else
           log "evidence: logs of job $name unavailable (not fatal)"; echo "[log unavailable: kubectl logs failed]"
@@ -544,39 +595,97 @@ field_manager(){
   else printf 'ci-deploy-secret-%s' "$(printf '%s' "$1" | sha256sum | cut -c1-32)"; fi
 }
 
+# Runs in three steps, each finished before the next starts, and any failure stops the deploy before Helm runs:
+#   1. every entry is checked, in the main shell;
+#   2. each distinct source is read (or created) once, $JOBS at a time, each read in its own directory;
+#   3. each target key is written, $JOBS at a time.
+# A source named by several entries is read once, with the first entry's generate rule, so a generated value is
+# created once. Server-side apply to one Secret from several writers at once is safe: the API server applies each
+# key's patch atomically and retries on a conflicting write. An interrupted apply (TERM, Ctrl-C) stops before Helm,
+# but up to $JOBS key writes already started may still complete, each with its whole value (one at a time, at most one).
+read_secret(){ # <source> <generate rule> <dir>: the value to <dir>/value; exit status 0 on success
+  local src=$1 gen=$2 d=$3
+  # The value goes AWS JSON -> jq -> file, never through command substitution (it would strip trailing
+  # newlines) or argv.
+  if ! aws secretsmanager get-secret-value --secret-id "$src" --output json > "$d/sm.json" 2>"$d/sm.err"; then
+    grep -q ResourceNotFoundException "$d/sm.err" || { log "ERROR: reading $src failed: $(head -c 200 "$d/sm.err")"; return 1; }
+    [ "$gen" = base64url-32 ] || { log "ERROR: $src does not exist and has no generate rule"; return 1; }
+    python3 -c 'import base64, os, sys; sys.stdout.write(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())' > "$d/new" ||
+      return 1
+    aws secretsmanager create-secret --name "$src" ${CI_DEPLOY_SECRETS_KMS_KEY:+--kms-key-id "$CI_DEPLOY_SECRETS_KMS_KEY"} \
+      --secret-string "file://$d/new" --tags "Key=agent-relay/generated-by,Value=ci-deploy" >/dev/null ||
+      { rm -f "$d/new"; log "ERROR: creating $src failed"; return 1; }
+    rm -f "$d/new"
+    aws secretsmanager get-secret-value --secret-id "$src" --output json > "$d/sm.json" ||
+      { log "ERROR: reading $src after creating it failed"; return 1; }
+    log "secrets: created $src"
+  fi
+  jq -j '.SecretString // empty' "$d/sm.json" > "$d/value" || { rm -f "$d/sm.json"; return 1; }
+  rm -f "$d/sm.json"
+  [ -s "$d/value" ] || { log "ERROR: $src has no string value"; return 1; }
+}
+
+write_secret_key(){ # <value file> <source> <ns> <name> <key>
+  local val=$1 src=$2 ns=$3 name=$4 key=$5
+  # One field manager per data key: applying this key never relinquishes keys other mappings wrote.
+  # No type: an existing Secret keeps its own (a new one is Opaque).
+  jq -Rs --arg ns "$ns" --arg n "$name" --arg k "$key" \
+    '{apiVersion: "v1", kind: "Secret", metadata: {name: $n, namespace: $ns}, data: {($k): (. | @base64)}}' < "$val" |
+    kubectl apply --server-side --field-manager="$(field_manager "$key")" -f - >/dev/null ||
+    { log "ERROR: writing $ns/$name/$key failed"; return 1; }
+  log "secrets: $src -> ${ns}/${name}[${key}]"
+}
+
 sync_secrets(){
-  local n i j m src gen ns name key val="$WORK/secret-value"
+  local n i j m k t src gen ns name key d="$WORK/secrets" failed=0
+  local -a srcs=() gens=() targets=()
+  local -A idx=() from=()
   n=$(jq '(.secrets // []) | length' "$CFG")
+  [ "$n" -gt 0 ] || return 0
+  # 1. check every entry; collect the distinct sources and, per target key, the source it gets
   for ((i = 0; i < n; i++)); do
     src=$(jq -r ".secrets[$i].source" "$CFG"); gen=$(jq -r ".secrets[$i].generate // empty" "$CFG")
     [[ "$src" =~ ^[A-Za-z0-9/_+=.@-]+$ ]] || die "secrets[$i].source is not a Secrets Manager name"
-    # The value goes AWS JSON -> jq -> file, never through command substitution (it would strip trailing
-    # newlines) or argv.
-    if ! aws secretsmanager get-secret-value --secret-id "$src" --output json > "$WORK/sm.json" 2>"$WORK/sm.err"; then
-      grep -q ResourceNotFoundException "$WORK/sm.err" || die "reading $src failed: $(head -c 200 "$WORK/sm.err")"
-      [ "$gen" = base64url-32 ] || die "$src does not exist and has no generate rule"
-      python3 -c 'import base64, os, sys; sys.stdout.write(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())' > "$WORK/new"
-      aws secretsmanager create-secret --name "$src" ${CI_DEPLOY_SECRETS_KMS_KEY:+--kms-key-id "$CI_DEPLOY_SECRETS_KMS_KEY"} \
-        --secret-string "file://$WORK/new" --tags "Key=agent-relay/generated-by,Value=ci-deploy" >/dev/null
-      rm -f "$WORK/new"
-      aws secretsmanager get-secret-value --secret-id "$src" --output json > "$WORK/sm.json"
-      log "secrets: created $src"
-    fi
-    jq -j '.SecretString // empty' "$WORK/sm.json" > "$val"; rm -f "$WORK/sm.json"
-    [ -s "$val" ] || die "$src has no string value"
+    if [ -z "${idx[$src]:-}" ]; then idx[$src]=${#srcs[@]}; srcs+=("$src"); gens+=("$gen"); fi
     m=$(jq ".secrets[$i].targets | length" "$CFG")
     for ((j = 0; j < m; j++)); do
       read -r ns name key < <(jq -r ".secrets[$i].targets[$j] | \"\\(.namespace) \\(.name) \\(.key)\"" "$CFG")
       [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || die "secrets[$i].targets[$j].key is not a Secret data key"
-      # One field manager per data key: applying this key never relinquishes keys other mappings wrote.
-      # No type: an existing Secret keeps its own (a new one is Opaque).
-      jq -Rs --arg ns "$ns" --arg n "$name" --arg k "$key" \
-        '{apiVersion: "v1", kind: "Secret", metadata: {name: $n, namespace: $ns}, data: {($k): (. | @base64)}}' < "$val" |
-        kubectl apply --server-side --field-manager="$(field_manager "$key")" -f - >/dev/null || die "writing $ns/$name/$key failed"
-      log "secrets: $src -> ${ns}/${name}[${key}]"
+      t="$ns $name $key"
+      # A key named by several entries gets the last one's value, as when they were written in turn.
+      if [ -n "${from[$t]:-}" ]; then
+        [ "${from[$t]}" = "${idx[$src]}" ] || log "secrets: ${ns}/${name}[${key}] is named by more than one source; the last, $src, is written"
+      else
+        targets+=("$t")
+      fi
+      from[$t]=${idx[$src]}
     done
-    rm -f "$val"
   done
+  # 2. read each source once, in its own directory (sm.json, sm.err, new, value are never shared). Only an ok
+  # marker, written after the value, counts as success: a worker that dies without one is a failure.
+  for ((k = 0; k < ${#srcs[@]}; k++)); do
+    mkdir -p "$d/$k"
+    [ -z "$(find "$d" -maxdepth 2 -name failed -print -quit)" ] || break  # a read failed: start no more
+    throttle
+    ( if read_secret "${srcs[$k]}" "${gens[$k]}" "$d/$k"; then : > "$d/$k/ok"; else : > "$d/$k/failed"; fi ) &
+  done
+  wait
+  for ((k = 0; k < ${#srcs[@]}; k++)); do
+    [ -e "$d/$k/ok" ] && [ -s "$d/$k/value" ] || failed=1
+  done
+  if [ $failed = 1 ]; then rm -rf "$d"; die "secrets: a Secrets Manager read failed (see above); no Kubernetes Secret was written"; fi
+  # 3. write each target key, again counting only ok markers
+  mkdir -p "$d/w" "$d/ok"
+  for ((i = 0; i < ${#targets[@]}; i++)); do
+    [ -z "$(ls -A "$d/w")" ] || break  # a write failed: start no more
+    throttle
+    t=${targets[$i]}; k=${from[$t]}; read -r ns name key <<<"$t"
+    ( if write_secret_key "$d/$k/value" "${srcs[$k]}" "$ns" "$name" "$key"; then : > "$d/ok/$i"; else : > "$d/w/failed-$i"; fi ) &
+  done
+  wait
+  [ "$(find "$d/ok" -type f | wc -l)" -eq "${#targets[@]}" ] || failed=1
+  rm -rf "$d"
+  [ $failed = 0 ] || die "secrets: writing a Kubernetes Secret key failed (see above); nothing upgraded"
 }
 
 case "$MODE" in
