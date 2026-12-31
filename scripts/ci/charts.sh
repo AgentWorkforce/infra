@@ -997,8 +997,8 @@ for chart in "${charts[@]}"; do
         out=$(render "$chart" "$v")
         [ "$(rq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + "=" + .pathType] | join(",")' "$out")" = "/chief/v1=Prefix" ] \
           || err "$chart: the default Ingress must expose only /chief/v1 (Prefix)"
-        [ "$(rq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' "$out")" = "ELBSecurityPolicy-TLS13-1-2-2021-06" ] \
-          || err "$chart: the ALB example must set a TLS 1.2+ ssl-policy (the controller default accepts TLS 1.0)"
+        [ "$(rq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' "$out")" = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" ] \
+          || err "$chart: the ALB example must set the hybrid TLS policy"
         [ "$(rq 'select(.kind == "NetworkPolicy" and (.metadata.name | test("migration$") | not)) | [.spec.ingress[0].from[].ipBlock.cidr] | join(",")' "$out")" = "10.0.1.0/24,10.0.2.0/24" ] \
           || err "$chart: networkPolicy.ingressFrom must admit ALB subnets"
         [ "$(yq 'select(.kind == "ConfigMap") | .data.RELAYCHIEF_CONTROL_BROWSER_ORIGINS' <<<"$out")" = "https://app.example.com, https://admin.example.com" ] \
@@ -1068,8 +1068,8 @@ for chart in "${charts[@]}"; do
         out=$(render "$chart" "$v")
         [ "$(rq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + "=" + .pathType] | join(",")' "$out")" = "/cloud/api/v1/flows=Prefix,/cloud/api/v1/workers=Prefix,/cloud/api/v1/workflows=Prefix,/api/v1/flows=Prefix,/api/v1/workers=Prefix,/api/v1/workflows=Prefix" ] \
           || err "$chart: the Ingress must route exactly the Flows paths and their /cloud aliases"
-        [ "$(rq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' "$out")" = "ELBSecurityPolicy-TLS13-1-2-2021-06" ] \
-          || err "$chart: the ALB example must set a TLS 1.2+ ssl-policy (the controller default accepts TLS 1.0)"
+        [ "$(rq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' "$out")" = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" ] \
+          || err "$chart: the ALB example must set the hybrid TLS policy"
         both=$(render "$chart" "$v" --set-json 'ingress.webhooks=["linear"]' --set secretKeys.linearWebhookSecret=LINEAR)
         [ "$(rq 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[].path] | join(",")' "$both")" = "/cloud/api/v1/flows,/cloud/api/v1/workers,/cloud/api/v1/workflows,/api/v1/flows,/api/v1/workers,/api/v1/workflows,/cloud/api/v1/webhooks/linear,/api/v1/webhooks/linear" ] \
           || err "$chart: ingress.webhooks must add to the Flows paths"
@@ -1199,6 +1199,9 @@ for chart in "${charts[@]}"; do
         # paths equal to the umbrella's EKS edge (they need the umbrella's dependencies).
         ! grep -q '^kind: Ingress' <<<"$(render "$chart" "$v" "${gate[@]}")" || err "$chart: albIngress must be off by default"
         alb=("${gate[@]}" --set control.sessionIngestAudience=https://history.example.com --set albIngress.enabled=true --set albIngress.host=history.example.com --set albIngress.certificateArn=arn:aws:acm:us-west-2:111122223333:certificate/abc)
+        gate_alb=$(render "$chart" "$v" "${alb[@]}")
+        [ "$(yq 'select(.kind == "Ingress") | .metadata.annotations."alb.ingress.kubernetes.io/ssl-policy"' <<<"$gate_alb" | sed '/^---$/d;/^$/d')" = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" ] \
+          || err "$chart: albIngress must set the hybrid TLS policy"
         expect_render_failure "$chart" "$v" "albIngress without gate-only" "albIngress needs global.relaygate.gateOnly.enabled" "${alb[@]}" --set global.relaygate.gateOnly.enabled=false
         expect_render_failure "$chart" "$v" "albIngress on a host relaygate does not serve" "must be one of proxy.sessionsHosts" "${alb[@]}" --set albIngress.host=other.example.com
         expect_render_failure "$chart" "$v" "albIngress with another audience" "control.sessionIngestAudience must be https://<albIngress.host>" "${alb[@]}" --set control.sessionIngestAudience=https://direct.example.com
