@@ -8,7 +8,7 @@ Start with the [Agent Relay getting-started guide](https://agentrelay.com/docs/g
 
 ## Local application development
 
-For application development with the sibling Next app, editable dashboard and
-Desktop hot reload, start with [`./dev.sh`](docs/dev-launcher.md). It checks
-required sibling repositories and local Google OAuth configuration before
-starting. Container readiness and full application E2E are reported separately.
+Start with [How to develop](docs/how-to-develop.md) to edit the dashboard
+or Mac app against staging, test Control locally, or share test sessions
+across two machines. For the full Docker and Kind setup, see the
+[development launcher](docs/dev-launcher.md).
